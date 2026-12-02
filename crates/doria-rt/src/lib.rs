@@ -193,7 +193,15 @@ pub use collection::{
 pub use deadline::{dr_v1_deadline_from_now, DrDeadlineV1};
 pub use mixed::DrMixedV1;
 pub use monotonic_clock::dr_v1_monotonic_clock;
-pub use system_code::{dr_v1_capture_system_code, dr_v1_last_system_code};
+// Present only in archives that link a C runtime; see system_code.rs.
+#[cfg(not(all(
+    windows,
+    feature = "standalone-windows-support",
+    not(test),
+    panic = "abort"
+)))]
+pub use system_code::capture::dr_v1_capture_system_code;
+pub use system_code::dr_v1_last_system_code;
 pub use transfer_group::adapter::DrAdapterContextV1;
 pub use transfer_group::source::ResolveSourceCallback;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
