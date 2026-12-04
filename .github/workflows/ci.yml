@@ -591,7 +591,10 @@ jobs:
       # Decision 0148 acceptance 3: zlib on every host. Linux installs it
       # with the LLVM packages and macOS links the system libz; Windows
       # takes vcpkg's import library with its DLL and its static library,
-      # which links against the dynamic Universal CRT (section 20). The
+      # which links against the dynamic Universal CRT (section 20). Both
+      # come from examples/ffi/zlib/vcpkg.json, which pins zlib 1.4. Each
+      # triplet installs into its own root under DORIA_ZLIB_ROOT, because
+      # a manifest install keeps only the packages of its own triplet. The
       # examples/ffi/zlib package links the import library and DLL from
       # native/windows, as its Baton.toml maps them, so the parity manifest
       # runs it from there.
@@ -600,19 +603,22 @@ jobs:
         shell: pwsh
         run: |
           $vcpkg = (Get-Command vcpkg -ErrorAction Stop).Source
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            & $vcpkg install "zlib:x64-windows" "zlib:x64-windows-static-md"
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { throw "failed to install zlib after $attempt attempts" }
-            Start-Sleep -Seconds (5 * $attempt)
+          $root = Join-Path $env:RUNNER_TEMP "zlib"
+          foreach ($triplet in "x64-windows", "x64-windows-static-md") {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              & $vcpkg install --triplet $triplet --x-manifest-root=examples\ffi\zlib "--x-install-root=$(Join-Path $root $triplet)"
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq 3) { throw "failed to install zlib for $triplet after $attempt attempts" }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
           }
-          "VCPKG_INSTALLATION_ROOT=$(Split-Path $vcpkg)" |
+          "DORIA_ZLIB_ROOT=$root" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $installed = Join-Path (Split-Path $vcpkg) "installed\x64-windows"
+          $installed = Join-Path $root "x64-windows\x64-windows"
           $package = "examples\ffi\zlib\native\windows"
           New-Item -ItemType Directory -Force -Path "$package\lib", "$package\bin" | Out-Null
-          Copy-Item (Join-Path $installed "lib\zlib.lib") "$package\lib\zlib.lib" -ErrorAction Stop
-          Copy-Item (Join-Path $installed "bin\zlib1.dll") "$package\bin\zlib1.dll" -ErrorAction Stop
+          Copy-Item (Join-Path $installed "lib\libz.lib") "$package\lib\libz.lib" -ErrorAction Stop
+          Copy-Item (Join-Path $installed "bin\libz.dll") "$package\bin\libz.dll" -ErrorAction Stop
 
       - name: Run Stage 40 unsafe code and FFI suites
         run: >-

@@ -1,8 +1,8 @@
 # Decision 0148 acceptance 1: a package that binds zlib. `#[Library("zlib")]`
 # in src/main.doria names the logical library; this table maps it per
 # platform (section 19). On Windows the package carries zlib's import
-# library and DLL under native/windows, for example copied from vcpkg's
-# `zlib:x64-windows`.
+# library and DLL under native/windows, copied from the x64-windows tree
+# that vcpkg installs from this package's vcpkg.json.
 manifest-version = 2
 
 [package]
@@ -17,4 +17,4 @@ entry = "src/main.doria"
 link = "dynamic"
 linux = { pkg-config = "zlib" }
 macos = { system = "z" }
-windows = { library = "zlib", search-paths = ["native/windows/lib"], runtime-files = ["native/windows/bin/zlib1.dll"] }
+windows = { library = "libz", search-paths = ["native/windows/lib"], runtime-files = ["native/windows/bin/libz.dll"] }

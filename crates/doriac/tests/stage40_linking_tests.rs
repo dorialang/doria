@@ -448,7 +448,9 @@ struct ZlibLink {
 
 /// The ways CI provisions zlib (Decision 0148 acceptance 3): the default
 /// search on Linux and macOS, and on Windows vcpkg's import library with its
-/// DLL and its static library.
+/// DLL and its static library. CI installs zlib 1.4 from
+/// examples/ffi/zlib/vcpkg.json with each triplet in its own install root
+/// under `DORIA_ZLIB_ROOT`.
 fn zlib_links() -> Vec<ZlibLink> {
     if !cfg!(windows) {
         return vec![ZlibLink {
@@ -458,15 +460,18 @@ fn zlib_links() -> Vec<ZlibLink> {
                 .to_string(),
         }];
     }
-    let root = std::env::var_os("VCPKG_INSTALLATION_ROOT").unwrap_or_else(|| {
+    let root = std::env::var_os("DORIA_ZLIB_ROOT").unwrap_or_else(|| {
         panic!(
-            "set VCPKG_INSTALLATION_ROOT to a vcpkg root after running \
-             `vcpkg install zlib:x64-windows zlib:x64-windows-static-md`"
+            "set DORIA_ZLIB_ROOT to a directory holding one vcpkg install root \
+             per triplet, made by running `vcpkg install --triplet <triplet> \
+             --x-manifest-root=examples/ffi/zlib \
+             --x-install-root=<DORIA_ZLIB_ROOT>/<triplet>` for x64-windows and \
+             x64-windows-static-md"
         )
     });
-    let installed = Path::new(&root).join("installed");
     let path = |triplet: &str, child: &str| {
-        installed
+        Path::new(&root)
+            .join(triplet)
             .join(triplet)
             .join(child)
             .display()
@@ -474,28 +479,28 @@ fn zlib_links() -> Vec<ZlibLink> {
             .replace('\\', "/")
     };
     let dynamic_lib = path("x64-windows", "lib");
-    let dll = path("x64-windows", "bin/zlib1.dll");
+    let dll = path("x64-windows", "bin/libz.dll");
     let static_lib = path("x64-windows-static-md", "lib");
     vec![
         ZlibLink {
             name: "dynamic",
             flags: vec![
-                ("--link-library", "zlib=zlib".to_string()),
+                ("--link-library", "zlib=libz".to_string()),
                 ("--link-search", format!("zlib={dynamic_lib}")),
                 ("--runtime-file", format!("zlib={dll}")),
             ],
             plan: format!(
-                r#"[{{ "name": "zlib", "link": "dynamic", "inputs": [{{ "kind": "searchPath", "path": "{dynamic_lib}" }}, {{ "kind": "library", "name": "zlib" }}], "runtimeFiles": ["{dll}"] }}]"#
+                r#"[{{ "name": "zlib", "link": "dynamic", "inputs": [{{ "kind": "searchPath", "path": "{dynamic_lib}" }}, {{ "kind": "library", "name": "libz" }}], "runtimeFiles": ["{dll}"] }}]"#
             ),
         },
         ZlibLink {
             name: "static",
             flags: vec![
-                ("--link-library", "zlib=static:zlib".to_string()),
+                ("--link-library", "zlib=static:libzs".to_string()),
                 ("--link-search", format!("zlib={static_lib}")),
             ],
             plan: format!(
-                r#"[{{ "name": "zlib", "link": "static", "inputs": [{{ "kind": "searchPath", "path": "{static_lib}" }}, {{ "kind": "library", "name": "zlib" }}] }}]"#
+                r#"[{{ "name": "zlib", "link": "static", "inputs": [{{ "kind": "searchPath", "path": "{static_lib}" }}, {{ "kind": "library", "name": "libzs" }}] }}]"#
             ),
         },
     ]
