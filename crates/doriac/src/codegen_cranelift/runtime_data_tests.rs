@@ -18,6 +18,30 @@ pub(crate) fn undefined_external_symbols(object: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Asserts that the Windows companion object `object` marks each region
+/// entry of `library` for export in its `.drectve` linker directives, the
+/// only way a COFF DLL exports a symbol.
+pub(crate) fn assert_exports_entries(
+    object: &[u8],
+    library: &crate::mir::companion::CompanionLibrary,
+) {
+    use cranelift_object::object::{Object, ObjectSection};
+    let file = cranelift_object::object::File::parse(object).expect("the object parses");
+    let directives = file
+        .section_by_name(".drectve")
+        .map(|section| String::from_utf8_lossy(section.data().unwrap()).into_owned())
+        .unwrap_or_default();
+    assert!(!library.program.companion.regions.is_empty());
+    for region in &library.program.companion.regions {
+        let name = region.entry_symbol();
+        assert!(
+            directives.contains(&format!("/EXPORT:{name}"))
+                || directives.contains(&format!("/EXPORT:\"{name}\"")),
+            "{name} is not exported: {directives:?}"
+        );
+    }
+}
+
 /// A region whose foreign call stores the Call Path record. LLVM knows no
 /// meaning for `getpid`, so the call and its record survive optimization.
 pub(crate) const FOREIGN_CALL_IN_A_REGION: &str = r#"
@@ -62,6 +86,7 @@ fn windows_objects_reach_the_call_path_record_as_they_link_the_runtime() {
         !imports.iter().any(|name| name == FOREIGN_CALL_FRAME),
         "{imports:?}"
     );
+    assert_exports_entries(&companion, &library);
 }
 
 #[test]

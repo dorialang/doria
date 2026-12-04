@@ -227,18 +227,22 @@ fn build_module<'ctx>(
     module.set_triple(&triple);
     let target_data = target_machine.get_target_data();
     module.set_data_layout(&target_data.get_data_layout());
+    let triple_name = triple.as_str().to_string_lossy().into_owned();
     c_entry::declare_runtime_data(
         context,
         &module,
-        crate::native_abi::RuntimeDataAccess::for_object(
-            &triple.as_str().to_string_lossy(),
-            companion.is_some(),
-        ),
+        crate::native_abi::RuntimeDataAccess::for_object(&triple_name, companion.is_some()),
     );
 
     let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
     let functions = declare_functions(context, &module, &target_data, program)?;
-    let c_entries = c_entry::declare(context, &module, program, companion)?;
+    let c_entries = c_entry::declare(
+        context,
+        &module,
+        program,
+        companion,
+        crate::native_abi::SymbolExport::for_object(&triple_name),
+    )?;
     for function in &program.functions {
         let offset = native_closure_abi::NativeCallableSignaturePlan::direct(function)
             .source_parameter_offset() as u32;
@@ -28281,6 +28285,7 @@ mod tests {
             !imports.iter().any(|name| name == FOREIGN_CALL_FRAME),
             "{imports:?}"
         );
+        crate::codegen_cranelift::runtime_data_tests::assert_exports_entries(&companion, &library);
     }
 
     #[test]

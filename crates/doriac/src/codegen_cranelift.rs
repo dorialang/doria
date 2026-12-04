@@ -177,10 +177,9 @@ fn lower_validated_mir_to_object_for_isa(
         ObjectBuilder::new(isa, "doria_stage_13", default_libcall_names())
             .map_err(|error| backend_failure(error.to_string()))?,
     );
-    let runtime_data = crate::native_abi::RuntimeDataAccess::for_object(
-        &module.isa().triple().to_string(),
-        companion.is_some(),
-    );
+    let triple = module.isa().triple().to_string();
+    let runtime_data =
+        crate::native_abi::RuntimeDataAccess::for_object(&triple, companion.is_some());
 
     // A companion emits only its own functions; every other function of
     // the program stays on the host and is not declared.
@@ -222,8 +221,20 @@ fn lower_validated_mir_to_object_for_isa(
             )?;
         }
         c_entry::define(&mut module, program, &c_entries, &function_ids)?;
-        return module
-            .finish()
+        let mut product = module.finish();
+        // The entries are declared `Linkage::Export`; a COFF object also
+        // names them in its linker directives, or the DLL exports nothing.
+        if let crate::native_abi::SymbolExport::Directive { gnu } =
+            crate::native_abi::SymbolExport::for_object(&triple)
+        {
+            use cranelift_object::object::write::CoffExportStyle;
+            product.object.add_coff_exports(if gnu {
+                CoffExportStyle::Gnu
+            } else {
+                CoffExportStyle::Msvc
+            });
+        }
+        return product
             .emit()
             .map_err(|error| backend_failure(error.to_string()));
     }

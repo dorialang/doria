@@ -176,6 +176,7 @@ pub(super) fn declare<'ctx>(
     module: &Module<'ctx>,
     program: &mir::Program,
     companion: Option<&mir::companion::CompanionLibrary>,
+    export: crate::native_abi::SymbolExport,
 ) -> Result<Vec<(mir::FunctionId, FunctionValue<'ctx>)>, BackendError> {
     // A companion's C entries are its exported region entries, its
     // callbacks' forwarders and its binding entries (Decision 0148 section
@@ -208,6 +209,14 @@ pub(super) fn declare<'ctx>(
                 None => (symbol(program, id), Linkage::Internal),
             };
             let entry = module.add_function(&name, ty, Some(linkage));
+            // A COFF DLL exports only what its objects mark dllexport.
+            if linkage == Linkage::External
+                && matches!(export, crate::native_abi::SymbolExport::Directive { .. })
+            {
+                entry
+                    .as_global_value()
+                    .set_dll_storage_class(inkwell::DLLStorageClass::Export);
+            }
             for (index, attribute) in attributes {
                 entry.add_attribute(AttributeLoc::Param(index), attribute);
             }

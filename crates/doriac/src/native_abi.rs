@@ -264,6 +264,35 @@ impl RuntimeDataAccess {
     }
 }
 
+/// How an object marks the symbols the shared library linked from it
+/// exports: the native companion's region, callback and binding entries
+/// (Decision 0148 section 23), which its host finds by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolExport {
+    /// ELF and Mach-O shared libraries export every global symbol.
+    Global,
+    /// A COFF DLL exports only the symbols its objects mark for export
+    /// (`__declspec(dllexport)`): `/EXPORT:` linker directives in the
+    /// object's `.drectve` section, or `-export:` for a GNU environment.
+    Directive { gnu: bool },
+}
+
+impl SymbolExport {
+    /// The export marking of an object for the target `triple`
+    /// (`<architecture>-<vendor>-<system>[-<environment>]`).
+    pub fn for_object(triple: &str) -> Self {
+        let mut parts = triple.split('-').skip(2);
+        if parts.next() != Some("windows") {
+            return Self::Global;
+        }
+        Self::Directive {
+            gnu: parts
+                .next()
+                .is_some_and(|environment| environment.starts_with("gnu")),
+        }
+    }
+}
+
 pub const ENTER_C_FUNCTION: &str = "dr_v1_enter_c_function";
 /// Enters a companion region entry: the thread check, then the host's
 /// frame as the region's parent (Decision 0148 section 23).
@@ -1209,5 +1238,20 @@ mod tests {
         }
         assert_eq!(ImportSlot.symbol("dr_v1_x"), "__imp_dr_v1_x");
         assert_eq!(Direct.symbol("dr_v1_x"), "dr_v1_x");
+    }
+
+    #[test]
+    fn only_windows_objects_mark_their_exports_with_directives() {
+        use super::SymbolExport::{Directive, Global};
+        for (triple, export) in [
+            ("x86_64-pc-windows-msvc", Directive { gnu: false }),
+            ("aarch64-pc-windows-msvc", Directive { gnu: false }),
+            ("x86_64-pc-windows-gnu", Directive { gnu: true }),
+            ("x86_64-pc-windows-gnullvm", Directive { gnu: true }),
+            ("x86_64-unknown-linux-gnu", Global),
+            ("aarch64-apple-darwin", Global),
+        ] {
+            assert_eq!(super::SymbolExport::for_object(triple), export, "{triple}");
+        }
     }
 }
