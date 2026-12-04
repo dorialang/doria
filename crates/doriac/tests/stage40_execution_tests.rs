@@ -1827,6 +1827,9 @@ fn a_nullable_pointer_is_one_word_and_null_is_address_zero() {
     // zero wherever it is stored, so C reads and writes it in place: in a
     // foreign field, through `WritablePointer::to` of a local, through a
     // `Pointer<?Pointer<T>>`, and as a C result. Doria storage holds the same word.
+    // `Stream` follows the host's C layout: `unsigned long` is 64 bits on
+    // LP64 Linux and macOS and 32 bits on LLP64 Windows, where `totalIn`
+    // shares the second word with `availableIn`.
     let source = format!(
         "{POINTER}use Doria\\Std\\Ffi\\{{CChar, CLong, CString, CUnsignedLong}};
 
@@ -1866,7 +1869,7 @@ function main(): void
         $stream->nextIn = $from;
         $stream->availableIn = 3;
         echo ($words->read() == $from->address) . \" \" . $words->offset(1)->read() . \" \";
-        echo $words->offset(2)->read() . \" \";
+        echo UInt64::from($stream->totalIn) . \" \";
         echo (($stream->nextIn ?? $from)->address == $from->address) . \"\\n\";
 
         let $digits = CString::from(\"42rest\");
@@ -1902,9 +1905,15 @@ function main(): void
 }}
 "
     );
+    let layout = if cfg!(windows) {
+        // 3 | 7 << 32: `availableIn`, then `totalIn` in the same word.
+        "0 16 true 30064771075 7 true"
+    } else {
+        "0 24 true 3 7 true"
+    };
     assert_runs_everywhere(
         &source,
-        "0 24 true 3 7 true\n42 2 42 2 true\ntrue true true 0 true\ntrue true true true",
+        &format!("{layout}\n42 2 42 2 true\ntrue true true 0 true\ntrue true true true"),
     );
 }
 
@@ -3317,6 +3326,8 @@ fn handles_carry_owned_and_shared_values_through_c_and_back() {
     // reference's its strong claim. `bsearch` keeps the handle of a
     // `WritableSharedReference` as its key and passes it back to the
     // comparison callback, which borrows it with its runtime access checks.
+    // How many comparisons `bsearch` makes is the C library's choice, so the
+    // key's drop does not print its count.
     let source = r#"
 use Doria\Std\Ffi\{CSize, Handle, Opaque, Pointer, WritablePointer};
 
@@ -3328,6 +3339,19 @@ class Counter
     {
         try {
             echo " dropped " . $this->count;
+        } catch (Doria\Std\Io\IoError $error) {
+        }
+    }
+}
+
+class Key
+{
+    function __construct(writable int $comparisons) {}
+
+    function __destruct()
+    {
+        try {
+            echo " dropped key";
         } catch (Doria\Std\Io\IoError $error) {
         }
     }
@@ -3353,10 +3377,10 @@ function describe(Shape $shape): void
     echo " " . $shape->describe();
 }
 
-function bump(WritableSharedReference<Counter> $counter): void
+function bump(WritableSharedReference<Key> $key): void
 {
-    let writable $access = $counter->acquireWritableAccess();
-    $access->count++;
+    let writable $access = $key->acquireWritableAccess();
+    $access->comparisons++;
 }
 
 extern "C" function compareKey(Pointer<Opaque> $key, Pointer<Opaque> $element): int32
@@ -3398,7 +3422,7 @@ function main(): void
         echo " shared " . $returned->count;
     }
     echo " second " . $second->count;
-    let $writable = new WritableSharedReference(new Counter(0));
+    let $writable = new WritableSharedReference(new Key(0));
     let $key = $writable->share();
     int32[] $values = [1, 3, 5, 7];
     unsafe {
@@ -3406,14 +3430,14 @@ function main(): void
         let $region = $values->getRegion(0, 4);
         ?Pointer<Opaque> $found = bsearch(Pointer::from($context), Pointer::cast($region->pointer), CSize::from(4), CSize::from(4), compareKey);
         echo " found " . ($found != null);
-        WritableSharedReference<Counter> $mine = WritableSharedReference::reclaim($context);
+        WritableSharedReference<Key> $mine = WritableSharedReference::reclaim($context);
     }
-    echo " compared " . ($writable->acquireReadonlyAccess()->count > 0);
+    echo " compared " . ($writable->acquireReadonlyAccess()->comparisons > 0);
 }
 "#;
     assert_runs_everywhere(
         source,
-        "3 back 3 dropped 3 circle circle shared 7 second 7 found true compared true dropped 1 dropped 7",
+        "3 back 3 dropped 3 circle circle shared 7 second 7 found true compared true dropped key dropped 7",
     );
 }
 
