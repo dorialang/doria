@@ -130,10 +130,8 @@ pub fn classify(
     let parameters = match convention {
         CCallingConvention::SystemV => system_v_parameters(parameters, &return_value),
         CCallingConvention::Windows64 => parameters.iter().map(windows_parameter).collect(),
-        CCallingConvention::Aapcs64 | CCallingConvention::AppleArm64 => aarch64_parameters(
-            parameters,
-            fixed_parameters.filter(|_| convention == CCallingConvention::AppleArm64),
-        ),
+        CCallingConvention::Aapcs64 => aarch64_parameters(parameters, false, None),
+        CCallingConvention::AppleArm64 => aarch64_parameters(parameters, true, fixed_parameters),
     };
     SignatureClassification {
         parameters,
@@ -278,26 +276,54 @@ fn windows_parameter(ty: &CType) -> ArgumentPassing {
 const AARCH64_REGISTERS: usize = 8;
 
 /// A homogeneous floating-point aggregate: one to four members, every one
-/// the same floating-point type.
+/// the same floating-point type, with no padding. Its parts are its
+/// members, consecutive in memory.
 fn homogeneous_float_parts(ty: &CType) -> Option<Vec<RegisterPart>> {
-    let scalars = ty.scalars();
-    let (_, first) = *scalars.first()?;
-    let CScalar::Float { bytes } = first else {
+    if matches!(ty, CType::Scalar(_)) {
         return None;
-    };
-    let homogeneous = scalars.len() <= 4
-        && scalars.iter().all(|(_, scalar)| *scalar == first)
-        && ty.size() == bytes as u64 * scalars.len() as u64;
-    homogeneous.then(|| {
-        scalars
-            .into_iter()
-            .map(|(offset, _)| RegisterPart {
-                offset,
-                size: bytes as u64,
+    }
+    let (bytes, members) = homogeneous_members(ty)?;
+    (1..=4).contains(&members).then(|| {
+        (0..members)
+            .map(|index| RegisterPart {
+                offset: index * bytes,
+                size: bytes,
                 class: PartClass::Float,
             })
             .collect()
     })
+}
+
+/// The member size and count of a type all of whose members have one
+/// floating-point type (AAPCS64 section 5.9.5): a struct or array counts
+/// the members of each field or element, a union the most of any field,
+/// as its fields overlap. `None` when a member has another type, or the
+/// type holds padding.
+fn homogeneous_members(ty: &CType) -> Option<(u64, u64)> {
+    let (bytes, members) = match ty {
+        CType::Scalar(CScalar::Float { bytes }) => return Some((u64::from(*bytes), 1)),
+        CType::Scalar(_) => return None,
+        CType::Array { element, length } => {
+            let (bytes, members) = homogeneous_members(element)?;
+            (bytes, members * length)
+        }
+        CType::Record(record) => {
+            let mut base = None;
+            let mut members = 0;
+            for field in &record.fields {
+                let (bytes, count) = homogeneous_members(&field.ty)?;
+                if *base.get_or_insert(bytes) != bytes {
+                    return None;
+                }
+                members = match record.kind {
+                    crate::ast::ForeignAggregateKind::Struct => members + count,
+                    crate::ast::ForeignAggregateKind::Union => members.max(count),
+                };
+            }
+            (base?, members)
+        }
+    };
+    (members > 0 && ty.size() == bytes * members).then_some((bytes, members))
 }
 
 /// A composite of at most 16 bytes in consecutive general-purpose
@@ -348,8 +374,11 @@ impl RegisterFile {
     }
 }
 
+/// `apple` selects Apple arm64, whose variadic arguments after
+/// `apple_fixed_parameters` travel on the stack.
 fn aarch64_parameters(
     parameters: &[CType],
+    apple: bool,
     apple_fixed_parameters: Option<usize>,
 ) -> Vec<ArgumentPassing> {
     let mut integers = RegisterFile::new();
@@ -394,6 +423,14 @@ fn aarch64_parameters(
                     if let Some(parts) = homogeneous_float_parts(aggregate) {
                         return if floats.take(parts.len()) {
                             ArgumentPassing::Registers(parts)
+                        } else if apple {
+                            // Apple arm64 packs it at its members' natural
+                            // size and alignment, unrounded.
+                            ArgumentPassing::Stack {
+                                size: aggregate.size(),
+                                align: parts[0].size,
+                                closed: Some(PartClass::Float),
+                            }
                         } else {
                             slot(aggregate, Some(PartClass::Float))
                         };
@@ -426,6 +463,16 @@ pub enum PartType {
     Integer64,
     Float32,
     Float64,
+}
+
+impl PartType {
+    /// The bytes the part occupies in a register or a packed stack slot.
+    pub const fn size(self) -> u64 {
+        match self {
+            Self::Float32 => 4,
+            Self::Integer64 | Self::Float64 => 8,
+        }
+    }
 }
 
 impl RegisterPart {
@@ -517,6 +564,7 @@ pub fn physical_signature(
         target.calling_convention(),
         CCallingConvention::Aapcs64 | CCallingConvention::AppleArm64
     );
+    let apple = target.calling_convention() == CCallingConvention::AppleArm64;
     let mut parameters = Vec::new();
     if classification.return_value == ReturnPassing::Indirect {
         parameters.push(PhysicalParameter::ResultAddress);
@@ -564,13 +612,31 @@ pub fn physical_signature(
                     _ => PartType::Integer64,
                 };
                 // A scalar keeps its own type, so a backend gives it the
-                // convention's slot size; an image moves in 8-byte chunks.
+                // convention's slot size. Apple arm64 packs a homogeneous
+                // floating-point aggregate as its members, which keep their
+                // own type the same way. Any other image moves in 8-byte
+                // chunks.
+                let apple_members = parameter_types
+                    .get(argument)
+                    .filter(|_| apple && *closed == Some(PartClass::Float))
+                    .and_then(homogeneous_float_parts);
                 if let Some(CType::Scalar(scalar)) = parameter_types.get(argument) {
                     let scalar = *scalar;
                     used.push(
                         &mut parameters,
                         PhysicalParameter::Scalar { argument, scalar },
                     );
+                } else if let Some(members) = apple_members {
+                    for member in members {
+                        used.push(
+                            &mut parameters,
+                            PhysicalParameter::Part {
+                                argument,
+                                offset: member.offset,
+                                ty: member.part_type(),
+                            },
+                        );
+                    }
                 } else {
                     for chunk in 0..size / 8 {
                         used.push(
@@ -737,6 +803,7 @@ pub fn variadic_call_layout(target: CTarget, physical: &PhysicalSignature) -> Va
         // The natural size of a value that reaches the stack.
         let natural = match parameter {
             PhysicalParameter::Scalar { scalar, .. } => scalar.size(),
+            PhysicalParameter::Part { ty, .. } => ty.size(),
             _ => 8,
         };
         let slots = match convention {
@@ -864,6 +931,12 @@ mod tests {
     fn record(fields: Vec<CType>) -> CType {
         CType::Record(Arc::new(
             CRecord::new(ForeignAggregateKind::Struct, fields).expect("fits"),
+        ))
+    }
+
+    fn union(fields: Vec<CType>) -> CType {
+        CType::Record(Arc::new(
+            CRecord::new(ForeignAggregateKind::Union, fields).expect("fits"),
         ))
     }
 
@@ -1019,6 +1092,131 @@ mod tests {
             [ArgumentPassing::IndirectCopy { on_stack: false }]
         );
         assert_eq!(classification.return_value, ReturnPassing::Indirect);
+    }
+
+    #[test]
+    fn aarch64_counts_a_unions_overlapping_members_once() {
+        // Clang passes and returns `union { double a; double b; }` in d0,
+        // and `union { struct { float x, y; } p; float z; }` in s0 and s1;
+        // `union { float a; double b; }` mixes types and uses x0.
+        let doubles = union(vec![FLOAT64, FLOAT64]);
+        let pair = union(vec![record(vec![FLOAT32, FLOAT32]), FLOAT32]);
+        let mixed = union(vec![FLOAT32, FLOAT64]);
+        for target in [LINUX_ARM, MAC_ARM] {
+            let classification = classify(
+                target,
+                &[doubles.clone(), pair.clone(), mixed.clone()],
+                Some(&doubles),
+                None,
+            );
+            assert_eq!(
+                classification.parameters,
+                [
+                    ArgumentPassing::Registers(vec![part(0, 8, PartClass::Float)]),
+                    ArgumentPassing::Registers(vec![
+                        part(0, 4, PartClass::Float),
+                        part(4, 4, PartClass::Float)
+                    ]),
+                    ArgumentPassing::Registers(vec![part(0, 8, PartClass::Integer)]),
+                ],
+                "{target:?}"
+            );
+            assert_eq!(
+                classification.return_value,
+                ReturnPassing::Registers(vec![part(0, 8, PartClass::Float)])
+            );
+        }
+        // Padding or a fifth member is not homogeneous.
+        assert_eq!(
+            homogeneous_float_parts(&record(vec![FLOAT32, FLOAT64])),
+            None
+        );
+        assert_eq!(homogeneous_float_parts(&record(vec![FLOAT32; 5])), None);
+        assert_eq!(
+            homogeneous_float_parts(&union(vec![record(vec![FLOAT64; 4]), FLOAT64]))
+                .map(|parts| parts.len()),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn apple_arm64_packs_a_homogeneous_aggregate_on_the_stack() {
+        // f(long x8, float x7, struct { float x, y, z; } s, int i): one
+        // float register is left, so `s` goes to the stack. Clang places it
+        // at bytes 0-11 and `i` at 12 on Apple arm64, and at 0-15 and 16
+        // under AAPCS64.
+        let vector3 = record(vec![FLOAT32, FLOAT32, FLOAT32]);
+        let mut parameters = vec![INT64; 8];
+        parameters.extend(vec![FLOAT32; 7]);
+        parameters.push(vector3);
+        parameters.push(INT32);
+        let apple = classify(MAC_ARM, &parameters, Some(&INT32), None);
+        assert_eq!(
+            apple.parameters[15],
+            ArgumentPassing::Stack {
+                size: 12,
+                align: 4,
+                closed: Some(PartClass::Float)
+            }
+        );
+        let linux = classify(LINUX_ARM, &parameters, Some(&INT32), None);
+        assert_eq!(
+            linux.parameters[15],
+            ArgumentPassing::Stack {
+                size: 16,
+                align: 8,
+                closed: Some(PartClass::Float)
+            }
+        );
+        let members = |target, classification: &SignatureClassification| {
+            physical_signature(target, &parameters, classification)
+                .parameters
+                .into_iter()
+                .filter_map(|parameter| match parameter {
+                    PhysicalParameter::Part {
+                        argument: 15,
+                        offset,
+                        ty,
+                    } => Some((offset, ty)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            members(MAC_ARM, &apple),
+            [
+                (0, PartType::Float32),
+                (4, PartType::Float32),
+                (8, PartType::Float32)
+            ]
+        );
+        assert_eq!(
+            members(LINUX_ARM, &linux),
+            [(0, PartType::Float64), (8, PartType::Float64)]
+        );
+        // A variadic call's trampoline places the members and the scalar
+        // after them as Clang does: an int32 first, then
+        // `struct { float x, y; }` at 4 and the next int32 at 12.
+        use VariadicSlot::Stack;
+        let mut variadic = vec![INT64; 8];
+        variadic.push(INT32);
+        variadic.extend(vec![FLOAT32; 7]);
+        variadic.push(record(vec![FLOAT32, FLOAT32]));
+        variadic.push(INT32);
+        variadic.push(INT32);
+        let classification = classify(MAC_ARM, &variadic, None, Some(18));
+        let physical = physical_signature(MAC_ARM, &variadic, &classification);
+        let layout = variadic_call_layout(MAC_ARM, &physical);
+        let stack = layout
+            .placements
+            .iter()
+            .flatten()
+            .filter_map(|slot| match slot {
+                Stack { offset, size } => Some((*offset, *size)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(stack, [(0, 4), (4, 4), (8, 4), (12, 4), (16, 8)]);
     }
 
     #[test]
