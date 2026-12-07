@@ -845,13 +845,11 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
     let mut selected_namespace = None;
     let mut selected_namespace_declaration = None;
     let mut compiler_known_seen = BTreeSet::new();
-    let mut uses_compiler_known_io = false;
+    let mut authored_uses = crate::compiler_known::AuthoredUses::default();
 
     for (identity, source) in &graph.sources {
-        match crate::compiler_known_io::source_uses_io_intrinsics(&source.source) {
-            Ok(uses_io) => uses_compiler_known_io |= uses_io,
-            Err(source_diagnostics) => diagnostics.extend(source_diagnostics),
-        }
+        authored_uses |=
+            crate::compiler_known::AuthoredUses::read_reporting(&source.source, &mut diagnostics);
         let context = compilation_context(source);
         contexts.insert(source.id, context.clone());
         let environment = NameResolutionEnvironment {
@@ -913,122 +911,17 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
         }
     }
 
-    let reads_graphemes = graph
-        .sources
-        .values()
-        .any(|source| crate::compiler_known_text::source_uses_graphemes(&source.source));
-    combined =
-        crate::augment_compiler_known(&combined, &facts, uses_compiler_known_io, reads_graphemes);
+    combined = crate::compiler_known::augment(&combined, &facts, authored_uses);
 
-    let source_texts = graph
+    let mut source_texts = graph
         .sources
         .values()
         .map(|source| (source.id, source.source.text.as_str()))
-        .chain(std::iter::once((
-            crate::compiler_known_io::SYNTHETIC_SOURCE_ID,
-            "",
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_contracts::SOURCE_ID,
-            crate::compiler_known_contracts::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_stream::SOURCE_ID,
-            crate::compiler_known_stream::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_time::SOURCE_ID,
-            crate::compiler_known_time::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_concurrency::SOURCE_ID,
-            crate::compiler_known_concurrency::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_term::SOURCE_ID,
-            crate::compiler_known_term::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_text::SOURCE_ID,
-            crate::compiler_known_text::SOURCE_TEXT,
-        )))
-        .chain(std::iter::once((
-            crate::compiler_known_ffi::SOURCE_ID,
-            crate::compiler_known_ffi::source_text(),
-        )))
         .collect::<HashMap<_, _>>();
-    let compiler_known_context = selected_context(graph);
-    contexts.insert(
-        crate::compiler_known_contracts::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_contracts::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_io::SYNTHETIC_SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_io::SYNTHETIC_SOURCE_IDENTITY.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_time::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_time::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_stream::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_stream::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_concurrency::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_concurrency::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_term::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_term::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_ffi::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_ffi::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        crate::compiler_known_text::SOURCE_ID,
-        CompilationContext {
-            edition: compiler_known_context.edition,
-            package: PackageIdentity::CompilerKnown,
-            source: SourceIdentity(crate::compiler_known_text::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
+    crate::compiler_known::add_semantic_sources(
+        selected_context(graph).edition,
+        &mut source_texts,
+        &mut contexts,
     );
     let mut semantic = crate::semantics::analyze_program_for_ide_with_graph_and_test_context(
         &combined,

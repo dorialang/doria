@@ -30,12 +30,7 @@ fn with_declarations<R>(source: &str, inspect: impl FnOnce(Checker<'_>) -> R) ->
     let program = prepared.resolved;
     let mut source_texts = HashMap::from([(crate::source::SourceId(0), source)]);
     let mut contexts = HashMap::new();
-    crate::append_compiler_known_semantic_context(
-        &program,
-        &context,
-        &mut source_texts,
-        &mut contexts,
-    );
+    crate::compiler_known::add_semantic_sources(context.edition, &mut source_texts, &mut contexts);
     let checker = Checker::new(
         &program,
         crate::const_eval::evaluate_program_with_diagnostics(&program).0,

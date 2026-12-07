@@ -98,33 +98,3 @@ pub fn augment_program(program: &Program) -> Program {
     augmented.items.extend(DECLARATIONS.items.iter().cloned());
     augmented
 }
-
-pub(crate) fn append_hir_source(program: &mut crate::hir::Program) {
-    if !program.items.iter().any(
-        |item| matches!(item, crate::hir::Item::Class(class) if class.span.source == SOURCE_ID),
-    ) {
-        return;
-    }
-    program.sources.push(crate::hir::SourceUnit {
-        id: SOURCE_ID,
-        identity: crate::names::SourceIdentity(SOURCE_NAME.to_string()),
-        package: crate::names::PackageIdentity::CompilerKnown,
-        display_path: SOURCE_NAME.to_string(),
-        scope: crate::build_plan::SourceScope::Main,
-        origin: crate::build_plan::SourceOrigin::Explicit,
-        generated_for: None,
-        active: true,
-        source: SourceFile::with_id(SOURCE_ID, SOURCE_NAME, SOURCE_TEXT),
-    });
-    if !program
-        .packages
-        .iter()
-        .any(|package| package.identity == crate::names::PackageIdentity::CompilerKnown)
-    {
-        program.packages.push(crate::hir::PackageUnit {
-            identity: crate::names::PackageIdentity::CompilerKnown,
-            normal_dependencies: Vec::new(),
-            development_dependencies: Vec::new(),
-        });
-    }
-}

@@ -2524,36 +2524,3 @@ pub fn augment_program_for(program: &Program, facts: &GlobalSymbolFacts) -> Prog
     );
     augmented
 }
-
-pub(crate) fn append_hir_source(program: &mut crate::hir::Program) {
-    // Any reached declaration, not only an enum: a program may reach classes alone.
-    if !program.items.iter().any(|item| match item {
-        crate::hir::Item::Enum(declaration) => declaration.span.source == SOURCE_ID,
-        crate::hir::Item::Class(declaration) => declaration.span.source == SOURCE_ID,
-        _ => false,
-    }) {
-        return;
-    }
-    program.sources.push(crate::hir::SourceUnit {
-        id: SOURCE_ID,
-        identity: crate::names::SourceIdentity(SOURCE_NAME.to_string()),
-        package: crate::names::PackageIdentity::CompilerKnown,
-        display_path: SOURCE_NAME.to_string(),
-        scope: crate::build_plan::SourceScope::Main,
-        origin: crate::build_plan::SourceOrigin::Explicit,
-        generated_for: None,
-        active: true,
-        source: SourceFile::with_id(SOURCE_ID, SOURCE_NAME, SOURCE_TEXT),
-    });
-    if !program
-        .packages
-        .iter()
-        .any(|package| package.identity == crate::names::PackageIdentity::CompilerKnown)
-    {
-        program.packages.push(crate::hir::PackageUnit {
-            identity: crate::names::PackageIdentity::CompilerKnown,
-            normal_dependencies: Vec::new(),
-            development_dependencies: Vec::new(),
-        });
-    }
-}

@@ -425,12 +425,10 @@ fn validate_graph_metadata(program: &mir::Program) -> Result<(), BackendError> {
         }
     }
     let validate_source = |span: crate::source::Span, kind: &str| {
-        if span.source == crate::compiler_known_io::SYNTHETIC_SOURCE_ID {
-            return Ok(());
-        }
-        if span.source == crate::compiler_known_contracts::SOURCE_ID
-            && span.start <= span.end
-            && span.end <= crate::compiler_known_contracts::SOURCE_TEXT.len()
+        // Compiler-known sources a lowered program does not list are
+        // validated against the registry that owns them.
+        if crate::compiler_known::source(span.source)
+            .is_some_and(|source| !source.listed_in_lowered_programs && source.contains(span))
         {
             return Ok(());
         }

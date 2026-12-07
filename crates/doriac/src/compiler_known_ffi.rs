@@ -121,14 +121,14 @@ pub fn source_text() -> &'static str {
 }
 
 /// Every name of `Doria\Std\Ffi` that authored source can reach.
-pub fn canonical_types() -> impl Iterator<Item = &'static str> {
-    crate::foreign::type_names()
-        .chain(DECLARED_TYPES)
-        .chain(MODELED_TYPES)
-}
-
-pub fn is_canonical_type(name: &str) -> bool {
-    canonical_types().any(|candidate| candidate == name)
+pub fn canonical_types() -> &'static [&'static str] {
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        crate::foreign::type_names()
+            .chain(DECLARED_TYPES)
+            .chain(MODELED_TYPES)
+            .collect()
+    });
+    &NAMES
 }
 
 pub fn resolved_facts_use_ffi(facts: &GlobalSymbolFacts) -> bool {
@@ -178,36 +178,4 @@ pub fn augment_program(program: &Program) -> Program {
         .attributes
         .extend(declarations().attributes.iter().cloned());
     augmented
-}
-
-pub(crate) fn append_hir_source(program: &mut crate::hir::Program) {
-    if !program.items.iter().any(|item| match item {
-        crate::hir::Item::Class(class) => class.span.source == SOURCE_ID,
-        crate::hir::Item::Enum(declaration) => declaration.span.source == SOURCE_ID,
-        _ => false,
-    }) {
-        return;
-    }
-    program.sources.push(crate::hir::SourceUnit {
-        id: SOURCE_ID,
-        identity: crate::names::SourceIdentity(SOURCE_NAME.to_string()),
-        package: crate::names::PackageIdentity::CompilerKnown,
-        display_path: SOURCE_NAME.to_string(),
-        scope: crate::build_plan::SourceScope::Main,
-        origin: crate::build_plan::SourceOrigin::Explicit,
-        generated_for: None,
-        active: true,
-        source: SourceFile::with_id(SOURCE_ID, SOURCE_NAME, source_text()),
-    });
-    if !program
-        .packages
-        .iter()
-        .any(|package| package.identity == crate::names::PackageIdentity::CompilerKnown)
-    {
-        program.packages.push(crate::hir::PackageUnit {
-            identity: crate::names::PackageIdentity::CompilerKnown,
-            normal_dependencies: Vec::new(),
-            development_dependencies: Vec::new(),
-        });
-    }
 }

@@ -2,21 +2,11 @@
 pub struct SourceId(pub u32);
 
 impl SourceId {
-    /// Sources embedded in the compiler. Authored sources never receive these
-    /// identities, and no editor or report can open them.
-    pub const COMPILER_OWNED: [SourceId; 8] = [
-        crate::compiler_known_ffi::SOURCE_ID,
-        crate::compiler_known_contracts::SOURCE_ID,
-        crate::compiler_known_io::SYNTHETIC_SOURCE_ID,
-        crate::compiler_known_stream::SOURCE_ID,
-        crate::compiler_known_time::SOURCE_ID,
-        crate::compiler_known_concurrency::SOURCE_ID,
-        crate::compiler_known_term::SOURCE_ID,
-        crate::compiler_known_text::SOURCE_ID,
-    ];
-
+    /// Whether this identity belongs to a source embedded in the compiler
+    /// ([`crate::compiler_known::sources`]). Authored sources never receive
+    /// these identities, and no editor or report can open them.
     pub fn is_compiler_owned(self) -> bool {
-        Self::COMPILER_OWNED.contains(&self)
+        crate::compiler_known::source(self).is_some()
     }
 }
 

@@ -94,7 +94,7 @@ general rule for compiler-known declarations that are implementation detail.
   The compiler decides those identities once more after it adds the
   compiler-known modules, over the program it will check, so a program that
   walks graphemes and does no I/O compiles. Every compilation path adds the
-  compiler-known modules through one function, `augment_compiler_known`.
+  compiler-known modules through one function, `compiler_known::augment`.
 
 ## Invalidated Elsewhere
 

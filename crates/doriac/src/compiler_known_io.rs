@@ -160,10 +160,6 @@ pub(crate) fn invalid_utf8_message(
     String::from_utf8(bytes).expect("compiler-known UTF-8 messages are valid UTF-8")
 }
 
-pub fn is_canonical_type(name: &str) -> bool {
-    CANONICAL_TYPES.contains(&name) || crate::compiler_known_stream::CANONICAL_TYPES.contains(&name)
-}
-
 pub fn validate_reserved_identities(program: &Program) -> DiagnosticResult<()> {
     let mut diagnostics = Vec::new();
     let namespace = program

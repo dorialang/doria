@@ -31,6 +31,7 @@ pub mod codegen_native;
 pub mod codegen_php;
 pub mod collection_diagnostics;
 pub mod compilation_graph;
+pub mod compiler_known;
 pub mod compiler_known_concurrency;
 pub mod compiler_known_contracts;
 pub mod compiler_known_ffi;
@@ -191,11 +192,10 @@ pub fn analyze_source_for_ide_with_source_context(
     compiler_known_io::validate_reserved_identities(&authored)?;
     compiler_known_test::validate_reserved_identities(&authored)?;
     let mut resolution = names::resolve_program_for_ide(&authored, &context);
-    resolution.resolved.program = augment_compiler_known(
+    resolution.resolved.program = compiler_known::augment(
         &resolution.resolved.program,
         &resolution.resolved.facts,
-        compiler_known_io::source_uses_io_intrinsics(&source)?,
-        compiler_known_text::source_uses_graphemes(&source),
+        compiler_known::AuthoredUses::read(&source)?,
     );
     let (evaluation, _) =
         const_eval::evaluate_program_with_diagnostics(&resolution.resolved.program);
@@ -213,12 +213,7 @@ pub fn analyze_source_for_ide_with_source_context(
     let mut analysis = if resolution_succeeded {
         let mut source_texts = std::collections::HashMap::from([(source.id, source.text.as_str())]);
         let mut contexts = std::collections::HashMap::from([(source.id, context.clone())]);
-        append_compiler_known_semantic_context(
-            &resolution.resolved.program,
-            &context,
-            &mut source_texts,
-            &mut contexts,
-        );
+        compiler_known::add_semantic_sources(context.edition, &mut source_texts, &mut contexts);
         semantics::analyze_program_for_ide_with_graph_and_test_context(
             &resolution.resolved.program,
             &source_texts,
@@ -436,12 +431,7 @@ pub(crate) fn complete_standalone_hir(
         normal_dependencies: Vec::new(),
         development_dependencies: Vec::new(),
     }];
-    compiler_known_stream::append_hir_source(&mut hir);
-    compiler_known_time::append_hir_source(&mut hir);
-    compiler_known_concurrency::append_hir_source(&mut hir);
-    compiler_known_term::append_hir_source(&mut hir);
-    compiler_known_text::append_hir_source(&mut hir);
-    compiler_known_ffi::append_hir_source(&mut hir);
+    compiler_known::append_hir_sources(&mut hir);
     hir.source_path = source.path;
     hir.source_text = source.text;
     hir
@@ -662,12 +652,7 @@ pub fn lower_compilation_graph(
                 span: namespace.span,
             });
     }
-    compiler_known_stream::append_hir_source(&mut hir);
-    compiler_known_time::append_hir_source(&mut hir);
-    compiler_known_concurrency::append_hir_source(&mut hir);
-    compiler_known_term::append_hir_source(&mut hir);
-    compiler_known_text::append_hir_source(&mut hir);
-    compiler_known_ffi::append_hir_source(&mut hir);
+    compiler_known::append_hir_sources(&mut hir);
     Ok(hir)
 }
 
@@ -798,9 +783,8 @@ pub(crate) fn analyze_prepared_source(
 ) -> DiagnosticResult<semantics::SemanticInfo> {
     let mut source_texts = std::collections::HashMap::from([(source.id, source.text.as_str())]);
     let mut contexts = std::collections::HashMap::from([(source.id, prepared.context.clone())]);
-    append_compiler_known_semantic_context(
-        &prepared.resolved,
-        &prepared.context,
+    compiler_known::add_semantic_sources(
+        prepared.context.edition,
         &mut source_texts,
         &mut contexts,
     );
@@ -818,181 +802,6 @@ pub(crate) fn analyze_prepared_source(
     let mut info = analysis.info;
     info.warnings = diagnostics::separate_errors(findings)?;
     Ok(info)
-}
-
-fn append_compiler_known_semantic_context(
-    program: &ast::Program,
-    context: &CompilationContext,
-    source_texts: &mut std::collections::HashMap<source::SourceId, &str>,
-    contexts: &mut std::collections::HashMap<source::SourceId, CompilationContext>,
-) {
-    source_texts.insert(
-        compiler_known_concurrency::SOURCE_ID,
-        compiler_known_concurrency::SOURCE_TEXT,
-    );
-    contexts.insert(
-        compiler_known_concurrency::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_concurrency::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    source_texts.insert(
-        compiler_known_term::SOURCE_ID,
-        compiler_known_term::SOURCE_TEXT,
-    );
-    contexts.insert(
-        compiler_known_term::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_term::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    source_texts.insert(
-        compiler_known_time::SOURCE_ID,
-        compiler_known_time::SOURCE_TEXT,
-    );
-    contexts.insert(
-        compiler_known_time::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_time::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    source_texts.insert(
-        compiler_known_stream::SOURCE_ID,
-        compiler_known_stream::SOURCE_TEXT,
-    );
-    contexts.insert(
-        compiler_known_stream::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_stream::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    source_texts.insert(
-        compiler_known_text::SOURCE_ID,
-        compiler_known_text::SOURCE_TEXT,
-    );
-    source_texts.insert(
-        compiler_known_ffi::SOURCE_ID,
-        compiler_known_ffi::source_text(),
-    );
-    contexts.insert(
-        compiler_known_ffi::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_ffi::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    contexts.insert(
-        compiler_known_text::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_text::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    source_texts.insert(
-        compiler_known_contracts::SOURCE_ID,
-        compiler_known_contracts::SOURCE_TEXT,
-    );
-    contexts.insert(
-        compiler_known_contracts::SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_contracts::SOURCE_NAME.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-    if !ast_uses_compiler_known_source(program) {
-        return;
-    }
-    source_texts.insert(compiler_known_io::SYNTHETIC_SOURCE_ID, "");
-    contexts.insert(
-        compiler_known_io::SYNTHETIC_SOURCE_ID,
-        CompilationContext {
-            edition: context.edition,
-            package: names::PackageIdentity::CompilerKnown,
-            source: names::SourceIdentity(compiler_known_io::SYNTHETIC_SOURCE_IDENTITY.to_string()),
-            unsafe_policy: crate::build_plan::UnsafePolicy::Allow,
-        },
-    );
-}
-
-/// Adds the compiler-known declarations a resolved program needs, in one
-/// order, for every compilation path. `authored_uses_io` reports I/O
-/// intrinsics and structural callables in the authored text;
-/// `reads_graphemes` reports `->graphemes` in it.
-///
-/// The I/O identities are decided once more after the other modules are
-/// added, over the program as the compiler will check it: a compiler-known
-/// module can bring interface slots that no authored name shows, such as the
-/// `Iterable<string>` behind `$text->graphemes`.
-pub(crate) fn augment_compiler_known(
-    program: &Program,
-    facts: &GlobalSymbolFacts,
-    authored_uses_io: bool,
-    reads_graphemes: bool,
-) -> Program {
-    let mut program = program.clone();
-    let has_io =
-        authored_uses_io || compiler_known_io::resolved_program_uses_canonical_io(facts, &program);
-    if has_io {
-        program = compiler_known_io::augment_program(&program);
-    }
-    if compiler_known_stream::resolved_facts_use_streams(facts) {
-        program = compiler_known_stream::augment_program_for(&program, facts);
-    }
-    if compiler_known_time::resolved_facts_use_time(facts) {
-        program = compiler_known_time::augment_program(&program);
-    }
-    if compiler_known_concurrency::resolved_facts_use_concurrency(facts) {
-        program = compiler_known_concurrency::augment_program(&program);
-    }
-    if compiler_known_term::resolved_facts_use_term(facts) {
-        program = compiler_known_term::augment_program(&program);
-    }
-    if compiler_known_ffi::resolved_facts_use_ffi(facts) {
-        program = compiler_known_ffi::augment_program(&program);
-    }
-    if reads_graphemes {
-        program = compiler_known_text::augment_program(&program);
-    }
-    if compiler_known_test::resolved_facts_use_assertion_surface(facts) {
-        program = compiler_known_test::augment_program(&program);
-    }
-    if !has_io && compiler_known_io::program_uses_interface_slots(&program) {
-        program = compiler_known_io::augment_program(&program);
-    }
-    program
-}
-
-fn ast_uses_compiler_known_source(program: &ast::Program) -> bool {
-    let synthetic = compiler_known_io::SYNTHETIC_SOURCE_ID;
-    program.items.iter().any(|item| match item {
-        ast::Item::Class(value) => value.span.source == synthetic,
-        ast::Item::Enum(value) => value.span.source == synthetic,
-        ast::Item::Interface(value) => value.span.source == synthetic,
-        ast::Item::Trait(value) => value.span.source == synthetic,
-        ast::Item::Function(value) => value.span.source == synthetic,
-        ast::Item::Constant(value) => value.span.source == synthetic,
-        ast::Item::ExternBlock(value) => value.span.source == synthetic,
-        ast::Item::ForeignAggregate(value) => value.span.source == synthetic,
-        ast::Item::Statement(_) => false,
-    })
 }
 
 fn prepare_source(
@@ -1014,11 +823,10 @@ pub(crate) fn prepare_parsed_source(
     let resolution = names::resolve_program_for_ide(&authored, &context);
     let mut warnings = diagnostics::separate_errors(resolution.diagnostics)?;
     let mut resolved = resolution.resolved;
-    resolved.program = augment_compiler_known(
+    resolved.program = compiler_known::augment(
         &resolved.program,
         &resolved.facts,
-        compiler_known_io::source_uses_io_intrinsics(source)?,
-        compiler_known_text::source_uses_graphemes(source),
+        compiler_known::AuthoredUses::read(source)?,
     );
     let source_context = testing::SourceSemanticContext::standalone(context.clone());
     let (evaluation, _) = const_eval::evaluate_program_with_diagnostics(&resolved.program);
