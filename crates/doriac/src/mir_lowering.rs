@@ -2826,6 +2826,22 @@ fn lower_program_impl(
         pointer_types,
         c_entries,
         companion: mir::Companion::default(),
+        readable: mir::ReadableFacts {
+            parent_calls: checked
+                .call_targets
+                .iter()
+                .filter(|(_, target)| {
+                    matches!(
+                        target,
+                        CallableTarget::Method {
+                            direct_parent: true,
+                            ..
+                        }
+                    )
+                })
+                .map(|(span, _)| *span)
+                .collect(),
+        },
         functions,
         selected_entry,
         entry,
@@ -8809,7 +8825,15 @@ fn lower_collection_foreach_in_scope(
         )]);
     }
     let index_type = IntegerType::Int64;
-    let index_local = context.declare_temp(true, index_type);
+    // The ordinal is named for its role, so readable output names it too.
+    let index_local = context.declare_role_temp(
+        if foreach.iteration_kind == crate::semantics::ForeachIterationKind::SequenceIndex {
+            "sequence_index"
+        } else {
+            "position"
+        },
+        index_type,
+    );
     context.push_statement(mir::Statement::AssignLocal {
         target: index_local,
         value: mir::Rvalue::Value(mir::ValueExpression::Integer(
@@ -11232,14 +11256,21 @@ impl<'semantic> LoweringContext<'semantic> {
     }
 
     fn declare_temp(&mut self, writable: bool, ty: IntegerType) -> mir::LocalId {
+        let id = self.declare_role_temp("tmp", ty);
+        self.locals[id.0].writable = writable;
+        id
+    }
+
+    /// A writable compiler integer whose name states its role.
+    fn declare_role_temp(&mut self, role: &str, ty: IntegerType) -> mir::LocalId {
         let id = mir::LocalId(self.locals.len());
-        let name = format!("_tmp{}", self.temp_counter);
+        let name = format!("_{role}{}", self.temp_counter);
         self.temp_counter += 1;
         self.locals.push(mir::Local {
             id,
             name,
             ty: mir::Type::Scalar(mir::ScalarType::Integer(ty)),
-            writable,
+            writable: true,
             owned: false,
             synthetic: true,
             binding: None,

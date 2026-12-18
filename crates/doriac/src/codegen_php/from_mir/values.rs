@@ -62,6 +62,18 @@ fn integer_operator(op: IntegerBinaryOp) -> &'static str {
     }
 }
 
+/// The shared runtime's ordering helper for `op`, which orders strings by
+/// their bytes and numbers and `bool` as PHP does; equality has none.
+fn ordering_helper(op: CompareOp) -> Option<&'static str> {
+    match op {
+        CompareOp::Equal | CompareOp::NotEqual => None,
+        CompareOp::Less => Some("__doria_less"),
+        CompareOp::LessEqual => Some("__doria_less_equal"),
+        CompareOp::Greater => Some("__doria_greater"),
+        CompareOp::GreaterEqual => Some("__doria_greater_equal"),
+    }
+}
+
 fn comparison(op: CompareOp) -> &'static str {
     match op {
         CompareOp::Equal => "===",
@@ -74,7 +86,12 @@ fn comparison(op: CompareOp) -> &'static str {
 }
 
 impl Walk<'_, '_> {
+    /// Writes one statement, and the loans its writable arguments take.
     pub(super) fn statement(&mut self, statement: &Statement) -> Emit<()> {
+        self.with_loans(|walk| walk.statement_body(statement))
+    }
+
+    fn statement_body(&mut self, statement: &Statement) -> Emit<()> {
         match statement {
             Statement::SetDiagnosticSite { span } => {
                 if self.function.owns_diagnostic_frame() {
@@ -85,22 +102,39 @@ impl Walk<'_, '_> {
             Statement::ControlFlowPlan(_) | Statement::MatchResultPlan { .. } => {}
             statement if self.context.releases(self.function, statement) => {}
             Statement::AssignLocal { target, value } => {
-                // A writable borrow of a collection place binds a PHP
-                // reference to the place: PHP copies an array on write.
-                let borrows = self
-                    .function
-                    .locals
-                    .get(target.0)
-                    .is_some_and(|local| local.writable && !local.owned);
-                if borrows {
-                    if let Some(place) = self.collection_borrow(value)? {
-                        let target = self.local(*target)?;
-                        self.line(&format!("{target} = &{place};"));
-                        return Ok(());
-                    }
+                // A borrow local binds a PHP reference to the place it
+                // borrows. Any other value it takes rebinds it to a slot of
+                // its own.
+                if self.reference_locals.contains(target) {
+                    let place = match self.place(value)? {
+                        Some(place) => place,
+                        None => format!("__doria_value_slot({})", self.rvalue(value)?),
+                    };
+                    let target = self.local(*target)?;
+                    self.line(&format!("{target} = &{place};"));
+                    return Ok(());
                 }
+                let replaces = self.function.is_writable_borrowed_place(*target)
+                    && self
+                        .function
+                        .locals
+                        .get(target.0)
+                        .is_some_and(|local| self.context.has_cleanup(&local.ty));
                 let value = self.rvalue(value)?;
                 let target = self.local(*target)?;
+                if replaces {
+                    // Replacing a borrowed place drops the value it held,
+                    // as MIR's write through the borrow does.
+                    let stored = self.temporary("stored");
+                    let previous = self.temporary("previous");
+                    self.line(&format!("${stored} = {value};"));
+                    self.line(&format!("${previous} = {target};"));
+                    self.line(&format!("{target} = ${stored};"));
+                    self.line(&format!(
+                        "if (${previous} !== ${stored}) {{ __doria_drop_value(${previous}); }}"
+                    ));
+                    return Ok(());
+                }
                 self.line(&format!("{target} = {value};"));
             }
             Statement::CallVoid {
@@ -679,7 +713,10 @@ impl Walk<'_, '_> {
                     )),
                     // PHP orders `false` before `true`, as Doria does.
                     ScalarType::Integer(_) | ScalarType::Float(_) | ScalarType::Bool => {
-                        Ok(format!("{left} {} {right}", comparison(*op)))
+                        Ok(match ordering_helper(*op) {
+                            Some(helper) => format!("{helper}({left}, {right})"),
+                            None => format!("{left} {} {right}", comparison(*op)),
+                        })
                     }
                     ScalarType::Enum(_) if !ordering => {
                         Ok(format!("{left} {} {right}", comparison(*op)))
@@ -694,11 +731,9 @@ impl Walk<'_, '_> {
             BoolExpression::StringCompare { op, left, right } => {
                 let left = self.string(left)?;
                 let right = self.string(right)?;
-                Ok(match op {
-                    CompareOp::Equal | CompareOp::NotEqual => {
-                        format!("{left} {} {right}", comparison(*op))
-                    }
-                    _ => format!("strcmp({left}, {right}) {} 0", comparison(*op)),
+                Ok(match ordering_helper(*op) {
+                    Some(helper) => format!("{helper}({left}, {right})"),
+                    None => format!("{left} {} {right}", comparison(*op)),
                 })
             }
             BoolExpression::NullableStringCompare { op, left, right } => {
@@ -759,9 +794,10 @@ impl Walk<'_, '_> {
                 let left = self.bool(left)?;
                 let right = self.bool(right)?;
                 Ok(match op {
-                    BoolBinaryOp::And => format!("({left}) && ({right})"),
-                    BoolBinaryOp::Or => format!("({left}) || ({right})"),
-                    BoolBinaryOp::Xor => format!("(({left}) xor ({right}))"),
+                    BoolBinaryOp::And => format!("(({left}) && ({right}))"),
+                    BoolBinaryOp::Or => format!("(({left}) || ({right}))"),
+                    // Two `bool` values differ exactly when one is true.
+                    BoolBinaryOp::Xor => format!("(({left}) !== ({right}))"),
                 })
             }
             BoolExpression::Call {
@@ -986,8 +1022,7 @@ impl Walk<'_, '_> {
         let text = self.value(value)?;
         Ok(match ty {
             ScalarType::Integer(IntegerType::UInt64) => format!("sprintf(\"%u\", {text})"),
-            ScalarType::Integer(_) => format!("(string) {text}"),
-            ScalarType::Bool => format!("({text} ? \"true\" : \"false\")"),
+            ScalarType::Integer(_) | ScalarType::Bool => format!("__doria_display({text})"),
             ScalarType::Float(FloatType::Float64) => format!("__doria_float_text({text}, 64)"),
             ScalarType::Float(FloatType::Float32) => format!("__doria_float_text({text}, 32)"),
             ScalarType::Enum(_) | ScalarType::Inline(_) => {
@@ -1361,23 +1396,58 @@ impl Walk<'_, '_> {
         offset: usize,
     ) -> Emit<Vec<Argument>> {
         // `args[position]` passes parameter `position + offset`: a
-        // construction's arguments follow the constructor's receiver.
+        // construction's arguments follow the constructor's receiver. A
+        // reference binds this call's result, never its arguments'.
+        let binds_reference = std::mem::take(&mut self.binds_reference);
+        let written = self.argument_list(function, args, skip, offset);
+        self.binds_reference = binds_reference;
+        written
+    }
+
+    fn argument_list(
+        &mut self,
+        function: &mir::Function,
+        args: &[Rvalue],
+        skip: usize,
+        offset: usize,
+    ) -> Emit<Vec<Argument>> {
         let mut written = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate().skip(skip) {
             let index = position + offset;
-            let text = self.rvalue(arg)?;
             let by_reference = function.parameter_modes.get(index)
                 == Some(&mir::FunctionParameterMode::Writable)
                 && function
                     .params
                     .get(index)
                     .is_some_and(|local| function.is_writable_borrowed_place(*local));
-            if by_reference && !is_reference_place(&text) {
-                return not_yet("writable arguments that are not places");
-            }
-            written.push(Argument { text, by_reference });
+            written.push(if by_reference {
+                self.lent_place(arg)?
+            } else {
+                Argument::value(self.rvalue(arg)?)
+            });
         }
         Ok(written)
+    }
+
+    /// The place a writable argument lends, as a PHP reference: the local,
+    /// property, static or collection element the argument reads. A value
+    /// that names no place lends a fresh slot holding it, as native code
+    /// lends a stack slot.
+    pub(super) fn lent_place(&mut self, argument: &Rvalue) -> Emit<Argument> {
+        if let Some(text) = self.place(argument)? {
+            return Ok(Argument {
+                text,
+                by_reference: true,
+                slot: false,
+            });
+        }
+        let text = self.rvalue(argument)?;
+        let slot = !is_reference_place(&text);
+        Ok(Argument {
+            text,
+            by_reference: true,
+            slot,
+        })
     }
 
     /// A call. A method call names its receiver, the first argument, and
@@ -1414,6 +1484,11 @@ impl Walk<'_, '_> {
         };
         let receiver = self.rvalue(receiver)?;
         let arguments = self.arguments(callee, args, 1, 0)?;
+        if !dispatched && self.context.program.readable.parent_calls.contains(&span) {
+            // The source names the parent's implementation; PHP calls it on
+            // this object the same way.
+            return Ok(self.sited(Callee::Named(format!("parent::{name}")), arguments, span));
+        }
         if !dispatched && receiver == "$this" {
             // One implementation, called on this object without dispatch: a
             // parent constructor, an overridden parent method or an exact
@@ -1657,6 +1732,19 @@ impl Walk<'_, '_> {
         args: &[Rvalue],
         span: Span,
     ) -> Emit<String> {
+        // A reference binds this call's result, never its operands'.
+        let binds_reference = std::mem::take(&mut self.binds_reference);
+        let parts = self.indirect_parts(callee, args);
+        self.binds_reference = binds_reference;
+        let (callee, arguments) = parts?;
+        Ok(self.sited(callee, arguments, span))
+    }
+
+    fn indirect_parts(
+        &mut self,
+        callee: &mir::IndirectCallee,
+        args: &[Rvalue],
+    ) -> Emit<(Callee, Vec<Argument>)> {
         match callee {
             mir::IndirectCallee::InterfaceMethod {
                 receiver,
@@ -1672,19 +1760,15 @@ impl Walk<'_, '_> {
                 };
                 let mut arguments = Vec::new();
                 for arg in args.iter().skip(1) {
-                    arguments.push(Argument {
-                        text: self.rvalue(arg)?,
-                        by_reference: false,
-                    });
+                    arguments.push(Argument::value(self.rvalue(arg)?));
                 }
-                Ok(self.sited(
+                Ok((
                     Callee::Method {
                         receiver,
                         name,
                         null_safe: false,
                     },
                     arguments,
-                    span,
                 ))
             }
             mir::IndirectCallee::Closure(value) => {
@@ -1702,7 +1786,6 @@ impl Walk<'_, '_> {
                 }
                 let mut arguments = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
-                    let text = self.rvalue(arg)?;
                     let by_reference =
                         function_type
                             .parameters
@@ -1710,12 +1793,13 @@ impl Walk<'_, '_> {
                             .is_some_and(|parameter| {
                                 parameter.mode == mir::FunctionParameterMode::Writable
                             });
-                    if by_reference && !is_reference_place(&text) {
-                        return not_yet("writable arguments that are not places");
-                    }
-                    arguments.push(Argument { text, by_reference });
+                    arguments.push(if by_reference {
+                        self.lent_place(arg)?
+                    } else {
+                        Argument::value(self.rvalue(arg)?)
+                    });
                 }
-                Ok(self.sited(Callee::Value(target), arguments, span))
+                Ok((Callee::Value(target), arguments))
             }
         }
     }
@@ -1746,9 +1830,17 @@ impl Walk<'_, '_> {
         if let Some(argument) = arguments
             .iter_mut()
             .rev()
-            .find(|argument| !argument.by_reference)
+            .find(|argument| !argument.by_reference || argument.slot)
         {
             argument.text = format!("__doria_call_site({site}, {})", argument.text);
+            return callee.write(&arguments);
+        }
+        if self.binds_reference {
+            // A reference binds the call itself: the site is recorded on a
+            // line of its own, which is still before the call runs, since
+            // its arguments are places.
+            self.line(&format!("__doria_set_site({site});"));
+            self.line_site = Some(site);
             return callee.write(&arguments);
         }
         match callee {
@@ -1908,9 +2000,30 @@ impl Walk<'_, '_> {
 }
 
 /// One argument as PHP passes it.
-struct Argument {
-    text: String,
+pub(super) struct Argument {
+    pub(super) text: String,
     by_reference: bool,
+    /// A writable argument that names no place: PHP passes a fresh slot
+    /// holding `text`, which evaluates as a value argument does.
+    pub(super) slot: bool,
+}
+
+impl Argument {
+    fn value(text: String) -> Self {
+        Self {
+            text,
+            by_reference: false,
+            slot: false,
+        }
+    }
+
+    fn written(&self) -> String {
+        if self.slot {
+            format!("__doria_value_slot({})", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 /// What a call names before its arguments.
@@ -1934,7 +2047,7 @@ impl Callee {
     fn write(&self, arguments: &[Argument]) -> String {
         let arguments = arguments
             .iter()
-            .map(|argument| argument.text.as_str())
+            .map(Argument::written)
             .collect::<Vec<_>>()
             .join(", ");
         match self {

@@ -349,19 +349,25 @@ impl Backend for PhpBackend {
 
 /// PHP output. A program with unsafe regions runs them in the native
 /// companion library, built with `linking` (Decision 0148 section 23).
+/// PHP output, written from validated MIR (Decision 0148, amendment of
+/// 2026-12-18).
 fn emit_php(
     program: &hir::Program,
     linking: &crate::native_link::NativeLinking,
 ) -> Result<BackendOutput, BackendError> {
-    let mir = if program.semantic_info.closures.is_empty()
-        && program.semantic_info.callable_value_calls.is_empty()
-        && program.semantic_info.unsafe_contexts.is_empty()
-    {
-        None
-    } else {
-        Some(lower_validated_mir(program)?)
-    };
-    codegen_php::generate_artifact(program, mir.as_ref(), linking)
+    let validated = lower_validated_mir(program)?;
+    let runtime = (!program.semantic_info.closures.is_empty()
+        || !program.semantic_info.callable_value_calls.is_empty()
+        || !program.semantic_info.unsafe_contexts.is_empty())
+    .then_some(&validated);
+    codegen_php::generate_artifact_from_mir(program, &validated, runtime, linking).map_err(
+        |error| match error {
+            codegen_php::PhpFromMirError::Backend(error) => error,
+            codegen_php::PhpFromMirError::NotYetCovered(construct) => BackendError::new(format!(
+                "PHP output from MIR does not write {construct} yet"
+            )),
+        },
+    )
 }
 
 /// PHP output whose program text is written from validated MIR (Decision

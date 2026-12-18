@@ -23,6 +23,7 @@ mod regions;
 mod runtime;
 mod shared;
 mod values;
+mod places;
 mod views;
 
 use std::cell::RefCell;
@@ -808,6 +809,12 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
 pub(super) const RUNTIME: &str = r#"function __doria_string_hash(string $text): int
 {
     return unpack('J', hash('fnv1a64', $text, true))[1];
+}
+
+// A fresh slot holding `$value`, for a writable argument that names no place.
+function &__doria_value_slot(mixed $value): mixed
+{
+    return $value;
 }
 
 // Waits for one terminal event: `$kind` is the runtime's wait kind and

@@ -283,9 +283,24 @@ impl<'a> Names<'a> {
             Type::NullableString => self.nullable_identity(Type::String)?,
             Type::NullableClass(id) => self.nullable_identity(Type::Class(*id))?,
             Type::NullableInterface(id) => self.nullable_identity(Type::Interface(*id))?,
+            Type::Region(region) => self.region_identity(*region)?,
+            Type::NullableRegion(region) => self.nullable_identity(Type::Region(*region))?,
             _ => {
                 return not_yet("type arguments other than values, strings, classes and interfaces")
             }
+        })
+    }
+
+    /// A region's identity: its source name, and for a typed array region
+    /// the identity of the array it views.
+    fn region_identity(&self, region: mir::RegionType) -> Emit<String> {
+        Ok(match region.array {
+            None => region.access.source_name().to_string(),
+            Some(array) => format!(
+                "{}[{}]",
+                region.access.array_source_name(),
+                self.collection_identity(array)?
+            ),
         })
     }
 
@@ -535,7 +550,13 @@ impl<'a> Names<'a> {
             | Type::NullableSharedReference(_)
             | Type::NullableWeakReference(_)
             | Type::NullableWritableSharedReference(_)
-            | Type::NullableWritableWeakReference(_) => self.resolved_identity(ty)?,
+            | Type::NullableWritableWeakReference(_)
+            | Type::ReadonlySharedReferenceAccess(_)
+            | Type::WritableSharedReferenceAccess(_)
+            | Type::NullableReadonlySharedReferenceAccess(_)
+            | Type::NullableWritableSharedReferenceAccess(_)
+            | Type::Region(_)
+            | Type::NullableRegion(_) => self.resolved_identity(ty)?,
             _ => {
                 return not_yet("type arguments other than values, strings, classes and interfaces")
             }
@@ -579,6 +600,9 @@ impl<'a> Names<'a> {
             Type::Collection(id) => self.collection_hint(*id),
             Type::NullableCollection(id) => nullable(self.collection_hint(*id)),
             Type::PayloadEnum(ty) => self.enum_symbol(ty.id).ok(),
+            // Every function value is a carrier of this interface.
+            Type::Function(_) => Some("__DoriaFunctionValue".into()),
+            Type::NullableFunction(_) => Some("?__DoriaFunctionValue".into()),
             Type::Region(kind) if kind.array.is_none() => Some("__DoriaByteRegion".into()),
             Type::NullableRegion(kind) if kind.array.is_none() => Some("?__DoriaByteRegion".into()),
             Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),

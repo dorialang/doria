@@ -107,6 +107,15 @@ pub struct ClosureEnvironmentLayoutId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClosureEnvironmentFieldId(pub usize);
 
+/// Source facts that PHP output writes the way the source reads them
+/// (Decision 0148, amendment "Readable Facts In MIR"). Execution never
+/// depends on them: every backend runs the same program without them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadableFacts {
+    /// The calls the source writes `parent::method(...)`.
+    pub parent_calls: std::collections::BTreeSet<Span>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub sources: Vec<SourceUnit>,
@@ -141,6 +150,8 @@ pub struct Program {
     /// program's unsafe regions in (Decision 0148 sections 22 and 23).
     /// Empty for a program without regions.
     pub companion: Companion,
+    /// Source facts PHP output writes the way the source reads them.
+    pub readable: ReadableFacts,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,
@@ -2738,6 +2749,79 @@ pub enum OwnedSharedTemporary {
     WritableAccess,
 }
 
+/// A collection element read where it is stored: `collection[index]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElementPlace<'a> {
+    pub collection: LocalId,
+    pub index: &'a Rvalue,
+    /// True when `index` is a position in the collection rather than a key.
+    pub positional: bool,
+    pub index_span: Span,
+}
+
+impl<'a> ElementPlace<'a> {
+    fn new(collection: LocalId, index: &'a Rvalue, positional: bool, index_span: Span) -> Option<Self> {
+        Some(Self {
+            collection,
+            index,
+            positional,
+            index_span,
+        })
+    }
+
+    fn of_value(value: &'a ValueExpression) -> Option<Self> {
+        let operand = match value {
+            ValueExpression::Integer(IntegerExpression::Use { operand, .. })
+            | ValueExpression::Float(FloatExpression::Use { operand, .. })
+            | ValueExpression::Bool(BoolExpression::Use { operand })
+            | ValueExpression::Enum(EnumExpression::Use { operand, .. })
+            | ValueExpression::Inline(InlineValueExpression::Use { operand, .. }) => operand,
+            _ => return None,
+        };
+        match operand {
+            Operand::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+            } => Self::new(*collection, index, *positional, *index_span),
+            _ => None,
+        }
+    }
+
+    fn of_class(value: &'a ClassExpression) -> Option<Self> {
+        match value {
+            ClassExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                transfer: false,
+                ..
+            } => Self::new(*collection, index, *positional, *index_span),
+            ClassExpression::Upcast { value, .. } => Self::of_class(value),
+            _ => None,
+        }
+    }
+
+    fn of_interface(value: &'a InterfaceValue) -> Option<Self> {
+        match value {
+            InterfaceValue::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+            } => Self::new(*collection, index, *positional, *index_span),
+            InterfaceValue::Upcast { source, .. } => Self::of_interface(&source.value),
+            InterfaceValue::FromClass { object, .. } => Self::of_class(object),
+            InterfaceValue::FromValue { value, .. } => value.collection_element_place(),
+            _ => None,
+        }
+    }
+}
+
 impl Rvalue {
     pub fn error(value: InterfaceValue) -> Self {
         Self::interface(InterfaceTypeId::ERROR, value)
@@ -3254,6 +3338,397 @@ impl Rvalue {
             | Self::NullableForeignAggregate(_)
             | Self::Function(_)
             | Self::NullableFunction(_) => None,
+        }
+    }
+
+    /// The property this value reads where it is stored, seen through
+    /// nullable and upcast views of the property's value.
+    pub fn property_place(&self) -> Option<(LocalId, PropertyId)> {
+        fn class(value: &ClassExpression) -> Option<(LocalId, PropertyId)> {
+            match value {
+                ClassExpression::Property {
+                    object, property, ..
+                } => Some((*object, *property)),
+                ClassExpression::Upcast { value, .. } => class(value),
+                _ => None,
+            }
+        }
+        fn interface(value: &InterfaceValue) -> Option<(LocalId, PropertyId)> {
+            match value {
+                InterfaceValue::Property {
+                    object,
+                    property,
+                    transfer: false,
+                } => Some((*object, *property)),
+                InterfaceValue::Upcast { source, .. } => interface(&source.value),
+                InterfaceValue::FromClass { object, .. } => class(object),
+                InterfaceValue::FromValue { value, .. } => value.property_place(),
+                _ => None,
+            }
+        }
+        match self {
+            Self::Value(value) | Self::NullableScalar(NullableScalarExpression::Value(value)) => {
+                match value {
+                    ValueExpression::Integer(IntegerExpression::Use { operand, .. })
+                    | ValueExpression::Float(FloatExpression::Use { operand, .. })
+                    | ValueExpression::Bool(BoolExpression::Use { operand })
+                    | ValueExpression::Enum(EnumExpression::Use { operand, .. })
+                    | ValueExpression::Inline(InlineValueExpression::Use { operand, .. }) => {
+                        match operand {
+                            Operand::Property { object, property } => Some((*object, *property)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Self::Class(value) | Self::NullableClass(NullableClassExpression::Class(value)) => {
+                class(value)
+            }
+            Self::NullableClass(NullableClassExpression::Upcast { value, .. }) => {
+                Self::NullableClass((**value).clone()).property_place()
+            }
+            Self::Interface(value) => interface(&value.value),
+            Self::NullableInterface(value) => match &value.value {
+                NullableInterfaceValue::Present(value) => interface(value),
+                NullableInterfaceValue::Property {
+                    object,
+                    property,
+                    transfer: false,
+                } => Some((*object, *property)),
+                _ => None,
+            },
+            Self::PayloadEnum(PayloadEnumExpression::Use { place, .. })
+            | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Use { place, .. })
+            | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Value(
+                PayloadEnumExpression::Use { place, .. },
+            )) => match place {
+                PayloadEnumPlace::Property { object, property } => Some((*object, *property)),
+                _ => None,
+            },
+            Self::NullableClass(NullableClassExpression::Property {
+                object, property, ..
+            })
+            | Self::Collection(CollectionExpression::Property {
+                object, property, ..
+            })
+            | Self::NullableCollection(NullableCollectionExpression::Property {
+                object,
+                property,
+                ..
+            })
+            | Self::NullableCollection(NullableCollectionExpression::Collection(
+                CollectionExpression::Property {
+                    object, property, ..
+                },
+            ))
+            | Self::Mixed(MixedExpression::Property { object, property })
+            | Self::NullableMixed(NullableMixedExpression::Property { object, property })
+            | Self::NullableMixed(NullableMixedExpression::Mixed(MixedExpression::Property {
+                object,
+                property,
+            }))
+            | Self::Function(FunctionExpression::Property {
+                object, property, ..
+            })
+            | Self::NullableFunction(NullableFunctionExpression::Property {
+                object,
+                property,
+                ..
+            })
+            | Self::NullableFunction(NullableFunctionExpression::Present(
+                FunctionExpression::Property {
+                    object, property, ..
+                },
+            ))
+            | Self::String(StringExpression::Property { object, property })
+            | Self::NullableString(NullableStringExpression::Property { object, property })
+            | Self::NullableString(NullableStringExpression::String(
+                StringExpression::Property { object, property },
+            ))
+            | Self::NullableScalar(NullableScalarExpression::Property {
+                object, property, ..
+            }) => Some((*object, *property)),
+            _ => None,
+        }
+    }
+
+    /// The borrow a call this value is returns, when it returns one.
+    pub fn returned_borrow(&self) -> Option<ReturnBorrow> {
+        match self {
+            Self::Function(FunctionExpression::Call { return_borrow, .. })
+            | Self::NullableFunction(NullableFunctionExpression::Call { return_borrow, .. })
+            | Self::Interface(InterfaceExpression {
+                value: InterfaceValue::Call { return_borrow, .. },
+                ..
+            })
+            | Self::NullableInterface(NullableInterfaceExpression {
+                value: NullableInterfaceValue::Call { return_borrow, .. },
+                ..
+            })
+            | Self::PayloadEnum(PayloadEnumExpression::Call { return_borrow, .. })
+            | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Call {
+                return_borrow, ..
+            })
+            | Self::SharedReference(SharedReferenceExpression::Call { return_borrow, .. })
+            | Self::WeakReference(WeakReferenceExpression::Call { return_borrow, .. })
+            | Self::NullableSharedReference(NullableSharedReferenceExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::NullableWeakReference(NullableWeakReferenceExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::WritableSharedReference(WritableSharedReferenceExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::WritableWeakReference(WritableWeakReferenceExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::NullableWritableSharedReference(
+                NullableWritableSharedReferenceExpression::Call { return_borrow, .. },
+            )
+            | Self::NullableWritableWeakReference(NullableWritableWeakReferenceExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::SharedReferenceAccess(SharedReferenceAccessExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::NullableSharedReferenceAccess(NullableSharedReferenceAccessExpression::Call {
+                return_borrow,
+                ..
+            })
+            | Self::Region(RegionExpression::Call { return_borrow, .. })
+            | Self::NullableRegion(NullableRegionExpression::Call { return_borrow, .. })
+            | Self::Collection(CollectionExpression::Call { return_borrow, .. })
+            | Self::NullableCollection(NullableCollectionExpression::Call { return_borrow, .. })
+            | Self::NullableCollection(NullableCollectionExpression::Collection(
+                CollectionExpression::Call { return_borrow, .. },
+            ))
+            | Self::Mixed(MixedExpression::Call { return_borrow, .. })
+            | Self::NullableMixed(NullableMixedExpression::Call { return_borrow, .. })
+            | Self::Class(ClassExpression::Call { return_borrow, .. })
+            | Self::NullableClass(NullableClassExpression::Call { return_borrow, .. })
+            | Self::NullableClass(NullableClassExpression::Class(ClassExpression::Call {
+                return_borrow,
+                ..
+            })) => *return_borrow,
+            _ => None,
+        }
+    }
+
+    /// The collection element this value reads where it is stored, seen
+    /// through nullable and upcast views of the element. A writable argument
+    /// that reads an element lends the element's slot, as a local or a
+    /// property lends its own.
+    pub fn collection_element_place(&self) -> Option<ElementPlace<'_>> {
+        match self {
+            Self::Value(value) | Self::NullableScalar(NullableScalarExpression::Value(value)) => {
+                ElementPlace::of_value(value)
+            }
+            Self::String(value) | Self::NullableString(NullableStringExpression::String(value)) => {
+                match value {
+                    StringExpression::CollectionIndex {
+                        index_span,
+                        collection,
+                        index,
+                        positional,
+                        remove: false,
+                    } => ElementPlace::new(*collection, index, *positional, *index_span),
+                    _ => None,
+                }
+            }
+            Self::Region(value) | Self::NullableRegion(NullableRegionExpression::Present(value)) => {
+                match value {
+                    RegionExpression::CollectionIndex {
+                        index_span,
+                        collection,
+                        index,
+                        positional,
+                        remove: false,
+                        ..
+                    } => ElementPlace::new(*collection, index, *positional, *index_span),
+                    _ => None,
+                }
+            }
+            Self::Mixed(value) | Self::NullableMixed(NullableMixedExpression::Mixed(value)) => {
+                match value {
+                    MixedExpression::CollectionIndex {
+                        index_span,
+                        collection,
+                        index,
+                        positional,
+                        transfer: false,
+                        remove: false,
+                    } => ElementPlace::new(*collection, index, *positional, *index_span),
+                    _ => None,
+                }
+            }
+            Self::Class(value) | Self::NullableClass(NullableClassExpression::Class(value)) => {
+                ElementPlace::of_class(value)
+            }
+            Self::NullableClass(NullableClassExpression::Upcast { value, .. }) => {
+                match value.as_ref() {
+                    NullableClassExpression::Class(value) => ElementPlace::of_class(value),
+                    _ => None,
+                }
+            }
+            Self::Collection(value)
+            | Self::NullableCollection(NullableCollectionExpression::Collection(value)) => {
+                match value {
+                    CollectionExpression::Index {
+                        source,
+                        index,
+                        positional,
+                        index_span,
+                        transfer: false,
+                        ..
+                    } => ElementPlace::new(*source, index, *positional, *index_span),
+                    _ => None,
+                }
+            }
+            Self::Function(value)
+            | Self::NullableFunction(NullableFunctionExpression::Present(value)) => match value {
+                FunctionExpression::CollectionIndex {
+                    index_span,
+                    collection,
+                    index,
+                    positional,
+                    remove: false,
+                    ..
+                } => ElementPlace::new(*collection, index, *positional, *index_span),
+                _ => None,
+            },
+            Self::Interface(value) => ElementPlace::of_interface(&value.value),
+            Self::NullableInterface(value) => match &value.value {
+                NullableInterfaceValue::Present(value) => ElementPlace::of_interface(value),
+                NullableInterfaceValue::CollectionIndex {
+                    index_span,
+                    collection,
+                    index,
+                    positional,
+                    remove: false,
+                } => ElementPlace::new(*collection, index, *positional, *index_span),
+                _ => None,
+            },
+            Self::PayloadEnum(PayloadEnumExpression::Use { place, .. })
+            | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Use { place, .. })
+            | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Value(
+                PayloadEnumExpression::Use { place, .. },
+            )) => match place {
+                PayloadEnumPlace::CollectionIndex {
+                    index_span,
+                    collection,
+                    index,
+                    positional,
+                    remove: false,
+                } => ElementPlace::new(*collection, index, *positional, *index_span),
+                _ => None,
+            },
+            Self::NullableRegion(NullableRegionExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::NullableMixed(NullableMixedExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                transfer: false,
+                remove: false,
+            })
+            | Self::NullableCollection(NullableCollectionExpression::Index {
+                source: collection,
+                index,
+                positional,
+                index_span,
+                transfer: false,
+                ..
+            })
+            | Self::NullableFunction(NullableFunctionExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::SharedReference(SharedReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::WeakReference(WeakReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::NullableSharedReference(NullableSharedReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::NullableWeakReference(NullableWeakReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::WritableSharedReference(WritableSharedReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::WritableWeakReference(WritableWeakReferenceExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::SharedReferenceAccess(SharedReferenceAccessExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove: false,
+                ..
+            })
+            | Self::NullableSharedReferenceAccess(
+                NullableSharedReferenceAccessExpression::CollectionIndex {
+                    index_span,
+                    collection,
+                    index,
+                    positional,
+                    remove: false,
+                    ..
+                },
+            ) => ElementPlace::new(*collection, index, *positional, *index_span),
+            _ => None,
         }
     }
 

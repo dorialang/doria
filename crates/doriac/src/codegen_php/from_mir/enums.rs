@@ -54,7 +54,9 @@ pub(super) fn emit_declaration(
 
     public function __doriaCopy(): self
     {{
-        return new self($this->__doriaTag, array_map('__doria_copy_value', $this->__doriaPayload));
+        $payload = [];
+        foreach ($this->__doriaPayload as $index => $value) {{ $payload[$index] = __doria_copy_value($value); }}
+        return new self($this->__doriaTag, $payload);
     }}
 
     public function __doriaMatchesCase(int $tag): bool

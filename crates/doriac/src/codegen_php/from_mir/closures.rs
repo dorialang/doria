@@ -206,8 +206,15 @@ fn emit_carrier(
         mir::ReturnType::Value(ty) => context.names.type_hint(&ty).map(|hint| format!(": {hint}")),
     }
     .unwrap_or_default();
+    // A returned writable borrow of a collection is a PHP reference.
+    let reference = if Context::returns_place(function_type.return_borrow, function_type.return_type)
+    {
+        "&"
+    } else {
+        ""
+    };
     output.push_str(&format!(
-        "    public function __invoke({}){returns}\n    {{\n",
+        "    public function {reference}__invoke({}){returns}\n    {{\n",
         parameters.join(", ")
     ));
     output.push_str("        if (!$this->__doriaLive) { throw new LogicException(\"compiler invariant violated: consumed Doria closure was invoked\"); }\n");
@@ -236,7 +243,7 @@ fn emit_carrier(
         output.push_str("        $this->__doriaEnvironment = null;\n");
         output.push_str("        try {\n");
         if value {
-            output.push_str(&format!("            $result = {call};\n"));
+            output.push_str(&format!("            $result = {reference}{call};\n"));
         } else {
             output.push_str(&format!("            {call};\n"));
         }

@@ -19,13 +19,15 @@ use crate::mir::{
 };
 
 /// How PHP spells a loop: a `while` that repeats at its header, a `for`
-/// whose update runs the latch, or a `while` that reaches its latch
-/// through a label.
+/// whose update runs the latch, a `while` that reaches its latch through a
+/// label, or the `foreach` a foreach plan proves, whose latch advances the
+/// ordinal when the body still reads it.
 #[derive(Debug, Clone)]
 enum LoopForm {
     While,
     For,
     Labeled(String),
+    Foreach { advance: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -90,7 +92,126 @@ pub(super) struct Walk<'c, 'a> {
     pub(super) pending_site: Option<usize>,
     /// The site in effect after the last call written into the line.
     pub(super) line_site: Option<usize>,
+    /// Set while writing a call whose result a reference binds: the call
+    /// stays a plain PHP call, so the reference binds its returned place.
+    pub(super) binds_reference: bool,
+    /// The borrow locals that hold a PHP reference to a place.
+    /// Every assignment to one rebinds it, so that a later value never
+    /// writes the place an earlier assignment bound.
+    pub(super) reference_locals: HashSet<LocalId>,
+    /// The byte loans of the statement being written.
+    pub(super) loans: Vec<Loan>,
+    /// The foreach plans by loop header.
+    traversals: HashMap<BlockId, &'a mir::ForeachPlan>,
+    /// Statements PHP's `foreach` performs itself, by block and position:
+    /// the bindings of each element and an unread ordinal's start.
+    skipped: HashSet<(BlockId, usize)>,
+    /// Foreach ordinals nothing but the traversal reads.
+    elided: HashSet<LocalId>,
     temporaries: usize,
+}
+
+/// Whether code besides the traversal reads a foreach plan's ordinal: a
+/// sequence index binding copies it and a writable binding stores its
+/// element back at it. Lowering gives the ordinal no other reader.
+fn keeps_ordinal(plan: &mir::ForeachPlan) -> bool {
+    (plan.iteration_kind == mir::ForeachIterationKind::SequenceIndex
+        && plan.first_binding.is_some())
+        || plan.value_writable
+}
+
+/// The positions in the body block of the statements that bind an
+/// element, which PHP's `foreach` binds itself: the value binding, a
+/// dictionary key binding, and the core collection reads they copy.
+fn element_bindings(function: &mir::Function, plan: &mir::ForeachPlan) -> Emit<Vec<usize>> {
+    let statements = &function.blocks[plan.body.0].statements;
+    let Some(value) = statements.iter().position(|statement| {
+        matches!(statement, Statement::AssignLocal { target, .. } if *target == plan.value_binding)
+    }) else {
+        return malformed("a foreach body binds no element");
+    };
+    let mut bindings = vec![value];
+    for (index, statement) in statements[..value].iter().enumerate() {
+        let binds = match statement {
+            Statement::CoreCollection {
+                collection,
+                operation:
+                    mir::CoreCollectionOperation::KeyAt { position, .. }
+                    | mir::CoreCollectionOperation::ValueAt { position, .. },
+            } => *collection == plan.collection && *position == plan.index,
+            Statement::AssignLocal { target, .. } => {
+                Some(*target) == plan.first_binding
+                    && plan.iteration_kind == mir::ForeachIterationKind::DictionaryKey
+            }
+            _ => false,
+        };
+        if binds {
+            bindings.push(index);
+        }
+    }
+    Ok(bindings)
+}
+
+/// A writable argument that lends a byte of `Bytes`. PHP cannot hold a
+/// reference into native byte storage, so the byte is read into a slot
+/// before the statement and written back once the statement ends, however
+/// it ends.
+pub(super) struct Loan {
+    pub(super) setup: Vec<String>,
+    pub(super) writeback: String,
+}
+
+/// The borrow locals of `function` that bind a PHP reference to a place: a
+/// borrow local some assignment gives a place, and the result of a call
+/// that returns a writable borrow.
+fn reference_locals(context: &Context<'_>, function: &mir::Function) -> Emit<HashSet<LocalId>> {
+    let mut locals = HashSet::new();
+    let borrow_home = |local: LocalId| {
+        function.locals.get(local.0).is_some_and(|definition| {
+            crate::native_closure_abi::local_needs_borrow_home(function, definition)
+        })
+    };
+    for block in &function.blocks {
+        for statement in &block.statements {
+            if let mir::Statement::AssignLocal { target, value } = statement {
+                if borrow_home(*target) && super::places::place_of(value).is_some() {
+                    locals.insert(*target);
+                }
+            }
+        }
+        let (result, returns_place) = match &block.terminator {
+            Terminator::CheckedCall {
+                function, result, ..
+            } => {
+                let callee = context.function(*function)?;
+                (
+                    *result,
+                    Context::returns_place(callee.return_borrow, callee.return_type),
+                )
+            }
+            Terminator::IndirectCall {
+                function_type,
+                result,
+                ..
+            }
+            | Terminator::CheckedIndirectCall {
+                function_type,
+                result,
+                ..
+            } => match context.program.function_types.get(function_type.0) {
+                Some(definition) => (
+                    *result,
+                    Context::returns_place(definition.return_borrow, definition.return_type),
+                ),
+                None => return malformed("an indirect call names a missing function type"),
+            },
+            _ => (None, false),
+        };
+        if let (Some(result), true) = (result, returns_place) {
+            locals.insert(result);
+        }
+    }
+    Ok(locals)
 }
 
 /// Writes one PHP function or method.
@@ -130,6 +251,11 @@ pub(super) fn emit_function(
             .map(|hint| format!(": {hint}"))
             .unwrap_or_default(),
     };
+    let reference = if Context::returns_place(function.return_borrow, function.return_type) {
+        "&"
+    } else {
+        ""
+    };
     let closure_class = function.closure.as_ref().map(|closure| {
         (
             closure.descriptor,
@@ -140,7 +266,7 @@ pub(super) fn emit_function(
         (None, Some((descriptor, class))) => (
             usize::from(class.is_some()),
             format!(
-                "{}function {}({}){return_hint}",
+                "{}function {reference}{}({}){return_hint}",
                 if class.is_some() {
                     "public static "
                 } else {
@@ -161,7 +287,7 @@ pub(super) fn emit_function(
             (
                 1,
                 format!(
-                    "{access} {modifier}function {}({}){return_hint}",
+                    "{access} {modifier}function {reference}{}({}){return_hint}",
                     context.names.method_symbol(function)?,
                     parameters.join(", ")
                 ),
@@ -170,7 +296,7 @@ pub(super) fn emit_function(
         (None, None) => (
             0,
             format!(
-                "function {}({}){return_hint}",
+                "function {reference}{}({}){return_hint}",
                 context.names.function_symbol(function)?,
                 parameters.join(", ")
             ),
@@ -382,6 +508,31 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
             pending.extend(function.blocks[block.0].terminator.targets());
         }
+        let mut traversals = HashMap::new();
+        let mut skipped = HashSet::new();
+        let mut elided = HashSet::new();
+        for statement in function.blocks.iter().flat_map(|block| &block.statements) {
+            let Statement::ControlFlowPlan(mir::ControlFlowPlan::Foreach(plan)) = statement else {
+                continue;
+            };
+            if !function.blocks[plan.header.0].statements.is_empty() {
+                return malformed("a foreach header does more than test its ordinal");
+            }
+            traversals.insert(plan.header, plan);
+            for index in element_bindings(function, plan)? {
+                skipped.insert((plan.body, index));
+            }
+            if !keeps_ordinal(plan) {
+                elided.insert(plan.index);
+                let start = function.blocks[plan.setup.0].statements.iter().position(
+                    |statement| matches!(statement, Statement::AssignLocal { target, .. } if *target == plan.index),
+                );
+                let Some(start) = start else {
+                    return malformed("a foreach ordinal has no start");
+                };
+                skipped.insert((plan.setup, start));
+            }
+        }
         let callable = emit_php_string_literal(&match function.diagnostic_frame {
             mir::DiagnosticFrame::Forwarded(owner) => {
                 context.callable_name(context.function(owner)?)?
@@ -416,6 +567,12 @@ impl<'c, 'a> Walk<'c, 'a> {
             owns_frame: function.owns_diagnostic_frame(),
             pending_site: None,
             line_site: None,
+            binds_reference: false,
+            reference_locals: reference_locals(context, function)?,
+            loans: Vec::new(),
+            traversals,
+            skipped,
+            elided,
             temporaries: 0,
         })
     }
@@ -495,6 +652,12 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     pub(super) fn local(&self, local: LocalId) -> Emit<String> {
+        if self.elided.contains(&local) {
+            return malformed(format!(
+                "local{} is a foreach ordinal only its traversal reads",
+                local.0
+            ));
+        }
         match self.locals.get(local.0) {
             Some(name) => Ok(format!("${name}")),
             None => malformed(format!("MIR names missing local{}", local.0)),
@@ -532,8 +695,10 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     fn statements(&mut self, block: BlockId) -> Emit<()> {
-        for statement in &self.block(block).statements {
-            self.statement(statement)?;
+        for (index, statement) in self.block(block).statements.iter().enumerate() {
+            if !self.skipped.contains(&(block, index)) {
+                self.statement(statement)?;
+            }
         }
         Ok(())
     }
@@ -568,6 +733,18 @@ impl<'c, 'a> Walk<'c, 'a> {
         }
         match self.terminator(block) {
             Terminator::Return(value) => {
+                if Context::returns_place(self.function.return_borrow, self.function.return_type) {
+                    // A returned writable borrow returns its place.
+                    let place = self.lent_place(value)?;
+                    if place.slot {
+                        let slot = self.temporary("returned");
+                        self.line(&format!("${slot} = {};", place.text));
+                        self.line(&format!("return ${slot};"));
+                    } else {
+                        self.line(&format!("return {};", place.text));
+                    }
+                    return Ok(None);
+                }
                 let value = self.rvalue(value)?;
                 self.line(&format!("return {value};"));
                 Ok(None)
@@ -608,9 +785,15 @@ impl<'c, 'a> Walk<'c, 'a> {
                 span,
                 ..
             } => {
-                let call = self.indirect_call(callee, args, *span)?;
-                let line = self.assign_result(*result, call)?;
-                self.line(&line);
+                let place = self.indirect_returns_place(callee)?;
+                self.with_loans(|walk| {
+                    let call = walk.binding_reference(place, |walk| {
+                        walk.indirect_call(callee, args, *span)
+                    })?;
+                    let line = walk.assign_call_result(*result, call, place)?;
+                    walk.line(&line);
+                    Ok(())
+                })?;
                 self.target(None, *continuation)
             }
             Terminator::CheckedIndirectCall {
@@ -623,9 +806,14 @@ impl<'c, 'a> Walk<'c, 'a> {
                 span,
                 ..
             } => {
-                let call = self.indirect_call(callee, args, *span)?;
-                let line = self.assign_result(*result, call)?;
-                self.checked(&line, *error, *failure, None)?;
+                let place = self.indirect_returns_place(callee)?;
+                self.with_loans(|walk| {
+                    let call = walk.binding_reference(place, |walk| {
+                        walk.indirect_call(callee, args, *span)
+                    })?;
+                    let line = walk.assign_call_result(*result, call, place)?;
+                    walk.checked(&line, *error, *failure, None)
+                })?;
                 self.target(None, *success)
             }
             Terminator::CheckedCall {
@@ -637,9 +825,14 @@ impl<'c, 'a> Walk<'c, 'a> {
                 failure,
                 span,
             } => {
-                let call = self.call(*function, args, *span)?;
-                let line = self.assign_result(*result, call)?;
-                self.checked(&line, *error, *failure, None)?;
+                let callee = self.context.function(*function)?;
+                let place = Context::returns_place(callee.return_borrow, callee.return_type);
+                self.with_loans(|walk| {
+                    let call =
+                        walk.binding_reference(place, |walk| walk.call(*function, args, *span))?;
+                    let line = walk.assign_call_result(*result, call, place)?;
+                    walk.checked(&line, *error, *failure, None)
+                })?;
                 self.target(None, *success)
             }
             Terminator::CheckedConstruct {
@@ -763,8 +956,99 @@ impl<'c, 'a> Walk<'c, 'a> {
         self.target(None, region.continuation)
     }
 
+    /// Writes `write`, a statement, inside the byte loans it takes: each
+    /// loan's slot is filled before the statement and written back after
+    /// it.
+    pub(super) fn with_loans(&mut self, write: impl FnOnce(&mut Self) -> Emit<()>) -> Emit<()> {
+        let outer = std::mem::take(&mut self.loans);
+        let start = self.output.len();
+        let written = write(self);
+        let loans = std::mem::replace(&mut self.loans, outer);
+        written?;
+        if loans.is_empty() {
+            return Ok(());
+        }
+        let body = self.output.split_off(start);
+        for loan in &loans {
+            for line in &loan.setup {
+                self.write(line);
+            }
+        }
+        self.write("try {");
+        for line in body.lines() {
+            if !line.is_empty() {
+                self.output.push_str("    ");
+            }
+            self.output.push_str(line);
+            self.output.push('\n');
+        }
+        self.write("} finally {");
+        self.indent += 1;
+        for loan in loans.iter().rev() {
+            self.write(&loan.writeback);
+        }
+        self.indent -= 1;
+        self.write("}");
+        Ok(())
+    }
+
+    /// Writes `write` with `binds_reference` set when `place` holds.
+    pub(super) fn binding_reference(
+        &mut self,
+        place: bool,
+        write: impl FnOnce(&mut Self) -> Emit<String>,
+    ) -> Emit<String> {
+        let outer = std::mem::replace(&mut self.binds_reference, place);
+        let written = write(self);
+        self.binds_reference = outer;
+        written
+    }
+
+    /// Whether an indirect call returns a PHP reference to a place.
+    fn indirect_returns_place(&self, callee: &mir::IndirectCallee) -> Emit<bool> {
+        let function_type = match callee {
+            mir::IndirectCallee::Closure(value) => value.function_type(),
+            mir::IndirectCallee::InterfaceMethod {
+                interface, slot, ..
+            } => match self
+                .context
+                .program
+                .interface_types
+                .get(interface.0)
+                .and_then(|interface| interface.methods.get(*slot))
+            {
+                Some(method) => method.signature,
+                None => return malformed("an interface call names a missing method"),
+            },
+        };
+        match self.context.program.function_types.get(function_type.0) {
+            Some(definition) => Ok(Context::returns_place(
+                definition.return_borrow,
+                definition.return_type,
+            )),
+            None => malformed("an indirect call names a missing function type"),
+        }
+    }
+
+    /// Assigns a call's result, binding a reference when the call returns
+    /// a place.
+    fn assign_call_result(
+        &self,
+        result: Option<LocalId>,
+        call: String,
+        place: bool,
+    ) -> Emit<String> {
+        match result {
+            Some(local) if place => Ok(format!("{} = &{call};", self.local(local)?)),
+            _ => self.assign_result(result, call),
+        }
+    }
+
     fn assign_result(&self, result: Option<LocalId>, value: String) -> Emit<String> {
         Ok(match result {
+            Some(local) if self.reference_locals.contains(&local) => {
+                format!("{} = &__doria_value_slot({value});", self.local(local)?)
+            }
             Some(local) => format!("{} = {value};", self.local(local)?),
             None => format!("{value};"),
         })
@@ -887,17 +1171,14 @@ impl<'c, 'a> Walk<'c, 'a> {
         }
         if let Some((header, latch, exit, form)) = self.innermost_loop() {
             if target == header {
-                if matches!(form, LoopForm::For) {
+                if matches!(form, LoopForm::For | LoopForm::Foreach { .. }) {
                     return not_yet("loop edges that skip the latch");
                 }
                 self.line("continue;");
                 return Ok(None);
             }
             if Some(target) == latch {
-                match form {
-                    LoopForm::Labeled(label) => self.line(&format!("goto {label};")),
-                    LoopForm::For | LoopForm::While => self.line("continue;"),
-                }
+                self.continue_loop(form);
                 return Ok(None);
             }
             if Some(target) == exit {
@@ -906,6 +1187,22 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
         }
         Ok(Some(target))
+    }
+
+    /// Runs the innermost loop's latch and repeats it.
+    fn continue_loop(&mut self, form: LoopForm) {
+        match form {
+            LoopForm::Labeled(label) => self.line(&format!("goto {label};")),
+            LoopForm::Foreach {
+                advance: Some(advance),
+            } => {
+                self.line(&advance);
+                self.line("continue;");
+            }
+            LoopForm::For | LoopForm::While | LoopForm::Foreach { advance: None } => {
+                self.line("continue;")
+            }
+        }
     }
 
     fn innermost_loop(&self) -> Option<(BlockId, Option<BlockId>, Option<BlockId>, LoopForm)> {
@@ -971,8 +1268,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 Ok(())
             }
             StructuredExitKind::Continue => match self.innermost_loop() {
-                Some((_, latch, _, LoopForm::Labeled(label))) if Some(target) == latch => {
-                    self.line(&format!("goto {label};"));
+                Some((_, latch, _, form)) if Some(target) == latch => {
+                    self.continue_loop(form);
                     Ok(())
                 }
                 Some(_) => {
@@ -1154,6 +1451,9 @@ impl<'c, 'a> Walk<'c, 'a> {
         latch: Option<BlockId>,
         exit: Option<BlockId>,
     ) -> Emit<()> {
+        if let Some(plan) = self.traversals.get(&header).copied() {
+            return self.emit_foreach(plan, latch, exit);
+        }
         // A latch of plain statements becomes a `for` update.
         let update = match latch {
             Some(latch)
@@ -1194,7 +1494,9 @@ impl<'c, 'a> Walk<'c, 'a> {
                 };
                 self.open(&format!("for (; {test}; {update}) {{"));
             }
-            LoopForm::While | LoopForm::Labeled(_) => self.open(&format!("while ({test}) {{")),
+            LoopForm::While | LoopForm::Labeled(_) | LoopForm::Foreach { .. } => {
+                self.open(&format!("while ({test}) {{"))
+            }
         }
         self.with_frame(frame, |walk| {
             match &condition {
@@ -1211,6 +1513,67 @@ impl<'c, 'a> Walk<'c, 'a> {
                 walk.line(&format!("{label}:"));
                 walk.sequence(latch.expect("labeled loops have a latch"))?;
             }
+            walk.trim_trailing("continue;");
+            Ok(())
+        })?;
+        self.close("}");
+        Ok(())
+    }
+
+    /// A foreach plan's loop as PHP's `foreach`. Validation proves the loop
+    /// visits each position of an exclusively borrowed collection once, in
+    /// order, and PHP's `foreach` yields the elements in that order, so it
+    /// binds the element (and a dictionary's key) the body reads. The
+    /// ordinal stays only when the body reads it.
+    fn emit_foreach(
+        &mut self,
+        plan: &'a mir::ForeachPlan,
+        latch: Option<BlockId>,
+        exit: Option<BlockId>,
+    ) -> Emit<()> {
+        let collection = self.local(plan.collection)?;
+        let iterable = match plan.projection {
+            mir::ForeachProjection::Main => collection,
+            mir::ForeachProjection::Keys => {
+                format!("__doria_collection_projection({collection}, true)")
+            }
+            mir::ForeachProjection::Values => {
+                format!("__doria_collection_projection({collection}, false)")
+            }
+        };
+        let value = self.local(plan.value_binding)?;
+        let key = match (plan.iteration_kind, plan.first_binding) {
+            (mir::ForeachIterationKind::DictionaryKey, Some(first)) => Some(self.local(first)?),
+            _ => None,
+        };
+        let binding = match &key {
+            Some(key) => format!("{key} => {value}"),
+            None => value.clone(),
+        };
+        self.open(&format!("foreach ({iterable} as {binding}) {{"));
+        let read_key = match (key, plan.projection) {
+            (Some(key), _) => Some(key),
+            (None, mir::ForeachProjection::Keys) => Some(value),
+            (None, _) => None,
+        };
+        if let Some(key) = read_key {
+            if let Some(cast) = self.key_cast(plan.collection)? {
+                self.line(&format!("{key} = {cast}{key};"));
+            }
+        }
+        let advance = if self.elided.contains(&plan.index) {
+            None
+        } else {
+            Some(format!("{}++;", self.local(plan.index)?))
+        };
+        let frame = Frame::Loop {
+            header: plan.header,
+            latch,
+            exit,
+            form: LoopForm::Foreach { advance },
+        };
+        self.with_frame(frame, |walk| {
+            walk.sequence(plan.body)?;
             walk.trim_trailing("continue;");
             Ok(())
         })?;
@@ -1296,6 +1659,18 @@ impl<'c, 'a> Walk<'c, 'a> {
         else {
             return malformed("conditionals index conditional constructs");
         };
+        // `&&`, `||` and `!` producing a value: one assignment of the
+        // condition's expression.
+        if self.plan.construct(id).origin == mir::StructureOrigin::Logical {
+            if let Some(result) = self.logical_result(then_entry, else_entry, merge) {
+                if self.expressible(&condition, then_entry, else_entry, true) {
+                    let value = self.condition_expression(&condition, then_entry, else_entry)?;
+                    let target = self.local(result)?;
+                    self.line(&format!("{target} = {value};"));
+                    return self.continue_after(merge);
+                }
+            }
+        }
         let test = self.condition(&condition, then_entry, else_entry)?;
         let then_reached = self.reachable[then_entry.0];
         let else_reached = self.reachable[else_entry.0];
@@ -1347,8 +1722,17 @@ impl<'c, 'a> Walk<'c, 'a> {
                 else_transfers,
             });
         }
-        // A compound condition: evaluate it into a flag, running each
-        // later test's own code only when the test is reached.
+        // A compound condition whose later tests run no code of their own
+        // is one PHP expression, which short-circuits as MIR's tests do.
+        if self.expressible(condition, when_true, when_false, true) {
+            return Ok(Test {
+                test: self.condition_expression(condition, when_true, when_false)?,
+                then_transfers: Vec::new(),
+                else_transfers: Vec::new(),
+            });
+        }
+        // Any other compound condition: evaluate it into a flag, running
+        // each later test's own code only when the test is reached.
         let flag = self.temporary("condition");
         let mut first = true;
         self.condition_flag(condition, &flag, &mut first, when_true, when_false)?;
@@ -1356,6 +1740,126 @@ impl<'c, 'a> Walk<'c, 'a> {
             test: format!("${flag}"),
             then_transfers: Vec::new(),
             else_transfers: Vec::new(),
+        })
+    }
+
+    /// The local a logical value's arms assign `true` and `false`, when
+    /// each arm does only that before reaching `merge`.
+    fn logical_result(
+        &self,
+        then_entry: BlockId,
+        else_entry: BlockId,
+        merge: Option<BlockId>,
+    ) -> Option<LocalId> {
+        let assigned = |entry: BlockId, expected: bool| {
+            let block = self.block(entry);
+            if !matches!(block.terminator, Terminator::Jump(next) if Some(next) == merge) {
+                return None;
+            }
+            match block.statements.as_slice() {
+                [Statement::AssignLocal {
+                    target,
+                    value:
+                        mir::Rvalue::Value(mir::ValueExpression::Bool(mir::BoolExpression::Use {
+                            operand: mir::Operand::Scalar(mir::ScalarValue::Bool(value)),
+                        })),
+                }] if *value == expected => Some(*target),
+                _ => None,
+            }
+        };
+        let result = assigned(then_entry, true)?;
+        (assigned(else_entry, false)? == result).then_some(result)
+    }
+
+    /// Whether a condition tree is one PHP expression: each test branches
+    /// straight to its outcomes, and each test after the first runs no code
+    /// before it.
+    fn expressible(
+        &self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+        first: bool,
+    ) -> bool {
+        match condition {
+            StructureCondition::Test { entry, decision } => {
+                let quiet = first
+                    || (entry == decision
+                        && self.reachable[entry.0]
+                        && self.block(*entry).statements.iter().all(|statement| {
+                            matches!(
+                                statement,
+                                Statement::SetDiagnosticSite { .. }
+                                    | Statement::ControlFlowPlan(_)
+                            )
+                        }));
+                let direct = |from: BlockId, to: BlockId| {
+                    self.transfers(from, to)
+                        .is_ok_and(|statements| statements.is_empty())
+                };
+                // A test MIR decided already jumps to its outcome.
+                quiet
+                    && match self.terminator(*decision) {
+                        Terminator::Branch {
+                            then_block,
+                            else_block,
+                            ..
+                        } => direct(*then_block, when_true) && direct(*else_block, when_false),
+                        Terminator::Jump(target) => {
+                            direct(*target, when_true) || direct(*target, when_false)
+                        }
+                        _ => false,
+                    }
+            }
+            StructureCondition::Not(inner) => {
+                self.expressible(inner, when_false, when_true, first)
+            }
+            StructureCondition::And(left, right) => {
+                self.expressible(left, right.entry(), when_false, first)
+                    && self.expressible(right, when_true, when_false, false)
+            }
+            StructureCondition::Or(left, right) => {
+                self.expressible(left, when_true, right.entry(), first)
+                    && self.expressible(right, when_true, when_false, false)
+            }
+        }
+    }
+
+    /// The PHP expression of a condition tree `expressible` accepts.
+    fn condition_expression(
+        &mut self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+    ) -> Emit<String> {
+        Ok(match condition {
+            StructureCondition::Test { decision, .. } => match self.terminator(*decision) {
+                Terminator::Branch { condition, .. } => self.bool(condition)?,
+                Terminator::Jump(target) => {
+                    // An outcome may itself be a decided test that leads on
+                    // to the other outcome, so the nearer one decides.
+                    let holds = *target == when_true
+                        || (*target != when_false
+                            && self
+                                .transfers(*target, when_true)
+                                .is_ok_and(|statements| statements.is_empty()));
+                    holds.to_string()
+                }
+                _ => return malformed("an expressible test does not branch"),
+            },
+            StructureCondition::Not(inner) => {
+                format!("!({})", self.condition_expression(inner, when_false, when_true)?)
+            }
+            StructureCondition::And(left, right) => {
+                let left = self.condition_expression(left, right.entry(), when_false)?;
+                let right = self.condition_expression(right, when_true, when_false)?;
+                format!("(({left}) && ({right}))")
+            }
+            StructureCondition::Or(left, right) => {
+                let left = self.condition_expression(left, when_true, right.entry())?;
+                let right = self.condition_expression(right, when_true, when_false)?;
+                format!("(({left}) || ({right}))")
+            }
         })
     }
 

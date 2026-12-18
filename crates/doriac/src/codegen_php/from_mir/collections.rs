@@ -443,7 +443,7 @@ impl<'a> Walk<'_, 'a> {
 
     /// A reference-capable place for the element at `index`, for a
     /// writable borrow of it.
-    fn element_place(
+    pub(super) fn element_place(
         &mut self,
         collection: LocalId,
         index: &Rvalue,
@@ -456,7 +456,20 @@ impl<'a> Walk<'_, 'a> {
         let values = self.local(collection)?;
         let site = self.site_arguments(span);
         Ok(match storage {
-            Storage::Bytes => return not_yet("writable borrows of a byte"),
+            Storage::Bytes => {
+                // A byte of `Bytes` is lent through a slot the statement
+                // writes back.
+                let position = self.temporary("loan_index");
+                let slot = self.temporary("loan");
+                self.loans.push(super::body::Loan {
+                    setup: vec![
+                        format!("${position} = {index};"),
+                        format!("${slot} = {values}->get(${position}, {site});"),
+                    ],
+                    writeback: format!("{values}->set(${position}, ${slot}, {site});"),
+                });
+                format!("${slot}")
+            }
             Storage::Map if positional => format!("__doria_collection_place_at({values}, {index})"),
             Storage::List | Storage::Map => {
                 format!("__doria_collection_place({values}, {index}, {keyed}, {site})")
@@ -520,13 +533,16 @@ impl<'a> Walk<'_, 'a> {
             Storage::Map => format!("__doria_collection_key_at({values}, {offset})"),
             _ => format!("{values}->keyAt({offset})"),
         };
-        // A PHP array stores an integer-like string key and a bool key as an
-        // integer; the key regains its type when read.
-        Ok(match (storage, definition.key) {
-            (Storage::Map, Some(Type::String)) => format!("(string) {key}"),
-            (Storage::Map, Some(Type::Scalar(ScalarType::Bool))) => format!("(bool) {key}"),
-            _ => key,
+        Ok(match key_cast(storage, definition.key) {
+            Some(cast) => format!("{cast}{key}"),
+            None => key,
         })
+    }
+
+    /// The cast that restores the type of a key PHP read from `collection`.
+    pub(super) fn key_cast(&self, collection: LocalId) -> Emit<Option<&'static str>> {
+        let (storage, definition) = self.storage_of(collection)?;
+        Ok(key_cast(storage, definition.key))
     }
 
     pub(super) fn collection_length(&self, collection: LocalId) -> Emit<String> {
@@ -578,64 +594,6 @@ impl<'a> Walk<'_, 'a> {
         let needle = self.rvalue(value)?;
         let values = self.local(collection)?;
         Ok(format!("__doria_collection_index_of({values}, {needle})"))
-    }
-
-    /// Writes an assignment to a local from a collection place the local
-    /// borrows writably: the local becomes a PHP reference to the place.
-    pub(super) fn collection_borrow(&mut self, value: &Rvalue) -> Emit<Option<String>> {
-        use mir::CollectionExpression as E;
-        let expression = match value {
-            Rvalue::Collection(expression)
-            | Rvalue::NullableCollection(mir::NullableCollectionExpression::Collection(
-                expression,
-            )) => expression,
-            Rvalue::NullableCollection(mir::NullableCollectionExpression::Local {
-                local,
-                transfer: false,
-                ..
-            }) => return Ok(Some(self.local(*local)?)),
-            Rvalue::NullableCollection(mir::NullableCollectionExpression::Property {
-                object,
-                property,
-                ..
-            }) => return Ok(Some(self.property(*object, *property)?)),
-            Rvalue::NullableCollection(mir::NullableCollectionExpression::Index {
-                source,
-                index,
-                positional,
-                index_span,
-                transfer: false,
-                ..
-            }) => {
-                return self
-                    .element_place(*source, index, *positional, *index_span)
-                    .map(Some)
-            }
-            _ => return Ok(None),
-        };
-        Ok(match expression {
-            E::Local {
-                local,
-                transfer: false,
-                ..
-            } => Some(self.local(*local)?),
-            E::Property {
-                object, property, ..
-            } => Some(self.property(*object, *property)?),
-            E::Index {
-                source,
-                index,
-                positional,
-                index_span,
-                transfer: false,
-                ..
-            } => Some(self.element_place(*source, index, *positional, *index_span)?),
-            E::SharedAccessPayload { access, .. } => {
-                let handle = self.local(*access)?;
-                Some(self.shared_payload(&handle, false))
-            }
-            _ => None,
-        })
     }
 
     pub(super) fn collection_statement(&mut self, statement: &mir::Statement) -> Emit<()> {
@@ -884,6 +842,16 @@ impl<'a> Walk<'_, 'a> {
     }
 }
 
+/// A PHP array stores an integer-like string key and a bool key as an
+/// integer; such a key regains its type through this cast when read.
+fn key_cast(storage: Storage, key: Option<Type>) -> Option<&'static str> {
+    match (storage, key) {
+        (Storage::Map, Some(Type::String)) => Some("(string) "),
+        (Storage::Map, Some(Type::Scalar(ScalarType::Bool))) => Some("(bool) "),
+        _ => None,
+    }
+}
+
 /// PHP helpers PHP output from MIR calls on collections.
 pub(in crate::codegen_php) const RUNTIME: &str = r#"
 function __doria_collection_missing(array $values, int|string $key, bool $dictionary, int $start, int $end, string $callable): never
@@ -1047,7 +1015,9 @@ function __doria_collection_pairs(array|__DoriaOrderedCollection $values): array
 function __doria_collection_values(array|__DoriaOrderedCollection $values): array
 {
     if (is_array($values)) { return array_values($values); }
-    return array_map(static fn(array $pair): mixed => $pair[1], $values->pairs());
+    $result = [];
+    foreach ($values->pairs() as [, $value]) { $result[] = $value; }
+    return $result;
 }
 
 function __doria_collection_map(array $pairs): array
@@ -1064,11 +1034,20 @@ function __doria_set_union(array $left, array $right): array
 
 function __doria_set_intersect(array $left, array $right): array
 {
-    return array_values(array_filter($left, static fn(mixed $value): bool => __doria_collection_index_of($right, $value) !== null));
+    $result = [];
+    foreach ($left as $value) {
+        if (__doria_collection_index_of($right, $value) !== null) { $result[] = $value; }
+    }
+    return $result;
 }
 
 function __doria_set_difference(array $left, array $right): array
 {
-    return array_values(array_filter($left, static fn(mixed $value): bool => __doria_collection_index_of($right, $value) === null));
+    $result = [];
+    foreach ($left as $value) {
+        if (__doria_collection_index_of($right, $value) === null) { $result[] = $value; }
+    }
+    return $result;
 }
 "#;
+
