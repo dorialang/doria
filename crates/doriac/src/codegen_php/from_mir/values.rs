@@ -106,6 +106,15 @@ impl Walk<'_, '_> {
                 // borrows. Any other value it takes rebinds it to a slot of
                 // its own.
                 if self.reference_locals.contains(target) {
+                    // PHP binds a reference to a variable only.
+                    if let Some(
+                        super::places::Place::Local(local)
+                        | super::places::Place::Property(local, _)
+                        | super::places::Place::SharedPayload(local),
+                    ) = super::places::place_of(value)
+                    {
+                        self.materialize(local)?;
+                    }
                     let place = match self.place(value)? {
                         Some(place) => place,
                         None => format!("__doria_value_slot({})", self.rvalue(value)?),
@@ -1501,6 +1510,13 @@ impl Walk<'_, '_> {
         let Some(receiver) = args.first() else {
             return malformed("a method call has no receiver");
         };
+        // The present arm of a null-safe construct calls the method on its
+        // operand: PHP's `?->` makes the test and the call one expression.
+        let null_safe = matches!(
+            receiver,
+            Rvalue::Class(mir::ClassExpression::NullableLocalAssumeNonNull { local, .. })
+                if Some(*local) == self.null_safe_operand
+        );
         let receiver = self.rvalue(receiver)?;
         let arguments = self.arguments(callee, args, 1, 0)?;
         if !dispatched && self.context.program.readable.parent_calls.contains(&span) {
@@ -1530,15 +1546,20 @@ impl Walk<'_, '_> {
             );
             return self.adapted_result(callee, call);
         }
-        Ok(self.sited(
+        let call = self.sited(
             Callee::Method {
                 receiver,
                 name,
-                null_safe: false,
+                null_safe,
             },
             arguments,
             span,
-        ))
+        );
+        if null_safe {
+            self.null_safe_operand = None;
+            self.null_safe_call = Some(call.clone());
+        }
+        Ok(call)
     }
 
     /// A method call on an object that may be absent: PHP's `?->` skips

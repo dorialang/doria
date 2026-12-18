@@ -34,10 +34,11 @@ pub struct StructurePlan {
     /// Compiler values that each hold one operand of a single source
     /// expression and that only that expression reads (Decision 0148,
     /// Amendment: Readable Facts In MIR): the displayed parts of a string
-    /// interpolation, concatenation or format, and the old value a compound
-    /// assignment reads. MIR evaluates each part ahead of the expression;
-    /// PHP output writes the part where the expression reads it when
-    /// nothing runs in between.
+    /// interpolation, concatenation or format, the old value a compound
+    /// assignment reads, the value of a call, the value of `&&`, `||` or
+    /// `!`, and the operand and value of `??` and of a null-safe call. MIR
+    /// evaluates each part ahead of the expression; PHP output writes the
+    /// part where the expression reads it when nothing runs in between.
     pub expression_parts: BTreeSet<LocalId>,
 }
 

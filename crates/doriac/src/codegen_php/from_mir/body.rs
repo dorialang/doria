@@ -9,6 +9,7 @@
 //! reaches every reachable block once, so writing PHP as it goes writes
 //! every block once, in structured form.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use super::{location, malformed, not_yet, Context, Emit};
@@ -110,9 +111,33 @@ pub(super) struct Walk<'c, 'a> {
     elided: HashSet<LocalId>,
     /// The expression parts written where their expression reads them.
     inline_parts: HashSet<LocalId>,
+    /// The operand each `??` or null-safe construct tests and then uses.
+    construct_operands: HashMap<StructureId, LocalId>,
+    /// The value each `&&`, `||`, `!`, `??` or null-safe construct gives.
+    construct_results: HashMap<StructureId, LocalId>,
     /// The PHP expression of each such part once its assignment is reached.
     inlined: HashMap<LocalId, String>,
+    /// The parts in `inlined` no written code has read yet, in the order
+    /// they were made.
+    held: RefCell<Vec<LocalId>>,
+    /// While writing a null-safe construct's present arm: the operand a
+    /// method call reaches with `?->`.
+    pub(super) null_safe_operand: Option<LocalId>,
+    /// The call written with `?->` on that operand.
+    pub(super) null_safe_call: Option<String>,
     temporaries: usize,
+}
+
+/// The walk state a tentative expression changes, restored when the
+/// expression cannot be written.
+struct Snapshot {
+    output: usize,
+    indent: usize,
+    temporaries: usize,
+    inlined: HashMap<LocalId, String>,
+    held: Vec<LocalId>,
+    pending_site: Option<usize>,
+    line_site: Option<usize>,
 }
 
 /// Where a statement or terminator sits in its block.
@@ -122,34 +147,113 @@ enum Site {
     Terminator,
 }
 
+/// Where PHP output writes compiler values inside the expressions that read
+/// them.
+#[derive(Default)]
+struct Inlining {
+    /// The expression parts written where their expression reads them.
+    parts: HashSet<LocalId>,
+    /// The operand a `??` or null-safe construct tests and then uses.
+    operands: HashMap<StructureId, LocalId>,
+    /// The value an `&&`, `||`, `!`, `??` or null-safe construct gives
+    /// its reader.
+    results: HashMap<StructureId, LocalId>,
+}
+
+/// Where an expression part is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    /// By the statement at this position of its block.
+    Statement(BlockId, usize),
+    /// By the checked call ending this block, whose success continues
+    /// straight into the reader's block.
+    Call(BlockId),
+}
+
 /// The expression parts PHP output writes inside the expression that reads
 /// them. A part qualifies when its one reader comes right after it, with
 /// only other qualifying parts of that reader in between, and the reader
 /// reads them in the order they were made: the part then runs exactly
-/// where MIR runs it.
-fn inline_parts(context: &Context<'_>, function: &mir::Function) -> HashSet<LocalId> {
+/// where MIR runs it. A checked call's value comes right before its
+/// success block when that block has no other way in and opens no
+/// construct of its own; a value construct's value comes right before its
+/// merge. The operand of `??` or of a null-safe call is read by the
+/// construct's test and once more by the arm where it is present.
+fn inline_parts(
+    context: &Context<'_>,
+    function: &mir::Function,
+    references: &HashSet<LocalId>,
+) -> Inlining {
     use crate::mir::local_access::{statement_locals, terminator_locals, LocalAccess};
-    let parts = &function.structure.expression_parts;
-    if parts.is_empty() {
-        return HashSet::new();
-    }
+    // PHP moves a value out only through a variable: a part read that way,
+    // and a writable borrow, which stays a PHP reference to its place, keep
+    // their locals. (A reference binds a held part once it is assigned to
+    // its local; see `bind_place`.)
+    let mut pinned: HashSet<LocalId> = references
+        .iter()
+        .copied()
+        .filter(|local| {
+            function
+                .locals
+                .get(local.0)
+                .is_some_and(|local| local.writable)
+        })
+        .collect();
     let modes = |callee: mir::FunctionId, position: usize| {
         context
             .function(callee)
             .ok()
             .and_then(|callee| callee.parameter_modes.get(position).copied())
     };
-    let mut writes: HashMap<LocalId, Vec<(BlockId, usize)>> = HashMap::new();
+    for block in &function.blocks {
+        for statement in &block.statements {
+            if matches!(statement, Statement::DropString { .. }) {
+                continue;
+            }
+            statement_locals(statement, &modes, &mut |local, access| {
+                if access == LocalAccess::Move {
+                    pinned.insert(local);
+                }
+            });
+        }
+        terminator_locals(&block.terminator, &modes, &mut |local, access| {
+            if access == LocalAccess::Move {
+                pinned.insert(local);
+            }
+        });
+    }
+    let parts: HashSet<LocalId> = function
+        .structure
+        .expression_parts
+        .iter()
+        .copied()
+        .filter(|part| !pinned.contains(part))
+        .collect();
+    if parts.is_empty() {
+        return Inlining::default();
+    }
+    let mut made: HashMap<LocalId, Vec<Made>> = HashMap::new();
     let mut readers: HashMap<LocalId, Vec<(BlockId, Site)>> = HashMap::new();
     let mut reads: HashMap<(BlockId, Site), Vec<LocalId>> = HashMap::new();
+    let mut predecessors = vec![0usize; function.blocks.len()];
     for block in &function.blocks {
+        for target in block.terminator.targets() {
+            if let Some(count) = predecessors.get_mut(target.0) {
+                *count += 1;
+            }
+        }
         let mut note = |site: Site, local: LocalId, access: LocalAccess| {
             if !parts.contains(&local) {
                 return;
             }
             match (access, site) {
                 (LocalAccess::Write, Site::Statement(index)) => {
-                    writes.entry(local).or_default().push((block.id, index));
+                    made.entry(local)
+                        .or_default()
+                        .push(Made::Statement(block.id, index));
+                }
+                (LocalAccess::Write, Site::Terminator) => {
+                    made.entry(local).or_default().push(Made::Call(block.id));
                 }
                 _ => {
                     readers.entry(local).or_default().push((block.id, site));
@@ -169,57 +273,215 @@ fn inline_parts(context: &Context<'_>, function: &mir::Function) -> HashSet<Loca
             note(Site::Terminator, local, access)
         });
     }
-    let mut inline = HashSet::new();
+    // Blocks where PHP opens a construct before the block's own code.
+    let mut opens: HashSet<BlockId> = function
+        .unsafe_regions
+        .iter()
+        .map(|region| region.entry)
+        .collect();
+    for construct in &function.structure.constructs {
+        match &construct.shape {
+            StructureShape::Loop { header, .. } => {
+                opens.insert(*header);
+            }
+            StructureShape::Try { body, .. } => {
+                opens.insert(*body);
+            }
+            StructureShape::Finalizer { protected, .. } => {
+                opens.insert(*protected);
+            }
+            StructureShape::Labeled { body, .. } => {
+                opens.insert(*body);
+            }
+            StructureShape::Conditional { .. }
+            | StructureShape::Switch { .. }
+            | StructureShape::Dispatch { .. } => {}
+        }
+    }
+    // A checked call's value, by the success block it continues into.
+    let mut calls = HashMap::new();
+    for block in &function.blocks {
+        if let Terminator::CheckedCall {
+            result: Some(result),
+            success,
+            ..
+        } = &block.terminator
+        {
+            if parts.contains(result)
+                && predecessors.get(success.0) == Some(&1)
+                && !opens.contains(success)
+            {
+                calls.insert(*result, (*success, block.id));
+            }
+        }
+    }
+    let mut inlining = Inlining::default();
+    // Value constructs: each arm ends by giving the construct's value.
+    let mut constructs = HashMap::new();
+    for (index, construct) in function.structure.constructs.iter().enumerate() {
+        let StructureShape::Conditional {
+            condition,
+            then_entry,
+            merge: Some(merge),
+            ..
+        } = &construct.shape
+        else {
+            continue;
+        };
+        let operand_construct = matches!(
+            construct.origin,
+            mir::StructureOrigin::Coalesce | mir::StructureOrigin::NullSafe
+        );
+        if !operand_construct && construct.origin != mir::StructureOrigin::Logical {
+            continue;
+        }
+        if opens.contains(merge) {
+            continue;
+        }
+        let arms: Vec<&mir::BasicBlock> = function
+            .blocks
+            .iter()
+            .filter(|block| block.terminator.targets().contains(merge))
+            .collect();
+        let given = |block: &mir::BasicBlock| {
+            let last = block
+                .statements
+                .iter()
+                .rposition(|statement| !matches!(statement, Statement::DropString { .. }))?;
+            match &block.statements[last] {
+                Statement::AssignLocal { target, .. } => Some((*target, last)),
+                _ => None,
+            }
+        };
+        let Some(&first) = arms.first() else {
+            continue;
+        };
+        let Some((result, _)) = given(first) else {
+            continue;
+        };
+        let positions: Option<Vec<Made>> = arms
+            .iter()
+            .map(|arm| match given(arm) {
+                Some((target, position)) if target == result => {
+                    Some(Made::Statement(arm.id, position))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(positions) = positions else {
+            continue;
+        };
+        if !parts.contains(&result)
+            || made.get(&result).map(Vec::len) != Some(positions.len())
+            || !positions
+                .iter()
+                .all(|position| made[&result].contains(position))
+        {
+            continue;
+        }
+        let id = StructureId(index);
+        constructs.insert(result, *merge);
+        inlining.results.insert(id, result);
+        if operand_construct {
+            let [(_, decision)] = condition.tests()[..] else {
+                continue;
+            };
+            let Some([operand]) = reads.get(&(decision, Site::Terminator)).map(Vec::as_slice)
+            else {
+                continue;
+            };
+            // The present arm's use of the operand belongs to the construct.
+            let Some(uses) = readers.get_mut(operand) else {
+                continue;
+            };
+            if uses.len() == 2 && uses.iter().any(|(block, _)| block == then_entry) {
+                uses.retain(|(block, _)| block != then_entry);
+                inlining.operands.insert(id, *operand);
+            }
+        }
+    }
     let facts = PartFacts {
-        writes,
+        made,
         readers,
         reads,
+        calls,
+        constructs,
+        statements: function
+            .blocks
+            .iter()
+            .map(|block| block.statements.len())
+            .collect(),
     };
     for ((block, site), read) in &facts.reads {
-        let mut next = match site {
+        let next = match site {
             Site::Statement(index) => *index,
             Site::Terminator => function.blocks[block.0].statements.len(),
         };
-        facts.claim(read, *block, &mut next, &mut inline);
+        facts.claim(read, &mut Some((*block, next)), &mut inlining.parts);
     }
-    inline
+    inlining
 }
 
 /// Where each expression part is made and read.
 struct PartFacts {
-    writes: HashMap<LocalId, Vec<(BlockId, usize)>>,
+    made: HashMap<LocalId, Vec<Made>>,
     readers: HashMap<LocalId, Vec<(BlockId, Site)>>,
     reads: HashMap<(BlockId, Site), Vec<LocalId>>,
+    /// Each checked call's value: its success block and the call's block.
+    calls: HashMap<LocalId, (BlockId, BlockId)>,
+    /// Each value construct's value, by its merge.
+    constructs: HashMap<LocalId, BlockId>,
+    /// The statement count of each block.
+    statements: Vec<usize>,
 }
 
 impl PartFacts {
-    /// Claims the longest run of `parts` made right before position `next`
-    /// of `block`, in the order a reader reads them; a claimed part's own
-    /// parts must be made right before it.
+    /// Claims the longest run of `parts` made right before the reader at
+    /// `cursor`, in the order the reader reads them; a claimed part's own
+    /// parts must be made right before it. Nothing is claimed past the
+    /// start of a value construct, whose own code runs before its value.
     fn claim(
         &self,
         parts: &[LocalId],
-        block: BlockId,
-        next: &mut usize,
+        cursor: &mut Option<(BlockId, usize)>,
         inline: &mut HashSet<LocalId>,
     ) {
         for part in parts.iter().rev() {
-            let made_once = self
-                .writes
-                .get(part)
-                .is_some_and(|writes| writes.len() == 1);
+            let Some((block, next)) = *cursor else {
+                return;
+            };
             let read_once = self
                 .readers
                 .get(part)
                 .is_some_and(|readers| readers.len() == 1);
-            if !made_once || !read_once || *next == 0 || self.writes[part][0] != (block, *next - 1)
-            {
+            if !read_once {
                 return;
             }
-            *next -= 1;
+            if let Some(merge) = self.constructs.get(part) {
+                if *merge != block || next != 0 {
+                    return;
+                }
+                inline.insert(*part);
+                *cursor = None;
+                return;
+            }
+            let Some([made]) = self.made.get(part).map(Vec::as_slice) else {
+                return;
+            };
+            let own = match *made {
+                Made::Statement(made_in, index) if made_in == block && index + 1 == next => {
+                    *cursor = Some((block, index));
+                    (block, Site::Statement(index))
+                }
+                Made::Call(call) if next == 0 && self.calls.get(part) == Some(&(block, call)) => {
+                    *cursor = Some((call, self.statements[call.0]));
+                    (call, Site::Terminator)
+                }
+                _ => return,
+            };
             inline.insert(*part);
-            if let Some(own) = self.reads.get(&(block, Site::Statement(*next))) {
-                self.claim(own, block, next, inline);
+            if let Some(own) = self.reads.get(&own) {
+                self.claim(own, cursor, inline);
             }
         }
     }
@@ -228,6 +490,8 @@ impl PartFacts {
 /// Whether a PHP expression needs no grouping as an operand: a variable,
 /// a property of one, a call, or a grouped expression.
 fn is_atom(expression: &str) -> bool {
+    // `?->` reaches a member as `->` does.
+    let expression = expression.replace("?->", "->");
     let name = |text: &str| {
         !text.is_empty()
             && text
@@ -241,10 +505,23 @@ fn is_atom(expression: &str) -> bool {
     let Some(open) = expression.find('(') else {
         return false;
     };
-    if !(open == 0 || name(&expression[..open])) || !expression.ends_with(')') {
+    if !(open == 0 || name(&expression[..open])) {
         return false;
     }
-    // The call's own parentheses must enclose the rest.
+    let Some(close) = closing(&expression, open) else {
+        return false;
+    };
+    if close == expression.len() - 1 {
+        return true;
+    }
+    // A call or grouped expression followed by a member access reads as a
+    // variable followed by it does.
+    let rest = &expression[close + 1..];
+    rest.starts_with("->") && is_atom(&format!("$_{rest}"))
+}
+
+/// The position of the parenthesis closing the one at `open`.
+fn closing(expression: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote = None;
     let mut escaped = false;
@@ -262,15 +539,15 @@ fn is_atom(expression: &str) -> bool {
             '"' | '\'' => quote = Some(character),
             '(' => depth += 1,
             ')' => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return open + index == expression.len() - 1;
+                    return Some(open + index);
                 }
             }
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// Whether code besides the traversal reads a foreach plan's ordinal: a
@@ -771,6 +1048,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 skipped.insert((plan.setup, start));
             }
         }
+        let reference_locals = reference_locals(context, function)?;
+        let inlining = inline_parts(context, function, &reference_locals);
         let callable = emit_php_string_literal(&match function.diagnostic_frame {
             mir::DiagnosticFrame::Forwarded(owner) => {
                 context.callable_name(context.function(owner)?)?
@@ -806,21 +1085,77 @@ impl<'c, 'a> Walk<'c, 'a> {
             pending_site: None,
             line_site: None,
             binds_reference: false,
-            reference_locals: reference_locals(context, function)?,
+            reference_locals,
             loans: Vec::new(),
             traversals,
             skipped,
             elided,
-            inline_parts: inline_parts(context, function),
+            inline_parts: inlining.parts,
+            construct_operands: inlining.operands,
+            construct_results: inlining.results,
             inlined: HashMap::new(),
+            held: RefCell::new(Vec::new()),
+            null_safe_operand: None,
+            null_safe_call: None,
             temporaries: 0,
         })
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            output: self.output.len(),
+            indent: self.indent,
+            temporaries: self.temporaries,
+            inlined: self.inlined.clone(),
+            held: self.held.borrow().clone(),
+            pending_site: self.pending_site,
+            line_site: self.line_site,
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.output.truncate(snapshot.output);
+        self.indent = snapshot.indent;
+        self.temporaries = snapshot.temporaries;
+        self.inlined = snapshot.inlined;
+        *self.held.borrow_mut() = snapshot.held;
+        self.pending_site = snapshot.pending_site;
+        self.line_site = snapshot.line_site;
+        self.null_safe_operand = None;
+        self.null_safe_call = None;
+    }
+
+    /// Assigns a part held back for its reader to its local, for a reader
+    /// that reads it more than once or binds a reference to it.
+    pub(super) fn materialize(&mut self, part: LocalId) -> Emit<()> {
+        if let Some(text) = self.inlined.remove(&part) {
+            self.held.borrow_mut().retain(|held| *held != part);
+            let name = self.local(part)?;
+            self.line(&format!("{name} = {text};"));
+        }
+        Ok(())
+    }
+
+    /// Holds a part's PHP expression back for its reader.
+    fn hold(&mut self, part: LocalId, text: String) {
+        self.inlined.insert(part, text);
+        self.held.borrow_mut().push(part);
     }
 
     pub(super) fn line(&mut self, line: &str) {
         self.line_site = None;
         if let Some(site) = self.pending_site.take() {
             self.set_site(site);
+        }
+        // A part this line does not read ran before it in MIR: it is
+        // assigned first, so it still runs first.
+        let held = std::mem::take(&mut *self.held.borrow_mut());
+        for part in held {
+            if let (Some(text), Some(name)) = (self.inlined.remove(&part), self.locals.get(part.0))
+            {
+                let assignment = format!("${name} = {text};");
+                self.write(&assignment);
+            }
         }
         self.write(line);
     }
@@ -905,6 +1240,7 @@ impl<'c, 'a> Walk<'c, 'a> {
             ));
         }
         if let Some(part) = self.inlined.get(&local) {
+            self.held.borrow_mut().retain(|held| *held != local);
             return Ok(if is_atom(part) {
                 part.clone()
             } else {
@@ -967,7 +1303,7 @@ impl<'c, 'a> Walk<'c, 'a> {
             let mark = walk.output.len();
             let text = walk.rvalue(value)?;
             if walk.output.len() == mark && walk.loans.is_empty() {
-                walk.inlined.insert(target, text);
+                walk.hold(target, text);
             } else {
                 let name = walk.local(target)?;
                 walk.line(&format!("{name} = {text};"));
@@ -1099,8 +1435,22 @@ impl<'c, 'a> Walk<'c, 'a> {
                 let callee = self.context.function(*function)?;
                 let place = Context::returns_place(callee.return_borrow, callee.return_type);
                 self.with_loans(|walk| {
+                    let mark = walk.output.len();
                     let call =
                         walk.binding_reference(place, |walk| walk.call(*function, args, *span))?;
+                    // A call whose Error simply propagates is an operand of
+                    // the expression that reads its value.
+                    if let Some(result) = result.filter(|result| walk.inline_parts.contains(result))
+                    {
+                        if !place
+                            && walk.output.len() == mark
+                            && walk.loans.is_empty()
+                            && walk.propagates(*error, *failure, None)
+                        {
+                            walk.hold(result, call);
+                            return Ok(());
+                        }
+                    }
                     let line = walk.assign_call_result(*result, call, place)?;
                     walk.checked(&line, *error, *failure, None)
                 })?;
@@ -1340,9 +1690,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         failure: BlockId,
         own_origin: Option<crate::source::Span>,
     ) -> Emit<()> {
-        let destination = self.error_destination();
-        if Some(failure) == destination || self.transparent(failure, error, own_origin, destination)
-        {
+        if self.propagates(error, failure, own_origin) {
             self.line(operation);
             return Ok(());
         }
@@ -1355,6 +1703,17 @@ impl<'c, 'a> Walk<'c, 'a> {
         self.with_frame(Frame::Arm { stop: None }, |walk| walk.region(failure))?;
         self.close("}");
         Ok(())
+    }
+
+    /// Whether an operation's Error leaves through PHP's exception alone.
+    fn propagates(
+        &self,
+        error: LocalId,
+        failure: BlockId,
+        own_origin: Option<crate::source::Span>,
+    ) -> bool {
+        let destination = self.error_destination();
+        Some(failure) == destination || self.transparent(failure, error, own_origin, destination)
     }
 
     /// Whether a failure edge only hands the Error on to `destination`:
@@ -1948,17 +2307,25 @@ impl<'c, 'a> Walk<'c, 'a> {
         else {
             return malformed("conditionals index conditional constructs");
         };
-        // `&&`, `||` and `!` producing a value: one assignment of the
-        // condition's expression.
-        if self.plan.construct(id).origin == mir::StructureOrigin::Logical {
-            if let Some(result) = self.logical_result(then_entry, else_entry, merge) {
-                if self.expressible(&condition, then_entry, else_entry, true) {
-                    let value = self.condition_expression(&condition, then_entry, else_entry)?;
-                    let target = self.local(result)?;
-                    self.line(&format!("{target} = {value};"));
-                    return self.continue_after(merge);
-                }
+        // A value construct is one PHP expression for its reader.
+        if let Some((result, value)) =
+            self.value_construct(id, &condition, then_entry, else_entry, merge)?
+        {
+            if self.inline_parts.contains(&result) {
+                self.hold(result, value);
+            } else {
+                let target = self.local(result)?;
+                self.line(&format!("{target} = {value};"));
             }
+            return self.continue_after(merge);
+        }
+        // Otherwise each arm assigns the construct's value, and an operand
+        // both the test and an arm read is assigned once first.
+        if let Some(result) = self.construct_results.get(&id) {
+            self.inline_parts.remove(result);
+        }
+        if let Some(operand) = self.construct_operands.get(&id).copied() {
+            self.materialize(operand)?;
         }
         let test = self.condition(&condition, then_entry, else_entry)?;
         let then_reached = self.reachable[then_entry.0];
@@ -2012,10 +2379,11 @@ impl<'c, 'a> Walk<'c, 'a> {
             });
         }
         // A compound condition whose later tests run no code of their own
-        // is one PHP expression, which short-circuits as MIR's tests do.
-        if self.expressible(condition, when_true, when_false, true) {
+        // but operands of their test is one PHP expression, which
+        // short-circuits as MIR's tests do.
+        if let Some(test) = self.tentative_condition(condition, when_true, when_false)? {
             return Ok(Test {
-                test: self.condition_expression(condition, when_true, when_false)?,
+                test,
                 then_transfers: Vec::new(),
                 else_transfers: Vec::new(),
             });
@@ -2030,6 +2398,155 @@ impl<'c, 'a> Walk<'c, 'a> {
             then_transfers: Vec::new(),
             else_transfers: Vec::new(),
         })
+    }
+
+    /// A condition tree as one PHP expression, when it is one; nothing is
+    /// written otherwise.
+    fn tentative_condition(
+        &mut self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+    ) -> Emit<Option<String>> {
+        if !self.expressible(condition, when_true, when_false, true) {
+            return Ok(None);
+        }
+        let snapshot = self.snapshot();
+        match self.condition_expression(condition, when_true, when_false)? {
+            Some(test) => Ok(Some(test)),
+            None => {
+                self.restore(snapshot);
+                Ok(None)
+            }
+        }
+    }
+
+    /// The value of an `&&`, `||` or `!`, `??` or null-safe construct as
+    /// one PHP expression, with the local it gives that value to.
+    fn value_construct(
+        &mut self,
+        id: StructureId,
+        condition: &StructureCondition,
+        then_entry: BlockId,
+        else_entry: BlockId,
+        merge: Option<BlockId>,
+    ) -> Emit<Option<(LocalId, String)>> {
+        let origin = self.plan.construct(id).origin;
+        let result = match origin {
+            mir::StructureOrigin::Logical => self.logical_result(then_entry, else_entry, merge),
+            mir::StructureOrigin::Coalesce | mir::StructureOrigin::NullSafe => {
+                self.construct_results.get(&id).copied()
+            }
+            _ => None,
+        };
+        let (Some(result), Some(merge)) = (result, merge) else {
+            return Ok(None);
+        };
+        // A reference stays bound to its place by its arms.
+        if self.reference_locals.contains(&result) && !self.inline_parts.contains(&result) {
+            return Ok(None);
+        }
+        if origin == mir::StructureOrigin::Logical {
+            return Ok(self
+                .tentative_condition(condition, then_entry, else_entry)?
+                .map(|value| (result, value)));
+        }
+        let Some(operand) = self.construct_operands.get(&id).copied() else {
+            return Ok(None);
+        };
+        let StructureCondition::Test { decision, .. } = condition else {
+            return Ok(None);
+        };
+        let Terminator::Branch {
+            condition: test,
+            then_block,
+            else_block,
+        } = self.terminator(*decision)
+        else {
+            return Ok(None);
+        };
+        if *then_block != then_entry || *else_block != else_entry {
+            return Ok(None);
+        }
+        let snapshot = self.snapshot();
+        let value =
+            self.operand_construct(origin, operand, test, then_entry, else_entry, merge, result)?;
+        if value.is_none() {
+            self.restore(snapshot);
+        }
+        Ok(value.map(|value| (result, value)))
+    }
+
+    /// `??` or a null-safe call on `operand`, which PHP tests for null as
+    /// MIR's presence test does.
+    #[allow(clippy::too_many_arguments)]
+    fn operand_construct(
+        &mut self,
+        origin: mir::StructureOrigin,
+        operand: LocalId,
+        test: &mir::BoolExpression,
+        then_entry: BlockId,
+        else_entry: BlockId,
+        merge: BlockId,
+        result: LocalId,
+    ) -> Emit<Option<String>> {
+        let subject = self.local(operand)?;
+        if self.bool(test)? != format!("{subject} !== null") {
+            return Ok(None);
+        }
+        if origin == mir::StructureOrigin::Coalesce {
+            // The present arm gives the operand itself.
+            if self.arm_value(then_entry, merge, result)?.as_deref() != Some(subject.as_str()) {
+                return Ok(None);
+            }
+            let Some(fallback) = self.arm_value(else_entry, merge, result)? else {
+                return Ok(None);
+            };
+            let fallback = if is_atom(&fallback) {
+                fallback
+            } else {
+                format!("({fallback})")
+            };
+            return Ok(Some(format!("{subject} ?? {fallback}")));
+        }
+        // The present arm gives the value of one method call on the
+        // operand, which `?->` skips with its arguments when the operand is
+        // null; the absent arm gives null.
+        self.null_safe_operand = Some(operand);
+        self.null_safe_call = None;
+        let present = self.arm_value(then_entry, merge, result)?;
+        let call = self.null_safe_call.take();
+        self.null_safe_operand = None;
+        let (Some(present), Some(call)) = (present, call) else {
+            return Ok(None);
+        };
+        if present != call && present != format!("({call})") {
+            return Ok(None);
+        }
+        if self.arm_value(else_entry, merge, result)?.as_deref() != Some("null") {
+            return Ok(None);
+        }
+        Ok(Some(call))
+    }
+
+    /// The value an arm gives `result` on its way to `merge`, when the arm
+    /// runs nothing else.
+    fn arm_value(
+        &mut self,
+        entry: BlockId,
+        merge: BlockId,
+        result: LocalId,
+    ) -> Emit<Option<String>> {
+        let mark = self.output.len();
+        let added = self.inline_parts.insert(result);
+        let written = self.with_frame(Frame::Arm { stop: Some(merge) }, |walk| walk.region(entry));
+        if added {
+            self.inline_parts.remove(&result);
+        }
+        written?;
+        let value = self.inlined.remove(&result);
+        self.held.borrow_mut().retain(|part| *part != result);
+        Ok(value.filter(|_| self.output.len() == mark && self.held.borrow().is_empty()))
     }
 
     /// The local a logical value's arms assign `true` and `false`, when
@@ -2060,9 +2577,9 @@ impl<'c, 'a> Walk<'c, 'a> {
         (assigned(else_entry, false)? == result).then_some(result)
     }
 
-    /// Whether a condition tree is one PHP expression: each test branches
-    /// straight to its outcomes, and each test after the first runs no code
-    /// before it.
+    /// Whether a condition tree may be one PHP expression: each test
+    /// branches straight to its outcomes, and each test after the first
+    /// runs no code before it but operands of its test.
     fn expressible(
         &self,
         condition: &StructureCondition,
@@ -2072,15 +2589,7 @@ impl<'c, 'a> Walk<'c, 'a> {
     ) -> bool {
         match condition {
             StructureCondition::Test { entry, decision } => {
-                let quiet = first
-                    || (entry == decision
-                        && self.reachable[entry.0]
-                        && self.block(*entry).statements.iter().all(|statement| {
-                            matches!(
-                                statement,
-                                Statement::SetDiagnosticSite { .. } | Statement::ControlFlowPlan(_)
-                            )
-                        }));
+                let quiet = first || self.operands_only(*entry, *decision);
                 let direct = |from: BlockId, to: BlockId| {
                     self.transfers(from, to)
                         .is_ok_and(|statements| statements.is_empty())
@@ -2111,45 +2620,144 @@ impl<'c, 'a> Walk<'c, 'a> {
         }
     }
 
-    /// The PHP expression of a condition tree `expressible` accepts.
+    /// Whether a test's code from `entry` to `decision` only records sites
+    /// and makes the parts its test reads: plain parts, and checked calls
+    /// each continuing straight on to the next block.
+    fn operands_only(&self, entry: BlockId, decision: BlockId) -> bool {
+        let mut block = entry;
+        loop {
+            if !self.reachable[block.0]
+                || self.anchors.contains_key(&block)
+                || self
+                    .function
+                    .unsafe_regions
+                    .iter()
+                    .any(|region| region.entry == block)
+                || self.switches.contains_key(&block)
+                || self.dispatches.contains_key(&block)
+                || (block != decision && self.conditionals.contains_key(&block))
+            {
+                return false;
+            }
+            let quiet = self
+                .block(block)
+                .statements
+                .iter()
+                .all(|statement| match statement {
+                    Statement::SetDiagnosticSite { .. } | Statement::ControlFlowPlan(_) => true,
+                    Statement::AssignLocal { target, .. } => self.inline_parts.contains(target),
+                    _ => false,
+                });
+            if !quiet {
+                return false;
+            }
+            if block == decision {
+                return true;
+            }
+            block = match self.terminator(block) {
+                Terminator::Jump(next) => *next,
+                Terminator::CheckedCall {
+                    result: Some(result),
+                    success,
+                    ..
+                } if self.inline_parts.contains(result) => *success,
+                _ => return false,
+            };
+        }
+    }
+
+    /// Whether a later test runs code of its own before its decision.
+    fn runs_code(&self, entry: BlockId, decision: BlockId) -> bool {
+        entry != decision
+            || self
+                .block(entry)
+                .statements
+                .iter()
+                .any(|statement| matches!(statement, Statement::AssignLocal { .. }))
+    }
+
+    /// The PHP expression of a condition tree `expressible` accepts, when
+    /// each later test's operands are PHP expressions too. Part of it may
+    /// be written when it is not.
     fn condition_expression(
         &mut self,
         condition: &StructureCondition,
         when_true: BlockId,
         when_false: BlockId,
-    ) -> Emit<String> {
-        Ok(match condition {
-            StructureCondition::Test { decision, .. } => match self.terminator(*decision) {
-                Terminator::Branch { condition, .. } => self.bool(condition)?,
-                Terminator::Jump(target) => {
-                    // An outcome may itself be a decided test that leads on
-                    // to the other outcome, so the nearer one decides.
-                    let holds = *target == when_true
-                        || (*target != when_false
-                            && self
-                                .transfers(*target, when_true)
-                                .is_ok_and(|statements| statements.is_empty()));
-                    holds.to_string()
+    ) -> Emit<Option<String>> {
+        self.condition_expression_from(condition, when_true, when_false, true)
+    }
+
+    fn condition_expression_from(
+        &mut self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+        first: bool,
+    ) -> Emit<Option<String>> {
+        Ok(Some(match condition {
+            StructureCondition::Test { entry, decision } => {
+                if !first && self.runs_code(*entry, *decision) {
+                    // The test's operands, held for the test to read.
+                    let mark = self.output.len();
+                    self.until.push(*decision);
+                    let result = self.sequence(*entry);
+                    self.until.pop();
+                    result?;
+                    if self.output.len() != mark {
+                        return Ok(None);
+                    }
                 }
-                _ => return malformed("an expressible test does not branch"),
-            },
+                match self.terminator(*decision) {
+                    Terminator::Branch { condition, .. } => self.bool(condition)?,
+                    Terminator::Jump(target) => {
+                        // An outcome may itself be a decided test that leads
+                        // on to the other outcome, so the nearer one decides.
+                        let holds = *target == when_true
+                            || (*target != when_false
+                                && self
+                                    .transfers(*target, when_true)
+                                    .is_ok_and(|statements| statements.is_empty()));
+                        holds.to_string()
+                    }
+                    _ => return malformed("an expressible test does not branch"),
+                }
+            }
             StructureCondition::Not(inner) => {
-                format!(
-                    "!({})",
-                    self.condition_expression(inner, when_false, when_true)?
-                )
+                let Some(inner) =
+                    self.condition_expression_from(inner, when_false, when_true, first)?
+                else {
+                    return Ok(None);
+                };
+                format!("!({inner})")
             }
             StructureCondition::And(left, right) => {
-                let left = self.condition_expression(left, right.entry(), when_false)?;
-                let right = self.condition_expression(right, when_true, when_false)?;
+                let Some(left) =
+                    self.condition_expression_from(left, right.entry(), when_false, first)?
+                else {
+                    return Ok(None);
+                };
+                let Some(right) =
+                    self.condition_expression_from(right, when_true, when_false, false)?
+                else {
+                    return Ok(None);
+                };
                 format!("(({left}) && ({right}))")
             }
             StructureCondition::Or(left, right) => {
-                let left = self.condition_expression(left, when_true, right.entry())?;
-                let right = self.condition_expression(right, when_true, when_false)?;
+                let Some(left) =
+                    self.condition_expression_from(left, when_true, right.entry(), first)?
+                else {
+                    return Ok(None);
+                };
+                let Some(right) =
+                    self.condition_expression_from(right, when_true, when_false, false)?
+                else {
+                    return Ok(None);
+                };
                 format!("(({left}) || ({right}))")
             }
-        })
+        }))
     }
 
     /// Evaluates a compound condition into `flag`. Each test leads to

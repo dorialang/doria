@@ -11371,6 +11371,9 @@ impl<'semantic> LoweringContext<'semantic> {
         // an independently owned result may be mutated, while a returned view
         // retains the readonly/writable mode of its checked return contract.
         self.locals[local.0].writable = call_result_is_writable(owned, return_borrow);
+        // The call's value is an operand of the expression that encloses
+        // the call.
+        self.structure.expression_parts.insert(local);
         local
     }
 
@@ -16956,6 +16959,7 @@ fn lower_short_circuit_bool_rvalue(
     let when_false = context.create_block();
     let merge = context.create_block();
     let result = context.declare_borrowed_temp(bool_type, false);
+    context.structure.expression_parts.insert(result);
     lower_condition_to_blocks(expr, when_true, when_false, context)?.record(
         mir::StructureOrigin::Logical,
         expr.span(),
@@ -17065,6 +17069,8 @@ fn lower_coalesce_rvalue(
         target: left_local,
         value: left_value,
     });
+    // The left operand and the result belong to the `??` expression alone.
+    context.structure.expression_parts.insert(left_local);
 
     let present_block = context.create_block();
     let absent_block = context.create_block();
@@ -17097,6 +17103,7 @@ fn lower_coalesce_rvalue(
                 .contains(&site),
         )
     };
+    context.structure.expression_parts.insert(result_local);
 
     context.current_block = Some(present_block);
     let present_value = if expected == left_type {
@@ -23192,6 +23199,8 @@ fn materialize_null_safe_call(
         target: receiver,
         value: object,
     });
+    // The receiver is the `?->` expression's operand.
+    context.structure.expression_parts.insert(receiver);
     null_safe_call_on(
         receiver,
         receiver_type,

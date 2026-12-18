@@ -2211,13 +2211,7 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     // The initializer runs once; each name then receives its value in order.
     let value_call = format!("{}()", php_function_name("value"));
     assert_eq!(php.matches(&format!(" = {value_call};")).count(), 1);
-    let initializer = php
-        .lines()
-        .find(|line| line.contains(&format!(" = {value_call};")))
-        .expect("grouped initializer");
-    let (temporary, _) = initializer.trim().split_once(" = ").unwrap();
-    assert_ne!(temporary, "$__doria_grouped_value0");
-    assert!(php.contains(&format!("$first = $second = $third = {temporary};")));
+    assert!(php.contains(&format!("$first = $second = $third = {value_call};")));
 
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",
@@ -5422,15 +5416,11 @@ function read(?Label $left, ?Label $right): ?string
     .expect("coalesced member receivers should lower to PHP");
 
     assert_php_operation(&php, "$left ?? $right");
-    // The coalesced receiver is staged once in its statement region and the
-    // null-safe call reads that operand; no expression closure is emitted.
+    // The coalesced receiver is evaluated once, as the null-safe call's
+    // grouped receiver; no expression closure is emitted.
     let body = php_function_body(&php, "read");
     assert!(!body.contains("function() use"), "{php}");
-    assert!(
-        body.contains("?->text(); } finally { __doria_operation_leave("),
-        "{php}"
-    );
-    assert!(body.contains("return $__doria_operation_value"));
+    assert!(body.contains(" = ($left ?? $right)?->text();"), "{php}");
     let read = php_function_name("read");
     let label = php_type_name("Label");
     assert_php_execution(&php, &format!("echo {read}(null, null) === null ? 'null:' : 'wrong:'; echo {read}(new {label}(), null); echo ':'; echo {read}(null, new {label}());"), b"null:label:label", 0);
