@@ -61,11 +61,12 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   syntax-tree emitter called are removed. PHP output loads the native
   runtime when MIR lowering records that the program's own code holds
   native-backed storage or reads the clock for a deadline
-  (`mir::Program::holds_native_storage`), when it uses the terminal, or
-  when written code transfers standard bytes or asks for a readiness
-  source. Still open: PHP output from MIR constructs byte-region and
-  outcome objects inside loops, and a program that takes a standard
-  stream object loads the runtime even when it transfers no bytes.
+  (`mir::Program::holds_native_storage`), when its own code operates a
+  standard device (`mir::Program::operates_standard_device`: it calls a
+  device member, or converts a device to an interface or mixed value and
+  dispatches a stream transfer through an interface), when it uses the
+  terminal, or when it calls a byte intrinsic. Still open: PHP output
+  from MIR constructs byte-region and outcome objects inside loops.
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR

@@ -109,12 +109,9 @@ function check_stage30g_list_algorithms(string $root): array
         'fn validate_list_algorithm_region_does_not_mutate_sources(',
         'List algorithm traversal cannot mutate its source or consume its callback',
     ]);
-    $require($paths['php'], $files['php'], [
-        'fn emit_list_algorithm_call(',
-        'Expr::ListAlgorithmCall(call)',
-        'foreach',
-        '__DoriaCell',
-    ]);
+    // MIR lowering writes each list algorithm as a loop, so PHP output
+    // writes it as the MIR it reads.
+    $require($paths['php'], $files['php'], ['foreach']);
     $forbid($paths['php'], $files['php'], ['array_map(', 'array_filter(', 'array_reduce(']);
 
     $require($paths['tests'], $files['tests'], [

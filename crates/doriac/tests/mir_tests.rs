@@ -248,6 +248,7 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -983,6 +984,7 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -1689,6 +1691,7 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -3314,6 +3317,7 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

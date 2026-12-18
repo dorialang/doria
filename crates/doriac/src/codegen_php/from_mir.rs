@@ -12,6 +12,7 @@
 //! It writes every declaration the program uses, the compiler-known ones
 //! included, and the program's entry.
 
+pub(super) mod assertions;
 mod body;
 mod closures;
 pub(super) mod collections;
@@ -66,8 +67,8 @@ pub(super) fn malformed<T>(message: impl Into<String>) -> Emit<T> {
 pub(super) struct ProgramText {
     pub(super) declarations: String,
     pub(super) entry: String,
-    /// Whether the program's code calls the native standard I/O device,
-    /// which needs the shared runtime.
+    /// Whether the program's code calls a byte intrinsic, which transfers
+    /// through the shared runtime's standard I/O.
     pub(super) native_standard_io: bool,
 }
 
@@ -90,7 +91,7 @@ pub(super) struct Context<'a> {
     closure_classes: HashMap<mir::ClosureDescriptorId, Option<ClassId>>,
     /// Whether no drop in the program can be observed.
     drops_unobservable: bool,
-    /// Set when code calls the native standard I/O device.
+    /// Set when code calls a byte intrinsic.
     native_standard_io: Cell<bool>,
 }
 
@@ -131,8 +132,10 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// Records that code calls the native standard I/O device, so the
-    /// program loads the shared runtime.
+    /// Records that code calls a byte intrinsic, so the program loads the
+    /// shared runtime. Only the program's own code calls one; a standard
+    /// device's transfers, which compiler-owned code writes whether or not
+    /// the program uses them, are `mir::Program::operates_standard_device`.
     pub(super) fn uses_native_standard_io(&self) {
         self.native_standard_io.set(true);
     }
@@ -693,7 +696,7 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             .error_descriptors
             .get(descriptor.0)
             .map_or_else(|| malformed("class names a missing error descriptor"), Ok)?;
-        emit_error_contract(descriptor, output);
+        emit_error_contract(context, descriptor, output)?;
     }
     for property in class
         .properties
@@ -830,8 +833,14 @@ fn emit_cleanup_method(declaration: &str, lines: &[String], output: &mut String)
 }
 
 /// The error contract every Doria Error class offers the PHP runtime: its
-/// descriptor and the origin a throw records.
-fn emit_error_contract(descriptor: &mir::ErrorDescriptor, output: &mut String) {
+/// descriptor and the origin a throw records. An AssertionError also offers
+/// the facts its descriptor projects, in the descriptor's slot order, which
+/// the test outcome record reads.
+fn emit_error_contract(
+    context: &Context<'_>,
+    descriptor: &mir::ErrorDescriptor,
+    output: &mut String,
+) -> Emit<()> {
     output.push_str(&format!(
         "    private int $__doriaErrorOrigin = 0;
     private string $__doriaErrorCallable = \"main\";
@@ -860,6 +869,25 @@ fn emit_error_contract(descriptor: &mir::ErrorDescriptor, output: &mut String) {
         emit_php_string_literal(&descriptor.type_name),
         descriptor.io_transferred_byte_count_property.is_some(),
     ));
+    if let Some(assertion) = &descriptor.assertion {
+        let facts = assertion
+            .fact_properties
+            .iter()
+            .map(|property| {
+                let class = context.class(property.class)?;
+                class
+                    .properties
+                    .get(property.index)
+                    .map(|definition| format!("$this->{}", definition.name))
+                    .map_or_else(|| malformed("assertion facts name a missing property"), Ok)
+            })
+            .collect::<Emit<Vec<_>>>()?;
+        output.push_str(&format!(
+            "    public function __doriaAssertionFacts(): array\n    {{\n        return [{}];\n    }}\n\n",
+            facts.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// The PHP interfaces of the program's interface types: one marker per

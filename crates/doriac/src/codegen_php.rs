@@ -1015,6 +1015,7 @@ pub fn generate_artifact(
     output.push_str(PHP_STAGE26_COLLECTION_HELPERS);
     output.push_str(core_collection::RUNTIME);
     output.push_str(from_mir::RUNTIME);
+    output.push_str(from_mir::assertions::RUNTIME);
     output.push_str(from_mir::collections::RUNTIME);
     output.push_str(from_mir::mixed::RUNTIME);
     if let Some(runtime) = &runtime {

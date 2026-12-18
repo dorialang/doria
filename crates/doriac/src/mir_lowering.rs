@@ -2813,8 +2813,10 @@ fn lower_program_impl(
     c_entries.sort_by_key(|id| id.0);
     let checked = &program.semantic_info;
     let holds_native_storage = native_storage::holds_native_storage(program);
+    let operates_standard_device = native_storage::operates_standard_device(program);
     let mut program = mir::Program {
         holds_native_storage,
+        operates_standard_device,
         interface_types,
         interface_vtables,
         sources: program

@@ -50,6 +50,8 @@ function check_stage34_inheritance(string $root): array
         'cranelift' => 'crates/doriac/src/codegen_cranelift.rs',
         'llvm' => 'crates/doriac/src/codegen_llvm.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
+        'phpMir' => 'crates/doriac/src/codegen_php/from_mir.rs',
+        'phpValues' => 'crates/doriac/src/codegen_php/from_mir/values.rs',
         'runtime' => 'crates/doria-rt/src/lib.rs',
         'incremental' => 'crates/doriac/src/incremental.rs',
         'tests' => 'crates/doriac/tests/stage34_inheritance_tests.rs',
@@ -210,10 +212,10 @@ function check_stage34_inheritance(string $root): array
         'callee_definition.virtual_slot',
         'class.dynamic-drop.call',
     ]);
-    $require($paths['php'], $files['php'], [
-        'direct_parent_calls',
-        'parent::__construct();',
-        'parent::__destruct();',
+    $require($paths['phpMir'], $files['phpMir'], ['parent::__destruct();']);
+    $require($paths['phpValues'], $files['phpValues'], [
+        'readable.parent_calls',
+        'format!("parent::{name}")',
     ]);
     $require($paths['runtime'], $files['runtime'], [
         'payload_descriptor',

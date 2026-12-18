@@ -662,7 +662,6 @@ impl super::body::Walk<'_, '_> {
                 self.outcome_method(outcome.id)?
             ),
             Io::TransferStandardBytes { stream, region, .. } => {
-                self.context.uses_native_standard_io();
                 format!(
                     "__DoriaNativeStandardIo::get()->transfer({}, {}, {})",
                     stream.runtime_tag(),

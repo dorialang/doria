@@ -161,6 +161,12 @@ pub struct Program {
     /// owned declarations are always reachable, so the classes above cannot
     /// say this; PHP output loads the runtime only when it is true.
     pub holds_native_storage: bool,
+    /// Whether the program's own code operates a standard device: it calls
+    /// a member of one, or converts one to an interface or mixed value and
+    /// dispatches a stream transfer through an interface. The devices'
+    /// transfer methods are always reachable, so PHP output reads this to
+    /// select the shared runtime's standard I/O.
+    pub operates_standard_device: bool,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,

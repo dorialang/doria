@@ -42,6 +42,7 @@ function check_stage31_slice1_namespaces(string $root): array
         'hir' => 'crates/doriac/src/hir.rs',
         'mir' => 'crates/doriac/src/mir.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
+        'phpMir' => 'crates/doriac/src/codegen_php/from_mir.rs',
         'tests' => 'crates/doriac/tests/stage31_namespace_tests.rs',
         'fixture' => 'examples/native/main_stage31_namespaces.doria',
         'manifest' => 'crates/doriac/tests/fixtures/native_parity_examples.txt',
@@ -125,7 +126,8 @@ function check_stage31_slice1_namespaces(string $root): array
     ]);
     $require($paths['hir'], $files['hir'], ['pub semantic_info: crate::semantics::SemanticInfo']);
     $require($paths['mir'], $files['mir'], ['CompilationContext', 'GlobalSymbolFacts']);
-    $require($paths['php'], $files['php'], ['php_type_symbol', 'php_constant_symbol', '__DoriaType_', "SCRIPT_FILENAME", '__FILE__']);
+    $require($paths['php'], $files['php'], ['php_type_symbol', 'php_constant_symbol', '__DoriaType_']);
+    $require($paths['phpMir'], $files['phpMir'], ["SCRIPT_FILENAME", '__FILE__']);
     $require($paths['tests'], $files['tests'], [
         'one_resolver_canonicalizes_every_name_bearing_semantic_role',
         'canonical_io_requires_qualification_or_an_explicit_import',

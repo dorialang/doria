@@ -965,7 +965,31 @@ impl Walk<'_, '_> {
             (mir::StringIntrinsicKind::FromBytes, [bytes]) => {
                 Ok(format!("{}->__doriaUtf8String()", self.rvalue(bytes)?))
             }
-            _ => super::rejections::string_operation(call),
+            // A test assertion's failure text (`from_mir::assertions`).
+            (kind, args) => {
+                let function = match kind {
+                    mir::StringIntrinsicKind::AssertionQuote => "__doria_assertion_quote",
+                    mir::StringIntrinsicKind::AssertionDifference => "__doria_assertion_difference",
+                    mir::StringIntrinsicKind::AssertionBytesDifference => {
+                        "__doria_assertion_bytes_difference"
+                    }
+                    mir::StringIntrinsicKind::AssertionCountDifference => {
+                        "__doria_assertion_count_difference"
+                    }
+                    mir::StringIntrinsicKind::AssertionErrorPresentation => {
+                        "__doria_assertion_error_presentation"
+                    }
+                    mir::StringIntrinsicKind::AssertionCollectionPresentation => {
+                        "__doria_assertion_collection_presentation"
+                    }
+                    _ => return super::rejections::string_operation(call),
+                };
+                let args = args
+                    .iter()
+                    .map(|arg| self.rvalue(arg))
+                    .collect::<Emit<Vec<_>>>()?;
+                Ok(format!("{function}({})", args.join(", ")))
+            }
         }
     }
 
@@ -1256,14 +1280,11 @@ impl Walk<'_, '_> {
                 "{}->__doriaOwner()->readinessSource",
                 self.local(*file)?
             )),
-            ClassExpression::StandardReadinessSource { class, stream, .. } => {
-                self.context.uses_native_standard_io();
-                Ok(format!(
-                    "__DoriaNativeStandardIo::get()->source({}, {}::class)",
-                    stream.runtime_tag(),
-                    self.context.names.class_symbol(*class)?
-                ))
-            }
+            ClassExpression::StandardReadinessSource { class, stream, .. } => Ok(format!(
+                "__DoriaNativeStandardIo::get()->source({}, {}::class)",
+                stream.runtime_tag(),
+                self.context.names.class_symbol(*class)?
+            )),
         }
     }
 

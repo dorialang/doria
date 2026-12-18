@@ -33,6 +33,7 @@ function check_stage30h_closure_completion(string $root): array
         'mir' => 'crates/doriac/src/mir.rs',
         'lowering' => 'crates/doriac/src/mir_lowering.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
+        'phpNames' => 'crates/doriac/src/codegen_php/from_mir/names.rs',
         'runtime' => 'crates/doria-rt/src/mixed.rs',
         'runtimeExports' => 'crates/doria-rt/src/lib.rs',
         'nativeManifest' => 'crates/doriac/tests/fixtures/native_closures/manifest.txt',
@@ -77,9 +78,8 @@ function check_stage30h_closure_completion(string $root): array
         'MixedTag::Function(function_type)',
         'FunctionExpression::MixedPayload',
     ]);
-    $require($paths['php'], $files['php'], [
-        'ResolvedType::Function(_) => resolved_type_identity(ty)',
-        'fn resolved_type_identity(ty: &ResolvedType)',
+    $require($paths['phpNames'], $files['phpNames'], [
+        'Type::Function(id) => self.function_identity(*id)?',
     ]);
     $require($paths['runtime'], $files['runtime'], ['borrowed_aggregate_shells_never_claim_the_copied_payload']);
     $require($paths['runtimeExports'], $files['runtimeExports'], ['dr_v3_mixed_new_aggregate_borrowed']);

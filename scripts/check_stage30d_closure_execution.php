@@ -45,6 +45,7 @@ function check_stage30d_closure_execution(string $root): array
         'cranelift' => 'crates/doriac/src/codegen_cranelift.rs',
         'llvm' => 'crates/doriac/src/codegen_llvm.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
+        'phpClosures' => 'crates/doriac/src/codegen_php/from_mir/closures.rs',
         'executionTests' => 'crates/doriac/tests/stage30d_closure_execution_tests.rs',
         'malformedTests' => 'crates/doriac/tests/stage30d_malformed_mir_tests.rs',
         'manifestTests' => 'crates/doriac/tests/stage30d_debug_manifest_tests.rs',
@@ -121,8 +122,7 @@ function check_stage30d_closure_execution(string $root): array
         $forbid($paths[$key], $files[$key], ['"E0641"']);
     }
     $require($paths['backend'], $files['backend'], [
-        'Some(lower_validated_mir(program)?)',
-        'codegen_php::generate_artifact(program, mir.as_ref(), linking)',
+        'codegen_php::generate_artifact(&lower_validated_mir(program)?, linking)',
     ]);
     $forbid($paths['backend'], $files['backend'], [
         'Closure PHP Output Is Not Yet Available',
@@ -131,9 +131,9 @@ function check_stage30d_closure_execution(string $root): array
     $forbid($paths['backend'], $files['backend'], ['Closure Native Execution Is Not Yet Available']);
     $forbid($paths['cranelift'], $files['cranelift'], ['before the Stage 30e boundary']);
     $forbid($paths['llvm'], $files['llvm'], ['before the Stage 30e boundary']);
-    $require($paths['php'], $files['php'], [
-        'PhpClosurePlan',
-        'validated MIR must back executable PHP closures',
+    // PHP output writes each closure from its validated MIR descriptor.
+    $require($paths['phpClosures'], $files['phpClosures'], [
+        'final class {carrier} implements __DoriaFunctionValue',
     ]);
 
     $require($paths['executionTests'], $files['executionTests'], [

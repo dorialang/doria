@@ -1,11 +1,14 @@
-//! Whether a program's own code holds native-backed values.
+//! Whether a program's own code holds native-backed values or operates a
+//! standard device.
 //!
 //! PHP output loads the shared native runtime only for a program whose code
-//! can hold storage the runtime owns. Every declaration of a compiler-owned
-//! source is reachable (Decision 0148 section 17), so the classes MIR holds
-//! cannot answer this: a program that names a stream interface holds the
-//! file classes too. Checking can: it records the type of every expression,
-//! signature, property and enum payload the program's own code writes.
+//! can hold storage the runtime owns or transfer through a standard device.
+//! Every declaration of a compiler-owned source is reachable (Decision 0148
+//! section 17), so the classes and methods MIR holds cannot answer this: a
+//! program that names a stream interface holds the file classes and the
+//! standard devices' transfer methods too. Checking can: it records the type
+//! of every expression, signature, property and enum payload the program's
+//! own code writes, and the target of every call it makes.
 
 use std::collections::HashSet;
 
@@ -69,6 +72,103 @@ pub(super) fn holds_native_storage(program: &hir::Program) -> bool {
                     .flat_map(|case| &case.payload)
                     .any(|payload| holds(&payload.ty, &runtime_classes))
         })
+}
+
+/// Whether code outside the compiler-owned sources operates a standard
+/// device: it calls a member of `StandardInput`, `StandardOutput` or
+/// `StandardError`, or one a generic call can select; it hands a device to
+/// generic code as a type argument (a `LineReader<StandardInput>` reads
+/// through it); or it converts a device to an interface or mixed value and
+/// dispatches a stream read, write or pending transfer through an
+/// interface. A standard device transfers through the shared runtime, so
+/// its use selects the runtime's standard I/O for the whole program before
+/// any input is read.
+pub(super) fn operates_standard_device(program: &hir::Program) -> bool {
+    use crate::compiler_known_stream::{standard_device, StreamOperation};
+    let checked = &program.semantic_info;
+    let own = |span: crate::source::Span| !span.source.is_compiler_owned();
+    let mut erased = false;
+    let mut dispatches = false;
+    let targets = checked.call_targets.iter().chain(
+        checked
+            .property_accessor_calls
+            .iter()
+            .filter_map(|(span, calls)| Some((span, &calls.getter.as_ref()?.target))),
+    );
+    for (_, target) in targets.filter(|(span, _)| own(**span)) {
+        match target {
+            CallableTarget::Method { class_type, .. }
+                if standard_device(&class_type.name).is_some() =>
+            {
+                return true;
+            }
+            CallableTarget::InterfaceMethod { requirement, .. } => {
+                dispatches |= StreamOperation::from_requirement(*requirement)
+                    .is_some_and(|operation| operation != StreamOperation::ReadinessSource);
+            }
+            CallableTarget::ConstrainedMethod {
+                requirement,
+                implementations,
+                ..
+            } => {
+                if implementations.iter().any(|implementation| {
+                    standard_device(&implementation.declaring_class.name).is_some()
+                }) {
+                    return true;
+                }
+                dispatches |= StreamOperation::from_requirement(*requirement)
+                    .is_some_and(|operation| operation != StreamOperation::ReadinessSource);
+            }
+            _ => {}
+        }
+    }
+    let device = |ty: &ResolvedType| matches!(ty, ResolvedType::Class(class) if standard_device(&class.name).is_some());
+    let mut generic_arguments = checked
+        .generic_call_specializations
+        .iter()
+        .filter(|(span, _)| own(**span))
+        .flat_map(|(_, specialization)| &specialization.arguments)
+        .map(|crate::semantics::GenericArgument::Type(ty)| ty);
+    if generic_arguments.any(|ty| mentions(ty, &device)) {
+        return true;
+    }
+    for (span, ty) in checked
+        .expression_types
+        .iter()
+        .filter(|(span, _)| own(**span))
+    {
+        if let ResolvedType::Class(class) = ty {
+            if class
+                .arguments
+                .iter()
+                .any(|argument| mentions(argument, &device))
+            {
+                return true;
+            }
+        }
+        let ty = match ty {
+            ResolvedType::Nullable(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        erased |= device(ty)
+            && (checked.interface_conversion_types.contains_key(span)
+                || checked.mixed_box_plans.contains_key(span));
+    }
+    erased && dispatches
+}
+
+/// Whether the type is, or names among its arguments, a type `matches`
+/// accepts.
+fn mentions(ty: &ResolvedType, matches: &impl Fn(&ResolvedType) -> bool) -> bool {
+    matches(ty)
+        || match ty {
+            ResolvedType::Class(class) => class
+                .arguments
+                .iter()
+                .any(|argument| mentions(argument, matches)),
+            ResolvedType::Nullable(inner) => mentions(inner, matches),
+            _ => false,
+        }
 }
 
 fn runtime_declaration(source: SourceId) -> bool {

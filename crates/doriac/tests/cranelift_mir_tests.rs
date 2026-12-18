@@ -622,6 +622,7 @@ fn void_program() -> Program {
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

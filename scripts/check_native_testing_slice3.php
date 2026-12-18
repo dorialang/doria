@@ -13,6 +13,8 @@ $files = [
     'validation' => 'crates/doriac/src/mir_validation.rs',
     'runtime' => 'crates/doria-rt/src/string_ops.rs',
     'php' => 'crates/doriac/src/codegen_php.rs',
+    'php_errors' => 'crates/doriac/src/codegen_php/from_mir.rs',
+    'php_assertions' => 'crates/doriac/src/codegen_php/from_mir/assertions.rs',
     'cli' => 'crates/doriac/src/main.rs',
     'tests' => 'crates/doriac/tests/native_testing_slice1_tests.rs',
 ];
@@ -85,9 +87,16 @@ $required = [
         'const ITEM_LIMIT: usize = 8',
     ],
     'php' => [
-        '__doria_assertion_collection_presentation',
         '__DoriaCheckedError',
         '__doria_write_assertion_outcome_v4',
+    ],
+    'php_errors' => [
+        'descriptor.io_transferred_byte_count_property.is_some()',
+    ],
+    'php_assertions' => [
+        '__doria_assertion_collection_presentation',
+        '__doria_assertion_count_difference',
+        '__doria_assertion_error_presentation',
     ],
     'cli' => ['difference_present', 'difference'],
     'tests' => [
@@ -109,7 +118,7 @@ foreach ($required as $key => $needles) {
 }
 
 foreach (['FUTURE_MATCHERS', 'ReflectionClass', 'in_array($collection'] as $forbidden) {
-    foreach (['matchers', 'semantics', 'mir', 'lowering', 'runtime', 'php'] as $key) {
+    foreach (['matchers', 'semantics', 'mir', 'lowering', 'runtime', 'php', 'php_assertions'] as $key) {
         if (str_contains($contents[$key], $forbidden)) {
             $failures[] = "{$files[$key]}: forbidden Slice 3 mechanism `{$forbidden}`";
         }
@@ -184,7 +193,6 @@ $scopedRequirements = [
         'pack("vVVCVCCVV", 4,',
     ]],
     'PHP descriptor and dispatch' => [$phpOutsideErrorWriter, [
-        'if class_decl.name == crate::compiler_known_io::IO_ERROR',
         'getenv("DORIA_RUNTIME_OUTCOME_V4")',
         '__doria_write_assertion_outcome_v4($caught, $facts, $v4)',
         '!$assertion && is_string($v5) && __doria_write_error_outcome_v3($caught, $v5, true)',

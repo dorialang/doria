@@ -35,7 +35,7 @@ declare(strict_types=1);
         'pipeline' => 'docs/notes/current-pipeline.md',
         'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'backend' => 'crates/doriac/src/backend.rs',
-        'planSource' => 'crates/doriac/src/php_closure.rs',
+        'closures' => 'crates/doriac/src/codegen_php/from_mir/closures.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
         'tests' => 'crates/doriac/tests/stage30f_php_closure_tests.rs',
         'manifest' => 'crates/doriac/tests/fixtures/php_closures/manifest.txt',
@@ -61,11 +61,9 @@ declare(strict_types=1);
         'Historical and reserved after Stage 30h',
     ]);
 
+    // PHP output writes every closure from its validated MIR descriptor.
     $require($paths['backend'], $files['backend'], [
-        'program.semantic_info.closures.is_empty()',
-        'program.semantic_info.callable_value_calls.is_empty()',
-        'Some(lower_validated_mir(program)?)',
-        'codegen_php::generate_artifact(program, mir.as_ref(), linking)',
+        'codegen_php::generate_artifact(&lower_validated_mir(program)?, linking)',
     ]);
     $forbid($paths['backend'], $files['backend'], [
         'Closure PHP Output Is Not Yet Available',
@@ -74,27 +72,17 @@ declare(strict_types=1);
         'reject_executable_closure_hir_route',
     ]);
 
-    $require($paths['planSource'], $files['planSource'], [
-        'pub(crate) struct PhpClosurePlan',
-        'BindingId',
-        'ClosureId',
-        'CaptureAcquisitionKind::WritableLease',
-        'CaptureAcquisitionKind::MoveIntoEnvironment',
-        'capture.source_binding_id',
-        'descriptor.debug_identity.clone()',
+    $require($paths['closures'], $files['closures'], [
+        'final class {carrier} implements __DoriaFunctionValue',
+        'layout.logical_release_order',
     ]);
     $require($paths['php'], $files['php'], [
         'interface __DoriaFunctionValue',
-        'class __DoriaCell',
-        'final class {} implements __DoriaFunctionValue',
-        'format!("final class {name}")',
-        'layout.logical_release_order',
-        '__doria_take_cell',
-        '__doria_drop_cell',
-        '__doria_replace_cell',
-        'new __DoriaCell(__doria_take_cell({cell}))',
-        'diagnostic_sites::emit_frame_body',
-        'validated MIR must back executable PHP closures',
+    ]);
+    $forbid($paths['closures'], $files['closures'], [
+        'call_user_func(',
+        'call_user_func_array(',
+        'debug_backtrace(',
     ]);
     $forbid($paths['php'], $files['php'], [
         'call_user_func(',

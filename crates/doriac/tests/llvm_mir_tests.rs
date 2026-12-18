@@ -797,6 +797,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
         companion: Default::default(),
         readable: Default::default(),
         holds_native_storage: false,
+        operates_standard_device: false,
         functions: vec![
             Function {
                 id: FunctionId(0),

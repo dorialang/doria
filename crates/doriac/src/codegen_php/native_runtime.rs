@@ -9,10 +9,12 @@ use crate::source::Span;
 /// Whether the program's PHP output calls the shared native runtime: the
 /// program's own code holds a value whose storage the runtime owns or reads
 /// the monotonic clock for a deadline (`mir::Program::holds_native_storage`),
-/// or it uses the terminal. Written code that transfers standard bytes or
-/// asks for a readiness source marks its own use as it is written.
+/// operates a standard device (`mir::Program::operates_standard_device`), or
+/// uses the terminal. A byte intrinsic, which only the program's own code
+/// calls, marks its use as it is written.
 pub(super) fn required(program: &mir::Program) -> bool {
     program.holds_native_storage
+        || program.operates_standard_device
         || program
             .classes
             .iter()
