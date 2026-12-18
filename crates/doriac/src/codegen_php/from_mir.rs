@@ -325,9 +325,6 @@ impl<'a> Context<'a> {
 
 /// Writes the program's declarations and entry from validated MIR.
 pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
-    if !program.companion.regions.is_empty() {
-        return not_yet("unsafe regions");
-    }
     if !program.c_entries.is_empty() {
         return not_yet("C-callable functions");
     }
@@ -359,6 +356,11 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             direct_targets.insert(function.id, implementation);
         }
         if function.closure.is_some() {
+            skipped.insert(function.id);
+        }
+        if function.is_foreign_binding() {
+            // Only unsafe code calls an extern declaration's function, and
+            // unsafe code runs in the native companion library.
             skipped.insert(function.id);
         }
     }

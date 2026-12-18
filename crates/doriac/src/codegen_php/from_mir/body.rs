@@ -329,9 +329,6 @@ const RECEIVER: &str = "__doriaReceiver";
 
 impl<'c, 'a> Walk<'c, 'a> {
     fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
-        if !function.unsafe_regions.is_empty() {
-            return not_yet("unsafe regions");
-        }
         let plan = &function.structure;
         let mut conditionals = HashMap::new();
         let mut switches = HashMap::new();
@@ -542,6 +539,14 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     fn step(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
+        if let Some(region) = self
+            .function
+            .unsafe_regions
+            .iter()
+            .find(|region| region.entry == block)
+        {
+            return self.unsafe_region(region);
+        }
         if let Some(anchored) = self.anchors.get(&block) {
             if let Some(id) = anchored.iter().copied().find(|id| !self.opened[id.0]) {
                 self.opened[id.0] = true;
@@ -709,6 +714,53 @@ impl<'c, 'a> Walk<'c, 'a> {
                 self.target(None, *success)
             }
         }
+    }
+
+    /// An unsafe region, which runs as one call into the native companion
+    /// library (Decision 0148 sections 22 and 23). The call takes the
+    /// region's inputs that hold source bindings: a temporary input gets
+    /// its value inside the region. It gives back every output, then
+    /// continues as the region's exit, or its fallthrough, does.
+    fn unsafe_region(&mut self, region: &'a mir::UnsafeRegion) -> Emit<Option<BlockId>> {
+        let Some(index) = self
+            .context
+            .program
+            .companion
+            .regions
+            .iter()
+            .position(|companion| companion.id == region.id)
+        else {
+            return malformed("an unsafe region has no companion entry");
+        };
+        let mut seeds = Vec::new();
+        for input in &region.inputs {
+            let Some(local) = self.function.locals.get(input.local.0) else {
+                return malformed("an unsafe region names a missing local");
+            };
+            if local.binding.is_some() {
+                seeds.push(format!("{} => {}", input.local.0, self.local(input.local)?));
+            }
+        }
+        let frame = format!("${}", self.temporary("region"));
+        self.line(&format!(
+            "{frame} = __DoriaCompanion::run({index}, [{}]);",
+            seeds.join(", ")
+        ));
+        for output in &region.outputs {
+            let local = self.local(output.local)?;
+            self.line(&format!("{local} = {frame}[{}];", output.local.0));
+        }
+        for (position, exit) in region.exits.iter().enumerate() {
+            let Some(target) = exit.target else {
+                return not_yet("returns and errors that leave unsafe code");
+            };
+            self.open(&format!("if ({frame}[-1] === {position}) {{"));
+            if let Some(next) = self.target(Some(exit.source), target)? {
+                self.sequence(next)?;
+            }
+            self.close("}");
+        }
+        self.target(None, region.continuation)
     }
 
     fn assign_result(&self, result: Option<LocalId>, value: String) -> Emit<String> {
