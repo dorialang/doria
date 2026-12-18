@@ -1,0 +1,472 @@
+//! PHP output read from validated MIR (Decision 0148, amendment of
+//! 2026-12-18).
+//!
+//! MIR already records everything PHP output needs: monomorphized classes,
+//! functions and methods, typed expressions, diagnostic sites, checked
+//! errors and a structure plan for every function. This module writes PHP
+//! from those facts alone. It names every PHP symbol from the MIR identity
+//! of what it declares, rebuilds structured control flow by walking each
+//! function's structure plan the way MIR validation checks it, and turns
+//! checked errors into PHP exceptions.
+//!
+//! Compiler-known declarations keep the PHP the shared PHP runtime gives
+//! them; this module writes the program's own declarations and its entry.
+
+mod body;
+mod names;
+mod values;
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::diagnostic_sites::Sites;
+use super::{emit_php_string_literal, php_source_location};
+use crate::class_layout::ClassId;
+use crate::mir::{self, FunctionId};
+use crate::source::Span;
+
+pub(super) use names::Names;
+
+/// Why a program has no PHP output from MIR yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gap {
+    /// The program uses a construct this emitter does not write yet. The
+    /// name says which one.
+    NotYetCovered(&'static str),
+    /// The MIR does not have the shape validation guarantees.
+    Malformed(String),
+}
+
+pub(super) type Emit<T> = Result<T, Gap>;
+
+pub(super) fn not_yet<T>(construct: &'static str) -> Emit<T> {
+    Err(Gap::NotYetCovered(construct))
+}
+
+pub(super) fn malformed<T>(message: impl Into<String>) -> Emit<T> {
+    Err(Gap::Malformed(message.into()))
+}
+
+/// The program's own PHP: its declarations and the statement that runs its
+/// entry when PHP runs the file as a script.
+pub(super) struct ProgramText {
+    pub(super) declarations: String,
+    pub(super) entry: String,
+}
+
+/// Program-wide facts every function body reads.
+pub(super) struct Context<'a> {
+    pub(super) program: &'a mir::Program,
+    pub(super) names: Names<'a>,
+    sites: &'a RefCell<Sites>,
+    /// Functions PHP never declares: compiler-owned code, the forwarding
+    /// entries interface tables and covariant returns need natively, and
+    /// the direct variants of adapted methods.
+    skipped: HashSet<FunctionId>,
+    /// For a direct variant, the method it calls without dispatch.
+    direct_targets: HashMap<FunctionId, FunctionId>,
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn site(&self, span: Span) -> usize {
+        self.sites.borrow_mut().register(span)
+    }
+
+    pub(super) fn function(&self, id: FunctionId) -> Emit<&'a mir::Function> {
+        match self.program.functions.get(id.0) {
+            Some(function) => Ok(function),
+            None => malformed(format!("call names missing function#{}", id.0)),
+        }
+    }
+
+    /// A static property as PHP names it on its class.
+    pub(super) fn static_property(&self, id: mir::StaticId) -> Emit<String> {
+        let Some(property) = self.program.statics.get(id.0) else {
+            return malformed(format!("MIR names missing static#{}", id.0));
+        };
+        Ok(format!(
+            "{}::${}",
+            self.names.class_symbol(property.class)?,
+            property.name
+        ))
+    }
+
+    pub(super) fn class(&self, id: ClassId) -> Emit<&'a mir::Class> {
+        match self.program.classes.get(id.0) {
+            Some(class) => Ok(class),
+            None => malformed(format!("MIR names missing class#{}", id.0)),
+        }
+    }
+
+    /// Whether PHP's own reference counting does what a statement does: it
+    /// releases a value whose last use has passed, and no destructor runs.
+    pub(super) fn releases(&self, statement: &mir::Statement) -> bool {
+        match statement {
+            mir::Statement::DropString { .. }
+            | mir::Statement::DropMixed { .. }
+            | mir::Statement::DropError { .. }
+            | mir::Statement::EndBorrow { .. } => true,
+            mir::Statement::DropClass {
+                class,
+                runs_destructor,
+                ..
+            } => !runs_destructor || self.destructor_free(*class, &mut HashSet::new()),
+            _ => false,
+        }
+    }
+
+    /// Whether dropping an object whose static class is `class` runs no
+    /// destructor: neither the class nor any class derived from it has one,
+    /// and neither has any object its properties own.
+    fn destructor_free(&self, class: ClassId, visited: &mut HashSet<ClassId>) -> bool {
+        if !self
+            .program
+            .classes
+            .iter()
+            .any(|class| class.destructor.is_some())
+        {
+            return true;
+        }
+        if !visited.insert(class) {
+            return true;
+        }
+        self.program
+            .classes
+            .iter()
+            .filter(|candidate| candidate.id == class || candidate.ancestors.contains(&class))
+            .all(|candidate| {
+                candidate.destructor.is_none()
+                    && candidate
+                        .properties
+                        .iter()
+                        .all(|property| match property.ty {
+                            mir::Type::Scalar(_)
+                            | mir::Type::NullableScalar(_)
+                            | mir::Type::String
+                            | mir::Type::NullableString => true,
+                            mir::Type::Class(owned) | mir::Type::NullableClass(owned) => {
+                                self.destructor_free(owned, visited)
+                            }
+                            _ => false,
+                        })
+            })
+    }
+
+    /// The function a call runs: a direct variant calls its method without
+    /// dispatch.
+    pub(super) fn call_target(&self, id: FunctionId) -> FunctionId {
+        let mut target = id;
+        while let Some(next) = self.direct_targets.get(&target) {
+            target = *next;
+        }
+        target
+    }
+}
+
+/// Writes the program's declarations and entry from validated MIR.
+pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
+    if !program.closure_descriptors.is_empty() {
+        return not_yet("closures");
+    }
+    if !program.companion.regions.is_empty() {
+        return not_yet("unsafe regions");
+    }
+    if !program.c_entries.is_empty() {
+        return not_yet("C-callable functions");
+    }
+    let mut skipped = HashSet::new();
+    let mut direct_targets = HashMap::new();
+    for function in &program.functions {
+        if let Some(adapter) = function
+            .method
+            .as_ref()
+            .and_then(|method| method.return_adapter)
+        {
+            // PHP returns any value from any method, so the adapter and the
+            // direct variant are the implementation itself.
+            skipped.insert(function.id);
+            skipped.insert(adapter.direct);
+            direct_targets.insert(adapter.direct, adapter.implementation);
+        }
+        if let Some(implementation) = function
+            .method
+            .as_ref()
+            .and_then(|method| method.direct_entry_of)
+        {
+            // PHP calls a method without dispatch by naming its class.
+            skipped.insert(function.id);
+            direct_targets.insert(function.id, implementation);
+        }
+        if function.source_span.source.is_compiler_owned() || function.closure.is_some() {
+            skipped.insert(function.id);
+        }
+    }
+    for table in &program.interface_vtables {
+        for entry in &table.methods {
+            // PHP dispatches an interface method by name on the object.
+            if program
+                .functions
+                .get(entry.0)
+                .is_some_and(|function| function.method.is_none())
+            {
+                skipped.insert(*entry);
+            }
+        }
+    }
+    let context = Context {
+        program,
+        names: Names::new(program),
+        sites,
+        skipped,
+        direct_targets,
+    };
+    let mut declarations = String::new();
+    for definition in &program.enums {
+        if !definition.source_span.source.is_compiler_owned() {
+            emit_enum(&context, definition, &mut declarations)?;
+        }
+    }
+    for class in class_order(program)? {
+        if !class.source_span.source.is_compiler_owned() {
+            emit_class(&context, class, &mut declarations)?;
+        }
+    }
+    for function in &program.functions {
+        if function.method.is_none() && !context.skipped.contains(&function.id) {
+            body::emit_function(&context, function, &mut declarations)?;
+            declarations.push('\n');
+        }
+    }
+    let entry = match program.selected_entry {
+        Some(entry) => emit_entry(&context, context.function(entry)?)?,
+        None => String::new(),
+    };
+    Ok(ProgramText {
+        declarations,
+        entry,
+    })
+}
+
+/// Classes with every parent first: PHP binds a class that extends another
+/// only once the parent exists.
+fn class_order(program: &mir::Program) -> Emit<Vec<&mir::Class>> {
+    let mut ordered = Vec::with_capacity(program.classes.len());
+    let mut placed = vec![false; program.classes.len()];
+    fn place<'p>(
+        program: &'p mir::Program,
+        id: ClassId,
+        placed: &mut [bool],
+        ordered: &mut Vec<&'p mir::Class>,
+        depth: usize,
+    ) -> Emit<()> {
+        if depth > program.classes.len() {
+            return malformed("class hierarchy has a cycle");
+        }
+        if placed.get(id.0).copied().unwrap_or(true) {
+            return Ok(());
+        }
+        let class = &program.classes[id.0];
+        if let Some(parent) = class.parent {
+            place(program, parent, placed, ordered, depth + 1)?;
+        }
+        placed[id.0] = true;
+        ordered.push(class);
+        Ok(())
+    }
+    for class in &program.classes {
+        place(program, class.id, &mut placed, &mut ordered, 0)?;
+    }
+    Ok(ordered)
+}
+
+fn emit_enum(
+    context: &Context<'_>,
+    definition: &mir::EnumDefinition,
+    output: &mut String,
+) -> Emit<()> {
+    if definition.payload_type().is_some() {
+        return not_yet("payload enums");
+    }
+    let symbol = context.names.enum_symbol(definition.id)?;
+    let backing = match definition.backing_type {
+        None => "",
+        Some(crate::enums::EnumBackingType::Int) => ": int",
+        Some(crate::enums::EnumBackingType::String) => ": string",
+    };
+    output.push_str(&format!("enum {symbol}{backing}\n{{\n"));
+    for case in &definition.cases {
+        let name = names::case_name(&case.name);
+        match &case.backing_value {
+            None => output.push_str(&format!("    case {name};\n")),
+            Some(crate::enums::EnumBackingValue::Int(value)) => output.push_str(&format!(
+                "    case {name} = {};\n",
+                values::integer_literal(*value)
+            )),
+            Some(crate::enums::EnumBackingValue::String(value)) => output.push_str(&format!(
+                "    case {name} = {};\n",
+                emit_php_string_literal(value)
+            )),
+        }
+    }
+    output.push_str("}\n\n");
+    Ok(())
+}
+
+fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) -> Emit<()> {
+    if class.runtime_payload.is_some() {
+        return not_yet("runtime-owned classes");
+    }
+    if class.inline_copy_type().is_some() {
+        return not_yet("inline value classes");
+    }
+    let symbol = context.names.class_symbol(class.id)?;
+    let mut header = format!("class {symbol}");
+    if let Some(parent) = class.parent {
+        header.push_str(&format!(" extends {}", context.names.class_symbol(parent)?));
+    }
+    let mut interfaces = BTreeSet::new();
+    if class.error_descriptor.is_some() {
+        interfaces.insert("__DoriaErrorValue".to_string());
+    }
+    for table in &context.program.interface_vtables {
+        if table.implementing_type == mir::ImplementingType::Class(class.id) {
+            interfaces.insert(context.names.interface_symbol(table.interface)?);
+        }
+    }
+    if !interfaces.is_empty() {
+        header.push_str(" implements ");
+        header.push_str(&interfaces.into_iter().collect::<Vec<_>>().join(", "));
+    }
+    output.push_str(&header);
+    output.push_str("\n{\n");
+    if let Some(descriptor) = class.error_descriptor {
+        let descriptor = context
+            .program
+            .error_descriptors
+            .get(descriptor.0)
+            .map_or_else(|| malformed("class names a missing error descriptor"), Ok)?;
+        emit_error_contract(descriptor, output);
+    }
+    for property in class
+        .properties
+        .iter()
+        .filter(|property| !property.inherited)
+    {
+        let hint = context
+            .names
+            .type_hint(&property.ty)
+            .map(|hint| format!("{hint} "))
+            .unwrap_or_default();
+        output.push_str(&format!(
+            "    {} {hint}${};\n",
+            super::emit_member_access(&property.access, class.source_span.source),
+            property.name
+        ));
+    }
+    for property in context
+        .program
+        .statics
+        .iter()
+        .filter(|property| property.class == class.id)
+    {
+        let hint = context
+            .names
+            .type_hint(&property.ty)
+            .map(|hint| format!("{hint} "))
+            .unwrap_or_default();
+        let value = match &property.initializer {
+            mir::StaticValue::Scalar(mir::ScalarValue::Integer(value)) => {
+                values::integer_literal(*value)
+            }
+            mir::StaticValue::Scalar(mir::ScalarValue::Float(value)) => {
+                values::float_literal(*value)
+            }
+            mir::StaticValue::Scalar(mir::ScalarValue::Bool(value)) => value.to_string(),
+            mir::StaticValue::Scalar(mir::ScalarValue::Enum(value)) => {
+                context.names.enum_case(*value)?
+            }
+            mir::StaticValue::String(value) => emit_php_string_literal(value),
+            mir::StaticValue::Null => "null".into(),
+            mir::StaticValue::Scalar(mir::ScalarValue::Inline(_)) => {
+                return not_yet("inline values");
+            }
+            mir::StaticValue::PayloadEnum(_) => return not_yet("payload enums"),
+            mir::StaticValue::ForeignAggregate(_) => return not_yet("foreign code"),
+        };
+        output.push_str(&format!(
+            "    public static {hint}${} = {value};\n",
+            property.name
+        ));
+    }
+    for function in context.program.functions.iter().filter(|function| {
+        function
+            .method
+            .as_ref()
+            .is_some_and(|method| method.class == class.id)
+            && !context.skipped.contains(&function.id)
+    }) {
+        if !output.ends_with("{\n") {
+            output.push('\n');
+        }
+        body::emit_function(context, function, output)?;
+    }
+    output.push_str("}\n\n");
+    Ok(())
+}
+
+/// The error contract every Doria Error class offers the PHP runtime: its
+/// descriptor and the origin a throw records.
+fn emit_error_contract(descriptor: &mir::ErrorDescriptor, output: &mut String) {
+    output.push_str(&format!(
+        "    private int $__doriaErrorOrigin = 0;
+    private string $__doriaErrorCallable = \"main\";
+    public static function __doriaErrorType(): __DoriaErrorDescriptor
+    {{
+        return __doria_error_descriptor({}, {});
+    }}
+    public function __doriaErrorDescriptor(): __DoriaErrorDescriptor
+    {{
+        return self::__doriaErrorType();
+    }}
+    public function __doriaEnsureErrorOrigin(int $origin, string $callable): void
+    {{
+        if ($this->__doriaErrorOrigin === 0) {{ $this->__doriaErrorOrigin = $origin; $this->__doriaErrorCallable = $callable; }}
+    }}
+    public function __doriaErrorOrigin(): int
+    {{
+        return $this->__doriaErrorOrigin;
+    }}
+    public function __doriaErrorCallable(): string
+    {{
+        return $this->__doriaErrorCallable;
+    }}
+
+",
+        emit_php_string_literal(&descriptor.type_name),
+        descriptor.io_transferred_byte_count_property.is_some(),
+    ));
+}
+
+/// Runs the entry when PHP runs this file as a script. A file another PHP
+/// script includes declares the program and runs nothing.
+fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
+    let user_parameters = entry.params.len() - usize::from(entry.receiver_mode.is_some());
+    if user_parameters > 0 {
+        return not_yet("program arguments");
+    }
+    let invocation = format!("{}()", context.names.function_symbol(entry)?);
+    let run = match entry.return_type {
+        mir::ReturnType::Value(mir::Type::Scalar(mir::ScalarType::Integer(_))) => {
+            format!("exit({invocation});")
+        }
+        _ => format!("{invocation};"),
+    };
+    Ok(format!(
+        "if (isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {{\n    {run}\n}}\n"
+    ))
+}
+
+/// A source location as the PHP runtime reads it.
+pub(super) fn location(span: Span, offset: usize) -> u64 {
+    php_source_location(span, offset)
+}

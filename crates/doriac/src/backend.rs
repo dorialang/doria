@@ -364,6 +364,25 @@ fn emit_php(
     codegen_php::generate_artifact(program, mir.as_ref(), linking)
 }
 
+/// PHP output whose program text is written from validated MIR (Decision
+/// 0148, amendment of 2026-12-18). It runs beside [`emit_php`] until PHP
+/// output switches over to it.
+pub fn emit_php_from_mir(
+    program: &hir::Program,
+) -> Result<BackendOutput, codegen_php::PhpFromMirError> {
+    let validated = lower_validated_mir(program)?;
+    let runtime = (!program.semantic_info.closures.is_empty()
+        || !program.semantic_info.callable_value_calls.is_empty()
+        || !program.semantic_info.unsafe_contexts.is_empty())
+    .then_some(&validated);
+    codegen_php::generate_artifact_from_mir(
+        program,
+        &validated,
+        runtime,
+        &crate::native_link::NativeLinking::default(),
+    )
+}
+
 pub struct NativeBackend;
 
 impl Backend for NativeBackend {

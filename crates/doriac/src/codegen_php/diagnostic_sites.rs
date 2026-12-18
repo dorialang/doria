@@ -215,6 +215,14 @@ function __doria_set_site(int $site): void
     if ($__doria_frame_top !== 0) { $__doria_frames[$__doria_frame_top - 2] = $site; }
 }
 
+// Records a call's site once the operand evaluated last before the call
+// has run, and passes that operand on.
+function __doria_call_site(int $site, mixed $value): mixed
+{
+    __doria_set_site($site);
+    return $value;
+}
+
 function __doria_panic_at_current_site(string $code): void
 {
     global $__doria_frames, $__doria_frame_top;

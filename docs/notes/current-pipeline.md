@@ -13,6 +13,24 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Stage 40c slice 2, PHP output from validated MIR, 2026-12-18 (Decision
+  0148, Amendment: PHP Output From Validated MIR). `codegen_php::from_mir`
+  writes PHP from validated MIR beside the syntax-tree emitter
+  (`backend::emit_php_from_mir`, `compile_source_to_php_from_mir`):
+  functions, locals and expressions; conditionals, loops, `try`/`catch`,
+  `finally`, `when` and `match` rebuilt from each function's structure
+  plan; checked errors as PHP exceptions; classes, interfaces, unit enums,
+  static properties and generic specializations named from MIR identities.
+  MIR now records member access, inherited properties, interface
+  declaration names, a callable's type arguments and each virtual method's
+  direct entry. Every call records its own source location as its caller's
+  diagnostic site, as native code does. `php_mir_differential_tests` runs
+  both emitters' PHP for every program on disk and requires the same
+  output and status; constructs the MIR emitter does not write yet
+  (collections, strings, I/O with results, closures, destructors and other
+  ownership cleanup, payload enums, mixed and inline values, shared
+  references, unsafe regions) are listed by name. The syntax-tree emitter
+  stays the production PHP path until the switch-over.
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR

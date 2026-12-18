@@ -30,6 +30,7 @@ mod diagnostic_sites;
 mod enum_core;
 mod expression_region;
 mod float_text;
+mod from_mir;
 mod integers;
 mod interface;
 mod native_runtime;
@@ -1702,6 +1703,48 @@ pub fn generate_artifact(
     mir: Option<&mir::Program>,
     linking: &crate::native_link::NativeLinking,
 ) -> Result<BackendOutput, BackendError> {
+    assemble_artifact(program, mir, linking, None).map_err(|error| match error {
+        PhpFromMirError::Backend(error) => error,
+        PhpFromMirError::NotYetCovered(_) => {
+            unreachable!("syntax-tree PHP output does not read MIR program text")
+        }
+    })
+}
+
+/// Why PHP output from MIR stopped.
+#[derive(Debug)]
+pub enum PhpFromMirError {
+    /// The program uses a construct PHP output from MIR does not write yet.
+    NotYetCovered(&'static str),
+    Backend(BackendError),
+}
+
+impl From<BackendError> for PhpFromMirError {
+    fn from(error: BackendError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+/// PHP output whose program text, its own declarations and its entry, is
+/// written from validated MIR (Decision 0148, amendment of 2026-12-18). The
+/// shared PHP runtime and compiler-known declarations are the same as
+/// [`generate_artifact`] writes. `runtime_mir` is the MIR the runtime needs
+/// for closures and unsafe regions, when the program has any.
+pub fn generate_artifact_from_mir(
+    program: &Program,
+    validated: &mir::Program,
+    runtime_mir: Option<&mir::Program>,
+    linking: &crate::native_link::NativeLinking,
+) -> Result<BackendOutput, PhpFromMirError> {
+    assemble_artifact(program, runtime_mir, linking, Some(validated))
+}
+
+fn assemble_artifact(
+    program: &Program,
+    mir: Option<&mir::Program>,
+    linking: &crate::native_link::NativeLinking,
+    program_text: Option<&mir::Program>,
+) -> Result<BackendOutput, PhpFromMirError> {
     let mut closure_plan = PhpClosurePlan::build(program, mir);
     let specialization = Rc::new(specialization::Plan::build(program, &closure_plan)?);
     validate_program(program, &specialization)?;
@@ -2617,19 +2660,42 @@ function __doria_printf(
         .items
         .iter()
         .partition(|item| matches!(item, Item::Statement(_)));
+    let mir_text = match program_text {
+        Some(validated) => Some(from_mir::emit(validated, &scopes.diagnostic_sites).map_err(
+            |gap| match gap {
+                from_mir::Gap::NotYetCovered(construct) => {
+                    PhpFromMirError::NotYetCovered(construct)
+                }
+                from_mir::Gap::Malformed(message) => PhpFromMirError::Backend(BackendError::new(
+                    format!("backend emission failure: malformed MIR: {message}"),
+                )),
+            },
+        )?),
+        None => None,
+    };
     for item in declarations.into_iter().chain(statements) {
+        // From MIR, the program's own declarations and statements come from
+        // MIR; compiler-known declarations keep the runtime's PHP.
+        if mir_text.is_some() && !item_is_compiler_known(item) {
+            continue;
+        }
         emit_item(item, &program.semantic_info, &mut output, 0, &mut scopes);
         if !output.ends_with("\n\n") {
             output.push('\n');
         }
         output.push('\n');
     }
+    if let Some(text) = &mir_text {
+        output.push_str(&text.declarations);
+    }
     scopes.core_helpers.borrow().emit(&mut output);
     output.insert_str(
         diagnostic_sites_offset,
         &scopes.diagnostic_sites.borrow().emit_metadata(program)?,
     );
-    if let Some(entry) = program.items.iter().find_map(|item| match item {
+    if let Some(text) = &mir_text {
+        output.push_str(&text.entry);
+    } else if let Some(entry) = program.items.iter().find_map(|item| match item {
         Item::Function(function) if crate::names::source_name_is(&function.name, "main") => {
             Some(function)
         }
@@ -12730,4 +12796,16 @@ mod type_hint_tests {
             "?__DoriaBytes"
         );
     }
+}
+
+/// Whether a declaration belongs to the compiler rather than the program.
+fn item_is_compiler_known(item: &Item) -> bool {
+    let package = match item {
+        Item::Class(declaration) => &declaration.package,
+        Item::Enum(declaration) => &declaration.package,
+        Item::Function(declaration) => &declaration.package,
+        Item::Constant(declaration) => &declaration.package,
+        Item::Statement(_) => return false,
+    };
+    *package == crate::names::PackageIdentity::CompilerKnown
 }

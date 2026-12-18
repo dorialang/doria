@@ -1,0 +1,1447 @@
+//! Function bodies: structured PHP rebuilt from a function's structure plan.
+//!
+//! The walk follows MIR validation's structure walk
+//! (`mir_validation/structure.rs`) step for step: each construct opens
+//! where the plan anchors it, conditionals evaluate their condition tree
+//! and then each arm, loops run their body and latch, and every jump either
+//! continues straight on, ends an arm at its merge, repeats or leaves a
+//! loop, or is a recorded structured exit. Validation guarantees that walk
+//! reaches every reachable block once, so writing PHP as it goes writes
+//! every block once, in structured form.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{location, malformed, not_yet, Context, Emit};
+use crate::codegen_php::emit_php_string_literal;
+use crate::mir::{
+    self, BlockId, LocalId, Statement, StructureCondition, StructureExit, StructureId,
+    StructureShape, StructuredExitKind, Terminator,
+};
+
+/// How PHP spells a loop: a `while` that repeats at its header, a `for`
+/// whose update runs the latch, or a `while` that reaches its latch
+/// through a label.
+#[derive(Debug, Clone)]
+enum LoopForm {
+    While,
+    For,
+    Labeled(String),
+}
+
+#[derive(Debug, Clone)]
+enum Frame {
+    Arm {
+        stop: Option<BlockId>,
+    },
+    Loop {
+        header: BlockId,
+        latch: Option<BlockId>,
+        exit: Option<BlockId>,
+        form: LoopForm,
+    },
+    Handler {
+        dispatcher: BlockId,
+    },
+    /// A finalizer's protected code: every exit that crosses the finalizer
+    /// records its pending exit and goes to `label`, where the finalizer
+    /// body starts.
+    Finalizer {
+        region: mir::FinalizerRegionId,
+        label: String,
+    },
+    /// A region with early outcomes: reaching an outcome, or reaching the
+    /// merge from inside another construct, goes to its label.
+    Labeled {
+        merge: Option<BlockId>,
+        merge_label: String,
+        outcomes: Vec<(BlockId, String)>,
+    },
+    /// A finalizer's completion, resuming the pending exit; a resumed
+    /// `break` that reaches `merge` continues after the construct.
+    Completion {
+        merge: Option<BlockId>,
+    },
+}
+
+pub(super) struct Walk<'c, 'a> {
+    pub(super) context: &'c Context<'a>,
+    pub(super) function: &'a mir::Function,
+    plan: &'a mir::StructurePlan,
+    reachable: Vec<bool>,
+    opened: Vec<bool>,
+    frames: Vec<Frame>,
+    until: Vec<BlockId>,
+    conditionals: HashMap<BlockId, StructureId>,
+    switches: HashMap<BlockId, StructureId>,
+    dispatches: HashMap<BlockId, StructureId>,
+    anchors: HashMap<BlockId, Vec<StructureId>>,
+    exits: HashMap<BlockId, StructureExit>,
+    pub(super) output: String,
+    pub(super) indent: usize,
+    pub(super) locals: Vec<String>,
+    /// The callable identity runtime helpers report.
+    pub(super) callable: String,
+    /// Whether the function owns a diagnostic frame whose site it updates.
+    owns_frame: bool,
+    /// The site of the first call the line being written runs. Every call
+    /// records its own source location as its caller's site; the line
+    /// records the first call's before it runs, and each later call with
+    /// another site records its own once its arguments are evaluated.
+    pub(super) pending_site: Option<usize>,
+    /// The site in effect after the last call written into the line.
+    pub(super) line_site: Option<usize>,
+    temporaries: usize,
+}
+
+/// Writes one PHP function or method.
+pub(super) fn emit_function(
+    context: &Context<'_>,
+    function: &mir::Function,
+    output: &mut String,
+) -> Emit<()> {
+    let mut walk = Walk::new(context, function)?;
+    let receiver = usize::from(function.receiver_mode.is_some());
+    let mut parameters = Vec::new();
+    for (index, local) in function.params.iter().enumerate().skip(receiver) {
+        let Some(definition) = function.locals.get(local.0) else {
+            return malformed("parameter names a missing local");
+        };
+        let writable = function.parameter_modes.get(index)
+            == Some(&mir::FunctionParameterMode::Writable)
+            && function.is_writable_borrowed_place(*local);
+        let hint = context
+            .names
+            .type_hint(&definition.ty)
+            .map(|hint| format!("{hint} "))
+            .unwrap_or_default();
+        let reference = if writable { "&" } else { "" };
+        parameters.push(format!("{hint}{reference}${}", walk.locals[local.0]));
+    }
+    let lifecycle = function
+        .method
+        .as_ref()
+        .is_some_and(|method| matches!(method.name.as_str(), "__construct" | "__destruct"));
+    let return_hint = match function.return_type {
+        _ if lifecycle => String::new(),
+        mir::ReturnType::Void => ": void".into(),
+        mir::ReturnType::Value(ty) => context
+            .names
+            .type_hint(&ty)
+            .map(|hint| format!(": {hint}"))
+            .unwrap_or_default(),
+    };
+    let (indent, declaration) = match &function.method {
+        Some(method) => {
+            let access =
+                crate::codegen_php::emit_member_access(&method.access, function.source_span.source);
+            let modifier = if function.receiver_mode.is_some() {
+                ""
+            } else {
+                "static "
+            };
+            (
+                1,
+                format!(
+                    "{access} {modifier}function {}({}){return_hint}",
+                    context.names.method_symbol(function)?,
+                    parameters.join(", ")
+                ),
+            )
+        }
+        None => (
+            0,
+            format!(
+                "function {}({}){return_hint}",
+                context.names.function_symbol(function)?,
+                parameters.join(", ")
+            ),
+        ),
+    };
+    walk.indent = indent + 1;
+    let entry = context.program.selected_entry == Some(function.id);
+    if walk.owns_frame {
+        let site = context.site(function.source_span);
+        walk.line(&format!(
+            "__doria_frame_enter({}, {site});",
+            emit_php_string_literal(&function.name)
+        ));
+        walk.open("try {");
+    }
+    let reports = entry && function.structure.error_exit.is_some();
+    if reports {
+        walk.open("try {");
+    }
+    walk.sequence(function.entry_block)?;
+    walk.trim_trailing("return;");
+    if reports {
+        // An Error the entry does not handle ends the program with its report.
+        walk.close_open("} catch (__DoriaCheckedError $error) {");
+        walk.line("__doria_report_unhandled_error($error);");
+        walk.close("}");
+    }
+    if walk.owns_frame {
+        walk.close_open("} finally {");
+        walk.line("__doria_frame_leave();");
+        walk.close("}");
+    }
+    let pad = "    ".repeat(indent);
+    output.push_str(&format!("{pad}{declaration}\n{pad}{{\n"));
+    output.push_str(&walk.output);
+    output.push_str(&format!("{pad}}}\n"));
+    Ok(())
+}
+
+/// PHP variable names for a function's locals. A source variable keeps its
+/// name; a compiler temporary gets a name no source variable can have.
+fn local_names(function: &mir::Function) -> Vec<String> {
+    const RESERVED: &[&str] = &[
+        "GLOBALS", "_SERVER", "_GET", "_POST", "_FILES", "_COOKIE", "_SESSION", "_REQUEST", "_ENV",
+        "error",
+    ];
+    let mut used = HashSet::new();
+    let mut names = Vec::with_capacity(function.locals.len());
+    for (index, local) in function.locals.iter().enumerate() {
+        let receiver = index == 0 && function.receiver_mode.is_some();
+        let base = if receiver {
+            "this".to_string()
+        } else if !local.synthetic {
+            let name: String = local
+                .name
+                .chars()
+                .map(|character| {
+                    if character.is_ascii_alphanumeric() || character == '_' {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if name == "this" || RESERVED.contains(&name.as_str()) || name.starts_with("__doria") {
+                format!("{name}_")
+            } else {
+                name
+            }
+        } else {
+            let name: String = local
+                .name
+                .trim_start_matches('_')
+                .chars()
+                .map(|character| {
+                    if character.is_ascii_alphanumeric() {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            format!("__doria_{name}")
+        };
+        let name = if used.contains(&base) {
+            format!("{base}_{index}")
+        } else {
+            base
+        };
+        used.insert(name.clone());
+        names.push(name);
+    }
+    names
+}
+
+impl<'c, 'a> Walk<'c, 'a> {
+    fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
+        if !function.unsafe_regions.is_empty() {
+            return not_yet("unsafe regions");
+        }
+        let plan = &function.structure;
+        let mut conditionals = HashMap::new();
+        let mut switches = HashMap::new();
+        let mut dispatches = HashMap::new();
+        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::new();
+        for (index, construct) in plan.constructs.iter().enumerate() {
+            let id = StructureId(index);
+            match &construct.shape {
+                StructureShape::Conditional { condition, .. } => {
+                    let Some((_, first)) = condition.tests().first().copied() else {
+                        return malformed("conditional has no test");
+                    };
+                    conditionals.insert(first, id);
+                }
+                StructureShape::Loop { header, .. } => {
+                    anchors.entry(*header).or_default().push((2, id));
+                }
+                StructureShape::Switch { decision, .. } => {
+                    switches.insert(*decision, id);
+                }
+                StructureShape::Try { body, .. } => {
+                    anchors.entry(*body).or_default().push((1, id));
+                }
+                StructureShape::Finalizer { protected, .. } => {
+                    anchors.entry(*protected).or_default().push((0, id));
+                }
+                StructureShape::Labeled { body, .. } => {
+                    anchors.entry(*body).or_default().push((3, id));
+                }
+                StructureShape::Dispatch { tests, cases, .. } => {
+                    if tests.is_empty() || tests.len() != cases.len() {
+                        return malformed("a dispatch needs one test per case");
+                    }
+                    dispatches.insert(tests[0], id);
+                }
+            }
+        }
+        let mut exits = HashMap::new();
+        for exit in &plan.exits {
+            exits.insert(exit.source, *exit);
+        }
+        let count = function.blocks.len();
+        let mut reachable = vec![false; count];
+        let mut pending = vec![function.entry_block];
+        while let Some(block) = pending.pop() {
+            let Some(seen) = reachable.get_mut(block.0) else {
+                return malformed(format!("control reaches missing block{}", block.0));
+            };
+            if std::mem::replace(seen, true) {
+                continue;
+            }
+            pending.extend(function.blocks[block.0].terminator.targets());
+        }
+        let callable = emit_php_string_literal(&match function.diagnostic_frame {
+            mir::DiagnosticFrame::Forwarded(owner) => context.function(owner)?.name.clone(),
+            mir::DiagnosticFrame::Authored | mir::DiagnosticFrame::Caller => function.name.clone(),
+        });
+        Ok(Self {
+            context,
+            function,
+            plan,
+            reachable,
+            opened: vec![false; plan.constructs.len()],
+            frames: Vec::new(),
+            until: Vec::new(),
+            conditionals,
+            switches,
+            dispatches,
+            anchors: anchors
+                .into_iter()
+                .map(|(block, mut ids)| {
+                    ids.sort();
+                    (block, ids.into_iter().map(|(_, id)| id).collect())
+                })
+                .collect(),
+            exits,
+            output: String::new(),
+            indent: 0,
+            locals: local_names(function),
+            callable,
+            owns_frame: function.owns_diagnostic_frame(),
+            pending_site: None,
+            line_site: None,
+            temporaries: 0,
+        })
+    }
+
+    pub(super) fn line(&mut self, line: &str) {
+        self.line_site = None;
+        if let Some(site) = self.pending_site.take() {
+            self.set_site(site);
+        }
+        self.write(line);
+    }
+
+    /// The site a call at `span` records, when this function owns a frame.
+    pub(super) fn call_site(&self, span: crate::source::Span) -> Option<usize> {
+        self.owns_frame.then(|| self.context.site(span))
+    }
+
+    fn write(&mut self, line: &str) {
+        for _ in 0..self.indent {
+            self.output.push_str("    ");
+        }
+        self.output.push_str(line);
+        self.output.push('\n');
+    }
+
+    /// Records the running site. A site nothing observes before the next
+    /// one replaces it is dropped.
+    pub(super) fn set_site(&mut self, site: usize) {
+        let body = self.output.trim_end_matches('\n');
+        let last = body.rfind('\n').map_or(0, |index| index + 1);
+        if body[last..].trim_start().starts_with("__doria_set_site(") {
+            self.output.truncate(last);
+        }
+        self.write(&format!("__doria_set_site({site});"));
+    }
+
+    fn open(&mut self, line: &str) {
+        self.line(line);
+        self.indent += 1;
+    }
+
+    fn close(&mut self, line: &str) {
+        self.indent -= 1;
+        self.line(line);
+    }
+
+    fn close_open(&mut self, line: &str) {
+        self.indent -= 1;
+        self.line(line);
+        self.indent += 1;
+    }
+
+    /// Drops `statement` when it is the last line written at the current
+    /// indentation: the code that follows does the same.
+    fn trim_trailing(&mut self, statement: &str) {
+        let line = format!("{}{statement}\n", "    ".repeat(self.indent));
+        if self.output.ends_with(&line) {
+            self.output.truncate(self.output.len() - line.len());
+        }
+    }
+
+    /// A source location the PHP runtime reports a diagnostic at. The span
+    /// becomes a diagnostic site, so the runtime can show its excerpt.
+    pub(super) fn location(&self, span: crate::source::Span, offset: usize) -> u64 {
+        self.context.site(span);
+        location(span, offset)
+    }
+
+    pub(super) fn temporary(&mut self, purpose: &str) -> String {
+        self.temporaries += 1;
+        format!("__doria_{purpose}{}", self.temporaries)
+    }
+
+    pub(super) fn local(&self, local: LocalId) -> Emit<String> {
+        match self.locals.get(local.0) {
+            Some(name) => Ok(format!("${name}")),
+            None => malformed(format!("MIR names missing local{}", local.0)),
+        }
+    }
+
+    fn block(&self, block: BlockId) -> &'a mir::BasicBlock {
+        &self.function.blocks[block.0]
+    }
+
+    fn terminator(&self, block: BlockId) -> &'a Terminator {
+        &self.function.blocks[block.0].terminator
+    }
+
+    fn with_frame<T>(&mut self, frame: Frame, walk: impl FnOnce(&mut Self) -> Emit<T>) -> Emit<T> {
+        self.frames.push(frame);
+        let result = walk(self);
+        self.frames.pop();
+        result
+    }
+
+    fn sequence(&mut self, start: BlockId) -> Emit<()> {
+        let mut next = Some(start);
+        while let Some(block) = next {
+            next = self.step(block)?;
+        }
+        Ok(())
+    }
+
+    fn region(&mut self, entry: BlockId) -> Emit<()> {
+        if let Some(entry) = self.target(None, entry)? {
+            self.sequence(entry)?;
+        }
+        Ok(())
+    }
+
+    fn statements(&mut self, block: BlockId) -> Emit<()> {
+        for statement in &self.block(block).statements {
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
+        if let Some(anchored) = self.anchors.get(&block) {
+            if let Some(id) = anchored.iter().copied().find(|id| !self.opened[id.0]) {
+                self.opened[id.0] = true;
+                return self.anchored(id);
+            }
+        }
+        self.statements(block)?;
+        if self.until.last() == Some(&block) {
+            return Ok(None);
+        }
+        if let Some(id) = self.conditionals.get(&block).copied() {
+            return self.conditional(id);
+        }
+        if let Some(id) = self.switches.get(&block).copied() {
+            return self.switch(id);
+        }
+        if let Some(id) = self.dispatches.get(&block).copied() {
+            return self.dispatch(id);
+        }
+        match self.terminator(block) {
+            Terminator::Return(value) => {
+                let value = self.rvalue(value)?;
+                self.line(&format!("return {value};"));
+                Ok(None)
+            }
+            Terminator::ReturnVoid => {
+                self.line("return;");
+                Ok(None)
+            }
+            Terminator::Panic { message, span } => {
+                let message = self.string(message)?;
+                self.line(&format!(
+                    "__doria_panic(\"P1000\", {}, {}, {message}, {});",
+                    self.location(*span, span.start),
+                    self.location(*span, span.end),
+                    self.callable
+                ));
+                Ok(None)
+            }
+            Terminator::Unreachable => {
+                self.line(
+                    "throw new LogicException(\"compiler invariant violated: unreachable code ran\");",
+                );
+                Ok(None)
+            }
+            Terminator::PropagateError { error } => {
+                let carrier = self.carrier(*error)?;
+                self.line(&format!("throw {carrier};"));
+                Ok(None)
+            }
+            Terminator::Jump(target) => self.target(Some(block), *target),
+            Terminator::Branch { .. } => malformed("a branch belongs to no conditional"),
+            Terminator::ErrorSwitch { .. } => malformed("an error switch belongs to no construct"),
+            Terminator::IndirectCall {
+                callee,
+                args,
+                result,
+                continuation,
+                span,
+                ..
+            } => {
+                let call = self.indirect_call(callee, args, *span)?;
+                let line = self.assign_result(*result, call)?;
+                self.line(&line);
+                self.target(None, *continuation)
+            }
+            Terminator::CheckedIndirectCall {
+                callee,
+                args,
+                result,
+                error,
+                success,
+                failure,
+                span,
+                ..
+            } => {
+                let call = self.indirect_call(callee, args, *span)?;
+                let line = self.assign_result(*result, call)?;
+                self.checked(&line, *error, *failure, None)?;
+                self.target(None, *success)
+            }
+            Terminator::CheckedCall {
+                function,
+                args,
+                result,
+                error,
+                success,
+                failure,
+                span,
+            } => {
+                let call = self.call(*function, args, *span)?;
+                let line = self.assign_result(*result, call)?;
+                self.checked(&line, *error, *failure, None)?;
+                self.target(None, *success)
+            }
+            Terminator::CheckedConstruct {
+                class,
+                properties,
+                constructor,
+                args,
+                result,
+                error,
+                success,
+                failure,
+                span,
+            } => {
+                let construction =
+                    self.construct(*class, properties, Some(*constructor), args, *span)?;
+                let line = self.assign_result(Some(*result), construction)?;
+                self.checked(&line, *error, *failure, None)?;
+                self.target(None, *success)
+            }
+            Terminator::CheckedIo {
+                operation,
+                result,
+                error,
+                success,
+                failure,
+                span,
+            } => {
+                if result.is_some() {
+                    return not_yet("I/O operations with results");
+                }
+                let line = self.io(operation, *span)?;
+                self.checked(&line, *error, *failure, Some(*span))?;
+                self.target(None, *success)
+            }
+            Terminator::CheckedDeadlineFromNow { .. } => not_yet("deadlines"),
+            Terminator::CheckedCancellationRequest { .. } => not_yet("cancellation"),
+        }
+    }
+
+    fn assign_result(&self, result: Option<LocalId>, value: String) -> Emit<String> {
+        Ok(match result {
+            Some(local) => format!("{} = {value};", self.local(local)?),
+            None => format!("{value};"),
+        })
+    }
+
+    /// The PHP exception that carries an Error to its handler.
+    pub(super) fn carrier(&self, error: LocalId) -> Emit<String> {
+        let error = self.local(error)?;
+        Ok(format!(
+            "new __DoriaCheckedError({error}, {error}->__doriaErrorDescriptor(), {error}->__doriaErrorOrigin())"
+        ))
+    }
+
+    /// Writes an operation that can raise a checked Error. Its failure edge
+    /// either goes straight to the code that handles the Error, where the
+    /// PHP exception goes by itself, or runs code of its own first.
+    fn checked(
+        &mut self,
+        operation: &str,
+        error: LocalId,
+        failure: BlockId,
+        own_origin: Option<crate::source::Span>,
+    ) -> Emit<()> {
+        let destination = self.error_destination();
+        if Some(failure) == destination || self.transparent(failure, error, own_origin, destination)
+        {
+            self.line(operation);
+            return Ok(());
+        }
+        let caught = self.temporary("caught");
+        self.open("try {");
+        self.line(operation);
+        self.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
+        let local = self.local(error)?;
+        self.line(&format!("{local} = ${caught}->takeError();"));
+        self.with_frame(Frame::Arm { stop: None }, |walk| walk.region(failure))?;
+        self.close("}");
+        Ok(())
+    }
+
+    /// Whether a failure edge only hands the Error on to `destination`:
+    /// moving it between locals and, for an operation that records its own
+    /// origin, recording that same origin. PHP's exception does both.
+    fn transparent(
+        &self,
+        failure: BlockId,
+        error: LocalId,
+        own_origin: Option<crate::source::Span>,
+        destination: Option<BlockId>,
+    ) -> bool {
+        let mut holder = error;
+        for statement in &self.block(failure).statements {
+            match statement {
+                Statement::AssignLocal {
+                    target,
+                    value:
+                        mir::Rvalue::Interface(mir::InterfaceExpression {
+                            value: mir::InterfaceValue::Local { local, .. },
+                            ..
+                        }),
+                } if *local == holder => holder = *target,
+                Statement::EnsureErrorOrigin { error, origin }
+                    if *error == holder
+                        && own_origin.is_some_and(|span| {
+                            self.context
+                                .program
+                                .error_origins
+                                .get(origin.0)
+                                .is_some_and(|origin| origin.span == span)
+                        }) => {}
+                statement if self.context.releases(statement) => {}
+                _ => return false,
+            }
+        }
+        matches!(
+            self.terminator(failure),
+            Terminator::Jump(target) if Some(*target) == destination
+        ) && matches!(
+            self.exits.get(&failure),
+            Some(StructureExit {
+                kind: StructuredExitKind::CheckedError { error },
+                through_finalizer: None,
+                ..
+            }) if *error == holder
+        )
+    }
+
+    fn target(&mut self, source: Option<BlockId>, target: BlockId) -> Emit<Option<BlockId>> {
+        if let Some(exit) = source.and_then(|source| self.exits.get(&source).copied()) {
+            self.exit(exit, target)?;
+            return Ok(None);
+        }
+        let mut leave = None;
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Arm { stop: Some(stop) } if *stop == target => return Ok(None),
+                Frame::Labeled {
+                    merge,
+                    merge_label,
+                    outcomes,
+                } => {
+                    if let Some((_, label)) =
+                        outcomes.iter().find(|(outcome, _)| *outcome == target)
+                    {
+                        leave = Some(label.clone());
+                        break;
+                    }
+                    if *merge == Some(target) {
+                        leave = Some(merge_label.clone());
+                        break;
+                    }
+                }
+                Frame::Arm { .. } | Frame::Handler { .. } | Frame::Completion { .. } => {}
+                Frame::Loop { .. } | Frame::Finalizer { .. } => break,
+            }
+        }
+        if let Some(label) = leave {
+            self.line(&format!("goto {label};"));
+            return Ok(None);
+        }
+        if let Some((header, latch, exit, form)) = self.innermost_loop() {
+            if target == header {
+                if matches!(form, LoopForm::For) {
+                    return not_yet("loop edges that skip the latch");
+                }
+                self.line("continue;");
+                return Ok(None);
+            }
+            if Some(target) == latch {
+                match form {
+                    LoopForm::Labeled(label) => self.line(&format!("goto {label};")),
+                    LoopForm::For | LoopForm::While => self.line("continue;"),
+                }
+                return Ok(None);
+            }
+            if Some(target) == exit {
+                self.line("break;");
+                return Ok(None);
+            }
+        }
+        Ok(Some(target))
+    }
+
+    fn innermost_loop(&self) -> Option<(BlockId, Option<BlockId>, Option<BlockId>, LoopForm)> {
+        self.frames.iter().rev().find_map(|frame| match frame {
+            Frame::Loop {
+                header,
+                latch,
+                exit,
+                form,
+            } => Some((*header, *latch, *exit, form.clone())),
+            _ => None,
+        })
+    }
+
+    /// Where a checked Error raised here goes without crossing a
+    /// finalizer: the innermost `try`'s dispatcher, or the function's error
+    /// exit.
+    fn error_destination(&self) -> Option<BlockId> {
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Handler { dispatcher } => return Some(*dispatcher),
+                Frame::Finalizer { .. } => return None,
+                _ => {}
+            }
+        }
+        self.plan.error_exit
+    }
+
+    /// Whether `target` is where a `break` resumes after crossing the
+    /// finalizer whose completion is being written, inside the current loop.
+    fn resumed_break(&self, target: BlockId) -> bool {
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Completion { merge } => return *merge == Some(target),
+                Frame::Loop { .. } => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn exit(&mut self, exit: StructureExit, target: BlockId) -> Emit<()> {
+        if let Some(region) = exit.through_finalizer {
+            // The source block recorded the pending exit; the finalizer
+            // body runs next.
+            let label = self.frames.iter().rev().find_map(|frame| match frame {
+                Frame::Finalizer {
+                    region: crossed,
+                    label,
+                } if *crossed == region => Some(label.clone()),
+                _ => None,
+            });
+            let Some(label) = label else {
+                return malformed(format!("an exit crosses finalizer#{} outside it", region.0));
+            };
+            self.line(&format!("goto {label};"));
+            return Ok(());
+        }
+        match exit.kind {
+            StructuredExitKind::Break if self.resumed_break(target) => Ok(()),
+            StructuredExitKind::Break => {
+                self.line("break;");
+                Ok(())
+            }
+            StructuredExitKind::Continue => match self.innermost_loop() {
+                Some((_, latch, _, LoopForm::Labeled(label))) if Some(target) == latch => {
+                    self.line(&format!("goto {label};"));
+                    Ok(())
+                }
+                Some(_) => {
+                    self.line("continue;");
+                    Ok(())
+                }
+                None => malformed("continue outside a loop"),
+            },
+            StructuredExitKind::Normal | StructuredExitKind::WhenYield { .. } => {
+                match self.target(None, target)? {
+                    None => Ok(()),
+                    Some(_) => malformed("a normal exit ends no construct"),
+                }
+            }
+            StructuredExitKind::CheckedError { error } => {
+                let carrier = self.carrier(error)?;
+                self.line(&format!("throw {carrier};"));
+                Ok(())
+            }
+            StructuredExitKind::FunctionReturn { .. } => {
+                malformed("a function return exit crosses no finalizer")
+            }
+        }
+    }
+
+    fn anchored(&mut self, id: StructureId) -> Emit<Option<BlockId>> {
+        match self.plan.construct(id).shape.clone() {
+            StructureShape::Loop {
+                header,
+                latch,
+                exit,
+            } => {
+                self.emit_loop(header, latch.filter(|latch| self.reachable[latch.0]), exit)?;
+                self.continue_after(exit)
+            }
+            StructureShape::Try {
+                body,
+                dispatcher,
+                merge,
+            } => {
+                let reached = self.reachable[dispatcher.0];
+                let error = if reached {
+                    Some(self.dispatcher_error(dispatcher)?)
+                } else {
+                    None
+                };
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    if let Some(error) = error {
+                        walk.open("try {");
+                        walk.with_frame(Frame::Handler { dispatcher }, |walk| walk.sequence(body))?;
+                        let caught = walk.temporary("caught");
+                        walk.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
+                        let local = walk.local(error)?;
+                        walk.line(&format!("{local} = ${caught}->takeError();"));
+                        walk.region(dispatcher)?;
+                        walk.close("}");
+                    } else {
+                        walk.with_frame(Frame::Handler { dispatcher }, |walk| walk.sequence(body))?;
+                    }
+                    Ok(())
+                })?;
+                self.continue_after(merge)
+            }
+            StructureShape::Finalizer {
+                region,
+                protected,
+                body,
+                completion,
+                merge,
+            } => {
+                // The protected code leaves for the finalizer body by
+                // `goto`, always outward; the completion resumes the
+                // pending exit.
+                let label = self.temporary("finally");
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    walk.with_frame(
+                        Frame::Finalizer {
+                            region,
+                            label: label.clone(),
+                        },
+                        |walk| walk.sequence(protected),
+                    )?;
+                    if walk.reachable[body.0] {
+                        walk.trim_trailing(&format!("goto {label};"));
+                        walk.line(&format!("{label}:"));
+                        walk.with_frame(
+                            Frame::Arm {
+                                stop: Some(completion),
+                            },
+                            |walk| walk.sequence(body),
+                        )?;
+                    }
+                    if walk.reachable[completion.0] {
+                        walk.with_frame(Frame::Completion { merge }, |walk| {
+                            walk.sequence(completion)
+                        })?;
+                    }
+                    Ok(())
+                })?;
+                self.continue_after(merge)
+            }
+            StructureShape::Labeled {
+                body,
+                outcomes,
+                merge,
+            } => {
+                // The body leaves for an outcome or the merge by `goto`,
+                // always outward; each outcome then continues at the merge.
+                let merge_label = self.temporary("merge");
+                let mut labels = Vec::new();
+                for outcome in outcomes {
+                    if self.reachable[outcome.0] {
+                        labels.push((outcome, self.temporary("outcome")));
+                    }
+                }
+                let outcomes = labels;
+                let leave = format!("goto {merge_label};");
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    walk.with_frame(
+                        Frame::Labeled {
+                            merge,
+                            merge_label: merge_label.clone(),
+                            outcomes: outcomes.clone(),
+                        },
+                        |walk| walk.sequence(body),
+                    )?;
+                    for (outcome, label) in &outcomes {
+                        walk.line(&leave);
+                        walk.line(&format!("{label}:"));
+                        walk.region(*outcome)?;
+                    }
+                    Ok(())
+                })?;
+                if merge.is_some_and(|merge| self.reachable[merge.0]) {
+                    self.trim_trailing(&leave);
+                    self.line(&format!("{merge_label}:"));
+                }
+                self.continue_after(merge)
+            }
+            _ => {
+                malformed("only loops, try statements, finalizers and labeled regions are anchored")
+            }
+        }
+    }
+
+    /// The local a `try` statement's dispatcher reads the caught Error from.
+    fn dispatcher_error(&self, dispatcher: BlockId) -> Emit<LocalId> {
+        let mut locals = HashSet::new();
+        for exit in &self.plan.exits {
+            if let StructuredExitKind::CheckedError { error } = exit.kind {
+                if matches!(self.terminator(exit.source), Terminator::Jump(target) if *target == dispatcher)
+                {
+                    locals.insert(error);
+                }
+            }
+        }
+        for block in &self.function.blocks {
+            if let Some(error) = checked_failure(&block.terminator, dispatcher) {
+                locals.insert(error);
+            }
+        }
+        match locals.len() {
+            1 => Ok(locals.into_iter().next().expect("one local")),
+            0 => malformed("a reached dispatcher receives no Error"),
+            _ => not_yet("dispatchers that read the Error from several locals"),
+        }
+    }
+
+    fn continue_after(&mut self, merge: Option<BlockId>) -> Emit<Option<BlockId>> {
+        match merge.filter(|merge| self.reachable[merge.0]) {
+            Some(merge) => self.target(None, merge),
+            None => Ok(None),
+        }
+    }
+
+    fn emit_loop(
+        &mut self,
+        header: BlockId,
+        latch: Option<BlockId>,
+        exit: Option<BlockId>,
+    ) -> Emit<()> {
+        // A latch of plain statements becomes a `for` update.
+        let update = match latch {
+            Some(latch)
+                if !self.anchors.contains_key(&latch)
+                    && !self.conditionals.contains_key(&latch)
+                    && !self.switches.contains_key(&latch)
+                    && matches!(self.terminator(latch), Terminator::Jump(target) if *target == header)
+                    && !self.exits.contains_key(&latch) =>
+            {
+                self.expressions(latch)?
+            }
+            _ => None,
+        };
+        // A header that only tests its condition, leaving for the exit when
+        // the test fails, becomes the loop's own condition.
+        let condition = self.loop_condition(header, exit)?;
+        let form = match (latch, &update) {
+            (None, _) => LoopForm::While,
+            (Some(_), Some(_)) => LoopForm::For,
+            (Some(_), None) => LoopForm::Labeled(self.temporary("latch")),
+        };
+        let frame = Frame::Loop {
+            header,
+            latch,
+            exit,
+            form: form.clone(),
+        };
+        let test = condition
+            .as_ref()
+            .map_or_else(|| "true".to_string(), |(test, ..)| test.clone());
+        match &form {
+            LoopForm::For => {
+                let update = update.unwrap_or_default().join(", ");
+                let test = if condition.is_some() {
+                    test
+                } else {
+                    String::new()
+                };
+                self.open(&format!("for (; {test}; {update}) {{"));
+            }
+            LoopForm::While | LoopForm::Labeled(_) => self.open(&format!("while ({test}) {{")),
+        }
+        self.with_frame(frame, |walk| {
+            match &condition {
+                Some((_, then_entry, merge)) => {
+                    let (then_entry, merge) = (*then_entry, *merge);
+                    walk.with_frame(Frame::Arm { stop: merge }, |walk| walk.region(then_entry))?;
+                    if let Some(next) = walk.continue_after(merge)? {
+                        walk.sequence(next)?;
+                    }
+                }
+                None => walk.sequence(header)?,
+            }
+            if let LoopForm::Labeled(label) = &form {
+                walk.line(&format!("{label}:"));
+                walk.sequence(latch.expect("labeled loops have a latch"))?;
+            }
+            walk.trim_trailing("continue;");
+            Ok(())
+        })?;
+        self.close("}");
+        Ok(())
+    }
+
+    /// The condition of a loop whose header block does nothing but test it
+    /// and whose failed test leaves the loop. Returns the PHP test, the
+    /// body's entry and the conditional's merge.
+    fn loop_condition(
+        &mut self,
+        header: BlockId,
+        exit: Option<BlockId>,
+    ) -> Emit<Option<(String, BlockId, Option<BlockId>)>> {
+        let Some(id) = self.conditionals.get(&header).copied() else {
+            return Ok(None);
+        };
+        let StructureShape::Conditional {
+            condition: StructureCondition::Test { decision, .. },
+            then_entry,
+            else_entry,
+            merge,
+        } = self.plan.construct(id).shape.clone()
+        else {
+            return Ok(None);
+        };
+        let Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } = self.terminator(decision)
+        else {
+            return Ok(None);
+        };
+        if decision != header
+            || !self.block(header).statements.is_empty()
+            || Some(*else_block) != exit
+            || else_entry != *else_block
+            || *then_block != then_entry
+        {
+            return Ok(None);
+        }
+        let test = self.bool(condition)?;
+        if self.pending_site.is_some() {
+            // A test that calls records its call sites each time it runs:
+            // the loop tests inside its body.
+            self.pending_site = None;
+            self.line_site = None;
+            return Ok(None);
+        }
+        Ok(Some((test, then_entry, merge)))
+    }
+
+    /// A block's statements as PHP expressions, when each is one.
+    fn expressions(&mut self, block: BlockId) -> Emit<Option<Vec<String>>> {
+        let saved = (std::mem::take(&mut self.output), self.indent);
+        self.indent = 0;
+        let result = self.statements(block);
+        let (written, indent) = (std::mem::replace(&mut self.output, saved.0), saved.1);
+        self.indent = indent;
+        result?;
+        let mut expressions = Vec::new();
+        for line in written.lines() {
+            let Some(expression) = line.strip_suffix(';') else {
+                return Ok(None);
+            };
+            if expression.contains(';') || expression.starts_with("throw ") {
+                return Ok(None);
+            }
+            expressions.push(expression.to_string());
+        }
+        Ok(Some(expressions))
+    }
+
+    fn conditional(&mut self, id: StructureId) -> Emit<Option<BlockId>> {
+        let StructureShape::Conditional {
+            condition,
+            then_entry,
+            else_entry,
+            merge,
+        } = self.plan.construct(id).shape.clone()
+        else {
+            return malformed("conditionals index conditional constructs");
+        };
+        let test = self.condition(&condition, then_entry, else_entry)?;
+        let then_reached = self.reachable[then_entry.0];
+        let else_reached = self.reachable[else_entry.0];
+        self.with_frame(Frame::Arm { stop: merge }, |walk| {
+            walk.open(&format!("if ({}) {{", test.test));
+            for statement in &test.then_transfers {
+                walk.statement(statement)?;
+            }
+            if then_reached {
+                walk.region(then_entry)?;
+            }
+            walk.close_open("} else {");
+            let before = walk.output.len();
+            for statement in &test.else_transfers {
+                walk.statement(statement)?;
+            }
+            if else_reached {
+                walk.region(else_entry)?;
+            }
+            if walk.output.len() == before {
+                // Nothing runs when the test fails.
+                let opener = format!("{}}} else {{\n", "    ".repeat(walk.indent - 1));
+                walk.output.truncate(walk.output.len() - opener.len());
+                walk.indent -= 1;
+                walk.line("}");
+            } else {
+                walk.close("}");
+            }
+            Ok(())
+        })?;
+        self.continue_after(merge)
+    }
+
+    /// The PHP test for a condition tree. The first test's block has been
+    /// written already; later tests' blocks are written into a flag when
+    /// they run code of their own.
+    fn condition(
+        &mut self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+    ) -> Emit<Test<'a>> {
+        if let StructureCondition::Test { decision, .. } = condition {
+            let (test, then_transfers, else_transfers) =
+                self.decision(*decision, when_true, when_false)?;
+            return Ok(Test {
+                test,
+                then_transfers,
+                else_transfers,
+            });
+        }
+        // A compound condition: evaluate it into a flag, running each
+        // later test's own code only when the test is reached.
+        let flag = self.temporary("condition");
+        let mut first = true;
+        self.condition_flag(condition, &flag, &mut first, when_true, when_false)?;
+        Ok(Test {
+            test: format!("${flag}"),
+            then_transfers: Vec::new(),
+            else_transfers: Vec::new(),
+        })
+    }
+
+    /// Evaluates a compound condition into `flag`. Each test leads to
+    /// `when_true` or `when_false`: the next test's entry or an arm.
+    fn condition_flag(
+        &mut self,
+        condition: &StructureCondition,
+        flag: &str,
+        first: &mut bool,
+        when_true: BlockId,
+        when_false: BlockId,
+    ) -> Emit<()> {
+        match condition {
+            StructureCondition::Test { entry, decision } => {
+                if !*first && !self.reachable[entry.0] {
+                    return Ok(());
+                }
+                if !std::mem::replace(first, false) {
+                    self.until.push(*decision);
+                    let result = self.sequence(*entry);
+                    self.until.pop();
+                    result?;
+                }
+                let (test, then_transfers, else_transfers) =
+                    self.decision(*decision, when_true, when_false)?;
+                self.line(&format!("${flag} = {test};"));
+                // What an outcome runs on its way to the next test or arm
+                // runs right after the test.
+                match (then_transfers.is_empty(), else_transfers.is_empty()) {
+                    (true, true) => {}
+                    (false, true) => {
+                        self.open(&format!("if (${flag}) {{"));
+                        self.transfer_statements(&then_transfers)?;
+                        self.close("}");
+                    }
+                    (true, false) => {
+                        self.open(&format!("if (!${flag}) {{"));
+                        self.transfer_statements(&else_transfers)?;
+                        self.close("}");
+                    }
+                    (false, false) => {
+                        self.open(&format!("if (${flag}) {{"));
+                        self.transfer_statements(&then_transfers)?;
+                        self.close_open("} else {");
+                        self.transfer_statements(&else_transfers)?;
+                        self.close("}");
+                    }
+                }
+                Ok(())
+            }
+            StructureCondition::Not(inner) => {
+                self.condition_flag(inner, flag, first, when_false, when_true)?;
+                self.line(&format!("${flag} = !${flag};"));
+                Ok(())
+            }
+            StructureCondition::And(left, right) => {
+                self.condition_flag(left, flag, first, right.entry(), when_false)?;
+                self.open(&format!("if (${flag}) {{"));
+                self.condition_flag(right, flag, first, when_true, when_false)?;
+                self.close("}");
+                Ok(())
+            }
+            StructureCondition::Or(left, right) => {
+                self.condition_flag(left, flag, first, when_true, right.entry())?;
+                self.open(&format!("if (!${flag}) {{"));
+                self.condition_flag(right, flag, first, when_true, when_false)?;
+                self.close("}");
+                Ok(())
+            }
+        }
+    }
+
+    fn transfer_statements(&mut self, statements: &[&'a Statement]) -> Emit<()> {
+        for statement in statements {
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    /// A single test: its PHP condition and the statements each outcome's
+    /// transfer blocks run before the arm.
+    #[allow(clippy::type_complexity)]
+    fn decision(
+        &mut self,
+        decision: BlockId,
+        when_true: BlockId,
+        when_false: BlockId,
+    ) -> Emit<(String, Vec<&'a Statement>, Vec<&'a Statement>)> {
+        match self.terminator(decision) {
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let test = self.bool(condition)?;
+                let then_transfers = self.transfers(*then_block, when_true)?;
+                let else_transfers = self.transfers(*else_block, when_false)?;
+                Ok((test, then_transfers, else_transfers))
+            }
+            Terminator::Jump(target) => {
+                let (taken, transfers) = if *target == when_true {
+                    (true, Vec::new())
+                } else if *target == when_false {
+                    (false, Vec::new())
+                } else if let Ok(transfers) = self.transfers(*target, when_true) {
+                    (true, transfers)
+                } else {
+                    (false, self.transfers(*target, when_false)?)
+                };
+                Ok(if taken {
+                    ("true".into(), transfers, Vec::new())
+                } else {
+                    ("false".into(), Vec::new(), transfers)
+                })
+            }
+            _ => malformed("a test does not branch"),
+        }
+    }
+
+    /// The statements of the blocks that lead from a test's outcome to
+    /// `expected` by jumping alone.
+    fn transfers(&self, mut target: BlockId, expected: BlockId) -> Emit<Vec<&'a Statement>> {
+        let mut statements = Vec::new();
+        let mut seen = HashSet::new();
+        while target != expected {
+            match self.terminator(target) {
+                Terminator::Jump(next)
+                    if seen.insert(target) && !self.anchors.contains_key(&target) =>
+                {
+                    statements.extend(self.block(target).statements.iter());
+                    target = *next;
+                }
+                _ => return malformed("a test's outcome does not reach its arm"),
+            }
+        }
+        Ok(statements)
+    }
+
+    /// A dispatch over pending cases: an `if` chain over its tests.
+    fn dispatch(&mut self, id: StructureId) -> Emit<Option<BlockId>> {
+        let StructureShape::Dispatch { tests, cases, .. } = self.plan.construct(id).shape.clone()
+        else {
+            return malformed("dispatches index dispatch constructs");
+        };
+        // `chained`: an `if` of the chain is open and the next case can
+        // continue it; `nested`: `else` blocks opened for tests that run
+        // statements of their own before testing.
+        let mut chained = false;
+        let mut nested = 0;
+        for (index, (test, case)) in tests.iter().copied().zip(cases.iter().copied()).enumerate() {
+            if index > 0 && !self.block(test).statements.is_empty() {
+                if chained {
+                    self.close_open("} else {");
+                    nested += 1;
+                    chained = false;
+                }
+                self.statements(test)?;
+            }
+            match self.terminator(test) {
+                Terminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } if *then_block == case && tests.get(index + 1) == Some(else_block) => {
+                    let condition = self.bool(condition)?;
+                    if chained && self.pending_site.is_some() {
+                        // The test's call sites are recorded where it runs.
+                        self.close_open("} else {");
+                        nested += 1;
+                        chained = false;
+                    }
+                    if chained {
+                        self.close_open(&format!("}} elseif ({condition}) {{"));
+                    } else {
+                        self.open(&format!("if ({condition}) {{"));
+                    }
+                    chained = true;
+                }
+                Terminator::Jump(target) if *target == case && index + 1 == tests.len() => {
+                    if chained {
+                        self.close_open("} else {");
+                    }
+                }
+                _ => return malformed("a dispatch test does not select its case"),
+            }
+            if self.reachable[case.0] {
+                self.region(case)?;
+            }
+        }
+        if chained {
+            self.close("}");
+        }
+        for _ in 0..nested {
+            self.close("}");
+        }
+        Ok(None)
+    }
+
+    fn switch(&mut self, id: StructureId) -> Emit<Option<BlockId>> {
+        let StructureShape::Switch { decision, merge } = self.plan.construct(id).shape.clone()
+        else {
+            return malformed("switches index switch constructs");
+        };
+        let Terminator::ErrorSwitch {
+            error,
+            cases,
+            catch_all,
+            fallback,
+        } = self.terminator(decision)
+        else {
+            return not_yet("switches over values");
+        };
+        let error = self.local(*error)?;
+        self.with_frame(Frame::Arm { stop: merge }, |walk| {
+            let mut keyword = "if";
+            for (descriptor, target) in cases {
+                let Some(descriptor) = walk.context.program.error_descriptors.get(descriptor.0)
+                else {
+                    return malformed("an error switch names a missing descriptor");
+                };
+                let class = walk.context.names.class_symbol(descriptor.class)?;
+                walk.open(&format!("{keyword} ({error} instanceof {class}) {{"));
+                walk.region(*target)?;
+                walk.indent -= 1;
+                keyword = "} elseif";
+            }
+            let rest = catch_all.unwrap_or(*fallback);
+            if keyword == "if" {
+                walk.region(rest)?;
+            } else {
+                walk.open("} else {");
+                walk.region(rest)?;
+                walk.close("}");
+            }
+            if catch_all.is_some() && walk.reachable[fallback.0] && *fallback != rest {
+                return not_yet("error switches with a catch-all and a fallback");
+            }
+            Ok(())
+        })?;
+        self.continue_after(merge)
+    }
+}
+
+/// The local a checked terminator gives its Error when it fails to `target`.
+fn checked_failure(terminator: &Terminator, target: BlockId) -> Option<LocalId> {
+    match terminator {
+        Terminator::CheckedCall { error, failure, .. }
+        | Terminator::CheckedIndirectCall { error, failure, .. }
+        | Terminator::CheckedConstruct { error, failure, .. }
+        | Terminator::CheckedIo { error, failure, .. }
+        | Terminator::CheckedDeadlineFromNow { error, failure, .. }
+        | Terminator::CheckedCancellationRequest { error, failure, .. }
+            if *failure == target =>
+        {
+            Some(*error)
+        }
+        _ => None,
+    }
+}
+
+/// A test written as PHP, with the statements each outcome runs first.
+struct Test<'a> {
+    test: String,
+    then_transfers: Vec<&'a Statement>,
+    else_transfers: Vec<&'a Statement>,
+}

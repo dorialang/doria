@@ -1,0 +1,996 @@
+//! Statements and typed MIR expressions written as PHP.
+
+use super::body::Walk;
+use super::{malformed, not_yet, Emit};
+use crate::codegen_php::emit_php_string_literal;
+use crate::mir::{
+    self, BoolBinaryOp, BoolExpression, ClassExpression, CompareOp, FloatBinaryOp, FloatExpression,
+    FunctionId, IntegerBinaryOp, IntegerExpression, IntegerUnaryOp, InterfaceValue,
+    NullableClassExpression, NullableScalarExpression, NullableStringExpression, Operand, Rvalue,
+    ScalarType, ScalarValue, Statement, StringExpression, ValueExpression,
+};
+use crate::numeric::{FloatType, FloatValue, IntegerType, IntegerValue};
+use crate::source::Span;
+
+/// An integer as PHP spells it. PHP stores every Doria integer in its own
+/// 64-bit integer; a UInt64 above PHP's maximum keeps its bits.
+pub(super) fn integer_literal(value: IntegerValue) -> String {
+    let carried = if value.ty.is_signed() {
+        value.signed_value() as i64
+    } else {
+        value.bits as i64
+    };
+    if carried == i64::MIN {
+        // PHP reads the magnitude of `-9223372036854775808` as a float.
+        "PHP_INT_MIN".into()
+    } else {
+        carried.to_string()
+    }
+}
+
+pub(super) fn float_literal(value: FloatValue) -> String {
+    let number = match value.ty {
+        FloatType::Float32 => f64::from(value.as_f32()),
+        FloatType::Float64 => value.as_f64(),
+    };
+    if number.is_nan() {
+        "NAN".into()
+    } else if number.is_infinite() {
+        if number > 0.0 { "INF" } else { "-INF" }.into()
+    } else {
+        let text = format!("{number:?}");
+        if number == 0.0 && number.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            text
+        }
+    }
+}
+
+fn integer_operator(op: IntegerBinaryOp) -> &'static str {
+    match op {
+        IntegerBinaryOp::Add => "+",
+        IntegerBinaryOp::Subtract => "-",
+        IntegerBinaryOp::Multiply => "*",
+        IntegerBinaryOp::Divide => "/",
+        IntegerBinaryOp::Remainder => "%",
+        IntegerBinaryOp::ShiftLeft => "<<",
+        IntegerBinaryOp::ShiftRight => ">>",
+        IntegerBinaryOp::BitwiseAnd => "&",
+        IntegerBinaryOp::BitwiseXor => "^",
+        IntegerBinaryOp::BitwiseOr => "|",
+    }
+}
+
+fn comparison(op: CompareOp) -> &'static str {
+    match op {
+        CompareOp::Equal => "===",
+        CompareOp::NotEqual => "!==",
+        CompareOp::Less => "<",
+        CompareOp::LessEqual => "<=",
+        CompareOp::Greater => ">",
+        CompareOp::GreaterEqual => ">=",
+    }
+}
+
+impl Walk<'_, '_> {
+    pub(super) fn statement(&mut self, statement: &Statement) -> Emit<()> {
+        match statement {
+            Statement::SetDiagnosticSite { span } => {
+                if self.function.owns_diagnostic_frame() {
+                    let site = self.context.site(*span);
+                    self.set_site(site);
+                }
+            }
+            Statement::ControlFlowPlan(_) | Statement::MatchResultPlan { .. } => {}
+            statement if self.context.releases(statement) => {}
+            Statement::AssignLocal { target, value } => {
+                let value = self.rvalue(value)?;
+                let target = self.local(*target)?;
+                self.line(&format!("{target} = {value};"));
+            }
+            Statement::CallVoid {
+                function,
+                args,
+                span,
+            }
+            | Statement::CallBorrowed {
+                function,
+                args,
+                span,
+            } => {
+                let call = self.call(*function, args, *span)?;
+                self.line(&format!("{call};"));
+            }
+            Statement::AssignProperty {
+                object,
+                property,
+                value,
+                ..
+            } => {
+                let place = self.property(*object, *property)?;
+                let value = self.rvalue(value)?;
+                self.line(&format!("{place} = {value};"));
+            }
+            Statement::TakeProperty {
+                target,
+                object,
+                property,
+            } => {
+                let place = self.property(*object, *property)?;
+                let target = self.local(*target)?;
+                self.line(&format!("{target} = {place};"));
+            }
+            Statement::EnsureErrorOrigin { error, origin } => {
+                let Some(origin) = self.context.program.error_origins.get(origin.0) else {
+                    return malformed("an Error origin is missing");
+                };
+                let site = self.context.site(origin.span);
+                let error = self.local(*error)?;
+                self.line(&format!(
+                    "{error}->__doriaEnsureErrorOrigin({site}, {});",
+                    emit_php_string_literal(&origin.callable)
+                ));
+            }
+            Statement::ExtractErrorObject { target, error, .. } => {
+                // An Error local holds the error object itself.
+                let error = self.local(*error)?;
+                let target = self.local(*target)?;
+                self.line(&format!("{target} = {error};"));
+            }
+            Statement::EchoStringLiteral(text) => {
+                self.line(&format!(
+                    "__doria_write_stdout({}, 0, 0, {});",
+                    emit_php_string_literal(text),
+                    self.callable
+                ));
+            }
+            Statement::EchoString(value) => {
+                let value = self.string(value)?;
+                self.line(&format!(
+                    "__doria_write_stdout({value}, 0, 0, {});",
+                    self.callable
+                ));
+            }
+            Statement::WriteStderr(value) => {
+                let value = self.string(value)?;
+                self.line(&format!(
+                    "__doria_write_stderr({value}, 0, 0, {});",
+                    self.callable
+                ));
+            }
+            Statement::DropClass { .. } => return not_yet("destructors"),
+            Statement::CleanupConstructorPhase { .. } => return not_yet("constructor cleanup"),
+            Statement::AssignStatic { target, value } => {
+                let place = self.context.static_property(*target)?;
+                let value = self.rvalue(value)?;
+                self.line(&format!("{place} = {value};"));
+            }
+            Statement::BindPayloadEnumFields { .. } => return not_yet("payload enums"),
+            Statement::CallNullSafe { .. } => return not_yet("null-safe calls"),
+            Statement::Printf(_) => return not_yet("formatted output"),
+            Statement::AssignLocalGroup { .. } => return not_yet("grouped assignment"),
+            Statement::CoreCollection { .. }
+            | Statement::AdvanceCollectionIterator { .. }
+            | Statement::CollectionAdd { .. }
+            | Statement::CollectionSet { .. }
+            | Statement::AssignCollectionIndex { .. }
+            | Statement::CollectionClear { .. }
+            | Statement::DropCollection { .. } => return not_yet("collections"),
+            Statement::WriteFile { .. }
+            | Statement::AppendFile { .. }
+            | Statement::WriteFileBytes { .. }
+            | Statement::WriteStreamBytes { .. }
+            | Statement::CompletePendingRequest { .. } => return not_yet("I/O operations"),
+            Statement::AssignRegionIndex { .. } | Statement::CopyWithinByteRegion { .. } => {
+                return not_yet("byte regions");
+            }
+            Statement::BindClosureEnvironment { .. } | Statement::DropFunction { .. } => {
+                return not_yet("closures");
+            }
+            Statement::DropSharedReference { .. }
+            | Statement::DropWeakReference { .. }
+            | Statement::DropWritableSharedReference { .. }
+            | Statement::DropWritableWeakReference { .. }
+            | Statement::DropSharedReferenceAccess { .. } => return not_yet("shared references"),
+            Statement::DropPayloadEnum { .. } => return not_yet("payload enums"),
+            Statement::DropInlineValue { .. } => return not_yet("inline values"),
+            Statement::Pointer { .. }
+            | Statement::ForeignCall { .. }
+            | Statement::ForeignField { .. }
+            | Statement::HostRecord { .. }
+            | Statement::RegionSlot { .. }
+            | Statement::CallHost { .. } => return not_yet("foreign code"),
+            Statement::DropString { .. }
+            | Statement::DropMixed { .. }
+            | Statement::DropError { .. }
+            | Statement::EndBorrow { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn property(
+        &self,
+        object: mir::LocalId,
+        property: crate::class_layout::PropertyId,
+    ) -> Emit<String> {
+        let object_name = self.local(object)?;
+        let class = self.context.class(property.class)?;
+        let Some(definition) = class.properties.get(property.index) else {
+            return malformed("MIR names a missing property");
+        };
+        Ok(format!("{object_name}->{}", definition.name))
+    }
+
+    pub(super) fn rvalue(&mut self, value: &Rvalue) -> Emit<String> {
+        match value {
+            Rvalue::Value(value) => self.value(value),
+            Rvalue::String(value) => self.string(value),
+            Rvalue::NullableScalar(value) => self.nullable_scalar(value),
+            Rvalue::NullableString(value) => self.nullable_string(value),
+            Rvalue::Class(value) => self.class_value(value),
+            Rvalue::NullableClass(value) => self.nullable_class(value),
+            Rvalue::Interface(value) => self.interface(&value.value),
+            Rvalue::NullableInterface(_) => not_yet("nullable interface values"),
+            Rvalue::Mixed(_) | Rvalue::NullableMixed(_) => not_yet("mixed values"),
+            Rvalue::Region(_) | Rvalue::NullableRegion(_) => not_yet("byte regions"),
+            Rvalue::Collection(_) | Rvalue::NullableCollection(_) => not_yet("collections"),
+            Rvalue::PayloadEnum(_) | Rvalue::NullablePayloadEnum(_) => not_yet("payload enums"),
+            Rvalue::Function(_) | Rvalue::NullableFunction(_) => not_yet("closures"),
+            Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
+                not_yet("foreign code")
+            }
+            Rvalue::SharedReference(_)
+            | Rvalue::WeakReference(_)
+            | Rvalue::NullableSharedReference(_)
+            | Rvalue::NullableWeakReference(_)
+            | Rvalue::WritableSharedReference(_)
+            | Rvalue::WritableWeakReference(_)
+            | Rvalue::NullableWritableSharedReference(_)
+            | Rvalue::NullableWritableWeakReference(_)
+            | Rvalue::SharedReferenceAccess(_)
+            | Rvalue::NullableSharedReferenceAccess(_) => not_yet("shared references"),
+        }
+    }
+
+    fn value(&mut self, value: &ValueExpression) -> Emit<String> {
+        match value {
+            ValueExpression::Integer(value) => self.integer(value),
+            ValueExpression::Float(value) => self.float(value),
+            ValueExpression::Bool(value) => self.bool(value),
+            ValueExpression::Enum(value) => self.enumeration(value),
+            ValueExpression::Inline(_) => not_yet("inline values"),
+        }
+    }
+
+    fn operand(&mut self, operand: &Operand) -> Emit<String> {
+        match operand {
+            Operand::Scalar(value) => self.scalar(*value),
+            Operand::Local(local) | Operand::NullablePayload(local) => self.local(*local),
+            Operand::Property { object, property } => self.property(*object, *property),
+            Operand::Static(id) => self.context.static_property(*id),
+            Operand::RegionLength(_) | Operand::RegionIndex { .. } => not_yet("byte regions"),
+            Operand::CollectionLength(_)
+            | Operand::CollectionIteratorPosition { .. }
+            | Operand::CollectionIndex { .. }
+            | Operand::CollectionKeyAt { .. } => not_yet("collections"),
+            Operand::MixedPayload { .. } => not_yet("mixed values"),
+            Operand::StringIntrinsic(_) => not_yet("string operations"),
+        }
+    }
+
+    fn scalar(&self, value: ScalarValue) -> Emit<String> {
+        match value {
+            ScalarValue::Integer(value) => Ok(integer_literal(value)),
+            ScalarValue::Float(value) => Ok(float_literal(value)),
+            ScalarValue::Bool(value) => Ok(if value { "true" } else { "false" }.into()),
+            ScalarValue::Enum(value) => self.context.names.enum_case(value),
+            ScalarValue::Inline(_) => not_yet("inline values"),
+        }
+    }
+
+    fn enumeration(&mut self, value: &mir::EnumExpression) -> Emit<String> {
+        match value {
+            mir::EnumExpression::Use { operand, .. } => self.operand(operand),
+            mir::EnumExpression::Case(value) => self.context.names.enum_case(*value),
+            mir::EnumExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            mir::EnumExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_scalar(left)?;
+                let right = self.enumeration(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+        }
+    }
+
+    fn integer(&mut self, value: &IntegerExpression) -> Emit<String> {
+        match value {
+            IntegerExpression::Use { operand, .. } => self.operand(operand),
+            IntegerExpression::Unary {
+                ty,
+                op,
+                operand,
+                span,
+            } => {
+                let operand = self.integer(operand)?;
+                let op = match op {
+                    IntegerUnaryOp::Negate => "neg",
+                    IntegerUnaryOp::BitwiseNot => "~",
+                };
+                Ok(format!(
+                    "__doria_integer_operation(\"{op}\", {operand}, 0, {}, {}, {}, {}, {})",
+                    ty.bit_width(),
+                    ty.is_signed(),
+                    self.location(*span, span.start),
+                    self.location(*span, span.end),
+                    self.callable
+                ))
+            }
+            IntegerExpression::Binary {
+                ty,
+                op,
+                left,
+                right,
+                span,
+                right_span,
+            } => {
+                let left = self.integer(left)?;
+                let right = self.integer(right)?;
+                Ok(format!(
+                    "__doria_integer_operation(\"{}\", {left}, {right}, {}, {}, {}, {}, {}, {}, {})",
+                    integer_operator(*op),
+                    ty.bit_width(),
+                    ty.is_signed(),
+                    self.location(*span, span.start),
+                    self.location(*span, span.end),
+                    self.callable,
+                    self.location(*right_span, right_span.start),
+                    self.location(*right_span, right_span.end),
+                ))
+            }
+            IntegerExpression::Convert {
+                ty,
+                value,
+                span,
+                value_span,
+                boundary,
+            } => {
+                if boundary.is_some() {
+                    return not_yet("C boundary conversions");
+                }
+                let source = value.ty();
+                let value = self.integer(value)?;
+                Ok(format!(
+                    "__doria_integer_convert({value}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    source.bit_width(),
+                    source.is_signed(),
+                    ty.bit_width(),
+                    ty.is_signed(),
+                    self.location(*span, span.start),
+                    self.location(*span, span.end),
+                    self.location(*value_span, value_span.start),
+                    self.location(*value_span, value_span.end),
+                    self.callable
+                ))
+            }
+            IntegerExpression::FloatToInt {
+                value,
+                span,
+                value_span,
+            } => {
+                let value = self.float(value)?;
+                Ok(format!(
+                    "__doria_float_to_int({value}, {}, {}, {}, {}, {})",
+                    self.location(*span, span.start),
+                    self.location(*span, span.end),
+                    self.location(*value_span, value_span.start),
+                    self.location(*value_span, value_span.end),
+                    self.callable
+                ))
+            }
+            IntegerExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            IntegerExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_scalar(left)?;
+                let right = self.integer(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            IntegerExpression::EnumBacking { value, .. } => {
+                let value = self.enumeration(value)?;
+                Ok(format!("{value}->value"))
+            }
+            IntegerExpression::InlineWord(_) => not_yet("inline values"),
+            IntegerExpression::LastSystemCode => not_yet("system codes"),
+            IntegerExpression::CopyRegion { .. } => not_yet("byte regions"),
+            IntegerExpression::Terminal { .. } => not_yet("terminal operations"),
+        }
+    }
+
+    fn float(&mut self, value: &FloatExpression) -> Emit<String> {
+        match value {
+            FloatExpression::Use { operand, .. } => self.operand(operand),
+            FloatExpression::Negate { operand, .. } => {
+                let operand = self.float(operand)?;
+                Ok(format!("(-{operand})"))
+            }
+            FloatExpression::Binary {
+                ty,
+                op,
+                left,
+                right,
+            } => {
+                let left = self.float(left)?;
+                let right = self.float(right)?;
+                let op = match op {
+                    FloatBinaryOp::Add => "+",
+                    FloatBinaryOp::Subtract => "-",
+                    FloatBinaryOp::Multiply => "*",
+                    FloatBinaryOp::Divide => "/",
+                };
+                Ok(match ty {
+                    FloatType::Float64 => {
+                        format!("__doria_float_operation(\"{op}\", {left}, {right})")
+                    }
+                    FloatType::Float32 => {
+                        format!("__doria_float32_operation(\"{op}\", {left}, {right})")
+                    }
+                })
+            }
+            FloatExpression::IntToFloat { value } => {
+                if value.ty() == IntegerType::UInt64 {
+                    return not_yet("UInt64 to float conversion");
+                }
+                let value = self.integer(value)?;
+                Ok(format!("(float) {value}"))
+            }
+            FloatExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            FloatExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_scalar(left)?;
+                let right = self.float(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+        }
+    }
+
+    pub(super) fn bool(&mut self, value: &BoolExpression) -> Emit<String> {
+        match value {
+            BoolExpression::Use { operand } => self.operand(operand),
+            BoolExpression::Compare { op, left, right } => {
+                let ty = left.ty();
+                let left = self.value(left)?;
+                let right = self.value(right)?;
+                let ordering = !matches!(op, CompareOp::Equal | CompareOp::NotEqual);
+                match ty {
+                    ScalarType::Integer(IntegerType::UInt64) if ordering => Ok(format!(
+                        "(({left}) ^ PHP_INT_MIN) {} (({right}) ^ PHP_INT_MIN)",
+                        comparison(*op)
+                    )),
+                    ScalarType::Integer(_) | ScalarType::Float(_) => {
+                        Ok(format!("{left} {} {right}", comparison(*op)))
+                    }
+                    ScalarType::Bool | ScalarType::Enum(_) if !ordering => {
+                        Ok(format!("{left} {} {right}", comparison(*op)))
+                    }
+                    _ => not_yet("comparisons of this kind"),
+                }
+            }
+            BoolExpression::StringCompare { op, left, right } => {
+                let left = self.string(left)?;
+                let right = self.string(right)?;
+                Ok(match op {
+                    CompareOp::Equal | CompareOp::NotEqual => {
+                        format!("{left} {} {right}", comparison(*op))
+                    }
+                    _ => format!("strcmp({left}, {right}) {} 0", comparison(*op)),
+                })
+            }
+            BoolExpression::NullableStringCompare { op, left, right } => {
+                if !matches!(op, CompareOp::Equal | CompareOp::NotEqual) {
+                    return malformed("nullable strings compare only for equality");
+                }
+                let left = self.nullable_string(left)?;
+                let right = self.nullable_string(right)?;
+                Ok(format!("{left} {} {right}", comparison(*op)))
+            }
+            BoolExpression::ClassIdentityCompare {
+                op, left, right, ..
+            } => {
+                let left = self.local(*left)?;
+                let right = self.local(*right)?;
+                Ok(format!("{left} {} {right}", comparison(*op)))
+            }
+            BoolExpression::NullableScalarIsPresent(value) => {
+                let value = self.nullable_scalar(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::NullableClassIsPresent(value) => {
+                let value = self.nullable_class(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::ClassIs { value, target } => {
+                let value = self.nullable_class(value)?;
+                let class = self.context.names.class_symbol(*target)?;
+                Ok(format!("{value} instanceof {class}"))
+            }
+            BoolExpression::NominalIs { local, target } => {
+                let symbol = match target {
+                    mir::Type::Class(id) | mir::Type::NullableClass(id) => {
+                        self.context.names.class_symbol(*id)?
+                    }
+                    mir::Type::Interface(id) | mir::Type::NullableInterface(id) => {
+                        self.context.names.interface_symbol(*id)?
+                    }
+                    _ => return not_yet("type tests of this kind"),
+                };
+                let local = self.local(*local)?;
+                Ok(format!("{local} instanceof {symbol}"))
+            }
+            BoolExpression::Not(value) => {
+                let value = self.bool(value)?;
+                Ok(format!("!({value})"))
+            }
+            BoolExpression::Binary { op, left, right } => {
+                let left = self.bool(left)?;
+                let right = self.bool(right)?;
+                Ok(match op {
+                    BoolBinaryOp::And => format!("({left}) && ({right})"),
+                    BoolBinaryOp::Or => format!("({left}) || ({right})"),
+                    BoolBinaryOp::Xor => format!("(({left}) xor ({right}))"),
+                })
+            }
+            BoolExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            BoolExpression::Coalesce { left, right } => {
+                let left = self.nullable_scalar(left)?;
+                let right = self.bool(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            BoolExpression::NullableErrorIsPresent(_) => not_yet("nullable interface values"),
+            BoolExpression::CancellationRequested { .. } => not_yet("cancellation"),
+            BoolExpression::CollectionHas { .. }
+            | BoolExpression::CollectionIsEmpty { .. }
+            | BoolExpression::CollectionEqual { .. }
+            | BoolExpression::NullableCollectionIsPresent(_) => not_yet("collections"),
+            BoolExpression::NullableByteRegionIsPresent(_) => not_yet("byte regions"),
+            BoolExpression::NullableSharedReferenceIsPresent(_)
+            | BoolExpression::NullableWeakReferenceIsPresent(_)
+            | BoolExpression::NullableWritableSharedReferenceIsPresent(_)
+            | BoolExpression::NullableWritableWeakReferenceIsPresent(_)
+            | BoolExpression::NullableSharedReferenceAccessIsPresent(_) => {
+                not_yet("shared references")
+            }
+            BoolExpression::NullableMixedIsPresent(_) | BoolExpression::MixedIs { .. } => {
+                not_yet("mixed values")
+            }
+            BoolExpression::PayloadEnumCompare { .. }
+            | BoolExpression::PayloadEnumIsCase { .. }
+            | BoolExpression::NullablePayloadEnumCompare { .. }
+            | BoolExpression::NullablePayloadEnumIsPresent(_) => not_yet("payload enums"),
+            BoolExpression::NullableForeignAggregateIsPresent(_) => not_yet("foreign code"),
+            BoolExpression::NullableFunctionIsPresent(_) => not_yet("closures"),
+        }
+    }
+
+    pub(super) fn string(&mut self, value: &StringExpression) -> Emit<String> {
+        match value {
+            StringExpression::Literal(text) => Ok(emit_php_string_literal(text)),
+            StringExpression::Local(local)
+            | StringExpression::NullableLocalAssumeNonNull(local) => self.local(*local),
+            StringExpression::Property { object, property } => self.property(*object, *property),
+            StringExpression::ErrorMessage(error) => {
+                let error = self.interface(error)?;
+                Ok(format!("{error}->message"))
+            }
+            StringExpression::Concat(parts) => {
+                let parts = parts
+                    .iter()
+                    .map(|part| self.string(part))
+                    .collect::<Emit<Vec<_>>>()?;
+                Ok(format!("({})", parts.join(" . ")))
+            }
+            StringExpression::Display(value) => self.display(value),
+            StringExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            StringExpression::Coalesce { left, right } => {
+                let left = self.nullable_string(left)?;
+                let right = self.string(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            StringExpression::EnumBacking { value, .. } => {
+                let value = self.enumeration(value)?;
+                Ok(format!("{value}->value"))
+            }
+            StringExpression::Static(id) => self.context.static_property(*id),
+            StringExpression::ReadFile { .. } => not_yet("I/O operations"),
+            StringExpression::Format(_) => not_yet("format strings"),
+            StringExpression::CollectionIndex { .. } | StringExpression::CollectionKeyAt { .. } => {
+                not_yet("collections")
+            }
+            StringExpression::MixedPayload(_) => not_yet("mixed values"),
+            StringExpression::Intrinsic(_) => not_yet("string operations"),
+        }
+    }
+
+    fn display(&mut self, value: &ValueExpression) -> Emit<String> {
+        let ty = value.ty();
+        let text = self.value(value)?;
+        Ok(match ty {
+            ScalarType::Integer(IntegerType::UInt64) => format!("sprintf(\"%u\", {text})"),
+            ScalarType::Integer(_) => format!("(string) {text}"),
+            ScalarType::Bool => format!("({text} ? \"true\" : \"false\")"),
+            ScalarType::Float(FloatType::Float64) => format!("__doria_float_text({text}, 64)"),
+            ScalarType::Float(FloatType::Float32) => format!("__doria_float_text({text}, 32)"),
+            ScalarType::Enum(_) | ScalarType::Inline(_) => {
+                return not_yet("displaying values of this kind");
+            }
+        })
+    }
+
+    fn nullable_scalar(&mut self, value: &NullableScalarExpression) -> Emit<String> {
+        match value {
+            NullableScalarExpression::Null(_) => Ok("null".into()),
+            NullableScalarExpression::Value(value) => self.value(value),
+            NullableScalarExpression::Local { local, .. } => self.local(*local),
+            NullableScalarExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            NullableScalarExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            NullableScalarExpression::Static { id, .. } => self.context.static_property(*id),
+            NullableScalarExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_scalar(left)?;
+                let right = self.nullable_scalar(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            _ => not_yet("nullable values of this kind"),
+        }
+    }
+
+    fn nullable_string(&mut self, value: &NullableStringExpression) -> Emit<String> {
+        match value {
+            NullableStringExpression::Null => Ok("null".into()),
+            NullableStringExpression::String(value) => self.string(value),
+            NullableStringExpression::Local(local) => self.local(*local),
+            NullableStringExpression::Property { object, property } => {
+                self.property(*object, *property)
+            }
+            NullableStringExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            NullableStringExpression::Static(id) => self.context.static_property(*id),
+            NullableStringExpression::Coalesce { left, right } => {
+                let left = self.nullable_string(left)?;
+                let right = self.nullable_string(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            _ => not_yet("nullable values of this kind"),
+        }
+    }
+
+    fn class_value(&mut self, value: &ClassExpression) -> Emit<String> {
+        match value {
+            ClassExpression::Local { local, .. }
+            | ClassExpression::NullableLocalAssumeNonNull { local, .. }
+            | ClassExpression::InterfacePayload { local, .. } => self.local(*local),
+            ClassExpression::InterfaceReceiver { receiver, .. } => self.local(*receiver),
+            ClassExpression::Upcast { value, .. } => self.class_value(value),
+            ClassExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            ClassExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            ClassExpression::New {
+                concrete_class,
+                properties,
+                constructor,
+                args,
+                span,
+                ..
+            } => self.construct(*concrete_class, properties, *constructor, args, *span),
+            ClassExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_class(left)?;
+                let right = self.class_value(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            _ => not_yet("class values of this kind"),
+        }
+    }
+
+    fn nullable_class(&mut self, value: &NullableClassExpression) -> Emit<String> {
+        match value {
+            NullableClassExpression::Null(_) => Ok("null".into()),
+            NullableClassExpression::Class(value) => self.class_value(value),
+            NullableClassExpression::Upcast { value, .. } => self.nullable_class(value),
+            NullableClassExpression::Local { local, .. } => self.local(*local),
+            NullableClassExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            NullableClassExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            NullableClassExpression::Coalesce { left, right, .. } => {
+                let left = self.nullable_class(left)?;
+                let right = self.nullable_class(right)?;
+                Ok(format!("({left} ?? {right})"))
+            }
+            _ => not_yet("nullable values of this kind"),
+        }
+    }
+
+    fn interface(&mut self, value: &InterfaceValue) -> Emit<String> {
+        match value {
+            InterfaceValue::Local { local, .. }
+            | InterfaceValue::NarrowedLocal { local, .. }
+            | InterfaceValue::NullableLocalAssumeNonNull { local, .. } => self.local(*local),
+            InterfaceValue::Upcast { source, .. } => self.interface(&source.value),
+            InterfaceValue::FromClass { object, .. } => self.class_value(object),
+            InterfaceValue::FromNullableClass { object, .. } => self.nullable_class(object),
+            InterfaceValue::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            InterfaceValue::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            InterfaceValue::FromValue { .. } => not_yet("interface values of values"),
+            InterfaceValue::NewCollectionIterator { .. }
+            | InterfaceValue::CollectionIndex { .. } => not_yet("collections"),
+            InterfaceValue::SharedPayload { .. } => not_yet("shared references"),
+        }
+    }
+
+    fn arguments(
+        &mut self,
+        function: &mir::Function,
+        args: &[Rvalue],
+        skip: usize,
+        offset: usize,
+    ) -> Emit<Vec<Argument>> {
+        // `args[position]` passes parameter `position + offset`: a
+        // construction's arguments follow the constructor's receiver.
+        let mut written = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate().skip(skip) {
+            let index = position + offset;
+            let text = self.rvalue(arg)?;
+            let by_reference = function.parameter_modes.get(index)
+                == Some(&mir::FunctionParameterMode::Writable)
+                && function
+                    .params
+                    .get(index)
+                    .is_some_and(|local| function.is_writable_borrowed_place(*local));
+            if by_reference && !text.starts_with('$') {
+                return not_yet("writable arguments that are not places");
+            }
+            written.push(Argument { text, by_reference });
+        }
+        Ok(written)
+    }
+
+    /// A call. A method call names its receiver, the first argument, and
+    /// dispatches through PHP unless MIR calls one implementation directly.
+    pub(super) fn call(
+        &mut self,
+        function: FunctionId,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        let target = self.context.call_target(function);
+        let callee = self.context.function(target)?;
+        let dispatched = self.context.function(function)?.virtual_slot.is_some();
+        let Some(method) = &callee.method else {
+            if callee.closure.is_some() {
+                return not_yet("closures");
+            }
+            let arguments = self.arguments(callee, args, 0, 0)?;
+            let name = self.context.names.function_symbol(callee)?;
+            return Ok(self.sited(Callee::Named(name), arguments, span));
+        };
+        let name = self.context.names.method_symbol(callee)?;
+        let class = self.context.names.class_symbol(method.class)?;
+        if callee.receiver_mode.is_none() {
+            let arguments = self.arguments(callee, args, 0, 0)?;
+            return Ok(self.sited(Callee::Named(format!("{class}::{name}")), arguments, span));
+        }
+        let Some(receiver) = args.first() else {
+            return malformed("a method call has no receiver");
+        };
+        let receiver = self.rvalue(receiver)?;
+        let arguments = self.arguments(callee, args, 1, 0)?;
+        if !dispatched && receiver == "$this" {
+            // One implementation, called on this object without dispatch: a
+            // parent constructor, an overridden parent method or an exact
+            // call. PHP calls it by naming its class.
+            return Ok(self.sited(Callee::Named(format!("{class}::{name}")), arguments, span));
+        }
+        if !dispatched && method.name == "__construct" {
+            return not_yet("constructor calls on other objects");
+        }
+        Ok(self.sited(Callee::Method { receiver, name }, arguments, span))
+    }
+
+    pub(super) fn indirect_call(
+        &mut self,
+        callee: &mir::IndirectCallee,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        match callee {
+            mir::IndirectCallee::InterfaceMethod {
+                receiver,
+                interface,
+                slot,
+            } => {
+                let name = self.context.names.interface_method(*interface, *slot)?;
+                let receiver = self.local(*receiver)?;
+                let mut arguments = Vec::new();
+                for arg in args.iter().skip(1) {
+                    arguments.push(Argument {
+                        text: self.rvalue(arg)?,
+                        by_reference: false,
+                    });
+                }
+                Ok(self.sited(Callee::Method { receiver, name }, arguments, span))
+            }
+            mir::IndirectCallee::Closure(_) => not_yet("closures"),
+        }
+    }
+
+    /// Writes a call that records `span` as its caller's site. The first
+    /// call of a line records it before the line runs; a later call whose
+    /// site differs records it after its arguments are evaluated, by
+    /// passing its last evaluated operand through `__doria_call_site`.
+    fn sited(&mut self, callee: Callee, mut arguments: Vec<Argument>, span: Span) -> String {
+        let site = self.call_site(span);
+        let inline = match site {
+            None => None,
+            Some(site) if self.line_site.is_none() => {
+                self.pending_site = Some(site);
+                None
+            }
+            Some(site) if self.line_site == Some(site) => None,
+            Some(site) => Some(site),
+        };
+        if site.is_some() {
+            self.line_site = site;
+        }
+        let Some(site) = inline else {
+            return callee.write(&arguments);
+        };
+        // Arguments passed by reference are places: evaluating them runs
+        // nothing, so the site recorded before them is still the call's.
+        if let Some(argument) = arguments
+            .iter_mut()
+            .rev()
+            .find(|argument| !argument.by_reference)
+        {
+            argument.text = format!("__doria_call_site({site}, {})", argument.text);
+            return callee.write(&arguments);
+        }
+        match callee {
+            Callee::Method { receiver, name } => Callee::Method {
+                receiver: format!("__doria_call_site({site}, {receiver})"),
+                name,
+            }
+            .write(&arguments),
+            Callee::Named(_) | Callee::New(_) => format!(
+                "(__doria_call_site({site}, null) ?? {})",
+                callee.write(&arguments)
+            ),
+        }
+    }
+
+    /// A construction: PHP runs the class's constructor, which fills the
+    /// properties as MIR's constructor does.
+    pub(super) fn construct(
+        &mut self,
+        class: crate::class_layout::ClassId,
+        properties: &[mir::PropertyValue],
+        constructor: Option<FunctionId>,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        if properties
+            .iter()
+            .any(|value| !matches!(value.source, mir::PropertyValueSource::ConstructorBody))
+        {
+            return not_yet("property values a construction supplies");
+        }
+        let symbol = self.context.names.class_symbol(class)?;
+        let Some(constructor) = constructor else {
+            if !args.is_empty() {
+                return malformed("a construction without a constructor has arguments");
+            }
+            return Ok(format!("new {symbol}()"));
+        };
+        let constructor = self.context.function(constructor)?;
+        let arguments = self.arguments(constructor, args, 0, 1)?;
+        Ok(self.sited(Callee::New(symbol), arguments, span))
+    }
+
+    pub(super) fn io(&mut self, operation: &mir::CheckedIoOperation, span: Span) -> Emit<String> {
+        match operation {
+            mir::CheckedIoOperation::WriteStream { contents, stderr } => {
+                let mir::IoContents::String(contents) = contents else {
+                    return not_yet("formatted output");
+                };
+                let contents = self.string(contents)?;
+                let stream = if *stderr { "stderr" } else { "stdout" };
+                Ok(format!(
+                    "__doria_write_{stream}({contents}, {}, {}, {});",
+                    self.location(span, span.start),
+                    self.location(span, span.end),
+                    self.callable
+                ))
+            }
+            _ => not_yet("I/O operations"),
+        }
+    }
+}
+
+/// One argument as PHP passes it.
+struct Argument {
+    text: String,
+    by_reference: bool,
+}
+
+/// What a call names before its arguments.
+enum Callee {
+    /// A function or static method.
+    Named(String),
+    /// A method of the object `receiver` evaluates to.
+    Method { receiver: String, name: String },
+    /// A construction of the class.
+    New(String),
+}
+
+impl Callee {
+    fn write(&self, arguments: &[Argument]) -> String {
+        let arguments = arguments
+            .iter()
+            .map(|argument| argument.text.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        match self {
+            Self::Named(name) => format!("{name}({arguments})"),
+            Self::Method { receiver, name } => format!("{receiver}->{name}({arguments})"),
+            Self::New(class) => format!("new {class}({arguments})"),
+        }
+    }
+}
