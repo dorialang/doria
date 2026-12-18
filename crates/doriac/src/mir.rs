@@ -118,6 +118,8 @@ pub struct ReadableFacts {
     /// (the receiver excluded). Every call passes every argument, so a
     /// default only documents the signature.
     pub parameter_defaults: std::collections::BTreeMap<FunctionId, Vec<Option<StaticValue>>>,
+    /// The constructors of classes whose source declares none.
+    pub implicit_constructors: std::collections::BTreeSet<FunctionId>,
 }
 
 #[derive(Debug, Clone)]
@@ -924,6 +926,73 @@ pub enum StaticValue {
     Null,
     PayloadEnum(PayloadEnumConstant),
     ForeignAggregate(ForeignAggregateConstant),
+}
+
+/// A property default the source writes as a constant expression
+/// (Decision 0148, Amendment: Readable Facts In MIR), kept as the source
+/// writes it. Execution never reads it: the constructor phase initializes
+/// the property with the expression's value. Output that declares property
+/// defaults, such as PHP, declares the property with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstantExpression {
+    /// A literal or an enum case.
+    Value(StaticValue),
+    /// A read of a named constant.
+    Constant(ConstantId),
+    /// A list or keyed array literal.
+    Array(Vec<ConstantArrayElement>),
+    Grouped(Box<ConstantExpression>),
+    Not(Box<ConstantExpression>),
+    Binary {
+        operator: ConstantOperator,
+        left: Box<ConstantExpression>,
+        right: Box<ConstantExpression>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantArrayElement {
+    pub key: Option<ConstantExpression>,
+    pub value: ConstantExpression,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstantOperator {
+    And,
+    Or,
+    Xor,
+    Coalesce,
+    Equal,
+    NotEqual,
+}
+
+impl fmt::Display for ConstantExpression {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(value) => write!(formatter, "{value:?}"),
+            Self::Constant(constant) => write!(formatter, "constant{}", constant.0),
+            Self::Array(elements) => {
+                write!(formatter, "[")?;
+                for (index, element) in elements.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, ", ")?;
+                    }
+                    if let Some(key) = &element.key {
+                        write!(formatter, "{key} => ")?;
+                    }
+                    write!(formatter, "{}", element.value)?;
+                }
+                write!(formatter, "]")
+            }
+            Self::Grouped(value) => write!(formatter, "({value})"),
+            Self::Not(value) => write!(formatter, "!{value}"),
+            Self::Binary {
+                operator,
+                left,
+                right,
+            } => write!(formatter, "({left} {operator:?} {right})"),
+        }
+    }
 }
 
 /// A foreign struct or union built from constant fields (Decision 0148

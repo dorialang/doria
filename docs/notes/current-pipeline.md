@@ -34,7 +34,19 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   formatted output, null-safe calls and properties, and nullable
   interface values, then the rest of the language: closures,
   collections, payload enums, mixed and inline values, shared
-  references, byte regions and grouped assignment. Every PHP path now
+  references, byte regions and grouped assignment. A property default
+  the source writes as a constant expression (literals, named constants,
+  enum cases, list and keyed array literals of them, grouping, `!`, `&&`,
+  `||`, `xor`, `??`, `==` and `!=`) is a readable fact: the checker
+  records it with each node's value
+  (`SemanticInfo::constant_property_defaults`), MIR lowering keeps the
+  expression in the constructor's structure plan
+  (`StructurePlan::property_defaults`) and initializes the property with
+  its value, and PHP output declares the property with the expression
+  when PHP holds the value itself (a scalar, unit enum case, string,
+  `null`, or a list of those), leaving out its initialization and an
+  implicit constructor that has nothing else to do
+  (`mir::ReadableFacts::implicit_constructors`). Every PHP path now
   writes PHP from validated MIR (`codegen_php::generate` and
   `generate_artifact` take a `mir::Program`), and the syntax-tree
   emitter is removed with everything only it used: its validation pass,

@@ -7,6 +7,7 @@ pub mod composition;
 mod composition_availability;
 pub mod composition_rename;
 pub(crate) mod conditional_capabilities;
+pub mod constant_defaults;
 pub mod contracts;
 mod enum_inference;
 #[cfg(test)]
@@ -368,6 +369,9 @@ pub struct SemanticInfo {
     /// Each read of a foreign aggregate's `SIZE` or `ALIGNMENT`: a value of
     /// the target's C data model (Decision 0148 section 6), by span.
     pub foreign_layout_constants: HashSet<Span>,
+    /// The instance property defaults written as constant expressions and
+    /// the value of each of their nodes.
+    pub constant_property_defaults: constant_defaults::ConstantPropertyDefaults,
     /// Each unsafe context outside every other one, by the span MIR lowering
     /// sees: the region the native companion library runs (sections 22 and
     /// 23).
@@ -1640,6 +1644,8 @@ fn finish_checked_analysis(
             c_abi_functions: std::mem::take(&mut checker.foreign.c_abi_functions),
             c_abi_function_values: std::mem::take(&mut checker.foreign.c_abi_function_values),
             foreign_layout_constants: std::mem::take(&mut checker.foreign.layout_constants),
+            // Filled once checking has given every expression its type.
+            constant_property_defaults: Default::default(),
             unsafe_contexts: std::mem::take(&mut checker.foreign.unsafe_contexts),
             foreign_aggregates,
             retained_callables,
@@ -1699,6 +1705,7 @@ fn finish_checked_analysis(
     };
     analysis.info.composition_rename =
         composition_rename::composition_rename_facts(authored_program, program, &analysis.info);
+    analysis.info.constant_property_defaults = constant_defaults::collect(program, &analysis.info);
     analysis
 }
 

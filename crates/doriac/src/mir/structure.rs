@@ -13,10 +13,11 @@
 //! recovers structure from the graph's shape. Cranelift, LLVM and the
 //! interpreter execute the graph and do not read the plan.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::{BlockId, FinalizerRegionId, LocalId, StructuredExitKind};
+use super::{BlockId, ConstantExpression, FinalizerRegionId, LocalId, StructuredExitKind};
+use crate::class_layout::PropertyId;
 use crate::source::Span;
 
 /// Index of a construct in its function's [`StructurePlan`].
@@ -40,6 +41,12 @@ pub struct StructurePlan {
     /// evaluates each part ahead of the expression; PHP output writes the
     /// part where the expression reads it when nothing runs in between.
     pub expression_parts: BTreeSet<LocalId>,
+    /// The properties a constructor phase initializes with a default the
+    /// source writes as a constant expression, with that expression
+    /// (Decision 0148, Amendment: Readable Facts In MIR). Each one's
+    /// initialization in the phase writes the expression's value and runs
+    /// nothing else; output that declares the default leaves it out.
+    pub property_defaults: BTreeMap<PropertyId, ConstantExpression>,
 }
 
 impl StructurePlan {
@@ -52,6 +59,7 @@ impl StructurePlan {
             && self.exits.is_empty()
             && self.error_exit.is_none()
             && self.expression_parts.is_empty()
+            && self.property_defaults.is_empty()
     }
 }
 
@@ -289,6 +297,13 @@ impl fmt::Display for StructurePlan {
                 .map(|local| format!("local{}", local.0))
                 .collect::<Vec<_>>();
             writeln!(formatter, "    expression parts {}", parts.join(" "))?;
+        }
+        for (property, value) in &self.property_defaults {
+            writeln!(
+                formatter,
+                "    property default class#{} property{} = {value}",
+                property.class.0, property.index
+            )?;
         }
         Ok(())
     }

@@ -2192,6 +2192,7 @@ fn lower_program_impl(
     let mut functions = Vec::with_capacity(instances.len());
     let mut direct_functions = Vec::with_capacity(direct_method_ids.len());
     let mut parameter_defaults = std::collections::BTreeMap::new();
+    let mut implicit_constructors = std::collections::BTreeSet::new();
     for (((instance, signature), substitutions), closure_plans) in instances
         .iter()
         .zip(callable_signatures)
@@ -2232,6 +2233,9 @@ fn lower_program_impl(
             .collect::<DiagnosticResult<Vec<_>>>()?;
         if defaults.iter().any(Option::is_some) {
             parameter_defaults.insert(signature.id, defaults);
+        }
+        if declaration.origin == crate::monomorphization::CallableOrigin::SyntheticConstructor {
+            implicit_constructors.insert(signature.id);
         }
         let semantic_info = program
             .semantic_info
@@ -2887,6 +2891,7 @@ fn lower_program_impl(
                 .map(|(span, _)| *span)
                 .collect(),
             parameter_defaults,
+            implicit_constructors,
         },
         functions,
         selected_entry,
@@ -5729,7 +5734,24 @@ fn lower_constructor_phase_initializers(
                 let caller_closure_plans =
                     std::mem::replace(&mut context.closure_plans, initializer.closure_plans);
                 let value =
-                    lower_rvalue_as_expected(&initializer.expression, property_type, context);
+                    lower_rvalue_as_expected(&initializer.expression, property_type, context)
+                        .and_then(|value| {
+                            if !initializer.replaces_inherited
+                                && context
+                                    .semantic_info
+                                    .constant_property_defaults
+                                    .initializers
+                                    .contains(&initializer.expression.span())
+                            {
+                                let default =
+                                    constant_default_expression(&initializer.expression, context)?;
+                                context
+                                    .structure
+                                    .property_defaults
+                                    .insert(property.id, default);
+                            }
+                            Ok(value)
+                        });
                 context.closure_plans = caller_closure_plans;
                 context.type_substitutions = caller_substitutions;
                 value?
@@ -5745,6 +5767,102 @@ fn lower_constructor_phase_initializers(
         })?;
     }
     Ok(())
+}
+
+/// A property default the checker found to be a constant expression, as
+/// the source writes it.
+fn constant_default_expression(
+    expr: &hir::Expr,
+    context: &LoweringContext,
+) -> DiagnosticResult<mir::ConstantExpression> {
+    let missing = || {
+        vec![Diagnostic::new(
+            "I2003",
+            "constant property default has no checked value",
+            expr.span(),
+        )]
+    };
+    Ok(match expr {
+        hir::Expr::Array { elements, .. } => mir::ConstantExpression::Array(
+            elements
+                .iter()
+                .map(|element| {
+                    Ok(mir::ConstantArrayElement {
+                        key: element
+                            .key
+                            .as_ref()
+                            .map(|key| constant_default_expression(key, context))
+                            .transpose()?,
+                        value: constant_default_expression(&element.value, context)?,
+                    })
+                })
+                .collect::<DiagnosticResult<Vec<_>>>()?,
+        ),
+        hir::Expr::Grouped { expr, .. } => {
+            mir::ConstantExpression::Grouped(Box::new(constant_default_expression(expr, context)?))
+        }
+        hir::Expr::Unary {
+            op: hir::UnaryOp::Not,
+            expr,
+            ..
+        } => mir::ConstantExpression::Not(Box::new(constant_default_expression(expr, context)?)),
+        hir::Expr::Binary {
+            left, op, right, ..
+        } => mir::ConstantExpression::Binary {
+            operator: match op {
+                hir::BinaryOp::And => mir::ConstantOperator::And,
+                hir::BinaryOp::Or => mir::ConstantOperator::Or,
+                hir::BinaryOp::Xor => mir::ConstantOperator::Xor,
+                hir::BinaryOp::Coalesce => mir::ConstantOperator::Coalesce,
+                hir::BinaryOp::Equal => mir::ConstantOperator::Equal,
+                hir::BinaryOp::NotEqual => mir::ConstantOperator::NotEqual,
+                _ => return Err(missing()),
+            },
+            left: Box::new(constant_default_expression(left, context)?),
+            right: Box::new(constant_default_expression(right, context)?),
+        },
+        _ => {
+            if let Some(constant) = context.named_constant(expr) {
+                return Ok(mir::ConstantExpression::Constant(constant));
+            }
+            let value = context
+                .semantic_info
+                .constant_property_defaults
+                .values
+                .get(&expr.span())
+                .ok_or_else(missing)?;
+            mir::ConstantExpression::Value(match value {
+                crate::const_eval::ConstValue::Integer(value) => {
+                    mir::StaticValue::Scalar(mir::ScalarValue::Integer(*value))
+                }
+                crate::const_eval::ConstValue::Float(value) => {
+                    mir::StaticValue::Scalar(mir::ScalarValue::Float(*value))
+                }
+                crate::const_eval::ConstValue::Bool(value) => {
+                    mir::StaticValue::Scalar(mir::ScalarValue::Bool(*value))
+                }
+                crate::const_eval::ConstValue::String(value) => {
+                    mir::StaticValue::String(value.clone())
+                }
+                crate::const_eval::ConstValue::Null => mir::StaticValue::Null,
+                value => {
+                    let ty = context
+                        .semantic_info
+                        .expression_type(expr.span())
+                        .and_then(|ty| context.mir_resolved_type(ty))
+                        .ok_or_else(missing)?;
+                    lower_static_value(
+                        value,
+                        ty,
+                        expr.span(),
+                        &context.semantic_info.enums,
+                        &context.semantic_info.foreign_aggregates,
+                        &mut |ty| context.mir_resolved_type(ty),
+                    )?
+                }
+            })
+        }
+    })
 }
 
 fn finish_function_fallthrough(
@@ -21678,6 +21796,31 @@ fn lower_rvalue_as_expected(
     expected: mir::Type,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Rvalue> {
+    // An operator of a constant property default initializes the property
+    // with its value.
+    if let Some(value) = context
+        .semantic_info
+        .constant_property_defaults
+        .operator_value(expr)
+        .filter(|_| {
+            matches!(
+                expected,
+                mir::Type::Scalar(_)
+                    | mir::Type::NullableScalar(_)
+                    | mir::Type::String
+                    | mir::Type::NullableString
+            )
+        })
+    {
+        return lower_const_rvalue(
+            value,
+            expected,
+            expr.span(),
+            &context.semantic_info.enums,
+            &context.semantic_info.foreign_aggregates,
+            &mut |ty| context.mir_resolved_type(ty),
+        );
+    }
     if let hir::Expr::CallableCall(call) = expr {
         let (local, ty, transfer) = materialize_indirect_call(call, true, context)?
             .ok_or_else(|| vec![unsupported(call.span, "void callable used as a value")])?;

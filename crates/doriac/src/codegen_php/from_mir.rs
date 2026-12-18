@@ -16,6 +16,7 @@ pub(super) mod assertions;
 mod body;
 mod closures;
 pub(super) mod collections;
+mod defaults;
 mod enums;
 mod inline;
 pub(super) mod mixed;
@@ -89,6 +90,11 @@ pub(super) struct Context<'a> {
     /// The class whose code creates each closure: its body is a static
     /// method of that class.
     closure_classes: HashMap<mir::ClosureDescriptorId, Option<ClassId>>,
+    /// Properties declared with their default (see `defaults`).
+    declared_defaults: HashSet<crate::class_layout::PropertyId>,
+    /// Constructors PHP leaves out, whose calls do nothing (see
+    /// `defaults`).
+    empty_constructors: HashSet<FunctionId>,
     /// Whether no drop in the program can be observed.
     drops_unobservable: bool,
     /// Set when code calls a byte intrinsic.
@@ -165,6 +171,41 @@ impl<'a> Context<'a> {
 
     /// The PHP name of a constant: a mangled global constant, or a class
     /// constant of its class.
+    /// The default PHP declares `property` of `class` with, if it declares
+    /// one.
+    fn declared_default(
+        &self,
+        class: &mir::Class,
+        property: crate::class_layout::PropertyId,
+    ) -> Option<&'a mir::ConstantExpression> {
+        if !self.declared_defaults.contains(&property) {
+            return None;
+        }
+        self.program
+            .functions
+            .get(class.constructor?.0)?
+            .structure
+            .property_defaults
+            .get(&property)
+    }
+
+    /// Whether a call of `function` does nothing: PHP leaves the
+    /// constructor out.
+    pub(super) fn calls_nothing(&self, function: FunctionId) -> bool {
+        self.empty_constructors.contains(&function)
+    }
+
+    /// Whether PHP declares `property` with the default `function`, a
+    /// constructor, initializes it with.
+    pub(super) fn declares_default(
+        &self,
+        function: &mir::Function,
+        property: crate::class_layout::PropertyId,
+    ) -> bool {
+        self.declared_defaults.contains(&property)
+            && function.structure.property_defaults.contains_key(&property)
+    }
+
     pub(super) fn constant(&self, id: mir::ConstantId) -> Emit<String> {
         let Some(constant) = self.program.constants.get(id.0) else {
             return malformed(format!("MIR names missing constant#{}", id.0));
@@ -423,6 +464,9 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             }
         }
     }
+    let declared_defaults = defaults::declared(program);
+    let empty_constructors = defaults::empty_constructors(program, &declared_defaults);
+    skipped.extend(&empty_constructors);
     let taken = program
         .functions
         .iter()
@@ -445,6 +489,8 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         direct_targets,
         taken,
         closure_classes: closures::owner_classes(program)?,
+        declared_defaults,
+        empty_constructors,
         drops_unobservable: !program.classes.iter().any(|class| {
             class.destructor.is_some() || (class.constructed && class.runtime_payload.is_some())
         }) && !program.functions.iter().any(|function| {
@@ -709,8 +755,12 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             .type_hint(&property.ty)
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
+        let default = match context.declared_default(class, property.id) {
+            Some(value) => format!(" = {}", defaults::write(context, value)?),
+            None => String::new(),
+        };
         output.push_str(&format!(
-            "    {} {hint}${};\n",
+            "    {} {hint}${}{default};\n",
             super::emit_member_access(&property.access, class.source_span.source),
             property.name
         ));

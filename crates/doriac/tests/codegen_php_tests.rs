@@ -5209,15 +5209,14 @@ function main(): void {
     let php = doriac::compile_source_to_php("constant-property-defaults.doria", source)
         .expect("PHP constant expressions remain valid property defaults");
 
-    // The constructor initializes each property, reading constants by name.
     assert!(php.contains(&format!(
-        "$this->values = [__DORIA_CONST_SEED, {}::OFFSET];",
+        "public array $values = [__DORIA_CONST_SEED, {}::OFFSET];",
         php_type_name("Config")
     )));
-    assert_php_operation(&php, "((true) && (!(false)))");
-    assert_php_operation(&php, "((false) || (true))");
-    assert_php_operation(&php, "((true) !== (false))");
-    assert!(php.contains("$this->fallback = __DORIA_CONST_SEED;"));
+    assert!(php.contains("public bool $enabled = ((true) && (!(false)));"));
+    assert!(php.contains("public array $flags = [((true) && (!(false))), ((false) || (true)), ((true) !== (false))];"));
+    assert!(php.contains("public int $fallback = ((null) ?? (__DORIA_CONST_SEED));"));
+    assert!(!php.contains("__doria_frame_enter(\"Config::__construct\","));
     assert_initializer_php_parity(
         "constant-property-defaults.doria",
         source,
@@ -5328,9 +5327,7 @@ class SceneManager
     )
     .expect("PHP compatibility output should preserve constant empty collection defaults");
 
-    // Each instance's constructor makes its own empty list.
-    assert!(php.contains("public array $scenes;"));
-    assert!(php.contains("$this->scenes = [];"));
+    assert!(php.contains("public array $scenes = [];"));
     let Ok(version) = Command::new("php").arg("--version").output() else {
         return;
     };

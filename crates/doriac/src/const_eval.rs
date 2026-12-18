@@ -182,6 +182,22 @@ pub fn evaluate_parameter_default(
     (evaluator.diagnostics.is_empty() && expected.accepts(&value.ty)).then_some(value.value)
 }
 
+/// The value of one node of a property default written as a constant
+/// expression, read as the type the checker gave the node, or `None` when
+/// the node reads a value only the running program has.
+pub fn evaluate_constant_default(
+    evaluation: &Evaluation,
+    expr: &Expr,
+    ty: &ResolvedType,
+    declaring_class: &str,
+) -> Option<ConstValue> {
+    let expected = ConstType::from_resolved(ty.clone())?;
+    let requester = EvaluationRequester::parameter_default(Some(declaring_class));
+    let mut evaluator = Evaluator::resume(evaluation);
+    let value = evaluator.evaluate_expr(expr, Some(expected.clone()), &requester)?;
+    (evaluator.diagnostics.is_empty() && expected.accepts(&value.ty)).then_some(value.value)
+}
+
 pub fn evaluate_string_expression(evaluation: &Evaluation, expr: &Expr) -> Option<String> {
     let requester = EvaluationRequester::parameter_default(None);
     let mut evaluator = Evaluator::resume(evaluation);

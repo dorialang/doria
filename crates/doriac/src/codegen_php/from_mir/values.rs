@@ -137,6 +137,7 @@ impl Walk<'_, '_> {
                 }
                 self.line(&format!("{target} = {value};"));
             }
+            Statement::CallVoid { function, .. } if self.context.calls_nothing(*function) => {}
             Statement::CallVoid {
                 function,
                 args,
@@ -149,6 +150,13 @@ impl Walk<'_, '_> {
             } => {
                 let call = self.call(*function, args, *span)?;
                 self.line(&format!("{call};"));
+            }
+            Statement::AssignProperty {
+                kind: mir::PropertyWriteKind::Initialize,
+                property,
+                ..
+            } if self.context.declares_default(self.function, *property) => {
+                // The property's declaration gives it this value.
             }
             Statement::AssignProperty {
                 object,
