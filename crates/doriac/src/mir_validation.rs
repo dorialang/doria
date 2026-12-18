@@ -228,6 +228,7 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
             )));
         }
     }
+    validate_constants(program)?;
 
     if let Some(entry_id) = program.selected_entry {
         if program.entry != entry_id {
@@ -457,6 +458,9 @@ fn validate_graph_metadata(program: &mir::Program) -> Result<(), BackendError> {
     }
     for property in &program.statics {
         validate_source(property.source_span, "static property")?;
+    }
+    for constant in &program.constants {
+        validate_source(constant.source_span, "constant")?;
     }
     for origin in &program.error_origins {
         validate_source(origin.span, "Error origin")?;
@@ -1228,6 +1232,49 @@ fn validate_error_metadata(program: &mir::Program) -> Result<(), BackendError> {
             return Err(malformed_mir(format!(
                 "Error origin#{} has no source callable identity",
                 origin.id.0
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Each constant is declared once by its class or at top level, with a
+/// valid type and a value of that type.
+fn validate_constants(program: &mir::Program) -> Result<(), BackendError> {
+    let mut names = HashSet::new();
+    for (index, constant) in program.constants.iter().enumerate() {
+        if constant.id != mir::ConstantId(index) {
+            return Err(malformed_mir(format!(
+                "constant table slot {index} contains constant{}",
+                constant.id.0
+            )));
+        }
+        if let Some(class) = constant.class {
+            class_in(program, class)?;
+        }
+        if constant.class.is_some() && constant.symbol.is_some() {
+            return Err(malformed_mir(format!(
+                "class constant `{}` names a global symbol",
+                constant.name
+            )));
+        }
+        if !names.insert((constant.class, constant.symbol.clone(), &constant.name)) {
+            return Err(malformed_mir(format!(
+                "constant `{}` is declared twice",
+                constant.name
+            )));
+        }
+        validate_type(program, constant.ty)?;
+        let matches = match constant.value {
+            mir::StaticValue::Null => {
+                crate::native_abi::nullable_payload_type(constant.ty).is_some()
+            }
+            ref value => static_value_matches(program, value, constant.ty)?,
+        };
+        if !matches {
+            return Err(malformed_mir(format!(
+                "constant `{}` holds a value that is not a {}",
+                constant.name, constant.ty
             )));
         }
     }

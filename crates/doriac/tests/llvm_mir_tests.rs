@@ -785,6 +785,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
         interface_types: vec![mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: vec![],
         error_origins: vec![],
         function_types: Vec::new(),

@@ -236,6 +236,7 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
         interface_types: vec![doriac::mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: Vec::new(),
         error_origins: Vec::new(),
         function_types: Vec::new(),
@@ -967,6 +968,7 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
         interface_types: vec![doriac::mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: Vec::new(),
         error_origins: Vec::new(),
         function_types: Vec::new(),
@@ -1669,6 +1671,7 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
         interface_types: vec![doriac::mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: Vec::new(),
         error_origins: Vec::new(),
         function_types: Vec::new(),
@@ -3285,6 +3288,7 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
         interface_types: vec![doriac::mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: Vec::new(),
         error_origins: Vec::new(),
         function_types: Vec::new(),
@@ -4437,4 +4441,71 @@ function main(): int {
     assert_eq!(output.stdout, b"positivepositive");
     // guarded(0) to guarded(5): 103 + 103 + 102 + 102 + 102 + 99
     assert_eq!(output.exit_status, 611 % 256);
+}
+
+#[test]
+fn constant_table_holds_every_declaration_with_its_folded_value() {
+    let source = r#"
+enum Color { case Red; case Green; }
+const NOTHING = null;
+const ?int MAYBE = null;
+const LIMIT = 3;
+const Color FAVORITE = Color::Green;
+class Box { const int SIZE = 4; internal const string LABEL = "box"; }
+function main(): void { echo LIMIT + Box::SIZE; }
+"#;
+    let program = lower(source);
+    let constant = |name: &str| {
+        program
+            .constants
+            .iter()
+            .find(|constant| constant.name == name)
+            .unwrap_or_else(|| panic!("MIR should declare constant `{name}`"))
+    };
+    let int = Type::Scalar(ScalarType::Integer(DEFAULT_INT));
+    assert_eq!(constant("LIMIT").ty, int);
+    assert_eq!(
+        constant("LIMIT").value,
+        doriac::mir::StaticValue::Scalar(ScalarValue::Integer(int_value(3)))
+    );
+    assert!(constant("LIMIT").class.is_none());
+    assert!(constant("LIMIT").symbol.is_some());
+    assert_eq!(constant("NOTHING").ty, Type::NullableMixed);
+    assert_eq!(constant("NOTHING").value, doriac::mir::StaticValue::Null);
+    assert_eq!(
+        constant("MAYBE").ty,
+        Type::NullableScalar(ScalarType::Integer(DEFAULT_INT))
+    );
+    assert!(matches!(
+        constant("FAVORITE").value,
+        doriac::mir::StaticValue::Scalar(ScalarValue::Enum(_))
+    ));
+    let size = constant("SIZE");
+    let class = size.class.expect("a class constant names its class");
+    assert_eq!(program.classes[class.0].name, "Box");
+    assert_eq!(size.access, doriac::ast::MemberAccess::External);
+    assert_eq!(
+        constant("LABEL").access,
+        doriac::ast::MemberAccess::Internal
+    );
+    assert_eq!(
+        constant("LABEL").value,
+        doriac::mir::StaticValue::String("box".to_string())
+    );
+    for (index, constant) in program.constants.iter().enumerate() {
+        assert_eq!(constant.id, doriac::mir::ConstantId(index));
+    }
+
+    let mut mismatched = program.clone();
+    let limit = mismatched
+        .constants
+        .iter_mut()
+        .find(|constant| constant.name == "LIMIT")
+        .unwrap();
+    limit.value = doriac::mir::StaticValue::String("three".to_string());
+    let error = doriac::mir_validation::validate_program(&mismatched).unwrap_err();
+    assert!(
+        error.message.contains("constant `LIMIT` holds a value"),
+        "{error:?}"
+    );
 }

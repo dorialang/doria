@@ -1639,6 +1639,7 @@ fn lower_program_impl(
     collection_registry.register_interface_conformances(&program.semantic_info, &class_ids)?;
     let mut static_ids = HashMap::new();
     let mut statics = Vec::new();
+    let mut constants = Vec::new();
     for class_info in &program.semantic_info.classes {
         let class = program
             .items
@@ -1723,6 +1724,44 @@ fn lower_program_impl(
                 initializer,
             });
         }
+        for constant in class.members.iter().filter_map(|member| match member {
+            hir::ClassMember::Constant(constant) => Some(constant),
+            _ => None,
+        }) {
+            let key = crate::const_eval::ConstKey::Class {
+                class_name: class.name.clone(),
+                name: constant.name.clone(),
+            };
+            let lowered = lower_constant_declaration(
+                program,
+                constant,
+                &key,
+                mir::ConstantId(constants.len()),
+                Some(class_id),
+                &substitutions,
+                &class_ids,
+                &mut collection_registry,
+            )?;
+            constants.push(lowered);
+        }
+    }
+    let no_substitutions = HashMap::new();
+    for constant in program.items.iter().filter_map(|item| match item {
+        hir::Item::Constant(constant) => Some(constant),
+        _ => None,
+    }) {
+        let key = crate::const_eval::ConstKey::TopLevel(constant.name.clone());
+        let lowered = lower_constant_declaration(
+            program,
+            constant,
+            &key,
+            mir::ConstantId(constants.len()),
+            None,
+            &no_substitutions,
+            &class_ids,
+            &mut collection_registry,
+        )?;
+        constants.push(lowered);
     }
     intern_aggregate_storage_types(&program.semantic_info, &class_ids, &mut collection_registry);
     let mut property_initializers = HashMap::new();
@@ -2698,6 +2737,7 @@ fn lower_program_impl(
         enums,
         collection_types,
         statics,
+        constants,
         error_descriptors,
         error_origins,
         function_types,
@@ -3344,6 +3384,91 @@ fn resolve_const_enum<'a>(
                 span,
             )]
         })
+}
+
+/// The MIR declaration of the constant `constant`, whose evaluated value
+/// `key` names.
+#[allow(clippy::too_many_arguments)]
+fn lower_constant_declaration(
+    program: &hir::Program,
+    constant: &hir::ConstDecl,
+    key: &crate::const_eval::ConstKey,
+    id: mir::ConstantId,
+    class: Option<ClassId>,
+    substitutions: &HashMap<String, ResolvedType>,
+    class_ids: &ClassIds,
+    collection_registry: &mut NativeTypeRegistry,
+) -> DiagnosticResult<mir::Constant> {
+    let evaluated = program
+        .semantic_info
+        .const_evaluation
+        .values
+        .get(key)
+        .ok_or_else(|| {
+            vec![unsupported(
+                constant.span,
+                format!("constant `{}` has no evaluated value", key.display()),
+            )]
+        })?;
+    let ty = match &constant.ty {
+        Some(ty) => {
+            mir_type_ref_with_substitutions(ty, class_ids, collection_registry, substitutions)
+        }
+        None => match evaluated.ty.resolved() {
+            Some(ResolvedType::Null) | None => Some(mir::Type::NullableMixed),
+            Some(resolved) => {
+                let resolved = class_ids.resolve_nominal_kinds(resolved, collection_registry);
+                intern_resolved_collection_types(&resolved, class_ids, collection_registry)
+            }
+        },
+    }
+    .ok_or_else(|| {
+        vec![unsupported(
+            constant.span,
+            format!(
+                "constant `{}` has a type not supported by native compilation",
+                key.display()
+            ),
+        )]
+    })?;
+    // Any nullable type holds a `null` constant; a static stores only the
+    // nullable types `lower_static_value` names.
+    if evaluated.value == crate::const_eval::ConstValue::Null && non_null_match_type(ty).1 {
+        return Ok(mir::Constant {
+            id,
+            class,
+            symbol: constant.global_id.clone(),
+            name: constant.name.clone(),
+            access: constant.access,
+            source_span: constant.span,
+            ty,
+            value: mir::StaticValue::Null,
+        });
+    }
+    let value = lower_static_value(
+        &evaluated.value,
+        ty,
+        constant.span,
+        &program.semantic_info.enums,
+        &program.semantic_info.foreign_aggregates,
+        &mut |field| {
+            intern_resolved_collection_types(
+                &substitute_resolved_type(field, substitutions),
+                class_ids,
+                collection_registry,
+            )
+        },
+    )?;
+    Ok(mir::Constant {
+        id,
+        class,
+        symbol: constant.global_id.clone(),
+        name: constant.name.clone(),
+        access: constant.access,
+        source_span: constant.span,
+        ty,
+        value,
+    })
 }
 
 fn lower_static_value(

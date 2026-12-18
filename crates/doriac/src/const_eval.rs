@@ -1637,7 +1637,9 @@ impl ConstType {
         })
     }
 
-    fn resolved(&self) -> Option<ResolvedType> {
+    /// The checked type this constant type names; `None` for a type with
+    /// no values of its own besides `null`.
+    pub(crate) fn resolved(&self) -> Option<ResolvedType> {
         Some(match self {
             Self::Integer(ty) => ResolvedType::Integer(*ty),
             Self::Float(ty) => ResolvedType::Float(*ty),

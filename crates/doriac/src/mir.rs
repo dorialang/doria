@@ -43,6 +43,9 @@ pub struct LocalId(pub usize);
 pub struct StaticId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConstantId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CollectionTypeId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,6 +122,8 @@ pub struct Program {
     pub interface_types: Vec<InterfaceType>,
     pub interface_vtables: Vec<InterfaceVtable>,
     pub statics: Vec<StaticProperty>,
+    /// Every constant declaration, by `ConstantId`.
+    pub constants: Vec<Constant>,
     pub error_descriptors: Vec<ErrorDescriptor>,
     pub error_origins: Vec<ErrorOrigin>,
     pub function_types: Vec<FunctionType>,
@@ -154,6 +159,7 @@ impl PartialEq for Program {
             && self.interface_types == other.interface_types
             && self.interface_vtables == other.interface_vtables
             && self.statics == other.statics
+            && self.constants == other.constants
             && self.error_descriptors == other.error_descriptors
             && self.error_origins == other.error_origins
             && self.function_types == other.function_types
@@ -841,6 +847,29 @@ pub struct StaticProperty {
     pub ty: Type,
     pub writable: bool,
     pub initializer: StaticValue,
+}
+
+/// A constant declaration and its folded value. Code reads a constant as
+/// that value, folded into the reading operand; the table keeps each
+/// declaration for backends that also emit declarations: PHP output declares
+/// a top-level constant as a PHP constant and a class constant in each PHP
+/// class of its class's specializations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Constant {
+    pub id: ConstantId,
+    /// The class specialization that declares the constant; `None` for a
+    /// top-level constant.
+    pub class: Option<ClassId>,
+    /// The global symbol of a top-level constant.
+    pub symbol: Option<crate::names::GlobalSymbolId>,
+    pub name: String,
+    pub access: crate::ast::MemberAccess,
+    pub source_span: Span,
+    /// The declared type, or the type of the value for an undeclared one.
+    /// A constant that declares no type and holds `null` has type `?mixed`:
+    /// MIR has no type whose only value is `null`.
+    pub ty: Type,
+    pub value: StaticValue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

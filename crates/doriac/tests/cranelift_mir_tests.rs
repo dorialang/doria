@@ -609,6 +609,7 @@ fn void_program() -> Program {
         interface_types: vec![mir::InterfaceType::error()],
         interface_vtables: Vec::new(),
         statics: vec![],
+        constants: vec![],
         error_descriptors: Vec::new(),
         error_origins: Vec::new(),
         function_types: Vec::new(),
