@@ -365,6 +365,9 @@ pub struct SemanticInfo {
     /// Each name of a C-callable function used as a value, the address of its C
     /// entry, by span, with the function's canonical name (section 12).
     pub c_abi_function_values: HashMap<Span, String>,
+    /// Each read of a foreign aggregate's `SIZE` or `ALIGNMENT`: a value of
+    /// the target's C data model (Decision 0148 section 6), by span.
+    pub foreign_layout_constants: HashSet<Span>,
     /// Each unsafe context outside every other one, by the span MIR lowering
     /// sees: the region the native companion library runs (sections 22 and
     /// 23).
@@ -1636,6 +1639,7 @@ fn finish_checked_analysis(
             foreign_bindings: std::mem::take(&mut checker.foreign.bindings),
             c_abi_functions: std::mem::take(&mut checker.foreign.c_abi_functions),
             c_abi_function_values: std::mem::take(&mut checker.foreign.c_abi_function_values),
+            foreign_layout_constants: std::mem::take(&mut checker.foreign.layout_constants),
             unsafe_contexts: std::mem::take(&mut checker.foreign.unsafe_contexts),
             foreign_aggregates,
             retained_callables,

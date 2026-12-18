@@ -106,15 +106,6 @@ impl Walk<'_, '_> {
                 // borrows. Any other value it takes rebinds it to a slot of
                 // its own.
                 if self.reference_locals.contains(target) {
-                    // PHP binds a reference to a variable only.
-                    if let Some(
-                        super::places::Place::Local(local)
-                        | super::places::Place::Property(local, _)
-                        | super::places::Place::SharedPayload(local),
-                    ) = super::places::place_of(value)
-                    {
-                        self.materialize(local)?;
-                    }
                     let place = match self.place(value)? {
                         Some(place) => place,
                         None => format!("__doria_value_slot({})", self.rvalue(value)?),

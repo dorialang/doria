@@ -356,7 +356,9 @@ impl Walk<'_, '_> {
 
     /// Binds the fields of the case `source` holds. A consuming arm takes
     /// each field whose drop runs Doria code out of the value, so the
-    /// value's own drop leaves it to the binding.
+    /// value's own drop leaves it to the binding. A borrowing arm binds a
+    /// copy of each Copy field whose drop runs Doria code, which the arm
+    /// drops; PHP objects are shared, so the copy is a fresh one.
     pub(super) fn bind_payload_fields(
         &mut self,
         source: mir::LocalId,
@@ -379,7 +381,16 @@ impl Walk<'_, '_> {
                 "__doriaPayloadAt"
             };
             let target = self.local(*target)?;
-            self.line(&format!("{target} = {source}->{read}({index});"));
+            let value = format!("{source}->{read}({index})");
+            let value = if matches!(mode, MatchBindingMode::BorrowedArm)
+                && self.context.has_cleanup(&field.ty)
+                && !field.ty.has_move_ownership()
+            {
+                format!("__doria_copy_value({value})")
+            } else {
+                value
+            };
+            self.line(&format!("{target} = {value};"));
         }
         Ok(())
     }

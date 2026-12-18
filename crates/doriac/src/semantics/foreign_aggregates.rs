@@ -623,6 +623,7 @@ impl<'program> Checker<'program> {
             self.report_incomplete_by_value(name, span);
             return Some(self.types.unknown());
         }
+        self.foreign.layout_constants.insert(span);
         Some(self.types.intern(TypeKind::Integer(IntegerType::Int64)))
     }
 

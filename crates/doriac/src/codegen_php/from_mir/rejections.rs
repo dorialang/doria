@@ -43,6 +43,42 @@ pub(super) fn string_operation<T>(call: &mir::StringIntrinsicCall) -> Emit<T> {
     refuse(STRING_RUNTIME, feature, true, call.span)
 }
 
+/// A C value the program's own code holds outside unsafe code. PHP output
+/// takes the C data model only through the native companion library, which
+/// runs unsafe code; the first such value, in source order, is refused.
+pub(super) fn foreign_values(program: &mir::Program) -> Emit<()> {
+    use mir::ForeignValueKind as Kind;
+    let Some(site) = program.foreign_values.first() else {
+        return Ok(());
+    };
+    let (title, values) = match site.kind {
+        Kind::BoundaryValue => (
+            "C Boundary Values Cannot Be Built For PHP Output Yet",
+            "C boundary values",
+        ),
+        Kind::Pointer => ("Pointers Cannot Be Built For PHP Output Yet", "pointers"),
+        Kind::ForeignString => (
+            "Foreign Strings Cannot Be Built For PHP Output Yet",
+            "`CString` and `Utf16String` values",
+        ),
+        Kind::Aggregate => (
+            "Foreign Values Cannot Be Built For PHP Output Yet",
+            "foreign structs and unions",
+        ),
+        Kind::Layout => (
+            "Foreign Layouts Cannot Be Built For PHP Output Yet",
+            "the size and alignment of foreign structs and unions",
+        ),
+    };
+    Err(Gap::Unsupported(Box::new(
+        crate::unsafe_code::companion_form(
+            site.span,
+            title,
+            format!("{values} are part of Doria; PHP output does not build them yet"),
+        ),
+    )))
+}
+
 /// A typed array region (Decision 0148 section 8). PHP output builds byte
 /// regions only.
 pub(super) fn array_region<T>(span: Span) -> Emit<T> {

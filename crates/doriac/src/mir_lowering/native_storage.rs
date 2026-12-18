@@ -171,6 +171,59 @@ fn mentions(ty: &ResolvedType, matches: &impl Fn(&ResolvedType) -> bool) -> bool
         }
 }
 
+/// Each expression of the program's own code outside unsafe code whose
+/// checked type is a C value, and each read of a foreign aggregate's layout
+/// constant there, in source order. Unsafe code runs in the
+/// native companion library, which builds the C data model.
+pub(super) fn foreign_values(program: &hir::Program) -> Vec<crate::mir::ForeignValueSite> {
+    use crate::foreign::ForeignType;
+    use crate::mir::ForeignValueKind as Kind;
+    let checked = &program.semantic_info;
+    let outside_unsafe_code = |span: crate::source::Span| {
+        !span.source.is_compiler_owned()
+            && !checked
+                .unsafe_contexts
+                .values()
+                .any(|context| context.span.contains(span))
+    };
+    let mut sites = checked
+        .expression_types
+        .iter()
+        .filter(|(span, _)| outside_unsafe_code(**span))
+        .filter_map(|(span, ty)| {
+            let foreign = match ty {
+                ResolvedType::Foreign(foreign) => foreign,
+                ResolvedType::Nullable(inner) => match inner.as_ref() {
+                    ResolvedType::Foreign(foreign) => foreign,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let kind = match foreign.as_ref() {
+                ForeignType::Boundary(_) => Kind::BoundaryValue,
+                ForeignType::Pointer { .. } | ForeignType::Function(_) => Kind::Pointer,
+                ForeignType::OwnedString(_) => Kind::ForeignString,
+                ForeignType::Aggregate(_)
+                | ForeignType::Opaque
+                | ForeignType::FixedArray { .. } => Kind::Aggregate,
+            };
+            Some(crate::mir::ForeignValueSite { span: *span, kind })
+        })
+        .chain(
+            checked
+                .foreign_layout_constants
+                .iter()
+                .filter(|span| outside_unsafe_code(**span))
+                .map(|span| crate::mir::ForeignValueSite {
+                    span: *span,
+                    kind: Kind::Layout,
+                }),
+        )
+        .collect::<Vec<_>>();
+    sites.sort_by_key(|site| site.span);
+    sites
+}
+
 fn runtime_declaration(source: SourceId) -> bool {
     source == crate::compiler_known_stream::SOURCE_ID
         || source == crate::compiler_known_concurrency::SOURCE_ID

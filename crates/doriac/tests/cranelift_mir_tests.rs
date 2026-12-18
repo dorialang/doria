@@ -623,6 +623,7 @@ fn void_program() -> Program {
         readable: Default::default(),
         holds_native_storage: false,
         operates_standard_device: false,
+        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

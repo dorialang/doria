@@ -365,6 +365,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     if !program.c_entries.is_empty() {
         return not_yet("C-callable functions");
     }
+    rejections::foreign_values(program)?;
     let names = Names::new(program)?;
     let mut skipped = HashSet::new();
     let mut direct_targets = HashMap::new();

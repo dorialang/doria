@@ -45,14 +45,19 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `codegen_php::from_mir::rejections` and read MIR: B2501 for the
   Unicode `String` operations, B2301 for typed array regions, B2001 for
   a class constant named `class`, and B4601 for a `Set`, `Dictionary` or
-  `SortedDictionary` keyed by an enum. B1301 has no case left: PHP
+  `SortedDictionary` keyed by an enum, and E0784 for foreign values
+  outside unsafe code: C boundary values, pointers, foreign strings,
+  foreign aggregates and the size and alignment constants of foreign
+  structs and unions, which MIR lowering records from the checking
+  tables (`mir::Program::foreign_values`; the checker records each
+  folded layout constant in `SemanticInfo::foreign_layout_constants`).
+  B1301 has no case left: PHP
   output writes every integer operation MIR checks. Rejections the syntax-tree
   emitter needed and MIR output does not are gone: shared ownership,
   writable element iteration, the collection methods and constructors
   it did not write, and an enum's `hash` and `compare`, each now held
   to native output by `php_native_comparison_tests`. Still unwritten:
-  byte regions over text, C-callable functions and foreign values
-  (E0784), and a few MIR shapes the emitter reports as not written yet.
+  byte regions over text, C-callable functions, and a few MIR shapes the emitter reports as not written yet.
   The static `__DoriaValueResult` channel, the field-argument entries and
   the `__DoriaCell` slot carriers are gone from the PHP runtime: a stream
   read or write returns its outcome value, a readiness set's pending
