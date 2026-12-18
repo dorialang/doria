@@ -730,6 +730,11 @@ fn php_membership_uses_checked_native_transport_for_concrete_and_generic_calls()
     ] {
         let source = format!("{IMPORTS}\n{body}");
         doriac::check_source("membership-set.doria", &source).unwrap();
+        // A generic caller states the stream it returns as inherited from
+        // the set, as the removal it forwards does, so MIR validation and
+        // every native target accept the program.
+        let program = doriac::lower_source_to_mir("membership-set.doria", &source).unwrap();
+        doriac::mir_validation::validate_program(&program).unwrap();
         let artifact = doriac::compile_source("membership-set.doria", &source, BackendTarget::Php)
             .unwrap();
         assert!(matches!(artifact, doriac::backend::BackendOutput::TextWithRuntime { .. }));

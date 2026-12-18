@@ -5098,7 +5098,11 @@ impl Checker<'_> {
                         self.cleanup_stage_yield(expr, scopes);
                         return Flow::yields(scopes);
                     }
-                    let prepared = self.prepare_retained_value(expr, scopes);
+                    // Only a value known before evaluation is checked here. A
+                    // call's result, such as a stream a readiness set returns,
+                    // exists once the call is evaluated and is checked below.
+                    self.prepare_retained_evaluation(expr, scopes);
+                    let prepared = self.known_retained_value_from_expr(expr, scopes);
                     if let Some(value) = &prepared {
                         if !self.validate_returned_function_value(value, expr.span()) {
                             self.use_expr(expr, scopes, UseMode::Read);
@@ -6312,10 +6316,22 @@ impl Checker<'_> {
     }
 
     fn retained_value_from_expr(&self, expr: &Expr, scopes: &Scopes) -> Option<RetainedValueState> {
+        self.known_retained_value_from_expr(expr, scopes)
+            .or_else(|| self.unknown_storage_selector(expr, scopes))
+    }
+
+    /// The retained value of `expr` from the facts recorded so far, without
+    /// the unknown storage selector that stands in for a selector-typed
+    /// value whose facts are missing.
+    fn known_retained_value_from_expr(
+        &self,
+        expr: &Expr,
+        scopes: &Scopes,
+    ) -> Option<RetainedValueState> {
         if self.flow_fact(expr) == Some(&Fact::Null) {
             return None;
         }
-        let value = match expr {
+        match expr {
             Expr::When(_) | Expr::Match { .. } => {
                 self.retained.expression_values.get(&expr.span()).cloned()
             }
@@ -6399,8 +6415,7 @@ impl Checker<'_> {
                     }
                 })
                 .or_else(|| self.iterator_value_from_expr(expr, scopes)),
-        };
-        value.or_else(|| self.unknown_storage_selector(expr, scopes))
+        }
     }
 
     fn function_result_borrow_is_writable(&self, expr: &Expr, scopes: &Scopes) -> bool {
@@ -6467,6 +6482,13 @@ impl Checker<'_> {
         expr: &Expr,
         scopes: &mut Scopes,
     ) -> Option<RetainedValueState> {
+        self.prepare_retained_evaluation(expr, scopes);
+        self.retained_value_from_expr(expr, scopes)
+    }
+
+    /// Resets the facts `expr`'s evaluation records and acquires a closure
+    /// it creates, before its retained value is read.
+    fn prepare_retained_evaluation(&mut self, expr: &Expr, scopes: &mut Scopes) {
         if matches!(ungroup_expr(expr), Expr::When(_) | Expr::Match { .. }) {
             self.retained
                 .expression_values
@@ -6480,7 +6502,6 @@ impl Checker<'_> {
                 self.acquire_closure(closure, scopes);
             }
         }
-        self.retained_value_from_expr(expr, scopes)
     }
 
     fn evaluate_retained_value(
