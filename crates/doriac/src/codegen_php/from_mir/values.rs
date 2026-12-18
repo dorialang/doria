@@ -215,7 +215,15 @@ impl Walk<'_, '_> {
                 self.line(&format!("{place} = {value};"));
             }
             Statement::BindPayloadEnumFields { .. } => return not_yet("payload enums"),
-            Statement::CallNullSafe { .. } => return not_yet("null-safe calls"),
+            Statement::CallNullSafe {
+                object,
+                function,
+                args,
+                span,
+            } => {
+                let call = self.null_safe_call(object, *function, args, *span)?;
+                self.line(&format!("{call};"));
+            }
             Statement::Printf(format) => {
                 let arguments = self.format(format)?;
                 self.line(&format!(
@@ -301,7 +309,7 @@ impl Walk<'_, '_> {
             Rvalue::Class(value) => self.class_value(value),
             Rvalue::NullableClass(value) => self.nullable_class(value),
             Rvalue::Interface(value) => self.interface(&value.value),
-            Rvalue::NullableInterface(_) => not_yet("nullable interface values"),
+            Rvalue::NullableInterface(value) => self.nullable_interface(&value.value),
             Rvalue::Mixed(_) | Rvalue::NullableMixed(_) => not_yet("mixed values"),
             Rvalue::Region(_) | Rvalue::NullableRegion(_) => not_yet("byte regions"),
             Rvalue::Collection(_) | Rvalue::NullableCollection(_) => not_yet("collections"),
@@ -601,6 +609,18 @@ impl Walk<'_, '_> {
                         self.context.names.class_symbol(*id)?
                     }
                     mir::Type::Interface(id) | mir::Type::NullableInterface(id) => {
+                        // PHP output names an interface by its declaration,
+                        // so it cannot tell one specialization from another.
+                        let interfaces = &self.context.program.interface_types;
+                        let declaration = interfaces.get(id.0).map(|ty| &ty.declaration_name);
+                        if interfaces
+                            .iter()
+                            .filter(|ty| Some(&ty.declaration_name) == declaration)
+                            .count()
+                            > 1
+                        {
+                            return not_yet("type tests of generic interface specializations");
+                        }
                         self.context.names.interface_symbol(*id)?
                     }
                     _ => return not_yet("type tests of this kind"),
@@ -632,7 +652,10 @@ impl Walk<'_, '_> {
                 let right = self.bool(right)?;
                 Ok(format!("({left} ?? {right})"))
             }
-            BoolExpression::NullableErrorIsPresent(_) => not_yet("nullable interface values"),
+            BoolExpression::NullableErrorIsPresent(value) => {
+                let value = self.nullable_interface(&value.value)?;
+                Ok(format!("({value} !== null)"))
+            }
             BoolExpression::CancellationRequested { .. } => not_yet("cancellation"),
             BoolExpression::CollectionHas { .. }
             | BoolExpression::CollectionIsEmpty { .. }
@@ -811,6 +834,20 @@ impl Walk<'_, '_> {
                 let right = self.nullable_scalar(right)?;
                 Ok(format!("({left} ?? {right})"))
             }
+            NullableScalarExpression::NullSafeProperty {
+                object, property, ..
+            } => self.null_safe_property(object, *property),
+            NullableScalarExpression::NullSafeCall {
+                object,
+                function,
+                args,
+                span,
+                ..
+            } => self.null_safe_call(object, *function, args, *span),
+            NullableScalarExpression::EnumBacking { value, .. } => {
+                let value = self.nullable_scalar(value)?;
+                Ok(format!("{value}?->value"))
+            }
             _ => not_yet("nullable values of this kind"),
         }
     }
@@ -834,6 +871,19 @@ impl Walk<'_, '_> {
                 let left = self.nullable_string(left)?;
                 let right = self.nullable_string(right)?;
                 Ok(format!("({left} ?? {right})"))
+            }
+            NullableStringExpression::NullSafeProperty { object, property } => {
+                self.null_safe_property(object, *property)
+            }
+            NullableStringExpression::NullSafeCall {
+                object,
+                function,
+                args,
+                span,
+            } => self.null_safe_call(object, *function, args, *span),
+            NullableStringExpression::EnumBacking { value, .. } => {
+                let value = self.nullable_scalar(value)?;
+                Ok(format!("{value}?->value"))
             }
             _ => not_yet("nullable values of this kind"),
         }
@@ -917,7 +967,49 @@ impl Walk<'_, '_> {
                 let right = self.nullable_class(right)?;
                 Ok(format!("({left} ?? {right})"))
             }
+            NullableClassExpression::NullSafeProperty {
+                object, property, ..
+            } => self.null_safe_property(object, *property),
+            NullableClassExpression::NullSafeCall {
+                object,
+                function,
+                args,
+                span,
+                ..
+            } => self.null_safe_call(object, *function, args, *span),
             _ => not_yet("nullable values of this kind"),
+        }
+    }
+
+    fn nullable_interface(&mut self, value: &mir::NullableInterfaceValue) -> Emit<String> {
+        match value {
+            mir::NullableInterfaceValue::Null => Ok("null".into()),
+            mir::NullableInterfaceValue::Present(value) => self.interface(value),
+            mir::NullableInterfaceValue::Upcast { source, .. } => {
+                self.nullable_interface(&source.value)
+            }
+            mir::NullableInterfaceValue::Local { local, transfer } => {
+                self.operand_local(*local, *transfer)
+            }
+            mir::NullableInterfaceValue::Property {
+                object,
+                property,
+                transfer,
+            } => {
+                if *transfer && !self.context.destructor_free_program() {
+                    return not_yet("property takes of interface values");
+                }
+                self.property(*object, *property)
+            }
+            mir::NullableInterfaceValue::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            mir::NullableInterfaceValue::DictionaryGet { .. }
+            | mir::NullableInterfaceValue::CollectionIndex { .. } => not_yet("collections"),
+            mir::NullableInterfaceValue::SharedPayload { .. } => not_yet("shared references"),
         }
     }
 
@@ -1022,7 +1114,58 @@ impl Walk<'_, '_> {
         if !dispatched && method.name == "__construct" {
             return not_yet("constructor calls on other objects");
         }
-        Ok(self.sited(Callee::Method { receiver, name }, arguments, span))
+        Ok(self.sited(
+            Callee::Method {
+                receiver,
+                name,
+                null_safe: false,
+            },
+            arguments,
+            span,
+        ))
+    }
+
+    /// A method call on an object that may be absent: PHP's `?->` skips
+    /// the call and its arguments and yields null, as MIR's null-safe call
+    /// does. `args` follow the receiver.
+    pub(super) fn null_safe_call(
+        &mut self,
+        object: &NullableClassExpression,
+        function: FunctionId,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        let target = self.context.call_target(function);
+        let callee = self.context.function(target)?;
+        if callee.method.is_none() || callee.receiver_mode.is_none() {
+            return malformed("a null-safe call names no method");
+        }
+        let receiver = self.nullable_class(object)?;
+        let name = self.context.names.method_symbol(callee)?;
+        let arguments = self.arguments(callee, args, 0, 1)?;
+        Ok(self.sited(
+            Callee::Method {
+                receiver,
+                name,
+                null_safe: true,
+            },
+            arguments,
+            span,
+        ))
+    }
+
+    /// A property of an object that may be absent, null when it is.
+    fn null_safe_property(
+        &mut self,
+        object: &NullableClassExpression,
+        property: crate::class_layout::PropertyId,
+    ) -> Emit<String> {
+        let receiver = self.nullable_class(object)?;
+        let class = self.context.class(property.class)?;
+        let Some(definition) = class.properties.get(property.index) else {
+            return malformed("MIR names a missing property");
+        };
+        Ok(format!("{receiver}?->{}", definition.name))
     }
 
     pub(super) fn indirect_call(
@@ -1046,7 +1189,15 @@ impl Walk<'_, '_> {
                         by_reference: false,
                     });
                 }
-                Ok(self.sited(Callee::Method { receiver, name }, arguments, span))
+                Ok(self.sited(
+                    Callee::Method {
+                        receiver,
+                        name,
+                        null_safe: false,
+                    },
+                    arguments,
+                    span,
+                ))
             }
             mir::IndirectCallee::Closure(_) => not_yet("closures"),
         }
@@ -1084,9 +1235,14 @@ impl Walk<'_, '_> {
             return callee.write(&arguments);
         }
         match callee {
-            Callee::Method { receiver, name } => Callee::Method {
+            Callee::Method {
+                receiver,
+                name,
+                null_safe,
+            } => Callee::Method {
                 receiver: format!("__doria_call_site({site}, {receiver})"),
                 name,
+                null_safe,
             }
             .write(&arguments),
             Callee::Named(_) | Callee::New(_) => format!(
@@ -1208,8 +1364,13 @@ struct Argument {
 enum Callee {
     /// A function or static method.
     Named(String),
-    /// A method of the object `receiver` evaluates to.
-    Method { receiver: String, name: String },
+    /// A method of the object `receiver` evaluates to. A null-safe call
+    /// runs nothing, its arguments included, when the receiver is null.
+    Method {
+        receiver: String,
+        name: String,
+        null_safe: bool,
+    },
     /// A construction of the class.
     New(String),
 }
@@ -1223,7 +1384,14 @@ impl Callee {
             .join(", ");
         match self {
             Self::Named(name) => format!("{name}({arguments})"),
-            Self::Method { receiver, name } => format!("{receiver}->{name}({arguments})"),
+            Self::Method {
+                receiver,
+                name,
+                null_safe,
+            } => {
+                let arrow = if *null_safe { "?->" } else { "->" };
+                format!("{receiver}{arrow}{name}({arguments})")
+            }
             Self::New(class) => format!("new {class}({arguments})"),
         }
     }
