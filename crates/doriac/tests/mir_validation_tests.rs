@@ -4278,6 +4278,7 @@ fn shared_validator_rejects_mixed_width_float_binary_operands() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: Vec::new(),
@@ -4406,6 +4407,7 @@ fn shared_validator_rejects_a_float_element_read_of_another_type() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: Vec::new(),
@@ -5298,6 +5300,8 @@ fn shared_validator_preserves_implicit_display_borrows_across_format_arguments()
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(ClassId(0), [(label, FieldType::String)], 8);
     let mut receiver = class_local(0, ClassId(0));
@@ -5350,6 +5354,7 @@ fn shared_validator_preserves_implicit_display_borrows_across_format_arguments()
             source_span: Default::default(),
             method: None,
             diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+            type_arguments: Vec::new(),
             virtual_slot: None,
             receiver_mode: None,
             params: vec![LocalId(0)],
@@ -5461,6 +5466,7 @@ fn shared_validator_requires_class_calls_to_return_the_declared_class() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![],
@@ -5520,6 +5526,7 @@ fn shared_validator_skips_the_implicit_constructor_receiver() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -5574,6 +5581,8 @@ fn shared_validator_requires_promoted_class_arguments_to_transfer_ownership() {
         writable: false,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     }];
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -5610,6 +5619,7 @@ fn shared_validator_requires_promoted_class_arguments_to_transfer_ownership() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -5672,6 +5682,7 @@ fn shared_validator_rejects_borrowing_and_transferring_one_class_local_in_a_call
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -5727,6 +5738,7 @@ fn shared_validator_enforces_writable_class_argument_rules() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -5820,6 +5832,7 @@ fn shared_validator_does_not_keep_nested_argument_borrows_alive() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -5849,6 +5862,7 @@ fn shared_validator_does_not_keep_nested_argument_borrows_alive() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -5956,6 +5970,7 @@ fn shared_validator_preserves_constant_boolean_move_reachability() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -5987,6 +6002,7 @@ fn shared_validator_preserves_constant_boolean_move_reachability() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -6014,6 +6030,7 @@ fn shared_validator_preserves_constant_boolean_move_reachability() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -6075,6 +6092,7 @@ fn shared_validator_tracks_nested_transfers_across_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -6116,6 +6134,7 @@ fn shared_validator_tracks_nested_transfers_across_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -6159,6 +6178,8 @@ fn shared_validator_tracks_property_borrows_across_outer_call_arguments() {
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -6194,6 +6215,7 @@ fn shared_validator_tracks_property_borrows_across_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -6310,6 +6332,7 @@ fn shared_validator_tracks_property_borrows_across_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -6420,6 +6443,8 @@ fn shared_validator_rejects_reusing_a_moved_constructor_argument() {
             writable: false,
             promoted: true,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
         Property {
             id: second,
@@ -6428,6 +6453,8 @@ fn shared_validator_rejects_reusing_a_moved_constructor_argument() {
             writable: false,
             promoted: true,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
     ];
     program.classes[0].layout = compute_class_layout(
@@ -6472,6 +6499,7 @@ fn shared_validator_rejects_reusing_a_moved_constructor_argument() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -6526,6 +6554,8 @@ fn shared_validator_rejects_reusing_a_class_local_for_properties() {
             writable: false,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
         Property {
             id: second,
@@ -6534,6 +6564,8 @@ fn shared_validator_rejects_reusing_a_class_local_for_properties() {
             writable: false,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
     ];
     program.classes[0].layout = compute_class_layout(
@@ -6606,6 +6638,8 @@ fn shared_validator_tracks_nested_transfers_across_property_initializers() {
             writable: false,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
         Property {
             id: second,
@@ -6614,6 +6648,8 @@ fn shared_validator_tracks_nested_transfers_across_property_initializers() {
             writable: false,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
     ];
     program.classes[0].layout = compute_class_layout(
@@ -6662,6 +6698,7 @@ fn shared_validator_tracks_nested_transfers_across_property_initializers() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -6709,6 +6746,8 @@ fn shared_validator_rejects_a_promoted_class_owner_also_owned_by_the_constructor
         writable: false,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     }];
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -6743,6 +6782,7 @@ fn shared_validator_rejects_a_promoted_class_owner_also_owned_by_the_constructor
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -6864,6 +6904,8 @@ fn shared_validator_keeps_initializer_borrows_live_through_constructor_arguments
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     }];
     program.classes[1].layout = compute_class_layout(ClassId(1), [(source, FieldType::String)], 8);
     program.functions[0].locals.push(class_local(1, ClassId(1)));
@@ -6944,6 +6986,8 @@ fn shared_validator_requires_class_properties_in_construction_order() {
         writable: false,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -7002,6 +7046,8 @@ fn shared_validator_requires_constructor_body_initializers_on_every_return_path(
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -7047,6 +7093,7 @@ fn shared_validator_requires_constructor_body_initializers_on_every_return_path(
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -7294,6 +7341,8 @@ function main(): void
         writable: true,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     outside_constructor.classes[0].layout =
         compute_class_layout(ClassId(0), [(property, FieldType::String)], 8);
@@ -7360,6 +7409,8 @@ fn shared_validator_rejects_property_assignments_that_transfer_the_receiver() {
         writable: true,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -7410,6 +7461,8 @@ fn shared_validator_rejects_whole_receiver_uses_but_not_disjoint_fields_in_prope
             writable: true,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
         Property {
             id: other,
@@ -7418,6 +7471,8 @@ fn shared_validator_rejects_whole_receiver_uses_but_not_disjoint_fields_in_prope
             writable: false,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         },
     ];
     program.classes[0].layout = compute_class_layout(
@@ -7463,6 +7518,7 @@ fn shared_validator_rejects_whole_receiver_uses_but_not_disjoint_fields_in_prope
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -7525,6 +7581,8 @@ fn shared_validator_enforces_property_and_receiver_mutability() {
             writable: property_writable,
             promoted: false,
             borrowed_source: None,
+            access: doriac::ast::MemberAccess::External,
+            inherited: false,
         });
         program.classes[0].layout =
             compute_class_layout(ClassId(0), [(property, FieldType::String)], 8);
@@ -7819,6 +7877,8 @@ fn shared_validator_rejects_unknown_property_class_references() {
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -7846,6 +7906,7 @@ fn shared_validator_rejects_unknown_classes_in_function_types() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -7878,6 +7939,7 @@ fn shared_validator_rejects_unknown_classes_in_function_types() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![],
@@ -7916,6 +7978,7 @@ fn shared_validator_checks_lifecycle_metadata_even_when_unused() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -7987,6 +8050,7 @@ fn shared_validator_rejects_transfers_into_borrowed_class_parameters() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8037,6 +8101,7 @@ fn shared_validator_rejects_borrows_into_owned_class_parameters() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8075,6 +8140,7 @@ fn shared_validator_rejects_owned_parameters_as_return_borrow_sources() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8147,6 +8213,7 @@ fn shared_validator_tracks_borrow_returning_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8183,6 +8250,7 @@ fn shared_validator_tracks_borrow_returning_outer_call_arguments() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -8250,6 +8318,7 @@ fn shared_validator_rejects_duplicate_class_local_transfers_in_one_call() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -8296,6 +8365,8 @@ fn shared_validator_rejects_class_use_after_a_transfer_on_any_reachable_path() {
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout =
         compute_class_layout(ClassId(0), [(property, FieldType::String)], 8);
@@ -8373,6 +8444,7 @@ fn shared_validator_rejects_borrowed_class_rvalues_in_owning_slots() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![],
@@ -8419,6 +8491,8 @@ fn shared_validator_requires_owned_nullable_class_property_values() {
         writable: true,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -8463,6 +8537,8 @@ fn shared_validator_treats_promoted_nullable_class_arguments_as_transfers() {
         writable: false,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -8499,6 +8575,7 @@ fn shared_validator_treats_promoted_nullable_class_arguments_as_transfers() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -8556,6 +8633,8 @@ fn shared_validator_checks_nullable_class_property_references() {
         writable: false,
         promoted: false,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout = compute_class_layout(
         ClassId(0),
@@ -8616,6 +8695,7 @@ fn shared_validator_rejects_mismatched_shared_reference_operations() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8711,6 +8791,7 @@ fn shared_validator_rejects_mismatched_weak_acquisition_and_drop() {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -8858,6 +8939,7 @@ fn valid_void_program() -> Program {
             source_span: Default::default(),
             method: None,
             diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+            type_arguments: Vec::new(),
             virtual_slot: None,
             receiver_mode: None,
             params: Vec::new(),
@@ -8949,6 +9031,8 @@ fn class_new_program() -> Program {
         writable: false,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout =
         compute_class_layout(ClassId(0), [(property, FieldType::String)], 8);
@@ -8975,6 +9059,7 @@ fn class_new_program() -> Program {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -9026,6 +9111,8 @@ fn promoted_class_alias_program() -> (Program, PropertyId) {
         writable: true,
         promoted: true,
         borrowed_source: None,
+        access: doriac::ast::MemberAccess::External,
+        inherited: false,
     });
     program.classes[0].layout =
         compute_class_layout(ClassId(0), [(child, FieldType::Class(ClassId(1)))], 8);
@@ -9057,6 +9144,7 @@ fn promoted_class_alias_program() -> (Program, PropertyId) {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0), LocalId(1)],
@@ -9090,6 +9178,7 @@ fn promoted_class_alias_program() -> (Program, PropertyId) {
         source_span: Default::default(),
         method: None,
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         params: vec![LocalId(0)],
@@ -9112,4 +9201,58 @@ fn promoted_class_alias_program() -> (Program, PropertyId) {
         closure: None,
     });
     (program, child)
+}
+
+#[test]
+fn a_direct_entry_names_the_virtual_method_whose_body_it_runs() {
+    let program = doriac::lower_source_to_mir(
+        "direct-entry.doria",
+        r#"
+open class Shape {
+    open function area(): int { return 1; }
+}
+class Square extends Shape {
+    override function area(): int { return 4; }
+}
+function main(): void {
+    Shape $shape = new Square();
+    echo $shape->area() . "\n";
+}
+"#,
+    )
+    .unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let direct = program
+        .functions
+        .iter()
+        .position(|function| {
+            function
+                .method
+                .as_ref()
+                .is_some_and(|method| method.direct_entry_of.is_some())
+        })
+        .expect("a virtual method has a direct entry");
+    let virtual_id = program.functions[direct]
+        .method
+        .as_ref()
+        .and_then(|method| method.direct_entry_of)
+        .unwrap();
+    assert!(program.functions[virtual_id.0].virtual_slot.is_some());
+
+    let mut corrupt = program.clone();
+    corrupt.functions[direct]
+        .method
+        .as_mut()
+        .unwrap()
+        .direct_entry_of = Some(corrupt.functions[direct].id);
+    assert_malformed(&corrupt, "is no direct entry of");
+
+    let main = corrupt.entry;
+    let mut corrupt = program.clone();
+    corrupt.functions[direct]
+        .method
+        .as_mut()
+        .unwrap()
+        .direct_entry_of = Some(main);
+    assert_malformed(&corrupt, "is no direct entry of");
 }

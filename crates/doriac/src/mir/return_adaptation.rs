@@ -320,6 +320,7 @@ pub(crate) fn build_virtual_return_adapter(
         source_span: span,
         diagnostic_frame: mir::DiagnosticFrame::Forwarded(direct_implementation),
         method,
+        type_arguments: Vec::new(),
         virtual_slot: Some(slot),
         receiver_mode: implementation.receiver_mode,
         closure: None,

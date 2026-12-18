@@ -466,6 +466,7 @@ impl NativeTypeRegistry {
                 name: crate::attributes::metadata_type_name(&ResolvedType::Interface(
                     fact.specialization.clone(),
                 )),
+                declaration_name: fact.specialization.name.clone(),
                 ancestors: Vec::new(),
                 requirement_origins: fact
                     .requirements
@@ -739,6 +740,8 @@ struct FunctionSignature {
     parameter_modes: Vec<mir::FunctionParameterMode>,
     parameter_owns: Vec<bool>,
     method_class: Option<ClassId>,
+    /// The callable's own type arguments.
+    type_arguments: Vec<mir::Type>,
     receiver_mode: Option<mir::ReceiverMode>,
     required_checked_effects: Vec<mir::CheckedEffect>,
     ambient_checked_effects: Vec<mir::CheckedEffect>,
@@ -2020,6 +2023,19 @@ fn lower_program_impl(
             }
         }
         signature.method_class = declaration.class;
+        signature.type_arguments = instance
+            .arguments
+            .iter()
+            .map(|crate::semantics::GenericArgument::Type(ty)| {
+                intern_resolved_collection_types(ty, &class_ids, &mut collection_registry)
+                    .ok_or_else(|| {
+                        vec![unsupported(
+                            function.span,
+                            "a type argument has no MIR type",
+                        )]
+                    })
+            })
+            .collect::<DiagnosticResult<Vec<_>>>()?;
         signature.receiver_mode = declaration.receiver.map(|_| {
             if function.consuming_this {
                 mir::ReceiverMode::Consuming
@@ -2203,6 +2219,7 @@ fn lower_program_impl(
                 .map(|effects| effects.as_ref()),
         };
         let direct = signature.direct_signature();
+        let virtual_id = signature.id;
         functions.push(lower_function(
             declaration.function,
             signature,
@@ -2227,6 +2244,9 @@ fn lower_program_impl(
                 metrics.as_deref_mut(),
             )?;
             implementation.name = format!("{}::<direct>", implementation.name);
+            if let Some(method) = implementation.method.as_mut() {
+                method.direct_entry_of = Some(virtual_id);
+            }
             direct_functions.push(implementation);
         }
     }
@@ -2532,6 +2552,8 @@ fn lower_program_impl(
                         writable: property.writable,
                         promoted: property.promoted,
                         borrowed_source: property.borrowed_source,
+                        access: property.access,
+                        inherited: property.declaring_class != class.declaration_name,
                     })
                 })
                 .collect::<DiagnosticResult<Vec<_>>>()?;
@@ -3826,6 +3848,7 @@ fn collect_function_signature(
         parameter_modes,
         parameter_owns,
         method_class: None,
+        type_arguments: Vec::new(),
         receiver_mode: None,
         required_checked_effects: required_effects
             .iter()
@@ -4519,9 +4542,12 @@ fn lower_function(
         method: class.map(|class| mir::MethodIdentity {
             class,
             name: function.name.clone(),
+            access: function.access,
+            direct_entry_of: None,
             return_adapter: None,
             virtual_family: None,
         }),
+        type_arguments: signature.type_arguments.clone(),
         virtual_slot: None,
         receiver_mode: receiver.map(|_| {
             if function.consuming_this {
@@ -4926,6 +4952,7 @@ fn lower_closure_function(
         source_span: plan.expression.span,
         diagnostic_frame: mir::DiagnosticFrame::Authored,
         method: None,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         closure: Some(mir::ClosureFunction {
@@ -16077,6 +16104,7 @@ fn string_intrinsic_signature(
         parameter_modes: vec![mir::FunctionParameterMode::Readonly; count],
         parameter_owns: vec![false; count],
         method_class: None,
+        type_arguments: Vec::new(),
         receiver_mode: None,
         required_checked_effects: Vec::new(),
         ambient_checked_effects: Vec::new(),
@@ -23476,6 +23504,7 @@ fn lower_payload_enum_expression(
                     .collect(),
                 parameter_types,
                 method_class: None,
+                type_arguments: Vec::new(),
                 receiver_mode: None,
                 required_checked_effects: Vec::new(),
                 ambient_checked_effects: Vec::new(),

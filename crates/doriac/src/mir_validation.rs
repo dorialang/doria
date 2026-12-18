@@ -1352,6 +1352,9 @@ fn validate_method_identity(
     program: &mir::Program,
     function: &mir::Function,
 ) -> Result<(), BackendError> {
+    if let Some(method) = &function.method {
+        validate_direct_entry(program, function, method)?;
+    }
     match (&function.method, function.receiver_mode) {
         (None, None) => Ok(()),
         (None, Some(_)) => Err(malformed_mir(format!(
@@ -1389,6 +1392,44 @@ fn validate_method_identity(
             }
             Ok(())
         }
+    }
+}
+
+/// A direct entry runs one virtual method's body without dispatch: the
+/// virtual method is another function of the same class, method name and
+/// type arguments that dispatches through a slot.
+fn validate_direct_entry(
+    program: &mir::Program,
+    function: &mir::Function,
+    method: &mir::MethodIdentity,
+) -> Result<(), BackendError> {
+    let Some(virtual_id) = method.direct_entry_of else {
+        return Ok(());
+    };
+    let valid = virtual_id != function.id
+        && function.virtual_slot.is_none()
+        && program
+            .functions
+            .get(virtual_id.0)
+            .is_some_and(|virtual_function| {
+                virtual_function.virtual_slot.is_some()
+                    && virtual_function.type_arguments == function.type_arguments
+                    && virtual_function
+                        .method
+                        .as_ref()
+                        .is_some_and(|virtual_method| {
+                            virtual_method.class == method.class
+                                && virtual_method.name == method.name
+                                && virtual_method.direct_entry_of.is_none()
+                        })
+            });
+    if valid {
+        Ok(())
+    } else {
+        Err(malformed_mir(format!(
+            "method class#{}::{} is no direct entry of function{}",
+            method.class.0, method.name, virtual_id.0
+        )))
     }
 }
 

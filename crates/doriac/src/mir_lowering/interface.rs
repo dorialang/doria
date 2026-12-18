@@ -474,6 +474,7 @@ pub(super) fn register_methods(
                     parameter_types,
                     parameter_modes,
                     method_class: None,
+                    type_arguments: Vec::new(),
                     receiver_mode: None,
                     required_checked_effects: definition.checked_effects.clone(),
                     ambient_checked_effects: definition.ambient_checked_effects.clone(),
@@ -853,6 +854,7 @@ fn build_collection_entry(
         source_span: method.requirement_origins[0],
         diagnostic_frame: mir::DiagnosticFrame::Caller,
         method: None,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         closure: None,
@@ -1099,6 +1101,7 @@ fn build_entry(
             mir::DiagnosticFrame::Forwarded(direct)
         },
         method: None,
+        type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         closure: None,

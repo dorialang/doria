@@ -651,6 +651,8 @@ impl CoreCollectionOperation {
 pub struct InterfaceType {
     pub id: InterfaceTypeId,
     pub name: String,
+    /// The declared interface this type specializes, as the source names it.
+    pub declaration_name: String,
     pub ancestors: Vec<InterfaceTypeId>,
     /// Nominal requirements survive pruning of unreachable executable methods.
     pub requirement_origins: Vec<Span>,
@@ -688,6 +690,7 @@ impl InterfaceType {
         Self {
             id: InterfaceTypeId::ERROR,
             name: "Error".into(),
+            declaration_name: "Error".into(),
             ancestors: Vec::new(),
             requirement_origins: Vec::new(),
             methods: Vec::new(),
@@ -1104,6 +1107,12 @@ pub struct Property {
     pub writable: bool,
     pub promoted: bool,
     pub borrowed_source: Option<crate::types::RetainedFieldAccess>,
+    /// Who may name the property. The checker enforces it; output that
+    /// other code reads, such as PHP, declares it.
+    pub access: crate::ast::MemberAccess,
+    /// Whether an ancestor declares the property. A class's layout lists
+    /// every property it stores; its own declaration lists the rest.
+    pub inherited: bool,
 }
 
 impl Property {
@@ -1137,6 +1146,10 @@ pub struct Function {
     pub source_span: Span,
     pub diagnostic_frame: DiagnosticFrame,
     pub method: Option<MethodIdentity>,
+    /// The callable's own type arguments, in declaration order. A class's
+    /// type arguments belong to its class; a function or method that
+    /// declares none has none.
+    pub type_arguments: Vec<Type>,
     pub virtual_slot: Option<u32>,
     pub receiver_mode: Option<ReceiverMode>,
     pub closure: Option<ClosureFunction>,
@@ -1166,6 +1179,7 @@ impl PartialEq for Function {
             && self.name == other.name
             && self.diagnostic_frame == other.diagnostic_frame
             && self.method == other.method
+            && self.type_arguments == other.type_arguments
             && self.virtual_slot == other.virtual_slot
             && self.receiver_mode == other.receiver_mode
             && self.closure == other.closure
@@ -1450,6 +1464,11 @@ pub struct ClosureFunction {
 pub struct MethodIdentity {
     pub class: ClassId,
     pub name: String,
+    /// Who may call the method, as the class declares it.
+    pub access: crate::ast::MemberAccess,
+    /// On the entry a call uses when it knows the receiver's exact class:
+    /// the virtual method whose body this entry runs without dispatch.
+    pub direct_entry_of: Option<FunctionId>,
     pub return_adapter: Option<VirtualReturnAdapter>,
     pub virtual_family: Option<VirtualMethodFamily>,
 }

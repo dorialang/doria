@@ -924,6 +924,7 @@ pub struct PropertySemanticInfo {
     pub writable: bool,
     pub promoted: bool,
     pub borrowed_source: Option<crate::types::RetainedFieldAccess>,
+    pub access: MemberAccess,
 }
 
 impl PropertySemanticInfo {
@@ -2176,6 +2177,7 @@ fn collect_ordered_class_semantics_once(
                         property.writable,
                         promoted,
                         property.borrowed_source,
+                        property.access,
                     ));
                 }
             }
@@ -2228,7 +2230,15 @@ fn collect_ordered_class_semantics_once(
                     .map(
                         |(
                             index,
-                            (declaring_class, name, ty, writable, promoted, borrowed_source),
+                            (
+                                declaring_class,
+                                name,
+                                ty,
+                                writable,
+                                promoted,
+                                borrowed_source,
+                                access,
+                            ),
                         )| {
                             PropertySemanticInfo {
                                 id: PropertyId { class: id, index },
@@ -2238,6 +2248,7 @@ fn collect_ordered_class_semantics_once(
                                 writable,
                                 promoted,
                                 borrowed_source,
+                                access,
                             }
                         },
                     )

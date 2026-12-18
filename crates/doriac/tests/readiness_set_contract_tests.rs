@@ -1437,6 +1437,8 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
                 program.functions[function.0].method = Some(mir::MethodIdentity {
                     class,
                     name: "removeMember".into(),
+                    access: doriac::ast::MemberAccess::External,
+                    direct_entry_of: None,
                     return_adapter: None,
                     virtual_family: None,
                 });
@@ -1473,6 +1475,8 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
                 probe.method = Some(mir::MethodIdentity {
                     class,
                     name: "probe".into(),
+                    access: doriac::ast::MemberAccess::External,
+                    direct_entry_of: None,
                     return_adapter: None,
                     virtual_family: None,
                 });
