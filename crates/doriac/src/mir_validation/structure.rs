@@ -1,0 +1,748 @@
+//! Checks a function's structure plan against its control-flow graph.
+//!
+//! The check walks the graph the way a structured backend emits it: each
+//! construct opens where the plan anchors it, conditionals evaluate their
+//! condition tree and then each arm, loops run their body and latch, and
+//! every jump either continues straight on, ends an arm at its merge,
+//! repeats or leaves a loop, or is a recorded structured exit. The plan is
+//! complete and consistent exactly when that walk reaches every reachable
+//! block once.
+
+use std::collections::HashMap;
+
+use super::malformed_mir;
+use crate::backend::BackendError;
+use crate::mir::{
+    self, BlockId, StructureCondition, StructureExit, StructureId, StructureShape,
+    StructuredExitKind, Terminator,
+};
+
+pub(super) fn validate(function: &mir::Function) -> Result<(), BackendError> {
+    Walk::new(function)?.run()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Frame {
+    /// An arm, body or case that ends where control reaches `stop`.
+    Arm { stop: Option<BlockId> },
+    Loop {
+        header: BlockId,
+        latch: Option<BlockId>,
+        exit: Option<BlockId>,
+    },
+    /// A `try` body: checked Errors go to `dispatcher`.
+    Handler { dispatcher: BlockId },
+    /// Code a finalizer protects: crossing exits go to `body`.
+    Finalizer {
+        region: mir::FinalizerRegionId,
+        body: BlockId,
+    },
+    /// The body of a labeled region, which ends at any of its outcomes.
+    Labeled { construct: StructureId },
+    /// A finalizer's completion, which resumes pending exits. A `break` that
+    /// crossed a finalizer attached to its loop resumes at `merge`, where
+    /// the loop and its finalizer continue.
+    Completion { merge: Option<BlockId> },
+}
+
+struct Walk<'function> {
+    function: &'function mir::Function,
+    plan: &'function mir::StructurePlan,
+    reachable: Vec<bool>,
+    visited: Vec<bool>,
+    opened: Vec<bool>,
+    frames: Vec<Frame>,
+    /// Decision blocks of condition tests being walked to their decision.
+    until: Vec<BlockId>,
+    conditionals: HashMap<BlockId, StructureId>,
+    switches: HashMap<BlockId, StructureId>,
+    dispatches: HashMap<BlockId, StructureId>,
+    /// Constructs that open where control enters a block, outermost first.
+    anchors: HashMap<BlockId, Vec<StructureId>>,
+    exits: HashMap<BlockId, StructureExit>,
+}
+
+fn structure_error(block: BlockId, message: impl Into<String>) -> BackendError {
+    malformed_mir(format!(
+        "structure plan does not describe block{}: {}",
+        block.0,
+        message.into()
+    ))
+}
+
+impl<'function> Walk<'function> {
+    fn new(function: &'function mir::Function) -> Result<Self, BackendError> {
+        let count = function.blocks.len();
+        let plan = &function.structure;
+        let block_in = |block: BlockId| {
+            if block.0 < count {
+                Ok(())
+            } else {
+                Err(malformed_mir(format!(
+                    "structure plan names missing block{}",
+                    block.0
+                )))
+            }
+        };
+        let mut conditionals = HashMap::new();
+        let mut switches = HashMap::new();
+        let mut dispatches = HashMap::new();
+        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::new();
+        let mut decisions = HashMap::new();
+        for (index, construct) in plan.constructs.iter().enumerate() {
+            let id = StructureId(index);
+            let mut decision = |block: BlockId| {
+                block_in(block)?;
+                if decisions.insert(block, id).is_some() {
+                    return Err(structure_error(block, "two constructs decide here"));
+                }
+                Ok(())
+            };
+            match &construct.shape {
+                StructureShape::Conditional {
+                    condition,
+                    then_entry,
+                    else_entry,
+                    merge,
+                } => {
+                    for (entry, test) in condition.tests() {
+                        block_in(entry)?;
+                        decision(test)?;
+                    }
+                    let (_, first) = condition.tests()[0];
+                    conditionals.insert(first, id);
+                    block_in(*then_entry)?;
+                    block_in(*else_entry)?;
+                    merge.map(block_in).transpose()?;
+                }
+                StructureShape::Loop {
+                    header,
+                    latch,
+                    exit,
+                } => {
+                    block_in(*header)?;
+                    latch.map(block_in).transpose()?;
+                    exit.map(block_in).transpose()?;
+                    anchors.entry(*header).or_default().push((2, id));
+                }
+                StructureShape::Switch {
+                    decision: block,
+                    merge,
+                } => {
+                    decision(*block)?;
+                    merge.map(block_in).transpose()?;
+                    switches.insert(*block, id);
+                }
+                StructureShape::Try {
+                    body,
+                    dispatcher,
+                    merge,
+                } => {
+                    block_in(*body)?;
+                    block_in(*dispatcher)?;
+                    merge.map(block_in).transpose()?;
+                    anchors.entry(*body).or_default().push((1, id));
+                }
+                StructureShape::Finalizer {
+                    protected,
+                    body,
+                    completion,
+                    merge,
+                    ..
+                } => {
+                    block_in(*protected)?;
+                    block_in(*body)?;
+                    block_in(*completion)?;
+                    merge.map(block_in).transpose()?;
+                    anchors.entry(*protected).or_default().push((0, id));
+                }
+                StructureShape::Labeled {
+                    body,
+                    outcomes,
+                    merge,
+                } => {
+                    block_in(*body)?;
+                    for outcome in outcomes {
+                        block_in(*outcome)?;
+                    }
+                    merge.map(block_in).transpose()?;
+                    anchors.entry(*body).or_default().push((3, id));
+                }
+                StructureShape::Dispatch { tests, cases, .. } => {
+                    if tests.is_empty() || tests.len() != cases.len() {
+                        return Err(malformed_mir(
+                            "structure dispatch needs one test block per case",
+                        ));
+                    }
+                    for test in tests {
+                        decision(*test)?;
+                    }
+                    for case in cases {
+                        block_in(*case)?;
+                    }
+                    dispatches.insert(tests[0], id);
+                }
+            }
+        }
+        let mut exits = HashMap::new();
+        for exit in &plan.exits {
+            block_in(exit.source)?;
+            if exits.insert(exit.source, *exit).is_some() {
+                return Err(structure_error(exit.source, "two exits leave here"));
+            }
+        }
+        plan.error_exit.map(block_in).transpose()?;
+
+        let mut reachable = vec![false; count];
+        let mut pending = vec![function.entry_block];
+        block_in(function.entry_block)?;
+        while let Some(block) = pending.pop() {
+            if std::mem::replace(&mut reachable[block.0], true) {
+                continue;
+            }
+            for target in function.blocks[block.0].terminator.targets() {
+                block_in(target)?;
+                pending.push(target);
+            }
+        }
+
+        Ok(Self {
+            function,
+            plan,
+            reachable,
+            visited: vec![false; count],
+            opened: vec![false; plan.constructs.len()],
+            frames: Vec::new(),
+            until: Vec::new(),
+            conditionals,
+            switches,
+            dispatches,
+            anchors: anchors
+                .into_iter()
+                .map(|(block, mut ids)| {
+                    ids.sort();
+                    (block, ids.into_iter().map(|(_, id)| id).collect())
+                })
+                .collect(),
+            exits,
+        })
+    }
+
+    fn run(mut self) -> Result<(), BackendError> {
+        self.sequence(self.function.entry_block)?;
+        if let Some(block) = self.plan.error_exit.filter(|block| self.reachable[block.0]) {
+            self.visit(block)?;
+            if !matches!(self.terminator(block), Terminator::PropagateError { .. }) {
+                return Err(structure_error(block, "the error exit does not leave"));
+            }
+        }
+        if let Some(block) =
+            (0..self.visited.len()).find(|block| self.reachable[*block] && !self.visited[*block])
+        {
+            return Err(structure_error(
+                BlockId(block),
+                "no construct, arm or exit reaches it",
+            ));
+        }
+        Ok(())
+    }
+
+    fn terminator(&self, block: BlockId) -> &'function Terminator {
+        &self.function.blocks[block.0].terminator
+    }
+
+    fn visit(&mut self, block: BlockId) -> Result<(), BackendError> {
+        if std::mem::replace(&mut self.visited[block.0], true) {
+            return Err(structure_error(block, "the walk reaches it twice"));
+        }
+        Ok(())
+    }
+
+    fn with_frame<T>(
+        &mut self,
+        frame: Frame,
+        walk: impl FnOnce(&mut Self) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        self.frames.push(frame);
+        let result = walk(self);
+        self.frames.pop();
+        result
+    }
+
+    /// Walks straight-line control from `start` until its region ends.
+    fn sequence(&mut self, start: BlockId) -> Result<(), BackendError> {
+        let mut next = Some(start);
+        while let Some(block) = next {
+            next = self.step(block)?;
+        }
+        Ok(())
+    }
+
+    /// Walks the region starting at `entry`, unless entering it already
+    /// ends the region (an empty arm, a loop edge or a loop exit).
+    fn region(&mut self, entry: BlockId) -> Result<(), BackendError> {
+        if let Some(entry) = self.target(None, entry)? {
+            self.sequence(entry)?;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, block: BlockId) -> Result<Option<BlockId>, BackendError> {
+        if let Some(anchored) = self.anchors.get(&block) {
+            if let Some(id) = anchored.iter().copied().find(|id| !self.opened[id.0]) {
+                self.opened[id.0] = true;
+                return self.anchored(id);
+            }
+        }
+        self.visit(block)?;
+        if self.until.last() == Some(&block) {
+            return Ok(None);
+        }
+        if let Some(id) = self.conditionals.get(&block).copied() {
+            return self.conditional(id);
+        }
+        if let Some(id) = self.dispatches.get(&block).copied() {
+            return self.dispatch(id);
+        }
+        if let Some(id) = self.switches.get(&block).copied() {
+            return self.switch(id);
+        }
+        match self.terminator(block) {
+            Terminator::Return(_)
+            | Terminator::ReturnVoid
+            | Terminator::Panic { .. }
+            | Terminator::Unreachable
+            | Terminator::PropagateError { .. } => Ok(None),
+            Terminator::Jump(target) => self.target(Some(block), *target),
+            Terminator::Branch { .. } => Err(structure_error(
+                block,
+                "its branch belongs to no conditional",
+            )),
+            Terminator::ErrorSwitch { .. } => Err(structure_error(
+                block,
+                "its error switch belongs to no construct",
+            )),
+            Terminator::IndirectCall { continuation, .. } => self.target(None, *continuation),
+            Terminator::CheckedCall {
+                success, failure, ..
+            }
+            | Terminator::CheckedIndirectCall {
+                success, failure, ..
+            }
+            | Terminator::CheckedConstruct {
+                success, failure, ..
+            }
+            | Terminator::CheckedIo {
+                success, failure, ..
+            }
+            | Terminator::CheckedDeadlineFromNow {
+                success, failure, ..
+            }
+            | Terminator::CheckedCancellationRequest {
+                success, failure, ..
+            } => {
+                let (success, failure) = (*success, *failure);
+                // The failure edge raises the Error: straight to the code
+                // that handles it, or through cleanup to the exit that
+                // routes it there.
+                if Some(failure) != self.error_destination() {
+                    self.with_frame(Frame::Arm { stop: None }, |walk| walk.region(failure))?;
+                }
+                self.target(None, success)
+            }
+        }
+    }
+
+    /// Where control continues after reaching `target`: `None` when that
+    /// ends the current region, otherwise the block to walk next.
+    fn target(
+        &mut self,
+        source: Option<BlockId>,
+        target: BlockId,
+    ) -> Result<Option<BlockId>, BackendError> {
+        if let Some(exit) = source.and_then(|source| self.exits.get(&source).copied()) {
+            self.exit(exit, target)?;
+            return Ok(None);
+        }
+        // An arm ends where its construct continues, or where an enclosing
+        // conditional continues when nothing follows in between.
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Arm { stop: Some(stop) } if *stop == target => return Ok(None),
+                Frame::Labeled { construct } if self.is_outcome(*construct, target) => {
+                    return Ok(None);
+                }
+                // Leaving a `try` body ends it normally; leaving a loop or
+                // a finalizer's protected code needs a recorded exit.
+                Frame::Arm { .. }
+                | Frame::Labeled { .. }
+                | Frame::Completion { .. }
+                | Frame::Handler { .. } => {}
+                Frame::Loop { .. } | Frame::Finalizer { .. } => break,
+            }
+        }
+        if let Some((header, latch, exit)) = self.innermost_loop() {
+            if target == header || Some(target) == latch || Some(target) == exit {
+                return Ok(None);
+            }
+        }
+        Ok(Some(target))
+    }
+
+    /// Where a checked Error raised here goes without crossing a
+    /// finalizer: the innermost `try`'s dispatcher, or the function's error
+    /// exit.
+    fn error_destination(&self) -> Option<BlockId> {
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Handler { dispatcher } => return Some(*dispatcher),
+                Frame::Finalizer { .. } => return None,
+                _ => {}
+            }
+        }
+        self.plan.error_exit
+    }
+
+    /// Whether reaching `target` ends an enclosing arm.
+    fn ends_arm(&self, target: BlockId) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| matches!(frame, Frame::Arm { stop: Some(stop) } if *stop == target))
+    }
+
+    /// Whether `target` is where a `break` resumes after crossing the
+    /// finalizer whose completion is being walked, inside the current loop.
+    fn resumed_break(&self, target: BlockId) -> bool {
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Completion { merge } => return *merge == Some(target),
+                Frame::Loop { .. } => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn is_outcome(&self, construct: StructureId, target: BlockId) -> bool {
+        matches!(
+            &self.plan.construct(construct).shape,
+            StructureShape::Labeled { outcomes, .. } if outcomes.contains(&target)
+        )
+    }
+
+    fn innermost_loop(&self) -> Option<(BlockId, Option<BlockId>, Option<BlockId>)> {
+        self.frames.iter().rev().find_map(|frame| match frame {
+            Frame::Loop {
+                header,
+                latch,
+                exit,
+            } => Some((*header, *latch, *exit)),
+            _ => None,
+        })
+    }
+
+    fn exit(&self, exit: StructureExit, target: BlockId) -> Result<(), BackendError> {
+        let source = exit.source;
+        if let Some(region) = exit.through_finalizer {
+            let crossed = self.frames.iter().rev().find_map(|frame| match frame {
+                Frame::Finalizer { region, body } => Some((*region, *body)),
+                _ => None,
+            });
+            return match crossed {
+                Some((crossed, body)) if crossed == region && body == target => Ok(()),
+                _ => Err(structure_error(
+                    source,
+                    format!("its exit does not reach finalizer#{}", region.0),
+                )),
+            };
+        }
+        let valid = match exit.kind {
+            StructuredExitKind::Break => {
+                self.innermost_loop().and_then(|(_, _, exit)| exit) == Some(target)
+                    || self.resumed_break(target)
+            }
+            StructuredExitKind::Continue => self
+                .innermost_loop()
+                .is_some_and(|(header, latch, _)| latch.unwrap_or(header) == target),
+            StructuredExitKind::Normal | StructuredExitKind::WhenYield { .. } => {
+                self.ends_arm(target)
+            }
+            StructuredExitKind::CheckedError { .. } => self.error_destination() == Some(target),
+            StructuredExitKind::FunctionReturn { .. } => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(structure_error(
+                source,
+                format!(
+                    "its {:?} exit to block{} has no destination",
+                    exit.kind, target.0
+                ),
+            ))
+        }
+    }
+
+    fn anchored(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {
+        match self.plan.construct(id).shape.clone() {
+            StructureShape::Loop {
+                header,
+                latch,
+                exit,
+            } => {
+                self.with_frame(
+                    Frame::Loop {
+                        header,
+                        latch,
+                        exit,
+                    },
+                    |walk| {
+                        walk.sequence(header)?;
+                        if let Some(latch) = latch.filter(|latch| walk.reachable[latch.0]) {
+                            walk.sequence(latch)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                self.continue_after(exit)
+            }
+            StructureShape::Try {
+                body,
+                dispatcher,
+                merge,
+            } => {
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    walk.with_frame(Frame::Handler { dispatcher }, |walk| walk.sequence(body))?;
+                    if walk.reachable[dispatcher.0] {
+                        walk.region(dispatcher)?;
+                    }
+                    Ok(())
+                })?;
+                self.continue_after(merge)
+            }
+            StructureShape::Finalizer {
+                region,
+                protected,
+                body,
+                completion,
+                merge,
+            } => {
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    walk.with_frame(Frame::Finalizer { region, body }, |walk| {
+                        walk.sequence(protected)
+                    })?;
+                    if walk.reachable[body.0] {
+                        walk.with_frame(
+                            Frame::Arm {
+                                stop: Some(completion),
+                            },
+                            |walk| walk.sequence(body),
+                        )?;
+                    }
+                    if walk.reachable[completion.0] {
+                        walk.with_frame(Frame::Completion { merge }, |walk| {
+                            walk.sequence(completion)
+                        })?;
+                    }
+                    Ok(())
+                })?;
+                self.continue_after(merge)
+            }
+            StructureShape::Labeled {
+                body,
+                outcomes,
+                merge,
+            } => {
+                self.with_frame(Frame::Arm { stop: merge }, |walk| {
+                    walk.with_frame(Frame::Labeled { construct: id }, |walk| walk.sequence(body))?;
+                    for outcome in outcomes {
+                        if walk.reachable[outcome.0] {
+                            walk.region(outcome)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.continue_after(merge)
+            }
+            StructureShape::Conditional { .. }
+            | StructureShape::Switch { .. }
+            | StructureShape::Dispatch { .. } => {
+                unreachable!("only loops, try, finalizers and labeled regions are anchored")
+            }
+        }
+    }
+
+    /// Continues after a construct at `merge`, when control reaches it.
+    fn continue_after(&mut self, merge: Option<BlockId>) -> Result<Option<BlockId>, BackendError> {
+        match merge.filter(|merge| self.reachable[merge.0]) {
+            Some(merge) => self.target(None, merge),
+            None => Ok(None),
+        }
+    }
+
+    fn conditional(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {
+        let StructureShape::Conditional {
+            condition,
+            then_entry,
+            else_entry,
+            merge,
+        } = self.plan.construct(id).shape.clone()
+        else {
+            unreachable!("conditionals index conditional constructs");
+        };
+        let mut first = true;
+        self.condition(&condition, then_entry, else_entry, &mut first)?;
+        self.with_frame(Frame::Arm { stop: merge }, |walk| {
+            for arm in [then_entry, else_entry] {
+                if walk.reachable[arm.0] {
+                    walk.region(arm)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.continue_after(merge)
+    }
+
+    /// Walks a condition tree whose outcomes continue at `when_true` and
+    /// `when_false`. The first test has already been walked to its decision.
+    fn condition(
+        &mut self,
+        condition: &StructureCondition,
+        when_true: BlockId,
+        when_false: BlockId,
+        first: &mut bool,
+    ) -> Result<(), BackendError> {
+        match condition {
+            StructureCondition::Test { entry, decision } => {
+                // An operand a constant operand before it skips never runs.
+                if !*first && !self.reachable[entry.0] {
+                    return Ok(());
+                }
+                if !std::mem::replace(first, false) {
+                    self.until.push(*decision);
+                    let result = self.sequence(*entry);
+                    self.until.pop();
+                    result?;
+                    if !self.visited[decision.0] {
+                        return Err(structure_error(
+                            *decision,
+                            "its test does not lead from its entry to its decision",
+                        ));
+                    }
+                }
+                match self.terminator(*decision) {
+                    Terminator::Branch {
+                        then_block,
+                        else_block,
+                        ..
+                    } => {
+                        let (then_block, else_block) = (*then_block, *else_block);
+                        self.outcome(*decision, then_block, when_true)?;
+                        self.outcome(*decision, else_block, when_false)
+                    }
+                    // A constant test jumps to one outcome. Its target is
+                    // that outcome itself or a transfer block leading to it.
+                    Terminator::Jump(target) if *target == when_true || *target == when_false => {
+                        Ok(())
+                    }
+                    Terminator::Jump(target) => {
+                        let target = *target;
+                        self.outcome(*decision, target, when_true)
+                            .or_else(|_| self.outcome(*decision, target, when_false))
+                    }
+                    _ => Err(structure_error(*decision, "its test does not branch")),
+                }
+            }
+            StructureCondition::Not(inner) => self.condition(inner, when_false, when_true, first),
+            StructureCondition::And(left, right) => {
+                self.condition(left, right.entry(), when_false, first)?;
+                self.condition(right, when_true, when_false, first)
+            }
+            StructureCondition::Or(left, right) => {
+                self.condition(left, when_true, right.entry(), first)?;
+                self.condition(right, when_true, when_false, first)
+            }
+        }
+    }
+
+    /// Checks that one outcome of a test reaches `expected`, through blocks
+    /// that only transfer control (destroying the condition's temporaries).
+    fn outcome(
+        &mut self,
+        decision: BlockId,
+        mut target: BlockId,
+        expected: BlockId,
+    ) -> Result<(), BackendError> {
+        let mut transfers = Vec::new();
+        while target != expected {
+            match self.terminator(target) {
+                Terminator::Jump(next)
+                    if !self.visited[target.0]
+                        && !transfers.contains(&target)
+                        && !self.anchors.contains_key(&target) =>
+                {
+                    transfers.push(target);
+                    target = *next;
+                }
+                _ => {
+                    return Err(structure_error(
+                        decision,
+                        format!("its outcome does not reach block{}", expected.0),
+                    ));
+                }
+            }
+        }
+        for transfer in transfers {
+            self.visit(transfer)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {
+        let StructureShape::Dispatch { tests, cases, .. } = self.plan.construct(id).shape.clone()
+        else {
+            unreachable!("dispatches index dispatch constructs");
+        };
+        for (index, test) in tests.iter().copied().enumerate() {
+            if index > 0 {
+                self.visit(test)?;
+            }
+            let valid = match self.terminator(test) {
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => *then_block == cases[index] && tests.get(index + 1) == Some(else_block),
+                Terminator::Jump(target) => index + 1 == tests.len() && *target == cases[index],
+                _ => false,
+            };
+            if !valid {
+                return Err(structure_error(
+                    test,
+                    "its dispatch test does not select its case",
+                ));
+            }
+        }
+        for case in cases {
+            if self.reachable[case.0] {
+                self.region(case)?;
+            }
+        }
+        Ok(None)
+    }
+
+    fn switch(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {
+        let StructureShape::Switch { decision, merge } = self.plan.construct(id).shape.clone()
+        else {
+            unreachable!("switches index switch constructs");
+        };
+        let targets = self.terminator(decision).targets();
+        self.with_frame(Frame::Arm { stop: merge }, |walk| {
+            for target in targets {
+                walk.region(target)?;
+            }
+            Ok(())
+        })?;
+        self.continue_after(merge)
+    }
+}

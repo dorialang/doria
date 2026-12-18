@@ -193,11 +193,14 @@ fn select(
     let then_block = context.create_block();
     let else_block = context.create_block();
     let exit = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CoreValue),
+        Span::default(),
         condition,
         then_block,
         else_block,
-    });
+        Some(exit),
+    );
     for (block, value) in [(then_block, yes), (else_block, no)] {
         context.current_block = Some(block);
         context.push_statement(mir::Statement::AssignLocal {
@@ -373,8 +376,17 @@ pub(super) fn index_of(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        header,
+        Some(advance),
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index, index_ty,
@@ -383,18 +395,22 @@ pub(super) fn index_of(
                 count, index_ty,
             ))),
         },
-        then_block: body,
-        else_block: exit,
-    });
+        body,
+        exit,
+        None,
+    );
     context.current_block = Some(body);
     let element = core_collection::value_at(collection, index, ty, span, context)?;
     let element = materialize_value(element, context);
     let condition = lower_local_equality(element, expected, false, span, context)?;
-    context.terminate_current(mir::Terminator::Branch {
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
         condition,
-        then_block: found,
-        else_block: advance,
-    });
+        found,
+        advance,
+        None,
+    );
     context.current_block = Some(found);
     context.push_statement(mir::Statement::AssignLocal {
         target: result,
@@ -486,11 +502,14 @@ pub(super) fn membership(
     }
     let remove = context.create_block();
     let exit = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
-        condition: present.clone(),
-        then_block: remove,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        present.clone(),
+        remove,
+        exit,
+        Some(exit),
+    );
     context.current_block = Some(remove);
     let mir::NullableScalarExpression::Local { local, ty } = index else {
         unreachable!("user-defined equality scan materializes its index")
@@ -634,8 +653,17 @@ fn build(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+        span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index,
@@ -646,9 +674,10 @@ fn build(
                 IntegerType::Int64,
             ))),
         },
-        then_block: body,
-        else_block: exit,
-    });
+        body,
+        exit,
+        None,
+    );
     context.current_block = Some(body);
     let (key, value) = match kind {
         mir::CollectionBuildKind::Fill => (None, local_rvalue(source, definition.value, false)),
@@ -774,11 +803,14 @@ pub(super) fn duplicate(
         let absent = context.create_block();
         let exit = context.create_block();
         let result = context.declare_checked_call_slot(ty, true);
-        context.terminate_current(mir::Terminator::Branch {
-            condition: match_presence_condition(source, ty)?,
-            then_block: call,
-            else_block: absent,
-        });
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::ElementDuplication),
+            span,
+            match_presence_condition(source, ty)?,
+            call,
+            absent,
+            Some(exit),
+        );
         context.current_block = Some(absent);
         let null = match ty {
             mir::Type::NullableClass(class) => {
@@ -889,15 +921,18 @@ pub(super) fn lower_local_equality(
         let join = context.create_block();
         let result =
             context.declare_checked_call_slot(mir::Type::Scalar(mir::ScalarType::Bool), false);
-        context.terminate_current(mir::Terminator::Branch {
-            condition: mir::BoolExpression::Binary {
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::CoreValue),
+            span,
+            mir::BoolExpression::Binary {
                 op: mir::BoolBinaryOp::And,
                 left: Box::new(left_present.clone()),
                 right: Box::new(right_present.clone()),
             },
-            then_block: both,
-            else_block: absent,
-        });
+            both,
+            absent,
+            Some(join),
+        );
         context.current_block = Some(absent);
         context.push_statement(mir::Statement::AssignLocal {
             target: result,

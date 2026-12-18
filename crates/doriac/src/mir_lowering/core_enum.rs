@@ -121,7 +121,14 @@ fn for_each_case(
     for (index, case) in cases.iter().enumerate() {
         let arm = context.create_block();
         let next = context.create_block();
-        context.terminate_condition(is_case(local, ty, enum_id, case.id), arm, next);
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::EnumCase),
+            Span::default(),
+            is_case(local, ty, enum_id, case.id),
+            arm,
+            next,
+            Some(exit),
+        );
         context.current_block = Some(arm);
         body(index, case, context)?;
         context.terminate_current(mir::Terminator::Jump(exit));
@@ -202,7 +209,14 @@ fn payload_match(
         } else {
             context.create_block()
         };
-        context.terminate_condition(is_case(scrutinee, ty, enum_id, case.id), binding, next);
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::EnumCase),
+            Span::default(),
+            is_case(scrutinee, ty, enum_id, case.id),
+            binding,
+            next,
+            Some(merge),
+        );
         context.current_block = Some(binding);
         context.push_scope();
         context.begin_statement_temporaries();
@@ -452,7 +466,9 @@ fn compare(
     let exit = context.create_block();
     let lower = context.create_block();
     let not_lower = context.create_block();
-    context.terminate_condition(
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::EnumCase),
+        span,
         mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: index(left),
@@ -460,6 +476,7 @@ fn compare(
         },
         lower,
         not_lower,
+        Some(exit),
     );
     context.current_block = Some(lower);
     context.push_statement(mir::Statement::AssignLocal {
@@ -471,7 +488,9 @@ fn compare(
     context.current_block = Some(not_lower);
     let higher = context.create_block();
     let same = context.create_block();
-    context.terminate_condition(
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::EnumCase),
+        span,
         mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: index(right),
@@ -479,6 +498,7 @@ fn compare(
         },
         higher,
         same,
+        Some(exit),
     );
     context.current_block = Some(higher);
     context.push_statement(mir::Statement::AssignLocal {
@@ -525,7 +545,14 @@ fn compare(
                         for (left_field, right_field) in left_fields.iter().zip(right_fields) {
                             let decide = context.create_block();
                             let next = context.create_block();
-                            context.terminate_condition(is_equal(running), decide, next);
+                            context.terminate_choice(
+                                mir::StructureOrigin::Operation(mir::StructureOperation::EnumCase),
+                                span,
+                                is_equal(running),
+                                decide,
+                                next,
+                                Some(next),
+                            );
                             context.current_block = Some(decide);
                             let field = super::core_value::operate(
                                 CoreValueOperation::Compare,

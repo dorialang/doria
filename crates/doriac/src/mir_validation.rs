@@ -22,6 +22,7 @@ mod optimization;
 mod pending_calls;
 mod retained;
 mod streams;
+mod structure;
 
 use inline_values::{
     require_owned_inline_claim, validate_inline_assignment_ownership,
@@ -255,6 +256,7 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
         }
         validate_method_identity(program, function)
             .and_then(|()| validate_function(program, function))
+            .and_then(|()| structure::validate(function))
             .map_err(|mut error| {
                 error.message = format!("{} (in function `{}`)", error.message, function.name);
                 error
@@ -16652,20 +16654,13 @@ fn validate_control_flow_plans(
                             "do-while body is not entered before its first condition",
                         ));
                     }
-                    let condition = block_in(function, plan.condition)?;
+                    // A condition such as a `when` or `match` evaluates
+                    // over several blocks; the function's structure plan
+                    // checks that its outcomes repeat the body or leave.
                     if plan.condition_type != mir::Type::Scalar(mir::ScalarType::Bool)
-                        || !matches!(
-                            condition.terminator,
-                            mir::Terminator::Branch {
-                                then_block,
-                                else_block,
-                                ..
-                            } if then_block == plan.body && else_block == plan.exit
-                        ) && !matches!(
-                            condition.terminator,
-                            mir::Terminator::Jump(target)
-                                if target == plan.body || target == plan.exit
-                        )
+                        || !checked_success_reaches_bool_control(function, plan.condition)?
+                        || !(cfg_reaches(function, plan.condition, plan.body)?
+                            || cfg_reaches(function, plan.condition, plan.exit)?)
                     {
                         return Err(malformed_mir(
                             "do-while condition is not bool control flow between its body and exit",

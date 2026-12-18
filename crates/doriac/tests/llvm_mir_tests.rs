@@ -819,6 +819,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
                 }],
                 entry_block: BlockId(0),
                 unsafe_regions: Vec::new(),
+                structure: doriac::mir::StructurePlan::default(),
                 closure: None,
             },
             Function {
@@ -852,6 +853,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
                 }],
                 entry_block: BlockId(0),
                 unsafe_regions: Vec::new(),
+                structure: doriac::mir::StructurePlan::default(),
                 closure: None,
             },
         ],

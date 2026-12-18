@@ -1,6 +1,6 @@
 //! Selection effects must be proved from executable MIR, not source summaries.
 
-use doriac::mir::{Function, LocalId, Program, Statement};
+use doriac::mir::{BlockId, Function, LocalId, Program, Statement};
 
 #[test]
 fn stream_operations_follow_exact_canonical_method_and_getter_origins() {
@@ -137,7 +137,7 @@ fn local(function: &Function, name: &str) -> LocalId {
 }
 
 fn select_region(program: &mut Program, selected: &str) {
-    use doriac::mir::{BasicBlock, BlockId, CheckedIoOperation, Terminator};
+    use doriac::mir::{BasicBlock, CheckedIoOperation, Terminator};
     let template = program
         .functions
         .iter()
@@ -215,6 +215,56 @@ fn select_region(program: &mut Program, selected: &str) {
         id: failure,
         statements: vec![Statement::DropError { local: error }],
         terminator: Terminator::Jump(success),
+    });
+    split_structure(function, BlockId(block), success, failure);
+}
+
+/// Describes `block`'s split in the function's structure plan: the end of
+/// `block` moved to `success`, and the new checked operation at its end is
+/// caught by `failure`, which continues at `success`.
+fn split_structure(function: &mut Function, block: BlockId, success: BlockId, failure: BlockId) {
+    use doriac::mir::{StructureCondition, StructureShape};
+    fn moved(condition: &mut StructureCondition, block: BlockId, success: BlockId) {
+        match condition {
+            StructureCondition::Test { entry, decision } => {
+                if *decision == block {
+                    *decision = success;
+                    if *entry == block {
+                        *entry = success;
+                    }
+                }
+            }
+            StructureCondition::Not(inner) => moved(inner, block, success),
+            StructureCondition::And(left, right) | StructureCondition::Or(left, right) => {
+                moved(left, block, success);
+                moved(right, block, success);
+            }
+        }
+    }
+    let plan = &mut function.structure;
+    for construct in &mut plan.constructs {
+        match &mut construct.shape {
+            StructureShape::Conditional { condition, .. } => moved(condition, block, success),
+            StructureShape::Switch { decision, .. } if *decision == block => *decision = success,
+            StructureShape::Dispatch { tests, .. } => {
+                for test in tests.iter_mut().filter(|test| **test == block) {
+                    *test = success;
+                }
+            }
+            _ => {}
+        }
+    }
+    for exit in plan.exits.iter_mut().filter(|exit| exit.source == block) {
+        exit.source = success;
+    }
+    plan.constructs.push(doriac::mir::StructureConstruct {
+        origin: doriac::mir::StructureOrigin::Try,
+        span: Default::default(),
+        shape: StructureShape::Try {
+            body: block,
+            dispatcher: failure,
+            merge: Some(success),
+        },
     });
 }
 

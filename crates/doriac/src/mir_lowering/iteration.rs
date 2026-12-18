@@ -253,6 +253,13 @@ fn lower_foreach_in_scope(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
+    context.record_loop(
+        mir::StructureOrigin::Foreach,
+        span,
+        header,
+        Some(advance),
+        Some(exit),
+    );
     let mut condition = None;
     lower_with_statement_temporaries(context, |context| {
         let (value, plan) = invoke(IterationOperation::HasCurrent, cursor, span, context)?;
@@ -263,11 +270,14 @@ fn lower_foreach_in_scope(
     let Some(mir::Rvalue::Value(mir::ValueExpression::Bool(condition))) = condition else {
         return Err(vec![unsupported(span, "hasCurrent must return bool")]);
     };
-    context.terminate_current(mir::Terminator::Branch {
+    context.terminate_choice(
+        mir::StructureOrigin::Foreach,
+        span,
         condition,
-        then_block: body,
-        else_block: exit,
-    });
+        body,
+        exit,
+        None,
+    );
 
     context.current_block = Some(body);
     context.push_loop_targets(LoopTargets {

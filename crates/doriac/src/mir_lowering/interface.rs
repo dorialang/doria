@@ -876,6 +876,7 @@ fn build_collection_entry(
         }],
         entry_block: mir::BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: mir::StructurePlan::default(),
     })
 }
 
@@ -1117,6 +1118,7 @@ fn build_entry(
         blocks,
         entry_block: mir::BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: mir::StructurePlan::default(),
     })
 }
 

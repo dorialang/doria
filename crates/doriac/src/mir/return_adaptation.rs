@@ -335,6 +335,7 @@ pub(crate) fn build_virtual_return_adapter(
         blocks,
         entry_block: mir::BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: mir::StructurePlan::default(),
     })
 }
 

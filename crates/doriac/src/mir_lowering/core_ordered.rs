@@ -133,11 +133,21 @@ pub(super) fn lookup(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Less, local(low), local(high)),
-        then_block: probe,
-        else_block: bound,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(bound),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Less, local(low), local(high)),
+        probe,
+        bound,
+        None,
+    );
     context.current_block = Some(probe);
     let middle = slot(
         binary(
@@ -160,11 +170,14 @@ pub(super) fn lookup(
     );
     let value = element(collection, definition, middle, span, context)?;
     let compared = ordering(value, needle, span, context)?;
-    context.terminate_current(mir::Terminator::Branch {
-        condition: is_ordering(compared, "Less", context),
-        then_block: upper,
-        else_block: lower,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        is_ordering(compared, "Less", context),
+        upper,
+        lower,
+        None,
+    );
     context.current_block = Some(upper);
     assign(
         low,
@@ -176,19 +189,25 @@ pub(super) fn lookup(
     assign(high, local(middle), context);
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(bound);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Less, local(low), length(collection)),
-        then_block: candidate,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Less, local(low), length(collection)),
+        candidate,
+        exit,
+        Some(exit),
+    );
     context.current_block = Some(candidate);
     let value = element(collection, definition, low, span, context)?;
     let compared = ordering(value, needle, span, context)?;
-    context.terminate_current(mir::Terminator::Branch {
-        condition: is_ordering(compared, "Equal", context),
-        then_block: present,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        is_ordering(compared, "Equal", context),
+        present,
+        exit,
+        Some(exit),
+    );
     context.current_block = Some(present);
     assign(found, local(low), context);
     context.terminate_current(mir::Terminator::Jump(exit));
@@ -226,6 +245,13 @@ fn sift_destination(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
     let child = slot(
         binary(
             mir::IntegerBinaryOp::Add,
@@ -235,38 +261,50 @@ fn sift_destination(
         ),
         context,
     );
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Less, local(child), local(count)),
-        then_block: choose,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Less, local(child), local(count)),
+        choose,
+        exit,
+        None,
+    );
     context.current_block = Some(choose);
     let right = slot(
         binary(mir::IntegerBinaryOp::Add, local(child), int(1), span),
         context,
     );
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Less, local(right), local(count)),
-        then_block: compare_right,
-        else_block: compare_parent,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Less, local(right), local(count)),
+        compare_right,
+        compare_parent,
+        Some(compare_parent),
+    );
     context.current_block = Some(compare_right);
     let compared = compare(right, child, context)?;
-    context.terminate_current(mir::Terminator::Branch {
-        condition: is_ordering(compared, if maximum { "Greater" } else { "Less" }, context),
-        then_block: use_right,
-        else_block: compare_parent,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        is_ordering(compared, if maximum { "Greater" } else { "Less" }, context),
+        use_right,
+        compare_parent,
+        Some(compare_parent),
+    );
     context.current_block = Some(use_right);
     assign(child, local(right), context);
     context.terminate_current(mir::Terminator::Jump(compare_parent));
     context.current_block = Some(compare_parent);
     let compared = compare(replacement, child, context)?;
-    context.terminate_current(mir::Terminator::Branch {
-        condition: is_ordering(compared, if maximum { "Less" } else { "Greater" }, context),
-        then_block: descend,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        is_ordering(compared, if maximum { "Less" } else { "Greater" }, context),
+        descend,
+        exit,
+        None,
+    );
     context.current_block = Some(descend);
     assign(parent, local(child), context);
     context.terminate_current(mir::Terminator::Jump(header));
@@ -287,11 +325,21 @@ fn rotate_down(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::NotEqual, local(cursor), local(root)),
-        then_block: body,
-        else_block: exit,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::NotEqual, local(cursor), local(root)),
+        body,
+        exit,
+        None,
+    );
     context.current_block = Some(body);
     swap(root, cursor, context)?;
     assign(
@@ -331,11 +379,21 @@ fn heapify(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::GreaterEqual, local(root), int(0)),
-        then_block: body,
-        else_block: exit,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::GreaterEqual, local(root), int(0)),
+        body,
+        exit,
+        None,
+    );
     context.current_block = Some(body);
     let destination = sift_destination(root, root, count, maximum, span, compare, context)?;
     rotate_down(root, destination, span, swap, context)?;
@@ -379,11 +437,21 @@ pub(super) fn push(
     let insert = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Greater, local(destination), int(0)),
-        then_block: compare,
-        else_block: insert,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(insert),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Greater, local(destination), int(0)),
+        compare,
+        insert,
+        None,
+    );
     context.current_block = Some(compare);
     let parent = slot(
         binary(
@@ -401,11 +469,14 @@ pub(super) fn push(
     );
     let stored = element(collection, definition, parent, span, context)?;
     let compared = ordering(value, stored, span, context)?;
-    context.terminate_current(mir::Terminator::Branch {
-        condition: is_ordering(compared, "Less", context),
-        then_block: ascend,
-        else_block: insert,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        is_ordering(compared, "Less", context),
+        ascend,
+        insert,
+        None,
+    );
     context.current_block = Some(ascend);
     assign(destination, local(parent), context);
     context.terminate_current(mir::Terminator::Jump(header));
@@ -427,11 +498,21 @@ pub(super) fn push(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(shift));
     context.current_block = Some(shift);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::NotEqual, local(cursor), local(destination)),
-        then_block: swap,
-        else_block: exit,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        shift,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::NotEqual, local(cursor), local(destination)),
+        swap,
+        exit,
+        None,
+    );
     context.current_block = Some(swap);
     let parent = slot(
         binary(
@@ -462,11 +543,14 @@ pub(super) fn pop(
     let absent = context.create_block();
     let exit = context.create_block();
     let count = slot(length(collection), context);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Greater, local(count), int(0)),
-        then_block: present,
-        else_block: absent,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Greater, local(count), int(0)),
+        present,
+        absent,
+        Some(exit),
+    );
     context.current_block = Some(present);
     let root = slot(int(0), context);
     let last = slot(
@@ -645,11 +729,21 @@ pub(super) fn preserving_from(
         let sorted = context.create_block();
         context.terminate_current(mir::Terminator::Jump(header));
         context.current_block = Some(header);
-        context.terminate_current(mir::Terminator::Branch {
-            condition: test(mir::CompareOp::Greater, local(end), int(0)),
-            then_block: body,
-            else_block: sorted,
-        });
+        context.record_loop(
+            mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+            span,
+            header,
+            None,
+            Some(sorted),
+        );
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+            span,
+            test(mir::CompareOp::Greater, local(end), int(0)),
+            body,
+            sorted,
+            None,
+        );
         context.current_block = Some(body);
         swap(root, end, context)?;
         let destination = sift_destination(root, root, end, true, span, &mut compare, context)?;
@@ -667,21 +761,31 @@ pub(super) fn preserving_from(
             let append = context.create_block();
             let exit = context.create_block();
             if definition.kind == mir::CollectionKind::SortedSet {
+                // Skip an element equal to the one appended before it.
                 let compare = context.create_block();
-                context.terminate_current(mir::Terminator::Branch {
-                    condition: test(mir::CompareOp::GreaterEqual, local(previous), int(0)),
-                    then_block: compare,
-                    else_block: append,
-                });
+                let has_previous = context.test_here(
+                    test(mir::CompareOp::GreaterEqual, local(previous), int(0)),
+                    compare,
+                    append,
+                );
                 context.current_block = Some(compare);
                 let left = element(source, &definition, previous, span, context)?;
                 let right = element(source, &definition, index, span, context)?;
                 let compared = ordering(left, right, span, context)?;
-                context.terminate_current(mir::Terminator::Branch {
-                    condition: is_ordering(compared, "Equal", context),
-                    then_block: exit,
-                    else_block: append,
-                });
+                let equal =
+                    context.test_here(is_ordering(compared, "Equal", context), exit, append);
+                let repeated = mir::StructureCondition::And(
+                    Box::new(has_previous),
+                    Box::new(mir::StructureCondition::test(compare, equal.entry())),
+                );
+                context.record_conditional(
+                    mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+                    span,
+                    Some(repeated),
+                    exit,
+                    append,
+                    Some(exit),
+                );
             } else {
                 context.terminate_current(mir::Terminator::Jump(append));
             }
@@ -726,11 +830,21 @@ pub(super) fn sort(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: test(mir::CompareOp::Greater, local(end), int(0)),
-        then_block: body,
-        else_block: exit,
-    });
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::OrderedCollection),
+        span,
+        test(mir::CompareOp::Greater, local(end), int(0)),
+        body,
+        exit,
+        None,
+    );
     context.current_block = Some(body);
     swap(root, end, context)?;
     let destination = sift_destination(root, root, end, true, span, &mut compare, context)?;

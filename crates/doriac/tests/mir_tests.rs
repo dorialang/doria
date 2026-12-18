@@ -124,6 +124,9 @@ fn operational_program(mut program: Program) -> Program {
         for block in &mut function.blocks {
             block.statements = operational_statements(block);
         }
+        for construct in &mut function.structure.constructs {
+            construct.span = Default::default();
+        }
     }
     program
 }
@@ -290,6 +293,19 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
             ],
             entry_block: BlockId(0),
             unsafe_regions: Vec::new(),
+            structure: doriac::mir::StructurePlan {
+                constructs: vec![doriac::mir::StructureConstruct {
+                    origin: doriac::mir::StructureOrigin::If,
+                    span: Default::default(),
+                    shape: doriac::mir::StructureShape::Conditional {
+                        condition: doriac::mir::StructureCondition::test(BlockId(0), BlockId(0)),
+                        then_entry: BlockId(1),
+                        else_entry: BlockId(2),
+                        merge: None,
+                    },
+                }],
+                ..Default::default()
+            },
             closure: None,
         }],
         selected_entry: Some(FunctionId(0)),
@@ -1002,6 +1018,7 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
             }],
             entry_block: BlockId(0),
             unsafe_regions: Vec::new(),
+            structure: doriac::mir::StructurePlan::default(),
             closure: None,
         }],
         selected_entry: Some(FunctionId(0)),
@@ -1685,6 +1702,18 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
             }],
             entry_block: BlockId(0),
             unsafe_regions: Vec::new(),
+            structure: doriac::mir::StructurePlan {
+                constructs: vec![doriac::mir::StructureConstruct {
+                    origin: doriac::mir::StructureOrigin::While,
+                    span: Default::default(),
+                    shape: doriac::mir::StructureShape::Loop {
+                        header: BlockId(0),
+                        latch: None,
+                        exit: None,
+                    },
+                }],
+                ..Default::default()
+            },
             closure: None,
         }],
         selected_entry: Some(FunctionId(0)),
@@ -3305,6 +3334,7 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
             }],
             entry_block: BlockId(0),
             unsafe_regions: Vec::new(),
+            structure: doriac::mir::StructurePlan::default(),
             closure: None,
         }],
         selected_entry: Some(FunctionId(0)),
@@ -4259,4 +4289,152 @@ function main(): void
     assert_eq!(output.stdout, b"returned\ndrop returned\n");
     assert!(output.stderr.is_empty());
     assert!(!lower_object(source).is_empty());
+}
+
+const STRUCTURED_LOOP: &str = r#"
+function total(int $limit): int {
+    let writable $sum = 0;
+    for (let writable $index = 0; $index < $limit; $index++) {
+        if ($index == 1) { continue; }
+        if ($index > 3 && $sum > 2) { break; }
+        $sum += $index;
+    }
+    return $sum;
+}
+function main(): int { return total(5); }
+"#;
+
+#[test]
+fn structure_plan_records_loops_conditions_and_structured_exits() {
+    let program = lower(STRUCTURED_LOOP);
+    let total = function_named(&program, "total");
+    assert_eq!(
+        total.structure.to_string(),
+        "structure:\n    \
+         s0 For loop header block1 latch block3 exit block4\n    \
+         s1 For if block1 then block2 else block4 merge none\n    \
+         s2 If if block2 then block5 else block6 merge block7\n    \
+         s3 If if (block7 && block10) then block8 else block9 merge block11\n    \
+         exit block5 Continue\n    \
+         exit block8 Break\n"
+    );
+    assert_eq!(interpret(STRUCTURED_LOOP).exit_status, 5);
+}
+
+#[test]
+fn validation_rejects_a_structure_plan_that_misdescribes_the_graph() {
+    let valid = lower(STRUCTURED_LOOP);
+    let total = valid
+        .functions
+        .iter()
+        .position(|function| function.name == "total")
+        .unwrap();
+
+    let mut missing = valid.clone();
+    missing.functions[total].structure.constructs.remove(3);
+    let error = doriac::mir_validation::validate_program(&missing).unwrap_err();
+    assert!(
+        error.message.contains(
+            "structure plan does not describe block7: its branch belongs to no conditional"
+        ),
+        "{error:?}"
+    );
+
+    let mut wrong_exit = valid.clone();
+    let doriac::mir::StructureShape::Loop { exit, .. } =
+        &mut wrong_exit.functions[total].structure.constructs[0].shape
+    else {
+        panic!("the first construct is the loop");
+    };
+    *exit = Some(BlockId(11));
+    let error = doriac::mir_validation::validate_program(&wrong_exit).unwrap_err();
+    assert!(
+        error.message.contains("structure plan does not describe"),
+        "{error:?}"
+    );
+
+    // A checked Error reaches its handler only as a recorded exit.
+    let caught = lower(
+        r#"
+class Failure implements Error { function __construct(string $message) {} }
+function fail(): int throws Failure { throw new Failure("failed"); }
+function main(): int {
+    try { return fail(); } catch (Failure) { return 7; }
+}
+"#,
+    );
+    let main = caught
+        .functions
+        .iter()
+        .position(|function| function.name == "main")
+        .unwrap();
+    let mut unrecorded = caught;
+    unrecorded.functions[main].structure.exits.clear();
+    let error = doriac::mir_validation::validate_program(&unrecorded).unwrap_err();
+    assert!(
+        error.message.contains("structure plan does not describe"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn structure_plan_bounds_when_try_finally_match_and_expectation_control_flow() {
+    let source = r#"
+class Failure implements Error { function __construct(string $message) {} }
+function fail(int $value): int throws Failure {
+    if ($value > 2) { throw new Failure("large"); }
+    return $value;
+}
+function classify(int $value): string {
+    return match (true) { $value < 0 => "negative", $value == 0 => "zero", default => "positive", };
+}
+function guarded(int $value): int {
+    let writable $result = 0;
+    try {
+        $result = given { let $limit = 1; $value > $limit; } when ($value > 4): int {
+            return fail($value);
+        } else when (true) {
+            return 2;
+        } else {
+            return 3;
+        };
+    } catch (Failure) {
+        $result = -1;
+    } finally {
+        $result += 100;
+    }
+    return $result;
+}
+function main(): int {
+    let writable $index = 0;
+    let writable $sum = 0;
+    do {
+        $sum += guarded($index);
+        $index++;
+    } while (when ($index < 6): bool { return true; } else { return false; });
+    foreach ([1, 2] as int $value) { echo classify($value); }
+    return $sum % 256;
+}
+"#;
+    let program = lower(source);
+    let guarded = function_named(&program, "guarded");
+    let origins = guarded
+        .structure
+        .constructs
+        .iter()
+        .map(|construct| construct.origin)
+        .collect::<Vec<_>>();
+    for origin in [
+        doriac::mir::StructureOrigin::Given,
+        doriac::mir::StructureOrigin::When,
+        doriac::mir::StructureOrigin::Try,
+        doriac::mir::StructureOrigin::Catch,
+        doriac::mir::StructureOrigin::Finally,
+    ] {
+        assert!(origins.contains(&origin), "{origin:?} in {origins:?}");
+    }
+    let output = interpret(source);
+    assert_eq!(output.stdout, b"positivepositive");
+    // guarded(0) to guarded(5): 103 + 103 + 102 + 102 + 102 + 99
+    assert_eq!(output.exit_status, 611 % 256);
 }

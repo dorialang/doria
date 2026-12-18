@@ -394,6 +394,7 @@ fn binding_entry(
         }],
         entry_block: BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: StructurePlan::default(),
     };
     Ok(CompanionBinding {
         index,
@@ -565,6 +566,7 @@ fn forwarder(
         }],
         entry_block: BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: StructurePlan::default(),
     };
     Ok(CompanionCallback {
         operation,
@@ -939,6 +941,7 @@ impl<'f> EntryBuilder<'f> {
             blocks: self.blocks,
             entry_block,
             unsafe_regions: Vec::new(),
+            structure: StructurePlan::default(),
         }
     }
 

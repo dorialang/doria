@@ -975,6 +975,7 @@ function fresh(RegistrationKey<BorrowingReady> $seed): RegistrationKey<Borrowing
         returned_selectors: vec![mir::RetainedStorageSelector::Member(identity)],
         ..Default::default()
     };
+    function.structure = doriac::mir::StructurePlan::default();
     function.blocks = vec![
         mir::BasicBlock {
             id: mir::BlockId(0),
@@ -1200,12 +1201,25 @@ fn mir_helpers_preserve_storage_effects_across_return_types_and_expression_posit
                 }
                 _ => unreachable!(),
             }
+            relay.structure = doriac::mir::StructurePlan::default();
             relay.blocks = vec![mir::BasicBlock {
                 id: mir::BlockId(0),
                 statements,
                 terminator,
             }];
             relay.blocks.extend(continuation);
+            if let mir::Terminator::Branch { then_block, .. } = relay.blocks[0].terminator {
+                relay.structure.constructs.push(mir::StructureConstruct {
+                    origin: mir::StructureOrigin::If,
+                    span: site,
+                    shape: mir::StructureShape::Conditional {
+                        condition: mir::StructureCondition::test(mir::BlockId(0), mir::BlockId(0)),
+                        then_entry: then_block,
+                        else_entry: then_block,
+                        merge: Some(then_block),
+                    },
+                });
+            }
             program.functions.push(relay);
             doriac::mir_validation::validate_program(&program)
                 .unwrap_or_else(|error| panic!("{result_type:?} position {position}: {error:?}"));
@@ -1461,6 +1475,7 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
                 probe.parameter_modes[0] = mir::FunctionParameterMode::Readonly;
                 probe.locals[set.0].writable = false;
                 probe.locals[key.0].ty = result_type;
+                probe.structure = doriac::mir::StructurePlan::default();
                 probe.blocks = vec![mir::BasicBlock {
                     id: mir::BlockId(0),
                     statements: Vec::new(),
@@ -1516,6 +1531,7 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
                 })
             }
         };
+        relay.structure = doriac::mir::StructurePlan::default();
         relay.blocks = vec![mir::BasicBlock {
             id: mir::BlockId(0),
             statements: vec![mir::Statement::ControlFlowPlan(
@@ -1625,6 +1641,8 @@ fn mir_reused_call_results_do_not_keep_a_previous_keys_identity() {
         panic!("registration")
     };
     let return_value = function.blocks[1].terminator.clone();
+    // Both checked operations fail straight to the shared error exit.
+    function.structure.error_exit = Some(mir::BlockId(2));
     function.blocks[1].terminator = mir::Terminator::CheckedCall {
         function: fresh,
         args: vec![mir::Rvalue::Value(mir::ValueExpression::Inline(
@@ -2020,6 +2038,8 @@ fn mir_registration_then_removal_preserves_new_and_incoming_sources() {
         binding: None,
     });
     function.return_type = mir::ReturnType::Value(stream_type);
+    // Both checked operations fail straight to the shared error exit.
+    function.structure.error_exit = Some(mir::BlockId(2));
     function.blocks[1].terminator = mir::Terminator::CheckedIo {
         operation: mir::CheckedIoOperation::UnregisterReadinessStream {
             set,

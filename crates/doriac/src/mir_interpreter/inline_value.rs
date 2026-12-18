@@ -235,6 +235,7 @@ function main(): void {
             binding: None,
         });
         request.entry_block = mir::BlockId(0);
+        request.structure = mir::StructurePlan::default();
         request.blocks = vec![
             mir::BasicBlock {
                 id: mir::BlockId(0),
@@ -265,6 +266,7 @@ function main(): void {
             .find(|function| function.name == "status")
             .unwrap();
         status.entry_block = mir::BlockId(0);
+        status.structure = mir::StructurePlan::default();
         status.blocks = vec![mir::BasicBlock {
             id: mir::BlockId(0),
             statements: vec![],

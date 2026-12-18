@@ -4023,6 +4023,7 @@ fn lower_function(
         let error = context.declare_routed_error();
         let propagation = context.create_block();
         context.terminate_block(propagation, mir::Terminator::PropagateError { error });
+        context.structure.error_exit = Some(propagation);
         context.push_error_target(ErrorTarget {
             error,
             destination: propagation,
@@ -4241,7 +4242,12 @@ fn lower_function(
     if !signature.checked_effects.is_empty() {
         context.pop_error_target();
     }
-    let (locals, mut blocks, unsafe_regions) = context.finish(metrics)?;
+    let LoweredBody {
+        locals,
+        mut blocks,
+        unsafe_regions,
+        structure,
+    } = context.finish(metrics)?;
     let retained = inputs.semantic_info.retained_callables.get(&function.span);
     let source_parameter = |source: crate::symbols::BorrowSource| match source {
         crate::symbols::BorrowSource::Receiver => params[0],
@@ -4413,6 +4419,7 @@ fn lower_function(
         blocks,
         entry_block: mir::BlockId(0),
         unsafe_regions,
+        structure,
     })
 }
 
@@ -4702,6 +4709,7 @@ fn lower_closure_function(
         let error = context.declare_routed_error();
         let propagation = context.create_block();
         context.terminate_block(propagation, mir::Terminator::PropagateError { error });
+        context.structure.error_exit = Some(propagation);
         context.push_error_target(ErrorTarget {
             error,
             destination: propagation,
@@ -4742,7 +4750,12 @@ fn lower_closure_function(
     if definition.has_checked_transport() {
         context.pop_error_target();
     }
-    let (locals, mut blocks, unsafe_regions) = context.finish(metrics)?;
+    let LoweredBody {
+        locals,
+        mut blocks,
+        unsafe_regions,
+        structure,
+    } = context.finish(metrics)?;
     let selector_captures = inputs
         .semantic_info
         .closures
@@ -4802,6 +4815,7 @@ fn lower_closure_function(
         blocks,
         entry_block: mir::BlockId(0),
         unsafe_regions,
+        structure,
     })
 }
 
@@ -5330,6 +5344,18 @@ fn lower_constructor_function_body(
         });
         (destination, outer)
     });
+    if let Some((destination, _)) = phase_cleanup {
+        let body = context.begin_protected_block();
+        context.record_structure(
+            mir::StructureOrigin::ConstructorPhase,
+            function.span,
+            mir::StructureShape::Try {
+                body,
+                dispatcher: destination,
+                merge: None,
+            },
+        );
+    }
     context.push_scope();
     lower_constructor_phase_initializers(class, function.span, context)?;
     lower_statement_sequence(remaining, return_type, context)?;
@@ -5347,6 +5373,11 @@ fn lower_constructor_function_body(
         // Body locals were cleaned before this phase; parameters predate its fields.
         context.cleanup_scopes_from(outer.cleanup_depth);
         // The caller alone owns the complete allocation.
+        context.structure.exits.push(mir::StructureExit {
+            source: context.current_block(),
+            kind: mir::StructuredExitKind::CheckedError { error: outer.error },
+            through_finalizer: None,
+        });
         context.terminate_current(mir::Terminator::Jump(outer.destination));
     }
     Ok(())
@@ -5641,7 +5672,11 @@ fn lower_try_statement(
     let construct_scope_depth = context.local_scopes.len();
     let handler_finalizer_depth = context.active_finalizers.len();
 
-    let protected_entry = context.current_block();
+    let protected_entry = if finalizer.is_some() {
+        context.current_block()
+    } else {
+        context.begin_protected_block()
+    };
     let dispatcher = context.create_block();
     let continuation = context.create_block();
     let protected_error = context.declare_routed_error();
@@ -5669,6 +5704,15 @@ fn lower_try_statement(
         );
     }
 
+    let mut try_constructs = vec![context.record_structure(
+        mir::StructureOrigin::Try,
+        statement.span,
+        mir::StructureShape::Try {
+            body: protected_entry,
+            dispatcher,
+            merge: None,
+        },
+    )];
     // A handler this specialization can never enter is not part of its body:
     // no Error reaching the dispatcher can match its type.
     let handlers = statement
@@ -5691,7 +5735,9 @@ fn lower_try_statement(
             break;
         }
         let next = context.create_block();
-        context.terminate_condition(
+        let test = context.current_block();
+        let condition = context.terminate_test(
+            test,
             mir::BoolExpression::NominalIs {
                 local: protected_error,
                 target: ty,
@@ -5699,6 +5745,14 @@ fn lower_try_statement(
             entry,
             next,
         );
+        try_constructs.extend(context.record_conditional(
+            mir::StructureOrigin::Catch,
+            clause.span,
+            condition,
+            entry,
+            next,
+            None,
+        ));
         context.current_block = Some(next);
     }
     if context.current_block.is_some() {
@@ -5765,8 +5819,13 @@ fn lower_try_statement(
     }
 
     if let (Some(region), Some(finally)) = (finalizer, statement.finally.as_ref()) {
-        finish_finalizer_region_block(region, &finally.body, return_type, context)?;
+        // The body and the clauses complete through the finalizer, which
+        // continues after the statement.
+        let finalizer = finish_finalizer_region_block(region, &finally.body, return_type, context)?;
+        context.set_structure_merge(&[finalizer], Some(continuation));
         context.pop_scope_without_cleanup();
+    } else {
+        context.set_structure_merge(&try_constructs, Some(continuation));
     }
     context.current_block = context.is_reachable(continuation).then_some(continuation);
     Ok(())
@@ -6169,6 +6228,16 @@ fn lower_assertion_statement(
     if assertion.matcher == Matcher::Fail {
         context.terminate_current(mir::Terminator::Jump(failure));
     } else if assertion.matcher == Matcher::Throws {
+        let body = context.current_block();
+        context.record_structure(
+            mir::StructureOrigin::Assertion,
+            assertion.span,
+            mir::StructureShape::Labeled {
+                body,
+                outcomes: vec![failure],
+                merge: Some(success),
+            },
+        );
         lower_throw_assertion_flow(
             assertion,
             actual.expect("checked throw expectation has a subject"),
@@ -6189,11 +6258,14 @@ fn lower_assertion_statement(
         if assertion.negated {
             condition = mir::BoolExpression::Not(Box::new(condition));
         }
-        context.terminate_current(mir::Terminator::Branch {
+        context.terminate_choice(
+            mir::StructureOrigin::Assertion,
+            assertion.span,
             condition,
-            then_block: success,
-            else_block: failure,
-        });
+            success,
+            failure,
+            Some(success),
+        );
     }
 
     let statement_temporaries = context.statement_owned_locals.clone();
@@ -6596,13 +6668,16 @@ fn lower_caught_throw_assertion(
         ty @ (mir::Type::Class(_) | mir::Type::Interface(_)) => {
             let matching = context.create_block();
             let wrong = context.create_block();
-            context.terminate_condition(
+            context.terminate_choice(
+                mir::StructureOrigin::Assertion,
+                assertion.span,
                 mir::BoolExpression::NominalIs {
                     local: caught,
                     target: ty,
                 },
                 matching,
                 wrong,
+                Some(matching),
             );
             context.current_block = Some(wrong);
             replace_assertion_fact_string(
@@ -6723,12 +6798,21 @@ fn materialize_caught_error_assertion_facts(
         .iter()
         .map(|(descriptor, _)| (*descriptor, context.create_block()))
         .collect::<Vec<_>>();
+    let decision = context.current_block();
     context.terminate_current(mir::Terminator::ErrorSwitch {
         error: caught,
         cases: cases.clone(),
         catch_all: None,
         fallback,
     });
+    context.record_structure(
+        mir::StructureOrigin::Assertion,
+        span,
+        mir::StructureShape::Switch {
+            decision,
+            merge: Some(continuation),
+        },
+    );
     for ((_, name), (_, block)) in descriptors.iter().zip(&cases) {
         context.current_block = Some(*block);
         assign_caught_error_assertion_facts(caught, name, facts, span, context);
@@ -7561,8 +7645,10 @@ fn materialize_enum_assertion_presentation(
             None
         } else {
             let next = context.create_block();
-            context.terminate_current(mir::Terminator::Branch {
-                condition: mir::BoolExpression::Compare {
+            context.terminate_choice(
+                mir::StructureOrigin::Assertion,
+                Span::default(),
+                mir::BoolExpression::Compare {
                     op: mir::CompareOp::Equal,
                     left: Box::new(value_expression_from_operand(
                         mir::ScalarType::Enum(enum_id),
@@ -7576,9 +7662,10 @@ fn materialize_enum_assertion_presentation(
                         })),
                     )),
                 },
-                then_block: selected,
-                else_block: next,
-            });
+                selected,
+                next,
+                Some(continuation),
+            );
             Some(next)
         };
 
@@ -7610,11 +7697,14 @@ fn materialize_nullable_assertion_presentation(
     let payload_block = context.create_block();
     let null_block = context.create_block();
     let done = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
-        condition: present,
-        then_block: payload_block,
-        else_block: null_block,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Assertion,
+        Span::default(),
+        present,
+        payload_block,
+        null_block,
+        Some(done),
+    );
     context.current_block = Some(payload_block);
     context.push_statement(mir::Statement::AssignLocal {
         target,
@@ -7658,7 +7748,8 @@ fn lower_if_statement(
                 source_scope_depth,
             );
         }
-        finish_finalizer_region(region, finally, return_type, context)?;
+        let finalizer = finish_finalizer_region(region, finally, return_type, context)?;
+        context.set_structure_merge(&[finalizer], Some(continuation));
         context.pop_scope_without_cleanup();
         context.current_block = context.is_reachable(continuation).then_some(continuation);
         return Ok(());
@@ -7678,7 +7769,14 @@ fn lower_if_statement_without_finalizer(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<()> {
     let condition_block = context.current_block();
-    let fallthrough_blocks = lower_if_tree(if_stmt, condition_block, return_type, context)?;
+    let mut constructs = Vec::new();
+    let fallthrough_blocks = lower_if_tree(
+        if_stmt,
+        condition_block,
+        return_type,
+        &mut constructs,
+        context,
+    )?;
 
     if fallthrough_blocks.is_empty() {
         context.current_block = None;
@@ -7689,6 +7787,7 @@ fn lower_if_statement_without_finalizer(
     for block in fallthrough_blocks {
         context.terminate_block(block, mir::Terminator::Jump(continuation));
     }
+    context.set_structure_merge(&constructs, Some(continuation));
     context.current_block = context.is_reachable(continuation).then_some(continuation);
     Ok(())
 }
@@ -7704,14 +7803,28 @@ fn lower_if_statement_with_given(
     let setup_exit = context.current_block();
     let gated_condition_block = context.create_block();
     let gate_failed_block = context.create_block();
-    let predicate_blocks = lower_predicates_to_blocks(
+    let (predicate_blocks, gate) = lower_predicates_to_blocks(
         &predicates,
         gated_condition_block,
         gate_failed_block,
         context,
     )?;
-    let mut fallthrough_blocks =
-        lower_if_tree(if_stmt, gated_condition_block, return_type, context)?;
+    let mut constructs = Vec::new();
+    constructs.extend(context.record_conditional(
+        mir::StructureOrigin::Given,
+        given.span,
+        gate,
+        gated_condition_block,
+        gate_failed_block,
+        None,
+    ));
+    let mut fallthrough_blocks = lower_if_tree(
+        if_stmt,
+        gated_condition_block,
+        return_type,
+        &mut constructs,
+        context,
+    )?;
     if let Some(else_block) = final_else_block(if_stmt) {
         fallthrough_blocks.extend(lower_scoped_block(
             else_block,
@@ -7745,6 +7858,7 @@ fn lower_if_statement_with_given(
     for block in fallthrough_blocks {
         context.terminate_block(block, mir::Terminator::Jump(continuation));
     }
+    context.set_structure_merge(&constructs, Some(continuation));
     context.current_block = context.is_reachable(continuation).then_some(continuation);
     Ok(())
 }
@@ -7756,20 +7870,13 @@ fn final_else_block(if_stmt: &hir::IfStmt) -> Option<&hir::Block> {
     }
 }
 
+/// Lowers `if` and its `else if` chain. Each test's conditional joins
+/// `constructs`; the caller names their shared continuation.
 fn lower_if_tree(
     if_stmt: &hir::IfStmt,
     condition_block: mir::BlockId,
     return_type: mir::ReturnType,
-    context: &mut LoweringContext,
-) -> DiagnosticResult<Vec<mir::BlockId>> {
-    lower_if_tree_with_predicates(if_stmt, condition_block, &[], return_type, context)
-}
-
-fn lower_if_tree_with_predicates(
-    if_stmt: &hir::IfStmt,
-    condition_block: mir::BlockId,
-    predicates: &[&hir::Expr],
-    return_type: mir::ReturnType,
+    constructs: &mut Vec<mir::StructureId>,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<Vec<mir::BlockId>> {
     context.current_block = Some(condition_block);
@@ -7783,20 +7890,20 @@ fn lower_if_tree_with_predicates(
         value,
         span: if_stmt.condition.span(),
     });
-    lower_predicates_and_condition_to_blocks(
-        predicates,
+    let condition = lower_condition_to_blocks(
         constant_expression.as_ref().unwrap_or(&if_stmt.condition),
         then_block,
         else_block,
         context,
     )?;
+    constructs.extend(condition.record(mir::StructureOrigin::If, if_stmt.span, None, context));
 
     let mut fallthrough_blocks = Vec::new();
     if constant != Some(false) {
         fallthrough_blocks =
             lower_scoped_block(&if_stmt.then_block, then_block, return_type, context)?;
     }
-    if constant == Some(true) && predicates.is_empty() {
+    if constant == Some(true) {
         return Ok(fallthrough_blocks);
     }
 
@@ -7806,7 +7913,13 @@ fn lower_if_tree_with_predicates(
             fallthrough_blocks.extend(lower_scoped_block(block, else_block, return_type, context)?);
         }
         Some(hir::ElseBranch::If(nested)) => {
-            fallthrough_blocks.extend(lower_if_tree(nested, else_block, return_type, context)?);
+            fallthrough_blocks.extend(lower_if_tree(
+                nested,
+                else_block,
+                return_type,
+                constructs,
+                context,
+            )?);
         }
     }
 
@@ -7858,7 +7971,8 @@ fn lower_while_statement(
                 source_scope_depth,
             );
         }
-        finish_finalizer_region(region, finally, return_type, context)?;
+        let finalizer = finish_finalizer_region(region, finally, return_type, context)?;
+        context.set_structure_merge(&[finalizer], Some(continuation));
         context.pop_scope_without_cleanup();
         context.current_block = context.is_reachable(continuation).then_some(continuation);
         return Ok(());
@@ -7935,6 +8049,21 @@ fn lower_while_statement_with_predicates(
         exit_block,
         context,
     )?;
+    context.record_loop(
+        mir::StructureOrigin::While,
+        while_stmt.span,
+        header_block,
+        None,
+        Some(exit_block),
+    );
+    context.record_conditional(
+        mir::StructureOrigin::While,
+        while_stmt.condition.span(),
+        predicate_plan.decision.clone(),
+        body_block,
+        exit_block,
+        None,
+    );
 
     let (break_block, break_cleanup_depth, break_finalizer_depth) = finalized.map_or(
         (
@@ -8004,7 +8133,8 @@ fn lower_do_while_statement(
                 source_scope_depth,
             );
         }
-        finish_finalizer_region(region, finally, return_type, context)?;
+        let finalizer = finish_finalizer_region(region, finally, return_type, context)?;
+        context.set_structure_merge(&[finalizer], Some(continuation));
         context.pop_scope_without_cleanup();
         context.current_block = context.is_reachable(continuation).then_some(continuation);
         return Ok(());
@@ -8055,7 +8185,19 @@ fn lower_do_while_statement_body(
     }
 
     context.current_block = Some(condition_block);
-    lower_condition_to_blocks(&do_while.condition, body_block, exit_block, context)?;
+    context.record_loop(
+        mir::StructureOrigin::DoWhile,
+        do_while.span,
+        body_block,
+        Some(condition_block),
+        Some(exit_block),
+    );
+    lower_condition_to_blocks(&do_while.condition, body_block, exit_block, context)?.record(
+        mir::StructureOrigin::DoWhile,
+        do_while.condition.span(),
+        None,
+        context,
+    );
     context.blocks[entry_block.0]
         .statements
         .push(mir::Statement::ControlFlowPlan(
@@ -8114,6 +8256,8 @@ fn lower_given_setup<'a>(
 struct LoweredPredicatePlan {
     predicates: Vec<mir::GivenPredicatePlan>,
     condition: mir::BlockId,
+    /// The predicates and the condition as one decision.
+    decision: Option<mir::StructureCondition>,
 }
 
 fn lower_predicates_and_condition_to_blocks(
@@ -8125,35 +8269,58 @@ fn lower_predicates_and_condition_to_blocks(
 ) -> DiagnosticResult<LoweredPredicatePlan> {
     if predicates.is_empty() {
         let condition_block = context.current_block();
-        lower_condition_to_blocks(condition, true_block, false_block, context)?;
+        let lowered = lower_condition_to_blocks(condition, true_block, false_block, context)?;
         return Ok(LoweredPredicatePlan {
             predicates: Vec::new(),
             condition: condition_block,
+            decision: lowered.condition,
         });
     }
 
     let condition_block = context.create_block();
-    let predicate_blocks =
+    let (predicate_blocks, gate) =
         lower_predicates_to_blocks(predicates, condition_block, false_block, context)?;
     context.current_block = Some(condition_block);
-    lower_condition_to_blocks(condition, true_block, false_block, context)?;
+    let lowered = lower_condition_to_blocks(condition, true_block, false_block, context)?;
     Ok(LoweredPredicatePlan {
         predicates: predicate_blocks,
         condition: condition_block,
+        decision: conjunction(gate, lowered.condition),
     })
 }
 
+/// `left && right` where either side may be a constant `true` that lowered
+/// to a jump.
+fn conjunction(
+    left: Option<mir::StructureCondition>,
+    right: Option<mir::StructureCondition>,
+) -> Option<mir::StructureCondition> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(mir::StructureCondition::And(
+            Box::new(left),
+            Box::new(right),
+        )),
+        (left, right) => left.or(right),
+    }
+}
+
+/// Lowers `given` predicates; each must hold for control to reach
+/// `true_block`. Returns their plans and their conjunction.
 fn lower_predicates_to_blocks(
     predicates: &[&hir::Expr],
     true_block: mir::BlockId,
     false_block: mir::BlockId,
     context: &mut LoweringContext,
-) -> DiagnosticResult<Vec<mir::GivenPredicatePlan>> {
+) -> DiagnosticResult<(
+    Vec<mir::GivenPredicatePlan>,
+    Option<mir::StructureCondition>,
+)> {
     if predicates.is_empty() {
         context.terminate_current(mir::Terminator::Jump(true_block));
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let mut blocks = Vec::with_capacity(predicates.len());
+    let mut tests = Vec::with_capacity(predicates.len());
     for (index, predicate) in predicates.iter().enumerate() {
         blocks.push(mir::GivenPredicatePlan {
             block: context.current_block(),
@@ -8164,10 +8331,14 @@ fn lower_predicates_to_blocks(
         } else {
             context.create_block()
         };
-        lower_condition_to_blocks(predicate, next, false_block, context)?;
+        tests.push(lower_condition_to_blocks(predicate, next, false_block, context)?.condition);
         context.current_block = Some(next);
     }
-    Ok(blocks)
+    let gate = tests
+        .into_iter()
+        .rev()
+        .fold(None, |rest, test| conjunction(test, rest));
+    Ok((blocks, gate))
 }
 
 fn lower_for_statement(
@@ -8200,8 +8371,20 @@ fn lower_for_statement_in_scope(
 
     context.terminate_current(mir::Terminator::Jump(header_block));
     context.current_block = Some(header_block);
+    context.record_loop(
+        mir::StructureOrigin::For,
+        for_stmt.span,
+        header_block,
+        Some(increment_block),
+        Some(exit_block),
+    );
     if let Some(condition) = &for_stmt.condition {
-        lower_condition_to_blocks(condition, body_block, exit_block, context)?;
+        lower_condition_to_blocks(condition, body_block, exit_block, context)?.record(
+            mir::StructureOrigin::For,
+            condition.span(),
+            None,
+            context,
+        );
     } else {
         context.terminate_condition(
             mir::BoolExpression::Use {
@@ -8491,8 +8674,17 @@ fn lower_collection_foreach_in_scope(
     let exit_block = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header_block));
     context.current_block = Some(header_block);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        header_block,
+        Some(update_block),
+        Some(exit_block),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index_local,
@@ -8503,9 +8695,10 @@ fn lower_collection_foreach_in_scope(
                 operand: mir::Operand::CollectionLength(collection),
             })),
         },
-        then_block: body_block,
-        else_block: exit_block,
-    });
+        body_block,
+        exit_block,
+        None,
+    );
 
     context.current_block = Some(body_block);
     let offset = collection_offset_rvalue(index_local);
@@ -8711,8 +8904,17 @@ fn lower_region_foreach_in_scope(
     let exit_block = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header_block));
     context.current_block = Some(header_block);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        header_block,
+        Some(update_block),
+        Some(exit_block),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index_local,
@@ -8723,9 +8925,10 @@ fn lower_region_foreach_in_scope(
                 operand: mir::Operand::RegionLength(region),
             })),
         },
-        then_block: body_block,
-        else_block: exit_block,
-    });
+        body_block,
+        exit_block,
+        None,
+    );
 
     context.current_block = Some(body_block);
     let offset = collection_offset_rvalue(index_local);
@@ -9338,8 +9541,17 @@ fn lower_range_foreach_in_scope(
 
     context.terminate_current(mir::Terminator::Jump(header_block));
     context.current_block = Some(header_block);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        header_block,
+        Some(update_block),
+        Some(exit_block),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Foreach,
+        foreach.span,
+        mir::BoolExpression::Compare {
             op: if inclusive {
                 mir::CompareOp::LessEqual
             } else {
@@ -9354,9 +9566,10 @@ fn lower_range_foreach_in_scope(
                 integer_type,
             ))),
         },
-        then_block: body_block,
-        else_block: exit_block,
-    });
+        body_block,
+        exit_block,
+        None,
+    );
 
     let binding_local = context.declare_user_local(
         &foreach.value_binding.name,
@@ -9394,8 +9607,10 @@ fn lower_range_foreach_in_scope(
 
     context.current_block = Some(update_block);
     if let Some(increment_block) = increment_block {
-        context.terminate_current(mir::Terminator::Branch {
-            condition: mir::BoolExpression::Compare {
+        context.terminate_choice(
+            mir::StructureOrigin::Foreach,
+            foreach.span,
+            mir::BoolExpression::Compare {
                 op: mir::CompareOp::Equal,
                 left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                     current_local,
@@ -9406,9 +9621,10 @@ fn lower_range_foreach_in_scope(
                     integer_type,
                 ))),
             },
-            then_block: exit_block,
-            else_block: increment_block,
-        });
+            exit_block,
+            increment_block,
+            Some(increment_block),
+        );
         context.current_block = Some(increment_block);
     }
     context.push_statement(mir::Statement::AssignLocal {
@@ -9690,6 +9906,8 @@ struct LoweringContext<'semantic> {
     executing_finalizers: Vec<ExecutingFinalizer>,
     error_targets: Vec<ErrorTarget>,
     return_borrow: Option<mir::ReturnBorrow>,
+    /// How the function's blocks nest into source control flow.
+    structure: mir::StructurePlan,
 }
 
 /// Work a lexical scope owes on every exit: normal completion and every
@@ -9864,17 +10082,11 @@ impl<'semantic> LoweringContext<'semantic> {
             executing_finalizers: Vec::new(),
             error_targets: Vec::new(),
             return_borrow: None,
+            structure: mir::StructurePlan::default(),
         }
     }
 
-    fn finish(
-        self,
-        metrics: Option<&mut StructuralMetrics>,
-    ) -> DiagnosticResult<(
-        Vec<mir::Local>,
-        Vec<mir::BasicBlock>,
-        Vec<mir::UnsafeRegion>,
-    )> {
+    fn finish(self, metrics: Option<&mut StructuralMetrics>) -> DiagnosticResult<LoweredBody> {
         let mut metrics = metrics;
         if let Some(metrics) = metrics.as_deref_mut() {
             let mut depths = Vec::with_capacity(self.finalizer_regions.len());
@@ -9948,7 +10160,12 @@ impl<'semantic> LoweringContext<'semantic> {
             .collect::<Vec<_>>();
         let regions =
             unsafe_region::finish(self.unsafe_regions, &self.unsafe_exit_routes, &blocks)?;
-        Ok((self.locals, blocks, regions))
+        Ok(LoweredBody {
+            locals: self.locals,
+            blocks,
+            unsafe_regions: regions,
+            structure: self.structure,
+        })
     }
 
     fn create_block(&mut self) -> mir::BlockId {
@@ -10231,7 +10448,9 @@ impl<'semantic> LoweringContext<'semantic> {
     ) -> mir::FinalizerRegionId {
         let id = mir::FinalizerRegionId(self.finalizer_regions.len());
         let parent = self.lexical_finalizers.last().copied();
-        let activation = self.current_block();
+        // The protected code starts at a block boundary, so a structured
+        // backend can open the region where it starts.
+        let activation = self.begin_protected_block();
         let entry = self.create_block();
         let discriminator = self.declare_temp(true, IntegerType::Int64);
         let scope_depth = self.local_scopes.len() - 1;
@@ -10274,6 +10493,11 @@ impl<'semantic> LoweringContext<'semantic> {
             self.finalizer_regions[region_id.0]
                 .exits
                 .push(FinalizerExitBuilder { route, source });
+            self.structure.exits.push(mir::StructureExit {
+                source,
+                kind: route.exit.plan_kind(),
+                through_finalizer: Some(region_id),
+            });
             self.note_unsafe_route(&route.exit);
             self.terminate_current(mir::Terminator::Jump(entry));
             return;
@@ -10291,8 +10515,182 @@ impl<'semantic> LoweringContext<'semantic> {
                 mir::Terminator::Return(value.rvalue())
             }
         };
+        self.structure.exits.push(mir::StructureExit {
+            source: self.current_block(),
+            kind: route.exit.plan_kind(),
+            through_finalizer: None,
+        });
         self.note_unsafe_route(&route.exit);
         self.terminate_current(terminator);
+    }
+
+    /// Records one construct of the function's structure plan.
+    fn record_structure(
+        &mut self,
+        origin: mir::StructureOrigin,
+        span: Span,
+        shape: mir::StructureShape,
+    ) -> mir::StructureId {
+        self.structure.constructs.push(mir::StructureConstruct {
+            origin,
+            span,
+            shape,
+        });
+        mir::StructureId(self.structure.constructs.len() - 1)
+    }
+
+    /// Records a two-way choice whose condition was lowered by
+    /// `lower_condition_to_blocks` or `terminate_test`.
+    fn record_conditional(
+        &mut self,
+        origin: mir::StructureOrigin,
+        span: Span,
+        condition: Option<mir::StructureCondition>,
+        then_entry: mir::BlockId,
+        else_entry: mir::BlockId,
+        merge: Option<mir::BlockId>,
+    ) -> Option<mir::StructureId> {
+        // A constant condition lowers to a jump; the arm it skips is not
+        // part of the function and nothing chooses.
+        let condition = condition?;
+        Some(self.record_structure(
+            origin,
+            span,
+            mir::StructureShape::Conditional {
+                condition,
+                then_entry,
+                else_entry,
+                merge,
+            },
+        ))
+    }
+
+    /// Names the block where constructs recorded before their continuation
+    /// existed continue.
+    fn set_structure_merge(&mut self, ids: &[mir::StructureId], merge: Option<mir::BlockId>) {
+        for id in ids {
+            match &mut self.structure.constructs[id.0].shape {
+                mir::StructureShape::Conditional { merge: slot, .. }
+                | mir::StructureShape::Switch { merge: slot, .. }
+                | mir::StructureShape::Try { merge: slot, .. }
+                | mir::StructureShape::Finalizer { merge: slot, .. }
+                | mir::StructureShape::Labeled { merge: slot, .. } => *slot = merge,
+                mir::StructureShape::Loop { exit, .. } => *exit = merge,
+                mir::StructureShape::Dispatch { .. } => {
+                    unreachable!("a dispatch has no continuation")
+                }
+            }
+        }
+    }
+
+    /// Records a loop of the function's structure plan.
+    fn record_loop(
+        &mut self,
+        origin: mir::StructureOrigin,
+        span: Span,
+        header: mir::BlockId,
+        latch: Option<mir::BlockId>,
+        exit: Option<mir::BlockId>,
+    ) {
+        self.record_structure(
+            origin,
+            span,
+            mir::StructureShape::Loop {
+                header,
+                latch,
+                exit,
+            },
+        );
+    }
+
+    /// Ends the current block and continues in a new one, so a construct
+    /// that protects the code after this point starts at a block boundary.
+    fn begin_protected_block(&mut self) -> mir::BlockId {
+        let block = self.create_block();
+        self.terminate_current(mir::Terminator::Jump(block));
+        self.current_block = Some(block);
+        block
+    }
+
+    /// `terminate_condition` for a single test that a construct records:
+    /// the test's decision, or `None` when the condition is constant.
+    fn terminate_test(
+        &mut self,
+        entry: mir::BlockId,
+        condition: mir::BoolExpression,
+        then_block: mir::BlockId,
+        else_block: mir::BlockId,
+    ) -> Option<mir::StructureCondition> {
+        let decision = self.current_block();
+        self.terminate_condition(condition, then_block, else_block);
+        self.chosen_condition(mir::StructureCondition::test(entry, decision))
+    }
+
+    /// Ends the current block with a branch between `then_block` and
+    /// `else_block`, which continue at `merge`, and records the choice.
+    fn terminate_choice(
+        &mut self,
+        origin: mir::StructureOrigin,
+        span: Span,
+        condition: mir::BoolExpression,
+        then_block: mir::BlockId,
+        else_block: mir::BlockId,
+        merge: Option<mir::BlockId>,
+    ) -> mir::StructureId {
+        let decision = self.current_block();
+        self.terminate_current(mir::Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        });
+        self.record_structure(
+            origin,
+            span,
+            mir::StructureShape::Conditional {
+                condition: mir::StructureCondition::test(decision, decision),
+                then_entry: then_block,
+                else_entry: else_block,
+                merge,
+            },
+        )
+    }
+
+    /// Ends the current block with one test that is part of a larger
+    /// condition. A constant test lowers to a jump.
+    fn test_here(
+        &mut self,
+        condition: mir::BoolExpression,
+        then_block: mir::BlockId,
+        else_block: mir::BlockId,
+    ) -> mir::StructureCondition {
+        let block = self.current_block();
+        self.terminate_condition(condition, then_block, else_block);
+        mir::StructureCondition::test(block, block)
+    }
+
+    fn chosen_condition_of(
+        &self,
+        condition: Option<mir::StructureCondition>,
+    ) -> Option<mir::StructureCondition> {
+        condition.and_then(|condition| self.chosen_condition(condition))
+    }
+
+    /// `None` when `condition` is one constant test, which lowers to a jump.
+    fn chosen_condition(
+        &self,
+        condition: mir::StructureCondition,
+    ) -> Option<mir::StructureCondition> {
+        match condition {
+            mir::StructureCondition::Test { decision, .. }
+                if matches!(
+                    self.blocks[decision.0].terminator,
+                    Some(mir::Terminator::Jump(_))
+                ) =>
+            {
+                None
+            }
+            condition => Some(condition),
+        }
     }
 
     fn push_error_target(&mut self, target: ErrorTarget) {
@@ -10396,8 +10794,10 @@ impl<'semantic> LoweringContext<'semantic> {
             .collect::<Vec<_>>();
 
         let mut dispatch = source_block;
+        let mut tests = Vec::with_capacity(case_entries.len());
         for (index, entry) in case_entries.iter().copied().enumerate() {
             self.current_block = Some(dispatch);
+            tests.push(dispatch);
             if index + 1 == case_entries.len() {
                 self.terminate_current(mir::Terminator::Jump(entry));
             } else {
@@ -10473,6 +10873,16 @@ impl<'semantic> LoweringContext<'semantic> {
         }
         self.statement_owned_locals = statement_temporaries;
         self.executing_finalizers.insert(executing_index, executing);
+        let discriminator = self.finalizer_regions[executing.region.0].discriminator;
+        self.record_structure(
+            mir::StructureOrigin::Finally,
+            Span::default(),
+            mir::StructureShape::Dispatch {
+                discriminator,
+                tests,
+                cases: case_entries,
+            },
+        );
         self.finalizer_regions[executing.region.0]
             .replacements
             .push(mir::FinalizerReplacementPlan {
@@ -11655,16 +12065,18 @@ fn finish_finalizer_region(
     finally: &hir::ControlFlowFinally,
     return_type: mir::ReturnType,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<mir::StructureId> {
     finish_finalizer_region_block(region_id, &finally.block, return_type, context)
 }
 
+/// Lowers the finalizer body and its completion. Returns the finalizer's
+/// construct; the caller names the continuation after it.
 fn finish_finalizer_region_block(
     region_id: mir::FinalizerRegionId,
     finally: &hir::Block,
     return_type: mir::ReturnType,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<mir::StructureId> {
     let active = context
         .active_finalizers
         .pop()
@@ -11728,8 +12140,10 @@ fn finish_finalizer_region_block(
         context.terminate_current(mir::Terminator::Unreachable);
     } else {
         let mut dispatch = completion;
+        let mut tests = Vec::with_capacity(continuations.len());
         for (index, continuation) in continuations.iter().copied().enumerate() {
             context.current_block = Some(dispatch);
+            tests.push(dispatch);
             if index + 1 == continuations.len() {
                 context.terminate_current(mir::Terminator::Jump(continuation));
             } else {
@@ -11742,6 +12156,15 @@ fn finish_finalizer_region_block(
                 dispatch = next;
             }
         }
+        context.record_structure(
+            mir::StructureOrigin::Finally,
+            finally.span,
+            mir::StructureShape::Dispatch {
+                discriminator,
+                tests,
+                cases: continuations.clone(),
+            },
+        );
     }
 
     let mut exit_plans = Vec::with_capacity(exits.len());
@@ -11795,7 +12218,17 @@ fn finish_finalizer_region_block(
             }),
         ));
     context.current_block = None;
-    Ok(())
+    Ok(context.record_structure(
+        mir::StructureOrigin::Finally,
+        finally.span,
+        mir::StructureShape::Finalizer {
+            region: region_id,
+            protected: activation,
+            body: entry,
+            completion,
+            merge: None,
+        },
+    ))
 }
 
 fn lower_var_decl(decl: &hir::VarDecl, context: &mut LoweringContext) -> DiagnosticResult<()> {
@@ -14436,7 +14869,14 @@ fn lower_nullable_access_class_payload(
     let present = context.create_block();
     let absent = context.create_block();
     let merge = context.create_block();
-    context.terminate_condition(match_presence_condition(receiver, ty)?, present, absent);
+    context.terminate_choice(
+        mir::StructureOrigin::NullSafe,
+        object.span(),
+        match_presence_condition(receiver, ty)?,
+        present,
+        absent,
+        Some(merge),
+    );
 
     context.current_block = Some(present);
     let present_access = context.declare_borrowed_temp(
@@ -16136,7 +16576,12 @@ fn lower_short_circuit_bool_rvalue(
     let when_false = context.create_block();
     let merge = context.create_block();
     let result = context.declare_borrowed_temp(bool_type, false);
-    lower_condition_to_blocks(expr, when_true, when_false, context)?;
+    lower_condition_to_blocks(expr, when_true, when_false, context)?.record(
+        mir::StructureOrigin::Logical,
+        expr.span(),
+        Some(merge),
+        context,
+    );
 
     context.current_block = Some(when_true);
     context.push_statement(mir::Statement::AssignLocal {
@@ -16244,10 +16689,20 @@ fn lower_coalesce_rvalue(
     let present_block = context.create_block();
     let absent_block = context.create_block();
     let merge_block = context.create_block();
-    context.terminate_condition(
+    let test = context.current_block();
+    let condition = context.terminate_test(
+        test,
         match_presence_condition(left_local, left_type)?,
         present_block,
         absent_block,
+    );
+    context.record_conditional(
+        mir::StructureOrigin::Coalesce,
+        site,
+        condition,
+        present_block,
+        absent_block,
+        Some(merge_block),
     );
 
     let result_transfer = expected.requires_owned_cleanup() && transfer;
@@ -16447,7 +16902,7 @@ fn lower_match_rvalue(
         } else {
             context.create_block()
         };
-        lower_match_pattern_to_blocks(
+        let pattern = lower_match_pattern_to_blocks(
             &arm.pattern,
             arm_info,
             scrutinee_local,
@@ -16457,6 +16912,7 @@ fn lower_match_rvalue(
             next_block,
             context,
         )?;
+        let mut guard_condition = None;
 
         if let (Some(guard), Some(guard_block)) = (&arm.guard, guard_block) {
             context.current_block = Some(guard_block);
@@ -16470,10 +16926,21 @@ fn lower_match_rvalue(
                 mir::MatchBindingMode::GuardView,
                 context,
             )?;
-            lower_condition_to_blocks(&guard.condition, binding_block, next_block, context)?;
+            guard_condition =
+                lower_condition_to_blocks(&guard.condition, binding_block, next_block, context)?
+                    .condition;
             context.finish_statement_temporaries(true);
             context.pop_scope();
         }
+        let condition = context.chosen_condition_of(conjunction(pattern, guard_condition));
+        context.record_conditional(
+            mir::StructureOrigin::Match,
+            arm.span,
+            condition,
+            binding_block,
+            next_block,
+            Some(merge_block),
+        );
 
         context.current_block = Some(binding_block);
         context.push_scope();
@@ -16599,6 +17066,22 @@ fn lower_when_rvalue(
         .as_ref()
         .map(|_| context.begin_finalizer_region(mir::FinalizerAttachment::When));
     let plan_block = context.current_block();
+    if finalizer_region.is_none() {
+        // Every branch result leaves the `when` for its merge, from any
+        // depth: past the unconditioned branch a failed `given` gate runs,
+        // and out of a branch whose constant condition left no choice.
+        // The whole `when` is one region its results end; a finalizer
+        // bounds it instead when there is one.
+        context.record_structure(
+            mir::StructureOrigin::When,
+            span,
+            mir::StructureShape::Labeled {
+                body: plan_block,
+                outcomes: Vec::new(),
+                merge: Some(merge_block),
+            },
+        );
+    }
     let predicates = if let Some(given) = given {
         lower_given_setup(given, mir::ReturnType::Void, context)?
     } else {
@@ -16626,16 +17109,22 @@ fn lower_when_rvalue(
 
     let mut next_condition = context.current_block();
     let mut predicate_blocks = Vec::new();
+    let mut gate = None;
     let gate_failed = if predicates.is_empty() {
         None
     } else {
         let gate_passed = context.create_block();
         let gate_failed = context.create_block();
-        predicate_blocks =
+        let (blocks, condition) =
             lower_predicates_to_blocks(&predicates, gate_passed, gate_failed, context)?;
+        predicate_blocks = blocks;
+        gate = Some((condition, gate_passed, gate_failed));
         next_condition = gate_passed;
         Some(gate_failed)
     };
+    // A failed gate continues at the unconditioned branch, where the
+    // branch chain also ends.
+    let mut gate_merge = None;
     let attached_condition = next_condition;
     let mut branch_blocks = Vec::with_capacity(branches.len());
     // Decision 0148 section 17: a branch whose condition is constant false
@@ -16666,11 +17155,20 @@ fn lower_when_rvalue(
                 branch_block,
                 next,
                 context,
-            )?;
+            )?
+            .record(
+                mir::StructureOrigin::When,
+                branch.block.span,
+                // With a finalizer every branch result crosses it, and the
+                // finalizer continues at the merge.
+                finalizer_region.is_none().then_some(merge_block),
+                context,
+            );
         } else {
             context.terminate_current(mir::Terminator::Jump(branch_block));
             if let Some(gate_failed) = gate_failed {
                 context.terminate_block(gate_failed, mir::Terminator::Jump(branch_block));
+                gate_merge.get_or_insert(branch_block);
             }
         }
         decided |= constant == Some(true);
@@ -16700,6 +17198,16 @@ fn lower_when_rvalue(
 
     context.current_block = Some(next_condition);
     context.terminate_current(mir::Terminator::Unreachable);
+    if let Some((condition, gate_passed, gate_failed)) = gate {
+        context.record_conditional(
+            mir::StructureOrigin::Given,
+            span,
+            condition,
+            gate_passed,
+            gate_failed,
+            gate_merge,
+        );
+    }
     let error_exit = context.conditional_error_exit();
     context.blocks[plan_block.0]
         .statements
@@ -16733,7 +17241,8 @@ fn lower_when_rvalue(
             ));
     }
     if let (Some(region), Some(finally)) = (finalizer_region, &when.finally) {
-        finish_finalizer_region(region, finally, mir::ReturnType::Void, context)?;
+        let finalizer = finish_finalizer_region(region, finally, mir::ReturnType::Void, context)?;
+        context.set_structure_merge(&[finalizer], Some(merge_block));
         context.pop_scope_without_cleanup();
     } else {
         context.pop_scope();
@@ -16774,17 +17283,17 @@ fn lower_match_pattern_to_blocks(
     arm_block: mir::BlockId,
     next_block: mir::BlockId,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<Option<mir::StructureCondition>> {
     use crate::semantics::ResolvedMatchPattern;
 
     if condition_mode {
         return match pattern {
             hir::MatchPattern::Default { .. } => {
                 context.terminate_current(mir::Terminator::Jump(arm_block));
-                Ok(())
+                Ok(None)
             }
             hir::MatchPattern::Expression(condition) => {
-                lower_condition_to_blocks(condition, arm_block, next_block, context)
+                Ok(lower_condition_to_blocks(condition, arm_block, next_block, context)?.condition)
             }
             _ => Err(vec![Diagnostic::new(
                 "I2801",
@@ -16794,13 +17303,16 @@ fn lower_match_pattern_to_blocks(
         };
     }
 
-    match &info.pattern {
+    let condition = match &info.pattern {
         ResolvedMatchPattern::Default => {
             context.terminate_current(mir::Terminator::Jump(arm_block));
+            None
         }
         ResolvedMatchPattern::Null => {
             let present = match_presence_condition(scrutinee, scrutinee_type)?;
-            context.terminate_condition(present, next_block, arm_block);
+            Some(mir::StructureCondition::Not(Box::new(
+                context.test_here(present, next_block, arm_block),
+            )))
         }
         ResolvedMatchPattern::EnumCase { case_id } => {
             let enum_id = match scrutinee_type {
@@ -16823,7 +17335,7 @@ fn lower_match_pattern_to_blocks(
             )?;
             if let Some(ty) = context.enum_types.get(&enum_id).copied() {
                 let nullable = matches!(scrutinee_type, mir::Type::NullablePayloadEnum(_));
-                context.terminate_condition(
+                Some(context.test_here(
                     mir::BoolExpression::PayloadEnumIsCase {
                         local: scrutinee,
                         ty,
@@ -16832,7 +17344,7 @@ fn lower_match_pattern_to_blocks(
                     },
                     arm_block,
                     next_block,
-                );
+                ))
             } else {
                 let definition = context
                     .semantic_info
@@ -16840,7 +17352,7 @@ fn lower_match_pattern_to_blocks(
                     .iter()
                     .find(|definition| definition.id == enum_id)
                     .expect("materialized enum case has a checked definition");
-                lower_match_constant_to_blocks(
+                Some(lower_match_constant_to_blocks(
                     scrutinee,
                     scrutinee_type,
                     &crate::const_eval::ConstValue::Enum(crate::const_eval::ConstEnumValue {
@@ -16850,19 +17362,17 @@ fn lower_match_pattern_to_blocks(
                     arm_block,
                     next_block,
                     context,
-                )?;
+                )?)
             }
         }
-        ResolvedMatchPattern::Constant(value) => {
-            lower_match_constant_to_blocks(
-                scrutinee,
-                scrutinee_type,
-                value,
-                arm_block,
-                next_block,
-                context,
-            )?;
-        }
+        ResolvedMatchPattern::Constant(value) => Some(lower_match_constant_to_blocks(
+            scrutinee,
+            scrutinee_type,
+            value,
+            arm_block,
+            next_block,
+            context,
+        )?),
         ResolvedMatchPattern::ExactType(ty) => {
             let narrowed = context.mir_resolved_type(ty).ok_or_else(|| {
                 vec![unsupported(
@@ -16936,7 +17446,7 @@ fn lower_match_pattern_to_blocks(
                 }
                 _ => match_presence_condition(scrutinee, scrutinee_type)?,
             };
-            context.terminate_condition(condition, arm_block, next_block);
+            Some(context.test_here(condition, arm_block, next_block))
         }
         ResolvedMatchPattern::Condition => {
             return Err(vec![Diagnostic::new(
@@ -16945,8 +17455,8 @@ fn lower_match_pattern_to_blocks(
                 match_pattern_span(pattern),
             )]);
         }
-    }
-    Ok(())
+    };
+    Ok(condition)
 }
 
 fn lower_match_constant_to_blocks(
@@ -16956,12 +17466,13 @@ fn lower_match_constant_to_blocks(
     arm_block: mir::BlockId,
     next_block: mir::BlockId,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<mir::StructureCondition> {
     let (base, nullable) = non_null_match_type(scrutinee_type);
+    let mut presence = None;
     if nullable {
         let compare_block = context.create_block();
         let present = match_presence_condition(scrutinee, scrutinee_type)?;
-        context.terminate_condition(present, compare_block, next_block);
+        presence = Some(context.test_here(present, compare_block, next_block));
         context.current_block = Some(compare_block);
     }
     let constant = lower_const_rvalue(
@@ -17021,8 +17532,11 @@ fn lower_match_constant_to_blocks(
             )]);
         }
     };
-    context.terminate_condition(condition, arm_block, next_block);
-    Ok(())
+    let comparison = context.test_here(condition, arm_block, next_block);
+    Ok(match presence {
+        Some(presence) => mir::StructureCondition::And(Box::new(presence), Box::new(comparison)),
+        None => comparison,
+    })
 }
 
 /// `value` as a value of `expected`: present when `expected` is the
@@ -17543,24 +18057,69 @@ fn match_pattern_span(pattern: &hir::MatchPattern) -> Span {
     }
 }
 
+/// A function body once lowering finishes it.
+struct LoweredBody {
+    locals: Vec<mir::Local>,
+    blocks: Vec<mir::BasicBlock>,
+    unsafe_regions: Vec<mir::UnsafeRegion>,
+    structure: mir::StructurePlan,
+}
+
+/// A source condition lowered to blocks: its structure (`None` when it is
+/// constant and lowers to a jump) and the blocks where its outcomes continue.
+/// Those are `then_block` and `else_block` unless the condition owns
+/// temporaries, which each outcome destroys first.
+#[derive(Debug, Clone)]
+struct LoweredCondition {
+    condition: Option<mir::StructureCondition>,
+    then_entry: mir::BlockId,
+    else_entry: mir::BlockId,
+}
+
+impl LoweredCondition {
+    fn record(
+        self,
+        origin: mir::StructureOrigin,
+        span: Span,
+        merge: Option<mir::BlockId>,
+        context: &mut LoweringContext,
+    ) -> Option<mir::StructureId> {
+        context.record_conditional(
+            origin,
+            span,
+            self.condition,
+            self.then_entry,
+            self.else_entry,
+            merge,
+        )
+    }
+}
+
 fn lower_condition_to_blocks(
     expr: &hir::Expr,
     then_block: mir::BlockId,
     else_block: mir::BlockId,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<LoweredCondition> {
     context.begin_statement_temporaries();
     let condition_entry = context.current_block();
     let first_generated_block = context.blocks.len();
     let result = lower_condition_to_blocks_inner(expr, then_block, else_block, context);
-    if let Err(diagnostics) = result {
-        context.finish_statement_temporaries(false);
-        return Err(diagnostics);
-    }
+    let condition = match result {
+        Ok(condition) => context.chosen_condition(condition),
+        Err(diagnostics) => {
+            context.finish_statement_temporaries(false);
+            return Err(diagnostics);
+        }
+    };
     let cleanup = context.take_statement_temporaries();
     context.materialized_collection_places.clear();
     if cleanup.is_empty() {
-        return Ok(());
+        return Ok(LoweredCondition {
+            condition,
+            then_entry: then_block,
+            else_entry: else_block,
+        });
     }
 
     let last_condition_block = context.blocks.len();
@@ -17586,7 +18145,11 @@ fn lower_condition_to_blocks(
     context.current_block = Some(else_cleanup);
     context.emit_drop_obligations(&cleanup);
     context.terminate_current(mir::Terminator::Jump(else_block));
-    Ok(())
+    Ok(LoweredCondition {
+        condition,
+        then_entry: then_cleanup,
+        else_entry: else_cleanup,
+    })
 }
 
 fn reroute_condition_target(
@@ -17673,13 +18236,15 @@ fn lower_condition_to_blocks_inner(
     then_block: mir::BlockId,
     else_block: mir::BlockId,
     context: &mut LoweringContext,
-) -> DiagnosticResult<()> {
+) -> DiagnosticResult<mir::StructureCondition> {
     match unparenthesized_place(expr, context) {
         hir::Expr::Unary {
             op: hir::UnaryOp::Not,
             expr,
             ..
-        } => lower_condition_to_blocks_inner(expr, else_block, then_block, context),
+        } => Ok(mir::StructureCondition::Not(Box::new(
+            lower_condition_to_blocks_inner(expr, else_block, then_block, context)?,
+        ))),
         hir::Expr::Binary {
             left,
             op: hir::BinaryOp::And,
@@ -17687,9 +18252,13 @@ fn lower_condition_to_blocks_inner(
             ..
         } => {
             let right_block = context.create_block();
-            lower_condition_to_blocks_inner(left, right_block, else_block, context)?;
+            let left = lower_condition_to_blocks_inner(left, right_block, else_block, context)?;
             context.current_block = Some(right_block);
-            lower_condition_to_blocks_inner(right, then_block, else_block, context)
+            let right = lower_condition_to_blocks_inner(right, then_block, else_block, context)?;
+            Ok(mir::StructureCondition::And(
+                Box::new(left),
+                Box::new(right),
+            ))
         }
         hir::Expr::Binary {
             left,
@@ -17698,15 +18267,18 @@ fn lower_condition_to_blocks_inner(
             ..
         } => {
             let right_block = context.create_block();
-            lower_condition_to_blocks_inner(left, then_block, right_block, context)?;
+            let left = lower_condition_to_blocks_inner(left, then_block, right_block, context)?;
             context.current_block = Some(right_block);
-            lower_condition_to_blocks_inner(right, then_block, else_block, context)
+            let right = lower_condition_to_blocks_inner(right, then_block, else_block, context)?;
+            Ok(mir::StructureCondition::Or(Box::new(left), Box::new(right)))
         }
         _ => {
+            let entry = context.current_block();
             materialize_nested_collection_places(expr, false, context)?;
             let condition = lower_condition(expr, context)?;
+            let decision = context.current_block();
             context.terminate_condition(condition, then_block, else_block);
-            Ok(())
+            Ok(mir::StructureCondition::test(entry, decision))
         }
     }
 }
@@ -21830,8 +22402,17 @@ fn materialize_list_algorithm_call(
         .expect("List algorithm setup block must remain reachable");
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::ListAlgorithm),
+        call.span,
+        header,
+        Some(update),
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::ListAlgorithm),
+        call.span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index, index_type,
@@ -21840,9 +22421,10 @@ fn materialize_list_algorithm_call(
                 count, index_type,
             ))),
         },
-        then_block: body,
-        else_block: exit,
-    });
+        body,
+        exit,
+        None,
+    );
 
     context.current_block = Some(body);
     let offset = collection_offset_rvalue(index);
@@ -21907,13 +22489,16 @@ fn materialize_list_algorithm_call(
             }
             let selected = context.create_block();
             filter_selected = Some(selected);
-            context.terminate_current(mir::Terminator::Branch {
-                condition: mir::BoolExpression::Use {
+            context.terminate_choice(
+                mir::StructureOrigin::Operation(mir::StructureOperation::ListAlgorithm),
+                call.span,
+                mir::BoolExpression::Use {
                     operand: mir::Operand::Local(predicate),
                 },
-                then_block: selected,
-                else_block: update,
-            });
+                selected,
+                update,
+                Some(update),
+            );
             context.current_block = Some(selected);
             let element = core_value::duplicate(element, call.span, context)?;
             if element_type.has_move_ownership() {
@@ -22237,10 +22822,13 @@ fn null_safe_call_on(
     let present = context.create_block();
     let absent = context.create_block();
     let merge = context.create_block();
-    context.terminate_condition(
+    context.terminate_choice(
+        mir::StructureOrigin::NullSafe,
+        span,
         match_presence_condition(receiver, receiver_type)?,
         present,
         absent,
+        Some(merge),
     );
 
     context.current_block = Some(present);
@@ -24963,7 +25551,9 @@ fn lower_null_safe_collection_scalar(
     let present_block = context.create_block();
     let absent_block = context.create_block();
     let join_block = context.create_block();
-    context.terminate_condition(
+    context.terminate_choice(
+        mir::StructureOrigin::NullSafe,
+        expr.span(),
         mir::BoolExpression::NullableSharedReferenceAccessIsPresent(Box::new(
             mir::NullableSharedReferenceAccessExpression::Local {
                 payload: mir::SharedPayload::Collection(receiver.collection),
@@ -24974,6 +25564,7 @@ fn lower_null_safe_collection_scalar(
         )),
         present_block,
         absent_block,
+        Some(join_block),
     );
 
     context.current_block = Some(present_block);

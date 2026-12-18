@@ -571,6 +571,7 @@ fn rejects_mixed_width_float_binary_operands() {
         }],
         entry_block: BlockId(0),
         unsafe_regions: Vec::new(),
+        structure: doriac::mir::StructurePlan::default(),
         closure: None,
     });
 
@@ -641,6 +642,7 @@ fn void_program() -> Program {
             }],
             entry_block: BlockId(0),
             unsafe_regions: Vec::new(),
+            structure: doriac::mir::StructurePlan::default(),
             closure: None,
         }],
         selected_entry: Some(FunctionId(0)),

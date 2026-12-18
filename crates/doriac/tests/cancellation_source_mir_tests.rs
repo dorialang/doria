@@ -101,6 +101,7 @@ function main(): void {
         binding: None,
     });
     request.entry_block = mir::BlockId(0);
+    request.structure = doriac::mir::StructurePlan::default();
     request.blocks = vec![
         mir::BasicBlock {
             id: mir::BlockId(0),
@@ -131,6 +132,7 @@ function main(): void {
         .find(|function| function.name == "status")
         .unwrap();
     status.entry_block = mir::BlockId(0);
+    status.structure = doriac::mir::StructurePlan::default();
     status.blocks = vec![mir::BasicBlock {
         id: mir::BlockId(0),
         statements: vec![],
@@ -172,6 +174,7 @@ fn token_fixture() -> mir::Program {
     factory.name = "produceToken".into();
     factory.return_type = mir::ReturnType::Value(value_type);
     factory.entry_block = mir::BlockId(0);
+    factory.structure = doriac::mir::StructurePlan::default();
     factory.blocks = vec![mir::BasicBlock {
         id: mir::BlockId(0),
         statements: vec![],
@@ -228,6 +231,7 @@ fn token_fixture() -> mir::Program {
         })
     };
     main.entry_block = mir::BlockId(0);
+    main.structure = doriac::mir::StructurePlan::default();
     main.blocks = vec![mir::BasicBlock {
         id: mir::BlockId(0),
         statements: vec![

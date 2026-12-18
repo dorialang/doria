@@ -139,8 +139,17 @@ pub(super) fn walk(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(header);
-    context.terminate_current(mir::Terminator::Branch {
-        condition: mir::BoolExpression::Compare {
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+        span,
+        header,
+        None,
+        Some(exit),
+    );
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+        span,
+        mir::BoolExpression::Compare {
             op: mir::CompareOp::Less,
             left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
                 index,
@@ -151,9 +160,10 @@ pub(super) fn walk(
                 IntegerType::Int64,
             ))),
         },
-        then_block: visit,
-        else_block: exit,
-    });
+        visit,
+        exit,
+        None,
+    );
     context.current_block = Some(visit);
     context.begin_statement_temporaries();
     let result = body(index, context);
@@ -263,11 +273,14 @@ pub(super) fn set_algebra(
                     mir::BoolExpression::Not(Box::new(present))
                 };
                 let append = context.create_block();
-                context.terminate_current(mir::Terminator::Branch {
-                    condition: selected,
-                    then_block: append,
-                    else_block: exit,
-                });
+                context.terminate_choice(
+                    mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+                    span,
+                    selected,
+                    append,
+                    exit,
+                    Some(exit),
+                );
                 context.current_block = Some(append);
             }
             append_duplicate(output, local_rvalue(value.0, value.1, false), span, context)?;
@@ -309,11 +322,14 @@ pub(super) fn preserving_set(
         let (position, _) = hash_lookup(output, &definition, value, source.span(), context)?;
         let append = context.create_block();
         let exit = context.create_block();
-        context.terminate_current(mir::Terminator::Branch {
-            condition: nonnegative(position),
-            then_block: exit,
-            else_block: append,
-        });
+        context.terminate_choice(
+            mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
+            source.span(),
+            nonnegative(position),
+            exit,
+            append,
+            Some(exit),
+        );
         context.current_block = Some(append);
         append_duplicate(
             output,
@@ -402,11 +418,14 @@ pub(super) fn expression(
     let present = context.create_block();
     let absent = context.create_block();
     let exit = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
-        condition: nonnegative(position),
-        then_block: present,
-        else_block: absent,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        expr.span(),
+        nonnegative(position),
+        present,
+        absent,
+        Some(exit),
+    );
     context.current_block = Some(present);
     let value = if remove {
         remove_at(collection, &definition, position, context)
@@ -448,11 +467,14 @@ pub(super) fn set(
     let replace = context.create_block();
     let append = context.create_block();
     let exit = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
-        condition: nonnegative(position),
-        then_block: replace,
-        else_block: append,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        nonnegative(position),
+        replace,
+        append,
+        Some(exit),
+    );
     context.current_block = Some(replace);
     let previous = context.declare_checked_call_slot(
         definition.value,
@@ -498,11 +520,14 @@ pub(super) fn discard_removed(
     let (position, _, _) = lookup(collection, definition, key, span, context)?;
     let remove = context.create_block();
     let exit = context.create_block();
-    context.terminate_current(mir::Terminator::Branch {
-        condition: nonnegative(position),
-        then_block: remove,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        nonnegative(position),
+        remove,
+        exit,
+        Some(exit),
+    );
     context.current_block = Some(remove);
     let value = remove_at(collection, definition, position, context);
     lower_discarded_rvalue(value, context);
@@ -538,6 +563,13 @@ pub(super) fn hash_lookup(
     let exit = context.create_block();
     context.terminate_current(mir::Terminator::Jump(probe));
     context.current_block = Some(probe);
+    context.record_loop(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        probe,
+        None,
+        Some(exit),
+    );
     operation(
         collection,
         Op::HashNext {
@@ -547,11 +579,14 @@ pub(super) fn hash_lookup(
         },
         context,
     );
-    context.terminate_current(mir::Terminator::Branch {
-        condition: nonnegative(slot),
-        then_block: candidate,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        nonnegative(slot),
+        candidate,
+        exit,
+        None,
+    );
     context.current_block = Some(candidate);
     operation(
         collection,
@@ -568,11 +603,14 @@ pub(super) fn hash_lookup(
     };
     let key = core_value::materialize_value(key, context);
     let condition = core_value::lower_local_equality(key, expected, false, span, context)?;
-    context.terminate_current(mir::Terminator::Branch {
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
         condition,
-        then_block: found,
-        else_block: next,
-    });
+        found,
+        next,
+        None,
+    );
     context.current_block = Some(found);
     context.push_statement(mir::Statement::AssignLocal {
         target: result,
@@ -663,11 +701,14 @@ pub(super) fn membership(
     } else {
         present.clone()
     };
-    context.terminate_current(mir::Terminator::Branch {
-        condition: condition.clone(),
-        then_block: change,
-        else_block: exit,
-    });
+    context.terminate_choice(
+        mir::StructureOrigin::Operation(mir::StructureOperation::CollectionAccess),
+        span,
+        condition.clone(),
+        change,
+        exit,
+        Some(exit),
+    );
     context.current_block = Some(change);
     if op == mir::CollectionMembershipOp::Add {
         operation(

@@ -7,9 +7,15 @@
 pub mod companion;
 pub mod local_access;
 pub(crate) mod return_adaptation;
+pub mod structure;
 pub(crate) mod value_factory;
 
 use std::{borrow::Cow, fmt};
+
+pub use structure::{
+    StructureCondition, StructureConstruct, StructureExit, StructureId, StructureOperation,
+    StructureOrigin, StructurePlan, StructureShape,
+};
 
 use crate::build_plan::{SourceOrigin, SourceScope, TargetKind};
 use crate::class_layout::{ClassId, ClassLayout, PropertyId};
@@ -1120,6 +1126,9 @@ pub struct Function {
     /// The function's unsafe regions in source order (Decision 0148
     /// sections 22 and 23).
     pub unsafe_regions: Vec<UnsafeRegion>,
+    /// How the blocks nest into source control flow, for backends that emit
+    /// structured code.
+    pub structure: StructurePlan,
 }
 
 impl PartialEq for Function {
@@ -1143,6 +1152,7 @@ impl PartialEq for Function {
             && self.blocks == other.blocks
             && self.entry_block == other.entry_block
             && self.unsafe_regions == other.unsafe_regions
+            && self.structure == other.structure
     }
 }
 
@@ -6834,7 +6844,9 @@ pub enum Statement {
         targets: Vec<LocalId>,
     },
     /// Validation-only identity for a lowered match result. Backends execute the
-    /// explicit CFG and ignore this statement after shared validation.
+    /// explicit CFG and ignore this statement after shared validation; a
+    /// backend that emits structured code reads the function's
+    /// `StructurePlan`.
     MatchResultPlan {
         scrutinee: LocalId,
         mode: MatchOwnershipMode,
@@ -6844,7 +6856,9 @@ pub enum Statement {
         error_exit: Option<ConditionalErrorExit>,
     },
     /// Validation-only identity for source control flow that lowers to ordinary
-    /// blocks and branches. Backends execute the CFG and ignore this statement.
+    /// blocks and branches. Backends execute the CFG and ignore this statement;
+    /// a backend that emits structured code reads the function's
+    /// `StructurePlan`.
     ControlFlowPlan(ControlFlowPlan),
     EchoStringLiteral(String),
     EchoString(StringExpression),
@@ -10005,6 +10019,7 @@ impl fmt::Display for Function {
         for block in &self.blocks {
             write!(formatter, "{block}")?;
         }
+        write!(formatter, "{}", self.structure)?;
         writeln!(formatter, "}}")
     }
 }

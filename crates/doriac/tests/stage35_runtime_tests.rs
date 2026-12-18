@@ -1295,6 +1295,7 @@ function main(): int { let $box = new Box(); return 42; }
             binding: None,
         },
     ];
+    main.structure = doriac::mir::StructurePlan::default();
     main.blocks = vec![
         mir::BasicBlock {
             id: mir::BlockId(0),
