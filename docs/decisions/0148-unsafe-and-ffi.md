@@ -1,6 +1,6 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
@@ -282,6 +282,40 @@ Andrew ruled each on cards on 2026-12-18.
   output before each region entry and before each return to foreign code
   from a reverse edge, so output order matches native code. This settles
   the item this decision listed as unsettled.
+
+### Amendment: Readable Facts In MIR (2026-12-18)
+
+PHP output from MIR failed 44 text checks in the existing PHP tests,
+because MIR did not record some source shapes. Readable ones: `const`
+names, parameter defaults, `parent::__construct($title)`, interpolation
+as one `"a " . $b . " c"` expression. Internal ones:
+`__doria_operation_enter`/`leave` wrappers around each display,
+`$__doria_expression_result` temporaries, cells. Andrew ruled on a card
+on 2026-12-18: "MIR keeps readable facts (Recommended)".
+
+- **What MIR records.** MIR records the source facts that readable PHP
+  needs, at their owner:
+  - spans on every display and concatenation (so native panic lines stay
+    exact too)
+  - interpolation grouping, so the emitter writes one
+    `"a " . $b . " c"` expression
+  - named constants (`const` names)
+  - parameter defaults
+  - parent constructor calls (`parent::__construct(...)`)
+  - any other readable source shape the failing checks show: `fdiv`,
+    `return (...)`, range starts and similar. Each is judged by whether it
+    is a readable PHP shape or an internal helper.
+- **Readable checks stay unchanged.** The generated PHP keeps every
+  readable shape, and the checks that assert those shapes pass unchanged.
+- **Internal checks change.** Only the checks that assert internal helper
+  scaffolding may change: `__doria_operation_enter`/`leave` wrappers,
+  `$__doria_expression_result` and `$__doria_operation_value`
+  temporaries, cells, helper reuse counts, and the IIFE wrappers if they
+  are scaffolding. Each changed check then asserts the behavior and the
+  readable output. The commit that changes a check lists it with its
+  file and line, its old text and its new check, and names the change
+  plainly. Panic sites stay exact under PHP, proved by the panic-site
+  tests.
 
 ## Context
 
