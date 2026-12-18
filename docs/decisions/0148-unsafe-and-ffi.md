@@ -1,6 +1,6 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
@@ -238,6 +238,50 @@ Andrew ruled on 2026-11-27: "Ship Stage 40, MIR PHP next (Recommended)".
   interpreter, Cranelift and LLVM. Under PHP output, Stage 40 runs the
   fixtures whose forms it builds and reports E0784 for the others; Stage 40c
   completes those criteria under PHP output. Criterion 9 stays in Stage 40.
+
+### Amendment: PHP Output From Validated MIR (2026-12-18)
+
+The 2026-11-27 amendment left the shape of the MIR PHP emitter, the PHP
+forms of boundary values, and the standard-stream ordering rule open.
+Andrew ruled each on cards on 2026-12-18.
+
+- **Generated PHP.** "Same readable PHP (Recommended)": the MIR emitter
+  produces the structured, readable PHP the syntax-tree emitter produces
+  today (conditionals and loops, PHP classes and members, exceptions,
+  helper names), so every existing PHP output test passes unchanged.
+- **Structure.** "MIR records all structure (Recommended)": MIR lowering
+  records a structure plan for every control-flow construct, including
+  `if`, `while`, `for`, `break` and `continue`, as it already does for
+  `foreach` and `match`. MIR validation checks the plans against the
+  control-flow graph, and the PHP emitter reads them. No backend recovers
+  structure from the graph's shape.
+- **Checked errors.** "PHP exceptions (Recommended)": MIR's checked failure
+  edges become PHP `throw` and `catch`, as in today's output.
+- **Inputs.** "Validated MIR only (Recommended)": the PHP emitter reads
+  only validated MIR, as Cranelift and LLVM do. MIR gains the constant
+  declarations PHP output needs, and the emitter derives PHP names from
+  MIR's monomorphized identities.
+- **Tests of the removed gates.** "Become positive tests (Recommended)":
+  the Stage 40 tests and parity `php_output` files that assert E0784,
+  B2301 or B2501 for Stage 40 forms become tests that PHP output builds and
+  runs those forms with the results native code gives.
+- **Stage 40 forms behind other codes.** "In scope (Recommended)": Stage
+  40c also builds the string surface properties, `String::fromCString`,
+  `String::fromUtf16` and typed array regions under PHP output, which the
+  zlib fixture needs for criterion 3.
+- **Other PHP-only rejections.** "Lower them all (Recommended)": the MIR
+  emitter lowers every form B1301, B2001, B2301, B2501 and B4601 reject
+  today. PHP output gates no language feature. B3602 and B3605 stay.
+- **Boundary values in safe code.** "PHP int, runtime strings
+  (Recommended)": a pointer or C function pointer is a PHP `int` holding
+  the address (a callback's forwarder address for a C-callable function),
+  a C boundary value is a PHP `int` or `float`, and `CString` and
+  `Utf16String` are buffers the Doria runtime owns, as `Bytes` is.
+- **Foreign writes to standard streams.** "Flush at region entry
+  (Recommended)": the interpreter and PHP output flush buffered Doria
+  output before each region entry and before each return to foreign code
+  from a reverse edge, so output order matches native code. This settles
+  the item this decision listed as unsettled.
 
 ## Context
 
@@ -1455,10 +1499,6 @@ has one precise contract.
 - **Browser playground.** The playground runs the interpreter in WebAssembly and
   cannot load a native companion. Which diagnostic or presentation it gives for
   FFI examples is not decided.
-- **Foreign writes to standard streams.** The interpreter and PHP output keep
-  their own Doria output paths, while foreign code writes to the process's
-  streams. Whether the host flushes buffered Doria output at each region entry,
-  so ordering matches native, is not decided.
 - **`Sendable` and `Shareable` for pointers and handles** belong to Stage 39.
 - **Math values by value** wait for the geometry-math and geometry layout
   decisions.
