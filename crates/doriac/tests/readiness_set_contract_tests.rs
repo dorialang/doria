@@ -758,8 +758,7 @@ fn php_registration_getters_use_the_same_borrow_transport_as_property_access() {
             .find(|line| line.contains("$source = $taken->"))
             .expect("registration emits its checked getter call");
         assert!(
-            getter
-                .contains("(__DoriaCell::borrowed($taken))->value->__doriaNativeReadinessSource()"),
+            getter.contains("$source = $taken->$getter()->__doriaNativeReadinessSource();"),
             "{stream}: {getter}"
         );
     }

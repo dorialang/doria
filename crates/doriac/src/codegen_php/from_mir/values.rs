@@ -1253,13 +1253,13 @@ impl Walk<'_, '_> {
                 Ok(self.shared_payload(&handle, false))
             }
             ClassExpression::FileReadinessSource { file, .. } => Ok(format!(
-                "{}->__doriaOwner()->readinessSource->value",
+                "{}->__doriaOwner()->readinessSource",
                 self.local(*file)?
             )),
             ClassExpression::StandardReadinessSource { class, stream, .. } => {
                 self.context.uses_native_standard_io();
                 Ok(format!(
-                    "__DoriaNativeStandardIo::get()->source({}, {}::class)->value",
+                    "__DoriaNativeStandardIo::get()->source({}, {}::class)",
                     stream.runtime_tag(),
                     self.context.names.class_symbol(*class)?
                 ))

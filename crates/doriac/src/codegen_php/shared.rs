@@ -67,12 +67,6 @@ final class __DoriaSharedHandle
         return $control->payload;
     }
 
-    public function payloadCell(): __DoriaCell
-    {
-        $this->payload();
-        return __DoriaCell::borrowed($this->control->payload);
-    }
-
     public function share(int $start, int $end, string $callable): self
     {
         $control = $this->checked();

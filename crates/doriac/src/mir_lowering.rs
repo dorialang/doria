@@ -33,6 +33,7 @@ mod foreign;
 mod inline_value;
 mod interface;
 mod iteration;
+mod native_storage;
 mod property_hooks;
 mod unsafe_region;
 
@@ -2811,7 +2812,9 @@ fn lower_program_impl(
         .collect::<Vec<_>>();
     c_entries.sort_by_key(|id| id.0);
     let checked = &program.semantic_info;
+    let holds_native_storage = native_storage::holds_native_storage(program);
     let mut program = mir::Program {
+        holds_native_storage,
         interface_types,
         interface_vtables,
         sources: program

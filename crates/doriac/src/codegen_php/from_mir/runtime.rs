@@ -365,8 +365,8 @@ const READINESS_SET_MEMBERS: &str = "    public static function __doriaNew(): se
     }
 
     public function __doriaRegister(object $taken, string $class, string $getter, bool $pendingRead,
-        bool $pendingWrite, ?array $prepareRead, ?array $completeRead, ?array $prepareWrite,
-        ?array $completeWrite): object
+        bool $pendingWrite, ?string $prepareRead, ?string $completeRead, ?string $prepareWrite,
+        ?string $completeWrite): object
     {
         try {
             $runtime = __DoriaNativeIo::get();
@@ -387,8 +387,7 @@ const READINESS_SET_MEMBERS: &str = "    public static function __doriaNew(): se
             $identity = $key->__doriaRegistrationIdentity();
             $this->__doriaReadinessMembers[$identity] = $taken;
             $this->__doriaReadinessPendingMembers[$identity] = new __DoriaPendingMember(
-                __DoriaCell::borrowed($this->__doriaReadinessMembers[$identity]), $getter, false,
-                $prepareRead, $completeRead, $prepareWrite, $completeWrite);
+                $this->__doriaReadinessMembers[$identity], $getter, $prepareRead, $completeRead, $prepareWrite, $completeWrite);
             $taken = null;
             return $key;
         } finally {
@@ -702,7 +701,7 @@ impl super::body::Walk<'_, '_> {
                 ] {
                     dispatch.push(method(operation)?.map_or_else(
                         || "null".to_string(),
-                        |name| format!("[{}, 0]", super::super::emit_php_string_literal(&name)),
+                        |name| super::super::emit_php_string_literal(&name),
                     ));
                 }
                 let pending_read = dispatch[0] != "null";

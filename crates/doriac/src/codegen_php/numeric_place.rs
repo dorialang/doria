@@ -1,15 +1,6 @@
 //! Numeric updates retain one checked storage home through evaluation and commit.
 
 pub(super) const RUNTIME: &str = r#"
-function __doria_numeric_assign(int|float &$place, int|float $value): void
-{
-    $place = $value;
-}
-
-function __doria_numeric_assign_cell(__DoriaCell $place, int|float $value): void
-{
-    $place->value = $value;
-}
 
 function __doria_float_operation(string $op, float $left, float $right): float
 {

@@ -53,8 +53,19 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   to native output by `php_native_comparison_tests`. Still unwritten:
   byte regions over text, C-callable functions and foreign values
   (E0784), and a few MIR shapes the emitter reports as not written yet.
-  The static `__DoriaValueResult` channel and the byte-region cells stay
-  in the stream and standard I/O runtimes.
+  The static `__DoriaValueResult` channel, the field-argument entries and
+  the `__DoriaCell` slot carriers are gone from the PHP runtime: a stream
+  read or write returns its outcome value, a readiness set's pending
+  member calls the stream's own prepare and complete methods with the
+  group's request and byte region, and the runtime helpers only the
+  syntax-tree emitter called are removed. PHP output loads the native
+  runtime when MIR lowering records that the program's own code holds
+  native-backed storage or reads the clock for a deadline
+  (`mir::Program::holds_native_storage`), when it uses the terminal, or
+  when written code transfers standard bytes or asks for a readiness
+  source. Still open: PHP output from MIR constructs byte-region and
+  outcome objects inside loops, and a program that takes a standard
+  stream object loads the runtime even when it transfers no bytes.
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR

@@ -6,28 +6,17 @@ use crate::mir;
 use crate::runtime_artifact::SharedRuntimeDependency;
 use crate::source::Span;
 
-/// Whether the program's PHP output calls the shared native runtime: it
-/// holds a class whose objects own native state (files, readiness sets,
-/// transfers, cancellation, child processes, pending requests, inline
-/// values that need cleanup), uses a standard device as a stream, uses the
-/// terminal, or reads the monotonic clock for a deadline. MIR holds the
-/// classes and functions the program reaches.
+/// Whether the program's PHP output calls the shared native runtime: the
+/// program's own code holds a value whose storage the runtime owns or reads
+/// the monotonic clock for a deadline (`mir::Program::holds_native_storage`),
+/// or it uses the terminal. Written code that transfers standard bytes or
+/// asks for a readiness source marks its own use as it is written.
 pub(super) fn required(program: &mir::Program) -> bool {
-    program.classes.iter().any(|class| {
-        class.runtime_payload.is_some()
-            || class.source_span.source == crate::compiler_known_term::SOURCE_ID
-            || crate::compiler_known_stream::is_pending_request(&class.declaration_name)
-            || crate::compiler_known_stream::standard_device(&class.declaration_name).is_some()
-            || crate::inline_value::InlineValueKind::for_name(&class.declaration_name)
-                .is_some_and(|kind| kind.requires_owned_cleanup())
-    }) || program.functions.iter().any(|function| {
-        function.method.as_ref().is_some_and(|method| {
-            method.name == "fromNow"
-                && program.classes.get(method.class.0).is_some_and(|class| {
-                    class.declaration_name == crate::compiler_known_time::DEADLINE
-                })
-        })
-    })
+    program.holds_native_storage
+        || program
+            .classes
+            .iter()
+            .any(|class| class.source_span.source == crate::compiler_known_term::SOURCE_ID)
 }
 
 pub(super) fn emit(output: &mut String, program: &mir::Program, runtime: &SharedRuntimeDependency) {

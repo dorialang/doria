@@ -870,7 +870,6 @@ function main(): void {
 }
 "#;
     let php = doriac::compile_source_to_php("shared-payload-home.doria", source).unwrap();
-    assert!(php.contains("payloadCell()"));
     assert!(!php.contains("$receiver->referencedValue"));
     assert_php_main_execution(&php, b"valuedrop;", 0);
 }
@@ -6125,7 +6124,6 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("ordered Slice 3 members should lower to PHP compatibility helpers");
 
-    assert!(php.contains("if ($entry[1] === $value) { return true; }"));
     assert!(php.contains("if ($name === 'first') { return $this->values[0] ?? null; }"));
     assert!(php.contains("if ($name === 'last')"));
 

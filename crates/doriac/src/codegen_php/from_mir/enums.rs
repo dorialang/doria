@@ -137,10 +137,9 @@ pub(super) fn emit_declaration(
     Ok(())
 }
 
-/// The shared PHP runtime reports a stream transfer's outcome through one
-/// function per case, which records the case and its fields, and builds the
-/// outcome through one function per enum. The standard library's
-/// `ReadOutcome` and `WriteOutcome` declare them here.
+/// The shared PHP runtime builds a stream transfer's outcome through one
+/// function per case. The standard library's `ReadOutcome` and
+/// `WriteOutcome` declare them here.
 fn emit_native_results(definition: &mir::EnumDefinition, symbol: &str, output: &mut String) {
     let name = definition.name.clone();
     if definition.source_span.source != crate::compiler_known_stream::SOURCE_ID
@@ -151,37 +150,18 @@ fn emit_native_results(definition: &mir::EnumDefinition, symbol: &str, output: &
     {
         return;
     }
-    let mut boxed = Vec::new();
     for case in &definition.cases {
-        let writer = super::super::value_result::writer_name(&name, &case.name);
-        let (parameter, field) = if case.payload.is_empty() {
-            (String::new(), String::new())
+        let (parameter, argument) = if case.payload.is_empty() {
+            ("", "")
         } else {
-            (
-                "int $count".to_string(),
-                " __DoriaValueResult::$field0 = $count; __DoriaValueResult::$fields = max(__DoriaValueResult::$fields, 1);".to_string(),
-            )
+            ("int $count", "$count")
         };
         output.push_str(&format!(
-            "function {writer}({parameter}): void\n{{\n    __DoriaValueResult::$tag = {};{field} __DoriaValueResult::$present = true;\n}}\n\n",
-            case.tag
-        ));
-        let arguments = if case.payload.is_empty() {
-            ""
-        } else {
-            "$field0"
-        };
-        boxed.push(format!(
-            "        {} => {symbol}::{}({arguments}),",
-            case.tag,
+            "function {}({parameter}): {symbol}\n{{\n    return {symbol}::{}({argument});\n}}\n\n",
+            super::super::streams::outcome_case_name(&name, &case.name),
             case_method(case)
         ));
     }
-    output.push_str(&format!(
-        "function {}(int $tag, mixed $field0 = null): {symbol}\n{{\n    return match ($tag) {{\n{}\n    }};\n}}\n\n",
-        super::super::value_result::boxer_name(&name),
-        boxed.join("\n")
-    ));
 }
 
 /// A constant payload enum value, built when the program starts.

@@ -551,7 +551,7 @@ function main(): void {
                 .developer_details
                 .as_ref()
                 .unwrap()
-                .contains("diagnostic source is absent from the HIR source inventory"));
+                .contains("diagnostic source is absent from the MIR source inventory"));
         }
     }
 

@@ -1,7 +1,7 @@
 //! Typed file intrinsics over one private PHP file owner. Doria's ordinary
 //! nominal class, enum, checked-error, and deterministic-drop paths stay in use.
 
-use super::{php_type_symbol, value_result, writeln};
+use super::{hex_bytes, php_type_symbol, writeln};
 
 mod hosted;
 
@@ -236,15 +236,43 @@ pub(super) fn emit_runtime(output: &mut String, reaches_child: bool) {
             "__DoriaReadinessSource",
             &php_type_symbol(crate::compiler_known_stream::READINESS_SOURCE),
         );
-    output.push_str(&value_result::bind_native_results(runtime));
+    output.push_str(&bind_outcomes(runtime));
     if reaches_child {
         let child = CHILD_RUNTIME.replace(
             "__DoriaChildCleanup",
             &php_type_symbol("Doria\\Std\\Process\\ChildCleanup"),
         );
-        output.push_str(&value_result::bind_native_results(child));
+        output.push_str(&bind_outcomes(child));
     }
     hosted::emit_runtime(output);
+}
+
+/// The function that builds one case of a stream transfer's outcome.
+pub(super) fn outcome_case_name(enum_name: &str, case: &str) -> String {
+    format!(
+        "__DoriaOutcome_{}_{}",
+        hex_bytes(enum_name.as_bytes()),
+        hex_bytes(case.as_bytes())
+    )
+}
+
+/// Replaces the stream runtime's outcome tokens with the functions the
+/// standard library's `ReadOutcome` and `WriteOutcome` declare.
+pub(super) fn bind_outcomes(mut runtime: String) -> String {
+    for (token, enumeration, case) in [
+        ("__DORIA_READ_DATA_RESULT__", "ReadOutcome", "Data"),
+        ("__DORIA_READ_BLOCK_RESULT__", "ReadOutcome", "WouldBlock"),
+        ("__DORIA_READ_EOF_RESULT__", "ReadOutcome", "EndOfStream"),
+        ("__DORIA_READ_TIMEOUT_RESULT__", "ReadOutcome", "TimedOut"),
+        ("__DORIA_WRITE_DATA_RESULT__", "WriteOutcome", "Accepted"),
+        ("__DORIA_WRITE_BLOCK_RESULT__", "WriteOutcome", "WouldBlock"),
+    ] {
+        runtime = runtime.replace(
+            token,
+            &outcome_case_name(&format!("Doria\\Std\\Io\\{enumeration}"), case),
+        );
+    }
+    runtime
 }
 
 pub(super) const RUNTIME: &str = r#"
@@ -355,8 +383,7 @@ final class __DoriaPendingRequest
     private readonly FFI\CData $error;
 
     public function __construct(private FFI\CData $view, private readonly FFI $runtime,
-        private readonly __DoriaCell $receiver, private readonly string $getter,
-        private readonly bool $getterUsesHome, private readonly FFI\CData $group)
+        private readonly __DoriaPendingMember $member, private readonly FFI\CData $group)
     {
         $this->tag = $runtime->new("uint64_t[1]");
         $this->count = $runtime->new("size_t[1]");
@@ -389,11 +416,7 @@ final class __DoriaPendingRequest
     private function freshSource(): FFI\CData
     {
         // Ordinary getter dispatch precedes FFI, preserving its original Error.
-        $owner = $this->receiver->value;
-        $getter = $this->getter;
-        $source = $this->getterUsesHome ? $owner->$getter($this->receiver) : $owner->$getter();
-        if ($source instanceof __DoriaCell) { $source = $source->value; }
-        return $source->__doriaNativeReadinessSource();
+        return $this->member->source();
     }
 
     private function finishConfiguration(int $code): void
@@ -457,18 +480,8 @@ final class __DoriaPendingRequest
 
     public function readOutcome(): ?__DoriaReadOutcome
     {
-        $this->readOutcomeResult();
-        if (!__DoriaValueResult::$present) { return null; }
-        $value = __DORIA_READ_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0);
-        __DoriaValueResult::clear();
-        return $value;
-    }
-
-    public function readOutcomeResult(): void
-    {
-        __DoriaValueResult::clear();
-        if (!$this->observe()) { return; }
-        match ($this->tag[0]) {
+        if (!$this->observe()) { return null; }
+        return match ($this->tag[0]) {
             0 => __DORIA_READ_DATA_RESULT__($this->count[0]),
             1 => __DORIA_READ_BLOCK_RESULT__(),
             2 => __DORIA_READ_EOF_RESULT__(),
@@ -478,18 +491,8 @@ final class __DoriaPendingRequest
 
     public function writeOutcome(): ?__DoriaWriteOutcome
     {
-        $this->writeOutcomeResult();
-        if (!__DoriaValueResult::$present) { return null; }
-        $value = __DORIA_WRITE_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0);
-        __DoriaValueResult::clear();
-        return $value;
-    }
-
-    public function writeOutcomeResult(): void
-    {
-        __DoriaValueResult::clear();
-        if (!$this->observe()) { return; }
-        match ($this->tag[0]) {
+        if (!$this->observe()) { return null; }
+        return match ($this->tag[0]) {
             0 => __DORIA_WRITE_DATA_RESULT__($this->count[0]),
             1 => __DORIA_WRITE_BLOCK_RESULT__(),
         };
@@ -539,7 +542,7 @@ function __doria_native_io_reason(int $reason): __DoriaStdIoIoErrorReason
 
 final class __DoriaFileOwner
 {
-    public readonly __DoriaCell $readinessSource;
+    public readonly __DoriaReadinessSource $readinessSource;
     private ?FFI\CData $storageAddress;
     private readonly FFI\CData $statusAddress;
 
@@ -551,8 +554,8 @@ final class __DoriaFileOwner
         $this->storageAddress = $address ?? FFI::addr($storage[0]);
         $this->statusAddress = FFI::addr($status);
         // Cache the non-owning view at file creation, never on a getter or transfer.
-        $this->readinessSource = new __DoriaCell(__DoriaReadinessSource::__doriaFromReadinessSource(
-            $runtime->dr_v1_file_object_readiness_source($this->storageAddress)));
+        $this->readinessSource = __DoriaReadinessSource::__doriaFromReadinessSource(
+            $runtime->dr_v1_file_object_readiness_source($this->storageAddress));
     }
 
     public static function open(int $access, string $path,
@@ -629,29 +632,11 @@ final class __DoriaFileOwner
 
     public function read(__DoriaByteRegion $destination): __DoriaReadOutcome
     {
-        $this->readResult($destination);
-        $value = __DORIA_READ_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0);
-        __DoriaValueResult::clear();
-        return $value;
-    }
-
-    public function readResult(__DoriaByteRegion $destination): void
-    {
-        $this->readRange($destination->__doriaNativeStorage(true),
-            $destination->__doriaRegionOffset(), count($destination));
-    }
-
-    public function readFields(WeakReference $storage, int $offset, int $length): void
-    {
-        $this->readRange(__DoriaByteRegion::__doriaNativeSource($storage), $offset, $length);
-    }
-
-    private function readRange(__DoriaBytes $source, int $offset, int $length): void
-    {
-        __DoriaValueResult::clear();
+        $source = $destination->__doriaNativeStorage(true);
         $code = $this->runtime->dr_v1_host_file_object_read($this->native(),
-            $source->__doriaNativeBase(), count($source), $offset, $length, $this->statusAddress);
-        match ($code) {
+            $source->__doriaNativeBase(), count($source), $destination->__doriaRegionOffset(),
+            count($destination), $this->statusAddress);
+        return match ($code) {
             0 => __DORIA_READ_DATA_RESULT__($this->status->value),
             1 => __DORIA_READ_BLOCK_RESULT__(),
             2 => __DORIA_READ_EOF_RESULT__(),
@@ -659,31 +644,13 @@ final class __DoriaFileOwner
         };
     }
 
-    public function write(__DoriaByteRegion $source): __DoriaWriteOutcome
+    public function write(__DoriaByteRegion $region): __DoriaWriteOutcome
     {
-        $this->writeResult($source);
-        $value = __DORIA_WRITE_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0);
-        __DoriaValueResult::clear();
-        return $value;
-    }
-
-    public function writeResult(__DoriaByteRegion $source): void
-    {
-        $this->writeRange($source->__doriaNativeStorage(false),
-            $source->__doriaRegionOffset(), count($source));
-    }
-
-    public function writeFields(WeakReference $storage, int $offset, int $length): void
-    {
-        $this->writeRange(__DoriaByteRegion::__doriaNativeSource($storage), $offset, $length);
-    }
-
-    private function writeRange(__DoriaBytes $source, int $offset, int $length): void
-    {
-        __DoriaValueResult::clear();
+        $source = $region->__doriaNativeStorage(false);
         $code = $this->runtime->dr_v1_host_file_object_write($this->native(),
-            $source->__doriaNativeBase(), count($source), $offset, $length, $this->statusAddress);
-        match ($code) {
+            $source->__doriaNativeBase(), count($source), $region->__doriaRegionOffset(),
+            count($region), $this->statusAddress);
+        return match ($code) {
             0 => __DORIA_WRITE_DATA_RESULT__($this->status->value),
             1 => __DORIA_WRITE_BLOCK_RESULT__(),
             default => self::throwFailure($this->status, __DoriaStdIoIoOperation::Write, $this->path, $this->target),
@@ -751,12 +718,6 @@ final class __DoriaFileOwner
     {
         $request->configureFile($this->native(), $region->__doriaNativeStorage($reading),
             $region->__doriaRegionOffset(), count($region));
-    }
-
-    public function prepareFields(__DoriaPendingRequest $request, WeakReference $storage,
-        int $offset, int $length, bool $reading): void
-    {
-        $request->configureFile($this->native(), __DoriaByteRegion::__doriaNativeSource($storage), $offset, $length);
     }
 
     public function drop(): void
@@ -1049,9 +1010,6 @@ foreach ([0, 1, 1000] as $iterations) {{
     __DoriaConstructorProbe::reset();
     if ({}($iterations) !== 20 * $iterations) {{ throw new LogicException('region record value changed'); }}
     if (__DoriaConstructorProbe::count('__DoriaByteRegion') !== 0) {{ throw new LogicException('region descriptor boxed in loop'); }}
-    foreach ([__DORIA_REGION_CELLS__] as $cell) {{
-        if (__DoriaConstructorProbe::count($cell) !== 0) {{ throw new LogicException('region descriptor replaced by a loop cell'); }}
-    }}
     if (__DoriaConstructorProbe::live() !== 0) {{ throw new LogicException('region transport retained its byte owner'); }}
 }}
 $GLOBALS['__doriaTestTraceRegions'] = false;
@@ -1063,11 +1021,7 @@ unset($boxed, $owner);
 echo "region records passed\n";
 "#,
             php_function_name("regionLoop")
-        ).replace("__DORIA_REGION_LOOP__", &php_function_name("regionLoop"))
-        .replace("__DORIA_REGION_CELLS__", &[
-            crate::types::ByteRegionKind::Readonly, crate::types::ByteRegionKind::Writable,
-        ].into_iter().map(|kind| emit_php_string_literal(&value_result::cell_name(kind.source_name())))
-            .collect::<Vec<_>>().join(", "));
+        ).replace("__DORIA_REGION_LOOP__", &php_function_name("regionLoop"));
         match &mut php {
             BackendOutput::Text { contents, .. }
             | BackendOutput::TextWithRuntime { contents, .. } => {
@@ -2132,38 +2086,32 @@ function main(): void {
 function membershipCheck(bool $condition, string $message): void {
     if (!$condition) { throw new LogicException($message); }
 }
-// Invoke the emitted typed boundary without assuming a parameter's cell plan.
-function membershipCall(string $function, __DoriaCell ...$homes): mixed {
-    $parameters = (new ReflectionFunction($function))->getParameters();
-    $arguments = [];
-    foreach ($homes as $index => $home) {
-        $type = $parameters[$index]->getType();
-        membershipCheck($type instanceof ReflectionNamedType, 'missing parameter transport');
-        $arguments[] = $type->getName() === '__DoriaCell' ? $home : $home->value;
-    }
-    return $function(...$arguments);
+// Invoke the emitted function with the caller's variables, by reference where
+// a parameter takes one.
+function membershipCall(string $function, mixed &...$homes): mixed {
+    return $function(...$homes);
 }
-$set = new __DoriaCell($calls['makeSet']());
-$other = new __DoriaCell($calls['makeSet']());
-$stream = new __DoriaCell($calls['makeStream']());
-$foreignStream = new __DoriaCell($calls['makeStream']());
-$key = new __DoriaCell(membershipCall($calls['admit'], $set, $stream));
-$foreign = new __DoriaCell(membershipCall($calls['admit'], $other, $foreignStream));
-$reflection = new ReflectionObject($set->value);
+$set = $calls['makeSet']();
+$other = $calls['makeSet']();
+$stream = $calls['makeStream']();
+$foreignStream = $calls['makeStream']();
+$key = membershipCall($calls['admit'], $set, $stream);
+$foreign = membershipCall($calls['admit'], $other, $foreignStream);
+$reflection = new ReflectionObject($set);
 $statusProperty = $reflection->getProperty('__doriaReadinessStatus');
 $addressProperty = $reflection->getProperty('__doriaReadinessStatusAddress');
 $keyProperty = $reflection->getProperty('__doriaReadinessKey');
 $membersProperty = $reflection->getProperty('__doriaReadinessPendingMembers');
-$status = $statusProperty->getValue($set->value);
-$statusAddress = $addressProperty->getValue($set->value);
-$nativeKey = $keyProperty->getValue($set->value);
-membershipCheck($status !== $statusProperty->getValue($other->value)
-    && $statusAddress !== $addressProperty->getValue($other->value)
-    && $nativeKey !== $keyProperty->getValue($other->value), 'sets share operation scratch');
+$status = $statusProperty->getValue($set);
+$statusAddress = $addressProperty->getValue($set);
+$nativeKey = $keyProperty->getValue($set);
+membershipCheck($status !== $statusProperty->getValue($other)
+    && $statusAddress !== $addressProperty->getValue($other)
+    && $nativeKey !== $keyProperty->getValue($other), 'sets share operation scratch');
 $statusAddress[0]->value = PHP_INT_MAX;
 membershipCheck($status->value === PHP_INT_MAX
-    && $statusProperty->getValue($other->value)->value !== PHP_INT_MAX, 'status address lost its owner');
-$member = $membersProperty->getValue($set->value)[$key->value->__doriaRegistrationIdentity()]->receiver;
+    && $statusProperty->getValue($other)->value !== PHP_INT_MAX, 'status address lost its owner');
+$member = $membersProperty->getValue($set)[$key->__doriaRegistrationIdentity()]->receiver;
 $sourceLines = file(__FILE__);
 $lookupBodies = 0;
 foreach ($reflection->getMethods() as $method) {
@@ -2172,21 +2120,22 @@ foreach ($reflection->getMethods() as $method) {
     if (!str_contains($body, '->dr_v1_readiness_set_get_source(')
         && !str_contains($body, '->dr_v1_readiness_set_remove_source(')) { continue; }
     $lookupBodies++;
-    foreach (['$runtime->new(', 'FFI::addr(', 'new __DoriaCell(', '->__doriaNativeRegistration()'] as $allocation) {
+    foreach (['$runtime->new(', 'FFI::addr(', 'new __DoriaPendingMember(', '->__doriaNativeRegistration()'] as $allocation) {
         membershipCheck(!str_contains($body, $allocation), 'lookup constructs fresh transport');
     }
 }
-membershipCheck($lookupBodies === 3, 'membership entry points were not checked');
+// Access, writable access and removal share one lookup.
+membershipCheck($lookupBodies === 1, 'membership entry points were not checked');
 for ($round = 0; $round < 1000; ++$round) {
     $readonly = membershipCall($calls['readMember'], $set, $key);
     $writable = membershipCall($calls['writeMember'], $set, $key);
     membershipCheck($readonly === $member && $writable === $member, 'member home was rebuilt');
     membershipCall($calls['bump'], $writable);
-    membershipCheck($statusProperty->getValue($set->value) === $status
-        && $addressProperty->getValue($set->value) === $statusAddress
-        && $keyProperty->getValue($set->value) === $nativeKey, 'operation scratch was replaced');
+    membershipCheck($statusProperty->getValue($set) === $status
+        && $addressProperty->getValue($set) === $statusAddress
+        && $keyProperty->getValue($set) === $nativeKey, 'operation scratch was replaced');
 }
-membershipCheck($member->value->count === 1000, 'writable access did not update the original owner');
+membershipCheck($member->count === 1000, 'writable access did not update the original owner');
 foreach (['readMember', 'writeMember', 'retire'] as $operation) {
     try {
         membershipCall($calls[$operation], $set, $foreign);
@@ -2202,29 +2151,29 @@ foreach (['readMember', 'writeMember', 'retire'] as $operation) {
         'rejected operation changed the member');
 }
 $returned = membershipCall($calls['retire'], $set, $key);
-membershipCheck($returned === $member->value && $returned->count === 1000, 'removal replaced the owner');
+membershipCheck($returned === $member && $returned->count === 1000, 'removal replaced the owner');
 __doria_drop_value($returned);
-$replacement = new __DoriaCell($calls['makeStream']());
-$next = new __DoriaCell(membershipCall($calls['admit'], $set, $replacement));
+$replacement = $calls['makeStream']();
+$next = membershipCall($calls['admit'], $set, $replacement);
 $nextMember = membershipCall($calls['readMember'], $set, $next);
-membershipCheck($nextMember !== $member && $nextMember->value->count === 0, 'registration reused a stale home');
+membershipCheck($nextMember !== $member && $nextMember->count === 0, 'registration reused a stale home');
 foreach (['readMember', 'writeMember', 'retire'] as $operation) {
     try {
         membershipCall($calls[$operation], $set, $key);
         throw new LogicException('stale registration was accepted');
     } catch (__DoriaCheckedError $caught) { $caught->dropError(); unset($caught); }
 }
-membershipCheck($statusProperty->getValue($set->value) === $status
-    && $addressProperty->getValue($set->value) === $statusAddress
-    && $keyProperty->getValue($set->value) === $nativeKey, 'registration replaced owner scratch');
+membershipCheck($statusProperty->getValue($set) === $status
+    && $addressProperty->getValue($set) === $statusAddress
+    && $keyProperty->getValue($set) === $nativeKey, 'registration replaced owner scratch');
 membershipCheck(membershipCall($calls['readMember'], $set, $next) === $nextMember, 'stale rejection corrupted reuse');
-$retiredSet = $set->value;
-__doria_drop_value($set->value);
+$retiredSet = $set;
+__doria_drop_value($set);
 membershipCheck($statusProperty->getValue($retiredSet) === null
     && $addressProperty->getValue($retiredSet) === null
     && $keyProperty->getValue($retiredSet) === null, 'set teardown retained operation scratch');
 __doria_drop_value($retiredSet);
-__doria_drop_value($other->value);
+__doria_drop_value($other);
 membershipCheck($calls['dropCount']() === 3, 'registered owners did not drop exactly once');
 echo "stable membership scratch; original borrowed homes; exact cleanup\n";
 "#);
@@ -2279,10 +2228,19 @@ function main(): void throws IoError {
 }
 "#,
         );
-        for direction in ["1, 0", "0, 1", "1, 1"] {
-            assert!(contents(&php).contains(&format!(
-                "$code = $runtime->dr_v1_readiness_set_add_host_pending_source($this->__doriaReadinessSet, $source, {direction}, $nativeKey"
-            )));
+        // Each registration passes its stream's read and write directions to
+        // the one pending-source admission.
+        assert!(contents(&php).contains(
+            "$runtime->dr_v1_readiness_set_add_host_pending_source($this->__doriaReadinessSet, $source,\n                    (int) $pendingRead, (int) $pendingWrite, $nativeKey"
+        ));
+        for direction in ["true, false", "false, true", "true, true"] {
+            assert!(
+                contents(&php)
+                    .lines()
+                    .any(|line| line.contains("->__doriaRegister(")
+                        && line.contains(&format!(", {direction}, "))),
+                "{direction}"
+            );
         }
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("input"), b"ABC").unwrap();
@@ -2293,7 +2251,7 @@ function main(): void throws IoError {
     }
 
     #[test]
-    fn pending_completion_dispatch_uses_checked_field_result_entries() {
+    fn pending_completion_dispatch_calls_the_members_own_entries() {
         let mut php = compile(
             "pending-field-results.doria",
             r#"
@@ -2322,22 +2280,21 @@ try {
         foreach (['prepareRead', 'prepareWrite', 'completeRead', 'completeWrite'] as $operation) {
             $method = (new ReflectionProperty($member, $operation))->getValue($member);
             if ($method === null) { continue; }
-            [$name, $flags] = $method;
             $completion = str_starts_with($operation, 'complete');
-            if ((($flags & 8) !== 0) !== $completion) {
-                throw new LogicException('checked completion mode was not preserved');
-            }
-            if (($flags & 16) === 0) { throw new LogicException('pending operation lost scalar region arguments'); }
-            $entry = new ReflectionMethod($member->receiver->value, $name);
-            $prefix = $completion ? '__doriaFieldArgumentsResult' : '__doriaFieldArguments';
-            $region = 1 + (($flags & 1) !== 0 ? 1 : 0);
+            $entry = new ReflectionMethod($member->receiver, $method);
             $parameters = $entry->getParameters();
-            if (!str_starts_with($name, $prefix)
-                || $entry->getReturnType()?->getName() !== 'void'
-                || count($parameters) !== $region + 5
-                || $parameters[$region]->getType()?->getName() !== 'int'
-                || $parameters[$region + 1]->getType()?->getName() !== 'bool') {
-                throw new LogicException('pending entry disagrees with its checked argument/result transport');
+            // Preparation returns nothing; completion returns the outcome, or
+            // null while the transfer is still pending.
+            $result = $entry->getReturnType();
+            if (count($parameters) !== 2
+                || $parameters[1]->getType()?->getName() !== '__DoriaByteRegion'
+                || ($completion
+                    ? !($result instanceof ReflectionNamedType) || !$result->allowsNull()
+                        || in_array($result->getName(), ['void', 'mixed', 'null'], true)
+                    : $result?->getName() !== 'void')) {
+                throw new LogicException('pending entry does not take its request and region and return its outcome: '
+                    . $method . ' ' . implode(', ', array_map(fn ($parameter) => $parameter->getType() . ($parameter->isPassedByReference() ? ' &' : ''), $parameters))
+                    . ' -> ' . $result);
             }
             if ($completion) {
                 ++$completions;
@@ -2350,14 +2307,14 @@ try {
 } finally {
     __doria_drop_value($set);
 }
-echo "checked field completion entries\n";
+echo "pending member entries\n";
 "#,
         );
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("input"), b"ABC").unwrap();
         let output = run(&php, &fixture).expect("PHP/FFI is required for completion dispatch");
         assert_eq!(output.status.code(), Some(0), "{output:?}");
-        assert_eq!(output.stdout, b"checked field completion entries\n");
+        assert_eq!(output.stdout, b"pending member entries\n");
         assert!(output.stderr.is_empty(), "{output:?}");
     }
 
@@ -2456,8 +2413,7 @@ function addressCheck(bool $condition, string $message): void {
     if (!$condition) { throw new LogicException($message); }
 }
 $source = file(__FILE__);
-foreach (['native', 'readResult', 'readFields', 'readRange', 'writeResult', 'writeFields', 'writeRange',
-    'close', 'control', 'prepare', 'prepareFields', 'drop'] as $method) {
+foreach (['native', 'read', 'write', 'close', 'control', 'prepare', 'drop'] as $method) {
     $reflection = new ReflectionMethod(__DoriaFileOwner::class, $method);
     $body = implode('', array_slice($source, $reflection->getStartLine() - 1,
         $reflection->getEndLine() - $reflection->getStartLine() + 1));
@@ -2480,29 +2436,28 @@ $write = $bytes->getRegion(0, 2, 0, 0, '');
 $read = $bytes->getWritableRegion(0, 2, 0, 0, '');
 for ($iteration = 0; $iteration < 1000; ++$iteration) {
     addressCheck($first->seek(0, $start) === 0, 'seek failed');
-    $first->writeResult($write);
-    addressCheck(__DoriaValueResult::$tag === 0 && __DoriaValueResult::$field0 === 2, 'write lost progress');
+    $outcome = $first->write($write);
+    addressCheck($outcome->__doriaMatchesCase(0) && $outcome->__doriaPayloadAt(0) === 2, 'write lost progress');
     $first->seek(0, $start);
     $bytes->set(0, 0, 0, 0, '');
     $bytes->set(1, 0, 0, 0, '');
-    $first->readResult($read);
-    addressCheck(__DoriaValueResult::$tag === 0 && __DoriaValueResult::$field0 === 2, 'read lost progress');
+    $outcome = $first->read($read);
+    addressCheck($outcome->__doriaMatchesCase(0) && $outcome->__doriaPayloadAt(0) === 2, 'read lost progress');
     addressCheck($bytes->get(0, 0, 0, '') === 65 && $bytes->get(1, 0, 0, '') === 66, 'read selected different storage');
     addressCheck($second->inspect(5) === 4 && $status[0]->value === 2, 'file owners share status storage');
     addressCheck($addressProperty->getValue($first) === $address
         && $statusProperty->getValue($first) === $status, 'file address views were rebuilt');
 }
 $wide = __DoriaBytes::fromArray([7, 65, 66, 9], 0, 0, '');
-$storage = $wide->getRegion(0, 4, 0, 0, '')->__doriaRegionStorage();
 for ($iteration = 0; $iteration < 1000; ++$iteration) {
     $first->seek(0, $start);
-    $first->writeFields($storage, 1, 2);
-    addressCheck(__DoriaValueResult::$tag === 0 && __DoriaValueResult::$field0 === 2, 'interior write lost progress');
+    $outcome = $first->write($wide->getRegion(1, 2, 0, 0, ''));
+    addressCheck($outcome->__doriaMatchesCase(0) && $outcome->__doriaPayloadAt(0) === 2, 'interior write lost progress');
     $first->seek(0, $start);
     $wide->set(1, 0, 0, 0, '');
     $wide->set(2, 0, 0, 0, '');
-    $first->readFields($storage, 1, 2);
-    addressCheck(__DoriaValueResult::$tag === 0 && __DoriaValueResult::$field0 === 2, 'interior read lost progress');
+    $outcome = $first->read($wide->getWritableRegion(1, 2, 0, 0, ''));
+    addressCheck($outcome->__doriaMatchesCase(0) && $outcome->__doriaPayloadAt(0) === 2, 'interior read lost progress');
     addressCheck($wide->toArray() === [7, 65, 66, 9], 'interior transfer selected different bytes');
 }
 $copy = __DoriaBytes::fromArray([1, 2, 3, 4, 5, 6], 0, 0, '');
@@ -2672,7 +2627,7 @@ function main(): void throws IoError {
     }
 
     #[test]
-    fn native_bytes_preserve_copy_parameters_and_project_real_borrow_cells() {
+    fn native_bytes_preserve_copy_parameters_and_share_one_native_base() {
         let mut php = compile(
             "native-byte-borrow.doria",
             r#"
@@ -2702,20 +2657,17 @@ function main(): void throws IoError {
         let BackendOutput::TextWithRuntime { contents, .. } = &mut php else {
             panic!("file transfer fixture must use native bytes");
         };
-        // A writable Copy parameter lends its caller's byte (Andrew's ruling of
-        // 2026-11-21, "Writable always borrows"). Exercise the borrowed-slot
-        // carrier directly as well.
+        // A writable Copy parameter lends its caller's byte (Decision 0148,
+        // "Writable always borrows"). The native base and the owner name the
+        // same byte.
         contents.push_str(
             r#"
 $owner = __DoriaBytes::fromArray([65, 66, 67], 0, 0, "");
-$cell = $owner->__doriaBorrowCell(1, 0, 0, "");
-$cell->value = 88;
-$cell->value += 1;
-$cell->value += 1;
+$owner->set(1, 90, 0, 0, "");
 $pointer = $owner->__doriaNativeBase();
 echo $pointer[1] . "\n";
 $pointer[1] = 91;
-echo $cell->value . "\n";
+echo $owner->get(1, 0, 0, "") . "\n";
 "#,
         );
         let fixture = Fixture::new();

@@ -12,129 +12,48 @@ final class __TestStandardReadiness
 
 final class __TestPendingDispatch
 {
-    public WeakReference $receiver;
-    public WeakReference $request;
-    public WeakReference $region;
-    public bool $present = true;
-    public int $tag = 0;
-    public int $count = 0;
-    public bool $fail = false;
+    public ?object $request = null;
+    public ?__DoriaByteRegion $region = null;
 
-    public function __construct(private readonly int $flags) {}
-
-    private function accept(string $method, mixed $first, mixed $second, mixed $third): string
+    private function accept(string $method, object $request, __DoriaByteRegion $region): string
     {
-        if (($this->flags & 1) !== 0) {
-            if ($first !== $this->receiver->get()) { throw new LogicException('receiver home changed'); }
-            $request = $second;
-            $region = $third;
-        } else {
-            if ($third !== null) { throw new LogicException('unexpected receiver argument'); }
-            $request = $first;
-            $region = $second;
-        }
-        $requestHome = $this->request->get();
-        $regionHome = $this->region->get();
-        if ($request !== (($this->flags & 2) !== 0 ? $requestHome : $requestHome->value)
-            || $region !== (($this->flags & 4) !== 0 ? $regionHome : $regionHome->value)) {
+        if ($request !== $this->request || $region !== $this->region) {
             throw new LogicException('callback argument transport changed');
         }
         return $method;
     }
 
-    public function prepareRead(mixed $first, mixed $second, mixed $third = null): string
-    { return $this->accept(__FUNCTION__, $first, $second, $third); }
-    public function completeRead(mixed $first, mixed $second, mixed $third = null): string
-    { return $this->accept(__FUNCTION__, $first, $second, $third); }
-    public function prepareWrite(mixed $first, mixed $second, mixed $third = null): string
-    { return $this->accept(__FUNCTION__, $first, $second, $third); }
-    public function completeWrite(mixed $first, mixed $second, mixed $third = null): string
-    { return $this->accept(__FUNCTION__, $first, $second, $third); }
-
-    private function publish(string $method, mixed $first, mixed $second, mixed $third): void
-    {
-        $this->accept($method, $first, $second, $third);
-        if ($this->present) {
-            __DoriaValueResult::$type = 1;
-            __DoriaValueResult::$tag = $this->tag;
-            __DoriaValueResult::$present = true;
-            __DoriaValueResult::$fields = $this->tag === 0 ? 1 : 0;
-            __DoriaValueResult::$field0 = $this->tag === 0 ? $this->count : null;
-        }
-        if ($this->fail) { throw new LogicException('field dispatch failed'); }
-    }
-
-    public function completeReadFields(mixed $first, mixed $second, mixed $third = null): void
-    { $this->publish('completeRead', $first, $second, $third); }
-    public function completeWriteFields(mixed $first, mixed $second, mixed $third = null): void
-    { $this->publish('completeWrite', $first, $second, $third); }
+    public function prepareRead(object $request, __DoriaByteRegion $region): string
+    { return $this->accept(__FUNCTION__, $request, $region); }
+    public function completeRead(object $request, __DoriaByteRegion $region): string
+    { return $this->accept(__FUNCTION__, $request, $region); }
+    public function prepareWrite(object $request, __DoriaByteRegion $region): string
+    { return $this->accept(__FUNCTION__, $request, $region); }
+    public function completeWrite(object $request, __DoriaByteRegion $region): string
+    { return $this->accept(__FUNCTION__, $request, $region); }
 }
 
-for ($flags = 0; $flags < 8; ++$flags) {
-    $probe = new __TestPendingDispatch($flags);
-    $requestValue = $regionValue = null;
-    $receiver = __DoriaCell::borrowed($probe);
-    $requestHome = __DoriaCell::borrowed($requestValue);
-    $regionHome = __DoriaCell::borrowed($regionValue);
-    $probe->receiver = WeakReference::create($receiver);
-    $probe->request = WeakReference::create($requestHome);
-    $probe->region = WeakReference::create($regionHome);
-    $member = new __DoriaPendingMember($receiver, 'unused', false,
-        ['prepareRead', $flags], ['completeRead', $flags],
-        ['prepareWrite', $flags], ['completeWrite', $flags]);
-    for ($round = 0; $round < 2; ++$round) {
-        $requestValue = new stdClass();
-        $regionValue = new stdClass();
-        foreach ([true, false] as $reading) {
-            foreach ([true, false] as $preparing) {
-                $expected = ($preparing ? 'prepare' : 'complete') . ($reading ? 'Read' : 'Write');
-                if ($member->dispatch($preparing, $reading, $requestHome, $regionHome) !== $expected) {
-                    throw new LogicException('callback phase or direction changed');
-                }
-            }
-        }
-    }
-    $fields = new __DoriaPendingMember($receiver, 'unused', false,
-        null, ['completeReadFields', $flags | 8], null, ['completeWriteFields', $flags | 8]);
+// A member dispatches each phase and direction to the stream's own method,
+// with the group's request and region, and follows its slot in the set.
+$probes = [new __TestPendingDispatch()];
+$member = new __DoriaPendingMember($probes[0], 'unused',
+    'prepareRead', 'completeRead', 'prepareWrite', 'completeWrite');
+$dispatchBytes = __DoriaBytes::fromArray([1, 2], 0, 0, '');
+for ($round = 0; $round < 2; ++$round) {
+    if ($round === 1) { $probes[0] = new __TestPendingDispatch(); }
+    $probe = $probes[0];
+    $probe->request = new stdClass();
+    $probe->region = $dispatchBytes->getRegion($round, 1, 0, 0, '');
     foreach ([true, false] as $reading) {
-        foreach ([[true, 0, 0], [true, 0, 7], [true, 1, 0], [true, 2, 0],
-            [true, 3, 0], [false, 0, 99]] as [$present, $tag, $count]) {
-            if (!$reading && $tag > 1) { continue; }
-            $probe->present = $present;
-            $probe->tag = $tag;
-            $probe->count = $count;
-            __DoriaValueResult::$present = true;
-            __DoriaValueResult::$fields = 1;
-            __DoriaValueResult::$tag = 0;
-            __DoriaValueResult::$field0 = 999;
-            if ($fields->dispatch(false, $reading, $requestHome, $regionHome) !== null
-                || !$fields->fieldResult || $fields->resultTag !== ($present ? $tag : 4)
-                || $fields->resultCount !== ($present && $tag === 0 ? $count : 0)
-                || __DoriaValueResult::$present || __DoriaValueResult::$fields !== 0
-                || __DoriaValueResult::$field0 !== null) {
-                throw new LogicException('field completion changed presence, tag, count or cleanup');
+        foreach ([true, false] as $preparing) {
+            $expected = ($preparing ? 'prepare' : 'complete') . ($reading ? 'Read' : 'Write');
+            if ($member->dispatch($preparing, $reading, $probe->request, $probe->region) !== $expected) {
+                throw new LogicException('callback phase, direction or receiver changed');
             }
         }
-        $probe->present = true;
-        $probe->tag = 0;
-        $probe->count = 7;
-        $probe->fail = true;
-        try {
-            $fields->dispatch(false, $reading, $requestHome, $regionHome);
-            throw new LogicException('field completion failure was lost');
-        } catch (LogicException $error) {
-            if ($error->getMessage() !== 'field dispatch failed') { throw $error; }
-        }
-        unset($error);
-        $probe->fail = false;
-        if ($fields->resultTag !== 4 || $fields->resultCount !== 0
-            || __DoriaValueResult::$present || __DoriaValueResult::$fields !== 0
-            || __DoriaValueResult::$field0 !== null) {
-            throw new LogicException('failed field completion retained a stale result');
-        }
     }
-    unset($probe, $receiver, $requestHome, $regionHome, $member, $fields);
 }
+unset($probes, $probe, $member, $dispatchBytes);
 
 final class __TestStandardPending
 {
@@ -148,17 +67,13 @@ final class __TestStandardPending
     public ?WeakReference $regionHome = null;
     private __TestStandardReadiness $readiness;
 
-    public function __construct(public readonly int $stream, private readonly bool $usesHome,
-        private readonly string $failure = '', public readonly int $dispatchFlags = 0)
+    public function __construct(public readonly int $stream, private readonly string $failure = '')
     {
         $this->readiness = new __TestStandardReadiness($stream);
     }
 
-    public function source(?__DoriaCell $home = null): mixed
+    public function source(): __TestStandardReadiness
     {
-        if (($home !== null) !== $this->usesHome || ($home !== null && $home->value !== $this)) {
-            throw new LogicException('fresh getter lost its original receiver home');
-        }
         ++$this->getters;
         if ($this->failure === 'getter' && $this->getters === 3) {
             try {
@@ -172,59 +87,40 @@ final class __TestStandardPending
                 throw $caught;
             }
         }
-        return $this->usesHome ? __DoriaCell::borrowed($this->readiness) : $this->readiness;
+        return $this->readiness;
     }
 
-    private function argument(mixed $value, int $flag, ?WeakReference &$home): mixed
+    // The group passes one request for the life of a transfer, and the
+    // region of the current submission.
+    private function accept(object $request, __DoriaByteRegion $region): __DoriaPendingRequest
     {
-        if (($value instanceof __DoriaCell) !== (($this->dispatchFlags & $flag) !== 0)) {
-            throw new LogicException('callback lost its checked argument mode');
-        }
-        if (!$value instanceof __DoriaCell) { return $value; }
-        if (!$value->borrowed || !$value->live) { throw new LogicException('callback home is not live'); }
-        if ($home === null) { $home = WeakReference::create($value); }
-        if ($home->get() !== $value) { throw new LogicException('callback home was rebuilt'); }
-        return $value->value;
-    }
-
-    public function prepare(mixed $request, mixed $region): void
-    {
-        $request = $this->argument($request, 2, $this->requestHome);
-        $region = $this->argument($region, 4, $this->regionHome);
-        ++$this->preparations;
-        $stream = $this->failure === 'device' ? 1 : $this->stream;
-        $request->__doriaNativePendingRequest()->configureStandard($stream,
-            $region->__doriaNativeStorage($this->stream === 0), $region->__doriaRegionOffset(), count($region));
-    }
-
-    private function completedRequest(mixed $request, mixed $region): __DoriaPendingRequest
-    {
-        $request = $this->argument($request, 2, $this->requestHome);
-        $region = $this->argument($region, 4, $this->regionHome);
-        ++$this->completions;
+        if ($this->requestHome === null) { $this->requestHome = WeakReference::create($request); }
+        if ($this->requestHome->get() !== $request) { throw new LogicException('callback request was rebuilt'); }
+        $this->regionHome = WeakReference::create($region);
         return $request->__doriaNativePendingRequest();
     }
 
-    public function complete(mixed $request, mixed $region): mixed
+    public function prepare(object $request, __DoriaByteRegion $region): void
     {
-        $request = $this->completedRequest($request, $region);
-        return $this->stream === 0 ? $request->readOutcome() : $request->writeOutcome();
+        $pending = $this->accept($request, $region);
+        ++$this->preparations;
+        $stream = $this->failure === 'device' ? 1 : $this->stream;
+        $pending->configureStandard($stream,
+            $region->__doriaNativeStorage($this->stream === 0), $region->__doriaRegionOffset(), count($region));
     }
 
-    public function completeFields(mixed $request, mixed $region): void
+    public function complete(object $request, __DoriaByteRegion $region): mixed
     {
-        $request = $this->completedRequest($request, $region);
-        if ($this->stream === 0) { $request->readOutcomeResult(); }
-        else { $request->writeOutcomeResult(); }
+        $pending = $this->accept($request, $region);
+        ++$this->completions;
+        return $this->stream === 0 ? $pending->readOutcome() : $pending->writeOutcome();
     }
 }
 
 $runtime = __DoriaNativeIo::get();
 $addressProperties = [];
-$homeProperties = [];
-foreach (['requestHomes', 'regionHomes'] as $name) {
-    $homeProperties[$name] = new ReflectionProperty(__DoriaHostedTransferGroup::class, $name);
-}
+$requestsProperty = new ReflectionProperty(__DoriaHostedTransferGroup::class, 'requests');
+$regionsProperty = new ReflectionProperty(__DoriaHostedTransferGroup::class, 'regions');
 foreach (['statusAddress', 'terminalAddress', 'viewAddress', 'outcomeAddress',
     'controlAddress', 'callerRead', 'key'] as $name) {
     $property = new ReflectionProperty(__DoriaHostedTransferGroup::class, $name);
@@ -232,12 +128,11 @@ foreach (['statusAddress', 'terminalAddress', 'viewAddress', 'outcomeAddress',
     $addressProperties[$name] = $property;
 }
 $source = file(__FILE__);
-foreach (['drive', 'observe', 'observed', 'readRegion', 'readRegionFields', 'resubmit', 'throwResult'] as $name) {
+foreach (['drive', 'observe', 'observed', 'readRegion', 'resubmit', 'throwResult'] as $name) {
     $method = new ReflectionMethod(__DoriaHostedTransferGroup::class, $name);
     $body = implode('', array_slice($source, $method->getStartLine() - 1,
         $method->getEndLine() - $method->getStartLine() + 1));
-    foreach (['FFI::addr(', '->new(', '->cast(', '->__doriaNativeTransferKey(',
-        '__DoriaCell::borrowed('] as $allocation) {
+    foreach (['FFI::addr(', '->new(', '->cast(', '->__doriaNativeTransferKey('] as $allocation) {
         if (str_contains($body, $allocation)) {
             throw new LogicException('group operation rebuilds native scratch: ' . $name);
         }
@@ -249,8 +144,8 @@ $body = implode('', array_slice($source, $method->getStartLine() - 1,
 foreach (['$arguments', '...$'] as $allocation) {
     if (str_contains($body, $allocation)) { throw new LogicException('callback rebuilds argument storage'); }
 }
-$begin = static function(__TestStandardPending $device, bool $usesHome,
-    __DoriaByteRegion $region, FFI\CData &$set): __DoriaHostedTransferGroup {
+$begin = static function(__TestStandardPending $device, __DoriaByteRegion $region,
+    FFI\CData &$set): __DoriaHostedTransferGroup {
     $runtime = __DoriaNativeIo::get();
     $status = $runtime->new('DrIoStatusV1');
     $set = $runtime->dr_v1_readiness_set_new(null, FFI::addr($status));
@@ -274,11 +169,9 @@ $begin = static function(__TestStandardPending $device, bool $usesHome,
         $plan, $message, $path, $system, $transferred, $meta) !== 0) {
         throw new LogicException('standard plan creation failed');
     }
-    $flags = $device->dispatchFlags;
-    $complete = ($flags & 8) !== 0 ? 'completeFields' : 'complete';
-    $member = new __DoriaPendingMember(__DoriaCell::borrowed($device), 'source', $usesHome,
-        $reading ? ['prepare', $flags & 7] : null, $reading ? [$complete, $flags] : null,
-        $reading ? null : ['prepare', $flags & 7], $reading ? null : [$complete, $flags]);
+    $member = new __DoriaPendingMember($device, 'source',
+        $reading ? 'prepare' : null, $reading ? 'complete' : null,
+        $reading ? null : 'prepare', $reading ? null : 'complete');
     // The third element is the operation's kind: 1 a read, 0 a write.
     return __DoriaHostedTransferGroup::begin($set, $plan[0], [['device', $region, (int) $reading]],
         ['device' => $member], null, null);
@@ -288,23 +181,23 @@ foreach ([0, 1, 2] as $stream) {
     $bytes = __DoriaBytes::fromArray([255, 0, 81], 0, 0, 'standard pending');
     $region = $stream === 0 ? $bytes->getWritableRegion(0, 3, 0, 0, '')
         : $bytes->getRegion(0, 3, 0, 0, '');
-    $usesHome = $stream !== 1;
-    $device = new __TestStandardPending($stream, $usesHome, '', ($stream === 0 ? 6 : 0) | 8);
+    $device = new __TestStandardPending($stream);
     $set = $runtime->new('void *');
     $group = null;
-    $homeReferences = [];
+    $requestReferences = [];
     try {
-        $group = $begin($device, $usesHome, $region, $set);
+        $group = $begin($device, $region, $set);
         $addresses = [];
         foreach ($addressProperties as $name => $property) {
             $addresses[$name] = $property->getValue($group);
         }
-        foreach ($homeProperties as $name => $property) {
-            foreach ($property->getValue($group) as $index => $home) {
-                $homeReferences[$name][$index] = WeakReference::create($home);
-            }
+        foreach ($requestsProperty->getValue($group) as $index => $request) {
+            $requestReferences[$index] = WeakReference::create($request);
         }
-        unset($home);
+        unset($request);
+        if ($device->requestHome?->get() !== $requestsProperty->getValue($group)[0]) {
+            throw new LogicException('callback did not receive the group request');
+        }
         if ($group->observe(1, 0, 0) !== 0 || $group->outcome->tag !== 0 || $group->outcome->count !== 3 ||
             $device->getters !== 3 || $device->preparations !== 1 || $device->completions !== 1) {
             throw new LogicException('standard group changed bytes, outcome or callback count');
@@ -369,13 +262,13 @@ foreach ([0, 1, 2] as $stream) {
                     throw new LogicException('group rebuilt native scratch: ' . $name);
                 }
             }
-            foreach ($homeReferences as $name => $references) {
-                foreach ($references as $index => $reference) {
-                    if ($reference->get() !== $homeProperties[$name]->getValue($group)[$index]
-                        || !$reference->get()->live || !$reference->get()->borrowed) {
-                        throw new LogicException('group lost its stable borrowed callback home');
-                    }
+            foreach ($requestReferences as $index => $reference) {
+                if ($reference->get() !== $requestsProperty->getValue($group)[$index]) {
+                    throw new LogicException('group rebuilt its request');
                 }
+            }
+            if ($device->regionHome?->get() !== $regionsProperty->getValue($group)[0]) {
+                throw new LogicException('callback did not receive the submitted region');
             }
         }
         $attempts = ($stream === 0 ? 2 : 1) + $rounds;
@@ -385,10 +278,8 @@ foreach ([0, 1, 2] as $stream) {
         $group?->close();
         $runtime->dr_v1_readiness_set_drop(null, $set);
         $group?->close();
-        foreach ($homeReferences as $references) {
-            foreach ($references as $reference) {
-                if ($reference->get() !== null) { throw new LogicException('closed group retained a callback home'); }
-            }
+        foreach ($requestReferences as $reference) {
+            if ($reference->get() !== null) { throw new LogicException('closed group retained a request'); }
         }
     }
 }
@@ -396,10 +287,10 @@ foreach ([0, 1, 2] as $stream) {
 foreach (['device', 'getter'] as $failure) {
     $bytes = __DoriaBytes::allocate(0, 0, 0, '');
     $region = $bytes->getWritableRegion(0, 0, 0, 0, '');
-    $device = new __TestStandardPending(0, true, $failure, 6);
+    $device = new __TestStandardPending(0, $failure);
     $set = $runtime->new('void *');
     try {
-        $group = $begin($device, true, $region, $set);
+        $group = $begin($device, $region, $set);
         $group->close();
         throw new LogicException('invalid configuration unexpectedly succeeded');
     } catch (__DoriaCheckedError $caught) {
@@ -422,7 +313,7 @@ foreach (['device', 'getter'] as $failure) {
         unset($caught);
         if ($device->requestHome === null || $device->regionHome === null
             || $device->requestHome->get() !== null || $device->regionHome->get() !== null) {
-            throw new LogicException('failed startup retained its callback homes');
+            throw new LogicException('failed startup retained its request or region');
         }
     } finally {
         $runtime->dr_v1_readiness_set_drop(null, $set);

@@ -1,6 +1,6 @@
 //! Program-wide PHP standard I/O uses the canonical native device coordinator.
 
-use super::{php_type_symbol, value_result};
+use super::php_type_symbol;
 
 pub(super) fn emit_runtime(output: &mut String, native: bool) {
     output.push_str(if native {
@@ -15,7 +15,7 @@ pub(super) fn emit_runtime(output: &mut String, native: bool) {
             &php_type_symbol(&format!("Doria\\Std\\Io\\{name}")),
         );
     }
-    output.push_str(&value_result::bind_native_results(runtime));
+    output.push_str(&super::streams::bind_outcomes(runtime));
 }
 
 const RUNTIME: &str = r#"
@@ -41,10 +41,10 @@ final class __DoriaNativeStandardIo
 
     public static function get(): self { return self::$instance ??= new self(); }
 
-    public function source(int $stream, string $class): __DoriaCell
+    public function source(int $stream, string $class): object
     {
-        return $this->sources[$stream] ??= new __DoriaCell($class::__doriaFromReadinessSource(
-            $this->runtime->dr_v1_standard_stream_readiness_source($stream)));
+        return $this->sources[$stream] ??= $class::__doriaFromReadinessSource(
+            $this->runtime->dr_v1_standard_stream_readiness_source($stream));
     }
 
     private function text(?FFI\CData $value): string
@@ -87,29 +87,9 @@ final class __DoriaNativeStandardIo
 
     public function transfer(int $stream, bool $reading, __DoriaByteRegion $region): mixed
     {
-        $this->transferResult($stream, $reading, $region);
-        $value = $reading
-            ? __DORIA_READ_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0)
-            : __DORIA_WRITE_BOX__(__DoriaValueResult::$tag, __DoriaValueResult::$field0);
-        __DoriaValueResult::clear();
-        return $value;
-    }
-
-    public function transferResult(int $stream, bool $reading, __DoriaByteRegion $region): void
-    {
-        $this->transferRange($stream, $reading, $region->__doriaNativeStorage($reading),
-            $region->__doriaRegionOffset(), count($region));
-    }
-
-    public function transferFields(int $stream, bool $reading, WeakReference $storage,
-        int $offset, int $length): void
-    {
-        $this->transferRange($stream, $reading, __DoriaByteRegion::__doriaNativeSource($storage), $offset, $length);
-    }
-
-    private function transferRange(int $stream, bool $reading, __DoriaBytes $source, int $offset, int $length): void
-    {
-        __DoriaValueResult::clear();
+        $source = $region->__doriaNativeStorage($reading);
+        $offset = $region->__doriaRegionOffset();
+        $length = count($region);
         $s = &$this->slots;
         $code = $this->runtime->dr_v1_host_standard_stream_io(null, $stream, $reading ? 1 : 2,
             $source->__doriaNativeBase(), count($source), $offset, $length, $s['tag'], $s['count'],
@@ -121,19 +101,18 @@ final class __DoriaNativeStandardIo
             $count = $s['count'][0];
         } finally { $this->releaseErrors(); }
         if ($reading) {
-            match ($tag) {
+            return match ($tag) {
                 0 => __DORIA_READ_DATA_RESULT__($count),
                 1 => __DORIA_READ_BLOCK_RESULT__(),
                 2 => __DORIA_READ_EOF_RESULT__(),
                 default => __DoriaNativeIo::fail('protocol'),
             };
-        } else {
-            match ($tag) {
-                0 => __DORIA_WRITE_DATA_RESULT__($count),
-                1 => __DORIA_WRITE_BLOCK_RESULT__(),
-                default => __DoriaNativeIo::fail('protocol'),
-            };
         }
+        return match ($tag) {
+            0 => __DORIA_WRITE_DATA_RESULT__($count),
+            1 => __DORIA_WRITE_BLOCK_RESULT__(),
+            default => __DoriaNativeIo::fail('protocol'),
+        };
     }
 
     public function intrinsic(int $operation, ?string $path, string|__DoriaBytes|null $contents,

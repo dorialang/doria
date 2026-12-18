@@ -1,31 +1,12 @@
 //! Fixed-length owned byte storage for the PHP compatibility backend.
 
-use super::value_result;
-
 pub(super) fn emit_runtime(output: &mut String, native: bool) {
     let storage = if native {
         "__DoriaNativeIo::get()->new(\"uint8_t[\" . $length . \"]\")"
     } else {
         "array_fill(0, $length, 0)"
     };
-    output.push_str(
-        &RUNTIME
-            .replace("__DORIA_BYTE_STORAGE__", storage)
-            .replace(
-                "__DORIA_REGION_FIELDS__",
-                &value_result::REGION_FIELDS.to_string(),
-            )
-            .replace(
-                "__DORIA_READONLY_REGION_TYPE__",
-                &value_result::region_result_type(crate::types::ByteRegionKind::Readonly)
-                    .to_string(),
-            )
-            .replace(
-                "__DORIA_WRITABLE_REGION_TYPE__",
-                &value_result::region_result_type(crate::types::ByteRegionKind::Writable)
-                    .to_string(),
-            ),
-    );
+    output.push_str(&RUNTIME.replace("__DORIA_BYTE_STORAGE__", storage));
 }
 
 const RUNTIME: &str = r#"
@@ -38,13 +19,6 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
         private ?FFI\CData $nativeOwner = null)
     {
         $this->regionStorage = WeakReference::create($this);
-    }
-
-    public function __doriaRegionFields(int $offset, int $length, bool $writable,
-        int $start, int $end, string $callable): void
-    {
-        __DoriaByteRegion::__doriaSubregionFields($this->regionStorage, 0, $this->length,
-            true, $offset, $length, $writable, $start, $end, $callable);
     }
 
     public static function __doriaFromNativeBytes(FFI\CData $owner): self
@@ -152,14 +126,6 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
         $this->values[$index] = $value;
     }
 
-    public function __doriaBorrowCell(int $index, int $start, int $end, string $callable): __DoriaCell
-    {
-        $this->checkIndex($index, $start, $end, $callable);
-        // PHP references to CData elements detach from the native slot.
-        // Project through the owner for both storage representations instead.
-        return new __DoriaByteCell($this, $index, $start, $end, $callable);
-    }
-
     /**
      * The one address view of this storage. A native call names a range by this
      * base, this owner's count, and integers; the runtime checks the range and
@@ -204,100 +170,15 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
     }
 }
 
-final class __DoriaByteCell extends __DoriaCell
-{
-    private readonly WeakReference $storage;
-
-    public function __construct(__DoriaBytes $source, private readonly int $index,
-        private readonly int $start, private readonly int $end, private readonly string $callable)
-    {
-        parent::__construct(null);
-        unset($this->value);
-        $this->borrowed = true;
-        $this->storage = WeakReference::create($source);
-    }
-
-    private function source(): __DoriaBytes
-    {
-        if (!$this->live) { throw new LogicException("MIR byte borrow was used after cleanup"); }
-        return $this->storage->get() ?? throw new LogicException("MIR byte borrow outlived its source");
-    }
-
-    public function __get(string $name): mixed
-    {
-        if ($name !== "value") { throw new LogicException("unknown byte cell member"); }
-        return $this->source()->get($this->index, $this->start, $this->end, $this->callable);
-    }
-
-    public function __set(string $name, mixed $value): void
-    {
-        if ($name !== "value") { throw new LogicException("unknown byte cell member"); }
-        $this->source()->set($this->index, $value, $this->start, $this->end, $this->callable);
-    }
-}
-
 final class __DoriaByteRegion implements Countable
 {
     private function __construct(private readonly WeakReference $storage,
         private readonly int $offset, private readonly int $length,
         private readonly bool $writable) {}
 
-    public static function __doriaFromFields(WeakReference $storage, int $offset, int $length, bool $writable): self
-    {
-        return new self($storage, $offset, $length, $writable);
-    }
-
-    public function __doriaRegionStorage(): WeakReference { return $this->storage; }
     public function __doriaRegionOffset(): int { return $this->offset; }
 
-    public static function __doriaSubregionFields(WeakReference $storage, int $sourceOffset,
-        int $sourceLength, bool $sourceWritable, int $offset, int $length, bool $writable,
-        int $start, int $end, string $callable): void
-    {
-        if ($writable && !$sourceWritable) { throw new LogicException("MIR region upgraded readonly access"); }
-        self::checkRegion($sourceLength, $offset, $length, $start, $end, $callable);
-        __DoriaValueResult::clear();
-        __DoriaValueResult::$field0 = $storage;
-        __DoriaValueResult::$field1 = $sourceOffset + $offset;
-        __DoriaValueResult::$field2 = $length;
-        __DoriaValueResult::$fields = __DORIA_REGION_FIELDS__;
-        __DoriaValueResult::$type = $writable ? __DORIA_WRITABLE_REGION_TYPE__ : __DORIA_READONLY_REGION_TYPE__;
-        __DoriaValueResult::$tag = 0;
-        __DoriaValueResult::$present = true;
-    }
-
-    public function __doriaPublishFields(): void
-    {
-        self::__doriaSubregionFields($this->storage, $this->offset, $this->length,
-            $this->writable, 0, $this->length, $this->writable, 0, 0, '');
-    }
-
     /** The live owner of a scalar region; the caller holds it through the native call. */
-    public static function __doriaNativeSource(WeakReference $storage): __DoriaBytes
-    {
-        return $storage->get() ?? throw new LogicException("MIR byte region outlived its source");
-    }
-
-    public static function __doriaGet(WeakReference $storage, int $offset, int $length,
-        int $index, int $start, int $end, string $callable): int
-    {
-        if ($index < 0 || $index >= $length) {
-            __doria_panic("P1301", $start, $end, null, $callable, ["index" => [1, $index], "length" => [2, $length]]);
-        }
-        $source = $storage->get() ?? throw new LogicException("MIR byte region outlived its source");
-        return $source->get($offset + $index, $start, $end, $callable);
-    }
-
-    public static function __doriaSet(WeakReference $storage, int $offset, int $length,
-        bool $writable, int $index, int $value, int $start, int $end, string $callable): void
-    {
-        if (!$writable) { throw new LogicException("MIR region wrote through readonly access"); }
-        if ($index < 0 || $index >= $length) {
-            __doria_panic("P1301", $start, $end, null, $callable, ["index" => [1, $index], "length" => [2, $length]]);
-        }
-        $source = $storage->get() ?? throw new LogicException("MIR byte region outlived its source");
-        $source->set($offset + $index, $value, $start, $end, $callable);
-    }
 
     private static function checkRegion(int $sourceLength, int $offset, int $length,
         int $start, int $end, string $callable): void
@@ -329,18 +210,6 @@ final class __DoriaByteRegion implements Countable
             throw new LogicException("MIR native transfer upgraded readonly access");
         }
         return $this->source();
-    }
-
-    public function __doriaWriteBytes(string $bytes): void
-    {
-        $length = strlen($bytes);
-        if (!$this->writable || $length > $this->length) {
-            throw new LogicException("MIR byte transfer exceeded its writable region");
-        }
-        $source = $this->source();
-        for ($index = 0; $index < $length; ++$index) {
-            $source->set($this->offset + $index, ord($bytes[$index]), 0, 0, "");
-        }
     }
 
     public function getRegion(int $offset, int $length, int $start, int $end, string $callable): self
@@ -394,19 +263,6 @@ final class __DoriaByteRegion implements Countable
         $this->checkIndex($index, $start, $end, $callable);
         $this->source()->set($this->offset + $index, $value, $start, $end, $callable);
     }
-
-    public function __doriaBorrowCell(int $index, int $start, int $end, string $callable): __DoriaCell
-    {
-        if (!$this->writable) { throw new LogicException("MIR region borrowed readonly access as writable"); }
-        $this->checkIndex($index, $start, $end, $callable);
-        return $this->source()->__doriaBorrowCell($this->offset + $index, $start, $end, $callable);
-    }
 }
 
-function __doria_uint8_operation(string $op, int $left, int $right, int $start,
-    int $end, int $rightStart, int $rightEnd, string $callable): int
-{
-    return __doria_integer_operation($op, $left, $right, 8, false, $start, $end, $callable,
-        $rightStart, $rightEnd);
-}
 "#;

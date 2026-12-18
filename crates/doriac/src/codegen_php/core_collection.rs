@@ -1,12 +1,6 @@
 //! Compatibility storage for collections whose checked operations call Doria code.
 
 pub(super) const RUNTIME: &str = r#"
-function __doria_core_insert(__DoriaCell $owner, ?__DoriaCell $key, __DoriaCell $value): __DoriaCell
-{
-    if ($key === null) { $owner->value->addOwned($value); }
-    else { $owner->value->setOwned($key, $value); }
-    return $owner;
-}
 
 final class __DoriaCoreCollection extends __DoriaOrderedCollection implements IteratorAggregate
 {
@@ -56,26 +50,6 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
         } else { array_splice($this->entries, $position, 0, [$entry]); }
     }
 
-    public function setOwned(__DoriaCell $key, __DoriaCell $value): void
-    {
-        [$index, $position] = $this->locate($key->value);
-        if ($index < 0) { $this->insert([__doria_take_cell($key), __doria_take_cell($value)], $position); }
-        else {
-            $previous = $this->entries[$index][1];
-            $this->entries[$index][1] = __doria_take_cell($value);
-            __doria_drop_value($previous);
-        }
-    }
-
-    public function addOwned(__DoriaCell $value): bool
-    {
-        // Unselected inputs retain their caller's full-expression cleanup home.
-        [$index, $position] = $this->locate($value->value);
-        if ($index >= 0) { return false; }
-        $this->insert([null, __doria_take_cell($value)], $position);
-        return true;
-    }
-
     public function get(mixed $key): mixed
     {
         [$index] = $this->locate($key);
@@ -87,31 +61,11 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
         if ($index < 0) { __doria_panic('P1312', $start, $end, null, $callable); }
         return $this->entries[$index][1];
     }
-    public function __doriaBorrowCell(mixed $key, int $start, int $end, string $callable, bool $optional = false): __DoriaCell
-    {
-        [$index] = $this->locate($key);
-        if ($index < 0 && $optional) { return new __DoriaCell(null); }
-        if ($index < 0) { __doria_panic('P1312', $start, $end, null, $callable); }
-        return __DoriaCell::borrowed($this->entries[$index][1]);
-    }
-    public function __doriaBorrowElementCell(string $member): __DoriaCell
-    {
-        if (!$this->entries) { return new __DoriaCell(null); }
-        $index = $member === 'last' ? array_key_last($this->entries) : array_key_first($this->entries);
-        return __DoriaCell::borrowed($this->entries[$index][1]);
-    }
     public function containsKey(mixed $key): bool { return $this->locate($key)[0] >= 0; }
     public function contains(mixed $key): bool
     {
         if ($this->mode !== 4) { return $this->containsKey($key); }
         foreach ($this->entries as $entry) { if (($this->equalsValue)($entry[1], $key)) { return true; } }
-        return false;
-    }
-    public function containsValue(mixed $value, ?callable $equals = null): bool
-    {
-        foreach ($this->entries as $entry) {
-            if ($equals === null ? __doria_equal($entry[1], $value) : $equals($entry[1], $value)) { return true; }
-        }
         return false;
     }
     public function remove(mixed $key): mixed
@@ -167,21 +121,6 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
         }
     }
     private function swap(int $left, int $right): void { [$this->entries[$left], $this->entries[$right]] = [$this->entries[$right], $this->entries[$left]]; }
-    public function pushOwned(__DoriaCell $value): void
-    {
-            $count = count($this->entries);
-            $destination = $count;
-            while ($destination > 0) {
-                $parent = intdiv($destination - 1, 2);
-                if (($this->compareValue)($value->value, $this->element($parent)) !== -1) { break; }
-                $destination = $parent;
-            }
-            $this->entries[] = [null, __doria_take_cell($value)];
-            for ($cursor = $count; $cursor !== $destination; $cursor = $parent) {
-                $parent = intdiv($cursor - 1, 2);
-                $this->swap($cursor, $parent);
-            }
-    }
     public function pop(): mixed
     {
         $last = count($this->entries) - 1;
@@ -201,37 +140,6 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
             $value = $this->duplicateValue === null ? $entry[1] : ($this->duplicateValue)($entry[1]);
             return [$key, $value];
         } catch (__DoriaCheckedError $error) { __doria_drop_value($key); __doria_rethrow_checked_error($error); }
-    }
-    public function fromSource(mixed $source): self
-    {
-        try {
-            if ($this->mode === 0) {
-                foreach ($source as $value) {
-                    [$index, $hash] = $this->locate($value);
-                    if ($index < 0) { $this->appendDuplicate([null, $value]); }
-                }
-            } elseif ($this->mode === 4) {
-                foreach ($source as $value) { $this->entries[] = $this->duplicateEntry([null, $value]); }
-                self::heapify(count($this->entries), false, fn($left, $right) => $this->comparePositions($left, $right), fn($left, $right) => $this->swap($left, $right));
-            } else {
-                // The scratch permutation borrows entries; it owns no copied payload.
-                $entries = [];
-                foreach ($source as $key => $value) { $entries[] = [$this->isMap() ? $key : null, $value]; }
-                $count = count($entries);
-                $order = $count === 0 ? [] : range(0, $count - 1);
-                $component = $this->isMap() ? 0 : 1;
-                $compare = function ($left, $right) use (&$order, &$entries, $component): int { return ($this->compareValue)($entries[$order[$left]][$component], $entries[$order[$right]][$component]); };
-                $swap = static function ($left, $right) use (&$order): void { [$order[$left], $order[$right]] = [$order[$right], $order[$left]]; };
-                self::sort($count, $compare, $swap);
-                $previous = null;
-                foreach ($order as $index) {
-                    if (!$this->isMap() && $previous !== null && ($this->compareValue)($entries[$previous][1], $entries[$index][1]) === 0) { continue; }
-                    $this->entries[] = $this->duplicateEntry($entries[$index]);
-                    $previous = $index;
-                }
-            }
-            return $this;
-        } catch (__DoriaCheckedError $error) { $this->clear(); __doria_rethrow_checked_error($error); }
     }
 
     private function appendDuplicate(array $entry): void

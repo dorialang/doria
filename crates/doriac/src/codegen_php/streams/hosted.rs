@@ -1,7 +1,7 @@
 //! Ordinary PHP dispatch over the shared native transfer controller. These
 //! carriers borrow existing receivers and regions; they never own an I/O source.
 
-use super::{php_type_symbol, value_result};
+use super::php_type_symbol;
 
 pub(super) fn emit_runtime(output: &mut String) {
     let mut runtime = RUNTIME.to_string();
@@ -21,80 +21,39 @@ pub(super) fn emit_runtime(output: &mut String) {
             &php_type_symbol(&format!("Doria\\Std\\Io\\{name}")),
         );
     }
-    for (token, kind) in [
-        (
-            "__DoriaReadonlyRegionHome",
-            crate::types::ByteRegionKind::Readonly,
-        ),
-        (
-            "__DoriaWritableRegionHome",
-            crate::types::ByteRegionKind::Writable,
-        ),
-    ] {
-        runtime = runtime.replace(token, &value_result::cell_name(kind.source_name()));
-    }
     output.push_str(&runtime);
 }
 
 const RUNTIME: &str = r#"
 final class __DoriaPendingMember
 {
-    public bool $fieldResult = false;
-    public int $resultTag = 4;
-    public int $resultCount = 0;
+    /**
+     * The registered stream, bound by reference to its slot in the readiness
+     * set. Dropping the set's members clears the slot, so it can be null.
+     */
+    public ?object $receiver;
 
-    public function __construct(public readonly __DoriaCell $receiver,
-        public readonly string $getter, public readonly bool $getterUsesHome,
-        private readonly ?array $prepareRead, private readonly ?array $completeRead,
-        private readonly ?array $prepareWrite, private readonly ?array $completeWrite) {}
+    public function __construct(object &$receiver, public readonly string $getter,
+        private readonly ?string $prepareRead, private readonly ?string $completeRead,
+        private readonly ?string $prepareWrite, private readonly ?string $completeWrite)
+    {
+        $this->receiver = &$receiver;
+    }
 
     public function source(): FFI\CData
     {
-        $owner = $this->receiver->value;
         $getter = $this->getter;
-        $source = $this->getterUsesHome ? $owner->$getter($this->receiver) : $owner->$getter();
-        if ($source instanceof __DoriaCell) { $source = $source->value; }
-        return $source->__doriaNativeReadinessSource();
+        return $this->receiver->$getter()->__doriaNativeReadinessSource();
     }
 
-    public function dispatch(bool $preparing, bool $reading, __DoriaCell $request,
-        __DoriaCell $region): mixed
+    public function dispatch(bool $preparing, bool $reading, object $request,
+        __DoriaByteRegion $region): mixed
     {
-        $method = $reading
+        $name = $reading
             ? ($preparing ? $this->prepareRead : $this->completeRead)
             : ($preparing ? $this->prepareWrite : $this->completeWrite);
-        if ($method === null) { __DoriaNativeIo::fail('protocol'); }
-        [$name, $flags] = $method;
-        $request = ($flags & 2) !== 0 ? $request : $request->value;
-        $this->fieldResult = ($flags & 8) !== 0;
-        $this->resultTag = 4;
-        $this->resultCount = 0;
-        if ($this->fieldResult) { __DoriaValueResult::clear(); }
-        try {
-            if (($flags & 16) !== 0) {
-                $region->__doriaLoadFields();
-                if (!__DoriaValueResult::$present) { __DoriaNativeIo::fail('protocol'); }
-                $storage = __DoriaValueResult::$field0;
-                $offset = __DoriaValueResult::$field1;
-                $length = __DoriaValueResult::$field2;
-                __DoriaValueResult::clear();
-                $result = ($flags & 1) !== 0
-                    ? $this->receiver->value->$name($this->receiver, $request, 0, true, $storage, $offset, $length)
-                    : $this->receiver->value->$name($request, 0, true, $storage, $offset, $length);
-            } else {
-                $region = ($flags & 4) !== 0 ? $region : $region->value;
-                $result = ($flags & 1) !== 0
-                    ? $this->receiver->value->$name($this->receiver, $request, $region)
-                    : $this->receiver->value->$name($request, $region);
-            }
-            if ($this->fieldResult) {
-                $this->resultTag = __DoriaValueResult::$present ? __DoriaValueResult::$tag : 4;
-                $this->resultCount = $this->resultTag === 0 ? __DoriaValueResult::$field0 : 0;
-            }
-            return $result;
-        } finally {
-            if ($this->fieldResult) { __DoriaValueResult::clear(); }
-        }
+        if ($name === null) { __DoriaNativeIo::fail('protocol'); }
+        return $this->receiver->$name($request, $region);
     }
 }
 
@@ -143,8 +102,7 @@ final class __DoriaHostedTransferGroup
     public readonly FFI\CData $outcome;
     public readonly FFI\CData $control;
     private array $requests = [];
-    private array $requestHomes = [];
-    private array $regionHomes = [];
+    private array $regions = [];
     private array $operations = [];
 
     // Operations are indexed by plan position. A transfer contains its
@@ -220,17 +178,12 @@ final class __DoriaHostedTransferGroup
                 $member = $members[$identity];
                 $group->operations[$index] = new __DoriaHostedOperation($member, $root, $kind, $keys[$index]);
                 $request = new __DoriaPendingRequest($group->viewAddress, $group->runtime,
-                    $member->receiver, $member->getter, $member->getterUsesHome, $owner);
+                    $member, $owner);
                 $group->requests[$index] = $reading
                     ? __DoriaReadRequest::__doriaFromPendingRequest($request)
                     : __DoriaWriteRequest::__doriaFromPendingRequest($request);
-                // Callback borrows refer to group-lifetime slots, including replacements.
-                $group->requestHomes[$index] = __DoriaCell::borrowed($group->requests[$index]);
-                $home = $reading ? new __DoriaWritableRegionHome() : new __DoriaReadonlyRegionHome();
-                $home->borrowed = true;
-                $root->__doriaPublishFields();
-                $home->__doriaStoreFields();
-                $group->regionHomes[$index] = $home;
+                // The callbacks receive this region; resubmission replaces it.
+                $group->regions[$index] = $group->transferRegion($root, $reading, 0, count($root));
             }
             $code = $group->drive();
             if ($code !== 0) {
@@ -317,7 +270,7 @@ final class __DoriaHostedTransferGroup
                     $source = $member->source();
                 } else {
                     $result = $member->dispatch($action === 3, $reading,
-                        $this->requestHomes[$index], $this->regionHomes[$index]);
+                        $this->requests[$index], $this->regions[$index]);
                 }
             } catch (__DoriaCheckedError $caught) {
                 $this->errors->retain($index, $caught, $this->length[0], $this->terminalAddress);
@@ -329,14 +282,9 @@ final class __DoriaHostedTransferGroup
             } elseif ($action === 3) {
                 $reply = $runtime->dr_v1_host_pending_prepare_reply($this->viewAddress, $error);
             } elseif ($action === 4) {
-                if ($member->fieldResult) {
-                    $tag = $member->resultTag;
-                    $count = $member->resultCount;
-                } else {
-                    $tag = $result === null ? 4 : ($result->__doriaMatchesCase(0) ? 0 :
-                        ($result->__doriaMatchesCase(1) ? 1 : ($result->__doriaMatchesCase(2) ? 2 : 3)));
-                    $count = $tag === 0 ? $result->__doriaPayloadAt(0) : 0;
-                }
+                $tag = $result === null ? 4 : ($result->__doriaMatchesCase(0) ? 0 :
+                    ($result->__doriaMatchesCase(1) ? 1 : ($result->__doriaMatchesCase(2) ? 2 : 3)));
+                $count = $tag === 0 ? $result->__doriaPayloadAt(0) : 0;
                 $reply = $runtime->dr_v1_host_pending_complete_reply($this->viewAddress,
                     $tag, $count, $error);
             } else { __DoriaNativeIo::fail('protocol'); }
@@ -406,24 +354,23 @@ final class __DoriaHostedTransferGroup
 
     public function readRegion(__DoriaReadTransferKey $key): ?__DoriaByteRegion
     {
-        $this->readRegionFields($key);
-        try { return __DoriaValueResult::boxed(); }
-        finally { __DoriaValueResult::clear(); }
-    }
-
-    public function readRegionFields(__DoriaReadTransferKey $key): void
-    {
-        __DoriaValueResult::clear();
         $key->__doriaWriteNativeTransferKey($this->key);
         $code = $this->runtime->dr_v1_host_transfer_group_read_region($this->native(), $this->key,
             $this->callerRead, $this->length, $this->statusAddress);
-        if ($code === 1) { return; }
+        if ($code === 1) { return null; }
         if ($code === 3) { $this->throwStatus(__DoriaStdIoIoOperation::Access, $this->status); }
         if ($code !== 0) { __DoriaNativeIo::fail('protocol'); }
         // The core has proved this exact key's position, direction and availability.
-        $home = $this->regionHomes[$this->key[1]];
-        __DoriaByteRegion::__doriaSubregionFields($home->field0, $home->field1,
-            $home->field2, true, 0, $this->length[0], false, 0, 0, '');
+        return $this->regions[$this->key[1]]->getRegion(0, $this->length[0], 0, 0, '');
+    }
+
+    /** The part of a configured root region one pending transfer reads into or writes from. */
+    private function transferRegion(__DoriaByteRegion $root, bool $reading, int $offset,
+        int $length): __DoriaByteRegion
+    {
+        return $reading
+            ? $root->getWritableRegion($offset, $length, 0, 0, '')
+            : $root->getRegion($offset, $length, 0, 0, '');
     }
 
     public function resubmit(__DoriaReadTransferKey|__DoriaWriteTransferKey $key,
@@ -436,11 +383,8 @@ final class __DoriaHostedTransferGroup
         }
         // Successful core validation proves this position and its original root range.
         $index = $this->key[1];
-        $root = $this->operations[$index]->root;
-        __DoriaByteRegion::__doriaSubregionFields($root->__doriaRegionStorage(),
-            $root->__doriaRegionOffset(), count($root), $reading,
-            $offset, $length, $reading, 0, 0, '');
-        $this->regionHomes[$index]->__doriaStoreFields();
+        $this->regions[$index] = $this->transferRegion($this->operations[$index]->root,
+            $reading, $offset, $length);
         $code = $this->drive();
         if ($code !== 0) { $this->throwResult($code, __DoriaStdIoIoOperation::Configure); }
     }
@@ -480,7 +424,7 @@ final class __DoriaHostedTransferGroup
         } finally {
             $this->owner = null;
             $this->errors->sweep();
-            $this->requestHomes = $this->regionHomes = [];
+            $this->regions = [];
             $this->requests = $this->operations = [];
         }
     }

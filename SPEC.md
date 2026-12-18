@@ -2749,10 +2749,8 @@ do not authorize erased return covariance.
 
 PHP consumes checked virtual families and nominal witnesses through typed caller
 views and distinct implementation entries. Covariant collection returns retain
-their source annotations without relying on PHP method covariance. Borrowed
-collection views retain the original storage cell; ordinary and erased calls,
-computed getters, root-owned defaults and core iteration/display entries use the
-same plan. PHP generation remains available without native MIR. Direct inline
+their source annotations without relying on PHP method covariance. PHP output
+is written from the same validated MIR program native output builds. Direct inline
 nominal interface tests preserve zero payloads, nullable presence and exactly-once
 evaluation through shared lowering. Receiver
 substitution now shares one semantic/MIR rule and explicit root/selected

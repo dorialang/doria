@@ -8935,6 +8935,7 @@ fn valid_void_program() -> Program {
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        holds_native_storage: false,
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

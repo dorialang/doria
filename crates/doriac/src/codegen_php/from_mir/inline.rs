@@ -153,12 +153,6 @@ pub(super) fn emit_members(
     {
         return new self($low, $high);
     }
-    public function __doriaNativeTransferKey(): FFI\\CData
-    {
-        $key = __DoriaNativeIo::get()->new('int64_t[2]');
-        $this->__doriaWriteNativeTransferKey($key);
-        return $key;
-    }
     public function __doriaWriteNativeTransferKey(FFI\\CData $key): void
     {
         $key[0] = $this->__doriaInlineBits;

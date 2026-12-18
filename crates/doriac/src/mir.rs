@@ -156,6 +156,11 @@ pub struct Program {
     pub companion: Companion,
     /// Source facts PHP output writes the way the source reads them.
     pub readable: ReadableFacts,
+    /// Whether the program's own code holds a value whose storage the native
+    /// runtime owns, or reads the monotonic clock for a deadline. Compiler-
+    /// owned declarations are always reachable, so the classes above cannot
+    /// say this; PHP output loads the runtime only when it is true.
+    pub holds_native_storage: bool,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,

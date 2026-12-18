@@ -26,7 +26,6 @@ mod shared;
 mod standard_io;
 mod streams;
 mod term;
-mod value_result;
 
 const PHP_ERROR_CONTRACT: &str = r#"
 interface __DoriaErrorValue
@@ -74,13 +73,6 @@ final class __DoriaCheckedError extends Exception
         $this->error = null;
         $this->__doriaLive = false;
         return $error;
-    }
-
-    public function ensureOrigin(int $origin, string $callable): void
-    {
-        $error = $this->error();
-        $error->__doriaEnsureErrorOrigin($origin, $callable);
-        $this->origin = $error->__doriaErrorOrigin();
     }
 
     public function dropError(): void
@@ -171,230 +163,6 @@ function __doria_safe_error_message(string $message): string
         };
     }
     return $safe;
-}
-
-function __doria_bound_assertion_text(string $presentation): string
-{
-    if (strlen($presentation) <= 4096) {
-        return $presentation;
-    }
-    $marker = "...<truncated>";
-    $prefix = substr($presentation, 0, 4096 - strlen($marker));
-    while ($prefix !== "" && preg_match('//u', $prefix) !== 1) {
-        $prefix = substr($prefix, 0, -1);
-    }
-    return $prefix . $marker;
-}
-
-function __doria_assertion_error_message(string $message): string
-{
-    $escaped = "";
-    $length = strlen($message);
-    for ($index = 0; $index < $length; ++$index) {
-        $byte = ord($message[$index]);
-        $escaped .= match ($byte) {
-            34 => "\\\"",
-            92 => "\\\\",
-            10 => "\\n",
-            13 => "\\r",
-            9 => "\\t",
-            default => $byte < 0x20 || $byte === 0x7f
-                ? sprintf("\\u00%02x", $byte)
-                : $message[$index],
-        };
-    }
-    return __doria_bound_assertion_text($escaped);
-}
-
-function __doria_assertion_presentation(mixed $value, string $type): string
-{
-    if ($value === null) {
-        $presentation = "null";
-    } elseif ($type === "string" || $type === "?string") {
-        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $presentation = $encoded === false ? "\"<invalid string>\"" : $encoded;
-    } elseif ($type === "uint64" || $type === "?uint64") {
-        $presentation = sprintf('%u', $value);
-    } elseif ($type === "Bytes" || str_ends_with($type, "[]") ||
-        preg_match('/^(List|Dictionary|SortedDictionary|Set|SortedSet|PriorityQueue|Deque)</', $type) === 1
-    ) {
-        return __doria_assertion_collection_presentation($value, $type);
-    } elseif (is_bool($value)) {
-        $presentation = $value ? "true" : "false";
-    } elseif (is_float($value)) {
-        $presentation = __doria_float_text($value, ltrim($type, "?") === "float32" ? 32 : 64);
-    } elseif (is_int($value)) {
-        $presentation = __doria_display($value);
-    } elseif ($value instanceof \UnitEnum) {
-        $presentation = $type . "::" . $value->name;
-    } elseif (str_starts_with($type, "class ")) {
-        $presentation = "<" . substr($type, 6) . ">";
-    } else {
-        $presentation = "<" . $type . ">";
-    }
-    return __doria_bound_assertion_text($presentation);
-}
-
-function __doria_assertion_type_arguments(string $type): array
-{
-    $open = strpos($type, '<');
-    if ($open === false || !str_ends_with($type, '>')) { return []; }
-    $arguments = [];
-    $start = $open + 1;
-    $depth = 0;
-    $length = strlen($type) - 1;
-    for ($index = $start; $index < $length; ++$index) {
-        $character = $type[$index];
-        if ($character === '<') { ++$depth; }
-        elseif ($character === '>') { --$depth; }
-        elseif ($character === ',' && $depth === 0) {
-            $arguments[] = trim(substr($type, $start, $index - $start));
-            $start = $index + 1;
-        }
-    }
-    $arguments[] = trim(substr($type, $start, $length - $start));
-    return $arguments;
-}
-
-function __doria_assertion_item_presentation(mixed $value, string $type): string
-{
-    if ($value === null) { return "null"; }
-    $type = ltrim($type, '?');
-    if ($type === 'uint64') { return sprintf('%u', $value); }
-    if ($type === 'string') {
-        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        return $encoded === false ? '"<invalid string>"' : $encoded;
-    }
-    if (is_bool($value)) { return $value ? 'true' : 'false'; }
-    if (is_float($value)) { return __doria_float_text($value, $type === 'float32' ? 32 : 64); }
-    if (is_int($value)) { return __doria_display($value); }
-    if ($value instanceof \UnitEnum) { return $type . '::' . $value->name; }
-    return '<' . $type . '>';
-}
-
-function __doria_assertion_collection_presentation(mixed $value, string $type): string
-{
-    $count = __doria_assertion_collection_count($value);
-    if ($type === 'Bytes') {
-        $items = [];
-        foreach ($value as $byte) {
-            if (count($items) === 8) { break; }
-            $items[] = sprintf('%02x', $byte);
-        }
-        $suffix = $count > 8 ? ' ...<truncated>' : '';
-        return __doria_bound_assertion_text(
-            'Bytes(length: ' . $count . ', hex: "' . implode(' ', $items) . $suffix . '")'
-        );
-    }
-    if (str_starts_with($type, 'PriorityQueue<')) {
-        return __doria_bound_assertion_text($type . '(count: ' . $count . ')');
-    }
-
-    $dictionary = str_starts_with($type, 'Dictionary<') ||
-        str_starts_with($type, 'SortedDictionary<');
-    $set = str_starts_with($type, 'Set<') || str_starts_with($type, 'SortedSet<');
-    $typedArray = str_ends_with($type, '[]');
-    $arguments = __doria_assertion_type_arguments($type);
-    $keyType = $dictionary ? ($arguments[0] ?? 'mixed') : '';
-    $valueType = $typedArray
-        ? substr($type, 0, -2)
-        : ($arguments[$dictionary ? 1 : 0] ?? 'mixed');
-    $presentation = $typedArray
-        ? '['
-        : $type . '(count: ' . $count . ') ' . (($dictionary || $set) ? '{' : '[');
-    $shown = 0;
-    foreach ($value as $key => $item) {
-        if ($shown === 8) { break; }
-        if ($shown !== 0) { $presentation .= ', '; }
-        if ($dictionary) {
-            $presentation .= __doria_assertion_item_presentation($key, $keyType) . ' => ';
-        }
-        $presentation .= __doria_assertion_item_presentation($item, $valueType);
-        ++$shown;
-    }
-    if ($count > 8) {
-        if ($shown !== 0) { $presentation .= ', '; }
-        $presentation .= '...<truncated>';
-    }
-    $presentation .= ($dictionary || $set) ? '}' : ']';
-    return __doria_bound_assertion_text($presentation);
-}
-
-function __doria_assertion_string_difference(string $actual, string $expected, int $mode): string
-{
-    preg_match_all('/\X/u', $actual, $actualMatches);
-    preg_match_all('/\X/u', $expected, $expectedMatches);
-    $actualGraphemes = $actualMatches[0];
-    $expectedGraphemes = $expectedMatches[0];
-    if ($mode === 2) {
-        $common = min(count($actualGraphemes), count($expectedGraphemes));
-        $actualGraphemes = array_slice($actualGraphemes, count($actualGraphemes) - $common);
-        $expectedGraphemes = array_slice($expectedGraphemes, count($expectedGraphemes) - $common);
-    }
-    $common = min(count($actualGraphemes), count($expectedGraphemes));
-    $index = $common;
-    for ($candidate = 0; $candidate < $common; ++$candidate) {
-        if ($actualGraphemes[$candidate] !== $expectedGraphemes[$candidate]) {
-            $index = $candidate;
-            break;
-        }
-    }
-    $relation = $mode === 1 ? 'Prefix' : ($mode === 2 ? 'Suffix' : 'Value');
-    $actualText = __doria_assertion_presentation($actual, 'string');
-    $expectedText = __doria_assertion_presentation($expected, 'string');
-    $difference = 'First Differing Grapheme: ' . $index . "\n" .
-        'Expected ' . $relation . ': ' . $expectedText . "\n" .
-        'Actual ' . $relation . ': ' . $actualText . "\n" .
-        'Expected Grapheme Length: ' . count($expectedMatches[0]) . "\n" .
-        'Actual Grapheme Length: ' . count($actualMatches[0]);
-    if (strlen($difference) <= 4096) { return $difference; }
-    $marker = '...<truncated>';
-    $prefix = substr($difference, 0, 4096 - strlen($marker));
-    while ($prefix !== '' && preg_match('//u', $prefix) !== 1) {
-        $prefix = substr($prefix, 0, -1);
-    }
-    return $prefix . $marker;
-}
-
-function __doria_assertion_decimal_add(string $left, string $right): string
-{
-    $carry = 0;
-    $result = '';
-    for ($leftIndex = strlen($left) - 1, $rightIndex = strlen($right) - 1;
-        $leftIndex >= 0 || $rightIndex >= 0 || $carry !== 0;
-        --$leftIndex, --$rightIndex
-    ) {
-        $sum = $carry + ($leftIndex >= 0 ? ord($left[$leftIndex]) - 48 : 0) +
-            ($rightIndex >= 0 ? ord($right[$rightIndex]) - 48 : 0);
-        $result = chr(48 + ($sum % 10)) . $result;
-        $carry = intdiv($sum, 10);
-    }
-    return $result;
-}
-
-function __doria_assertion_count_difference(mixed $collection, int $expected): string
-{
-    $actual = __doria_assertion_collection_count($collection);
-    $delta = $expected < 0 && $actual > PHP_INT_MAX + $expected
-        ? __doria_assertion_decimal_add((string) $actual, substr((string) $expected, 1))
-        : (string) ($actual - $expected);
-    return "Expected Count: " . $expected . "\nActual Count: " . $actual . "\nDelta: " . $delta;
-}
-
-function __doria_assertion_bytes_difference(__DoriaBytes $actual, __DoriaBytes $expected): string
-{
-    $common = min(count($actual), count($expected));
-    for ($index = 0; $index < $common; ++$index) {
-        $actualByte = $actual->get($index, 0, 0, "");
-        $expectedByte = $expected->get($index, 0, 0, "");
-        if ($actualByte !== $expectedByte) {
-            return "First Differing Byte: " . $index . "\nExpected Byte: " .
-                sprintf('%02x', $expectedByte) . "\nActual Byte: " .
-                sprintf('%02x', $actualByte);
-        }
-    }
-    return "Expected Byte Length: " . count($expected) . "\nActual Byte Length: " .
-        count($actual) . "\nDelta: " . (count($actual) - count($expected));
 }
 
 function __doria_write_error_outcome_v3(
@@ -595,12 +363,6 @@ abstract class __DoriaOrderedCollection implements Countable
     }
 }
 
-function __doria_assertion_collection_count(mixed $collection): int
-{
-    return is_array($collection) || $collection instanceof Countable
-        ? count($collection) : $collection->count;
-}
-
 function __doria_collection_index_of(mixed $collection, mixed $value, ?callable $equals = null): ?int
 {
     $index = 0;
@@ -629,26 +391,6 @@ function __doria_list_remove(array &$collection, mixed $value, ?callable $equals
     $removed = array_splice($collection, $index, 1);
     __doria_drop_value($removed[0]);
     return true;
-}
-
-function __doria_assertion_collection_contains(mixed $collection, mixed $value, ?callable $equals = null): bool
-{
-    if ($collection instanceof __DoriaCoreCollection) { return $collection->contains($value); }
-    if ($equals === null && !is_array($collection)) { return $collection->contains($value); }
-    return __doria_collection_index_of($collection, $value, $equals) !== null;
-}
-
-function __doria_assertion_dictionary_has_key(mixed $collection, mixed $key): bool
-{
-    return is_array($collection)
-        ? array_key_exists($key, $collection)
-        : $collection->containsKey($key);
-}
-
-function __doria_assertion_dictionary_has_value(mixed $collection, mixed $value, ?callable $equals = null): bool
-{
-    if ($equals === null && !is_array($collection)) { return $collection->containsValue($value); }
-    return __doria_collection_index_of($collection, $value, $equals) !== null;
 }
 
 final class SortedDictionary extends __DoriaOrderedCollection implements ArrayAccess, IteratorAggregate
@@ -704,23 +446,7 @@ final class SortedDictionary extends __DoriaOrderedCollection implements ArrayAc
         return $found ? $this->entries[$index][1] : null;
     }
 
-    public function __doriaBorrowCell(mixed $key, int $start, int $end, string $callable, bool $optional = false): __DoriaCell
-    {
-        [$found, $index] = $this->locate($key);
-        if (!$found && $optional) { return new __DoriaCell(null); }
-        if (!$found) { __doria_panic('P1312', $start, $end, null, $callable); }
-        return __DoriaCell::borrowed($this->entries[$index][1]);
-    }
-
     public function containsKey(mixed $key): bool { return $this->locate($key)[0]; }
-
-    public function containsValue(mixed $value): bool
-    {
-        foreach ($this->entries as $entry) {
-            if ($entry[1] === $value) { return true; }
-        }
-        return false;
-    }
 
     public function remove(mixed $key): mixed
     {
@@ -880,12 +606,6 @@ final class SortedSet extends __DoriaOrderedCollection implements IteratorAggreg
         }
         return null;
     }
-    public function __doriaBorrowElementCell(string $member): __DoriaCell
-    {
-        if (!$this->values) { return new __DoriaCell(null); }
-        $index = $member === 'last' ? array_key_last($this->values) : array_key_first($this->values);
-        return __DoriaCell::borrowed($this->values[$index]);
-    }
     public function getIterator(): Traversable { yield from $this->values; }
 
     // Positional access, as PHP output from MIR reads and writes elements
@@ -977,10 +697,6 @@ final class PriorityQueue extends __DoriaOrderedCollection
         if ($name === 'isEmpty') { return count($this->heap) === 0; }
         if ($name === 'peek') { return $this->heap[0] ?? null; }
         return null;
-    }
-    public function __doriaBorrowElementCell(string $member): __DoriaCell
-    {
-        return $this->heap ? __DoriaCell::borrowed($this->heap[0]) : new __DoriaCell(null);
     }
 
     // Positional access, as PHP output from MIR reads and writes elements
@@ -1099,12 +815,6 @@ final class Deque extends __DoriaOrderedCollection implements IteratorAggregate
         }
         return null;
     }
-    public function __doriaBorrowElementCell(string $member): __DoriaCell
-    {
-        if ($this->count === 0) { return new __DoriaCell(null); }
-        $index = $member === 'peekBack' ? ($this->head + $this->count - 1) % $this->capacity : $this->head;
-        return __DoriaCell::borrowed($this->values[$index]);
-    }
     public function &getIterator(): Traversable
     {
         for ($offset = 0; $offset < $this->count; ++$offset) {
@@ -1185,76 +895,6 @@ function __doria_begin_destroy(object $value, string $class): bool
     return true;
 }
 
-class __DoriaCell
-{
-    public bool $live = true;
-    public bool $borrowed = false;
-
-    public function __construct(public mixed $value)
-    {
-    }
-
-    // The checker owns access and lifetime permission. This private backend
-    // reference transports that exact slot; it is neither an owner nor a copy.
-    public static function borrowed(mixed &$slot): self
-    {
-        $cell = new self(null);
-        $cell->value =& $slot;
-        $cell->borrowed = true;
-        return $cell;
-    }
-
-    public function __doriaProjectCell(): self
-    {
-        return $this->value instanceof __DoriaMixedValue
-            ? self::borrowed($this->value->value()) : $this;
-    }
-
-    public function __doriaIsPresent(): bool
-    {
-        return $this->value !== null;
-    }
-
-    public function __doriaDropValue(): void
-    {
-        __doria_drop_value($this->value);
-    }
-
-    public function __doriaLoadFields(): void
-    {
-        __DoriaValueResult::clear();
-        $value = $this->value;
-        if ($value !== null) { $value->__doriaPublishFields(); }
-    }
-
-    public function __doriaStoreFields(): void
-    {
-        $value = __DoriaValueResult::boxed();
-        __DoriaValueResult::clear();
-        $this->value = $value;
-        $this->live = true;
-    }
-}
-
-function __doria_project_cell(__DoriaCell $cell): __DoriaCell
-{
-    return $cell->__doriaProjectCell();
-}
-
-function __doria_take_cell(__DoriaCell $cell): mixed
-{
-    if ($cell->borrowed) {
-        throw new LogicException("compiler invariant violated: borrowed Doria place was moved");
-    }
-    if (!$cell->live) {
-        throw new LogicException("compiler invariant violated: moved Doria place was used");
-    }
-    $value = $cell->value;
-    $cell->value = null;
-    $cell->live = false;
-    return $value;
-}
-
 // Moves a value out of a variable, which no longer holds it: a later drop
 // of the variable finds nothing to drop.
 function __doria_take(mixed &$place): mixed
@@ -1274,8 +914,6 @@ function __doria_drop_value(mixed &$value): void
         __doria_drop_value($payload);
     } elseif ($value instanceof __DoriaFunctionValue) {
         $value->__doriaDrop();
-    } elseif ($value instanceof __DoriaCell) {
-        __doria_drop_cell($value);
     } elseif ($value instanceof __DoriaSharedHandle) {
         $value->drop();
     } elseif ($value instanceof __DoriaOrderedCollection) {
@@ -1295,22 +933,6 @@ function __doria_drop_value(mixed &$value): void
     $value = null;
 }
 
-function __doria_drop_cell(__DoriaCell $cell): void
-{
-    if (!$cell->live) { return; }
-    $cell->live = false;
-    if ($cell->borrowed) { return; }
-    $cell->__doriaDropValue();
-}
-
-function __doria_replace_cell(__DoriaCell $cell, mixed $replacement): void
-{
-    $previous = $cell->live ? $cell->value : null;
-    $cell->value = $replacement;
-    $cell->live = true;
-    __doria_drop_value($previous);
-}
-
 function __doria_collection_index(array|SortedDictionary $values, int|string $key, bool $dictionary, int $start, int $end, string $callable): mixed
 {
     if ($values instanceof SortedDictionary) {
@@ -1322,78 +944,6 @@ function __doria_collection_index(array|SortedDictionary $values, int|string $ke
             $dictionary ? [] : ["index" => [1, $key], "length" => [2, count($values)]]);
     }
     return $values[$key];
-}
-
-function __doria_collection_cell(__DoriaCell $owner, int|string $key, bool $dictionary, int $start, int $end, string $callable): __DoriaCell
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    if (!array_key_exists($key, $owner->value)) {
-        __doria_panic($dictionary ? "P1312" : "P1310", $start, $end, null, $callable,
-            $dictionary ? [] : ["index" => [1, $key], "length" => [2, count($owner->value)]]);
-    }
-    return __DoriaCell::borrowed($owner->value[$key]);
-}
-
-function __doria_collection_optional_cell(__DoriaCell $owner, string $member, int|string|null $key): __DoriaCell
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    if ($owner->value === null || $owner->value === []) { return new __DoriaCell(null); }
-    if ($member !== 'get') {
-        $key = $member === 'last' ? array_key_last($owner->value) : array_key_first($owner->value);
-    }
-    return array_key_exists($key, $owner->value) ? __DoriaCell::borrowed($owner->value[$key]) : new __DoriaCell(null);
-}
-
-function __doria_list_remove_at(__DoriaCell $owner, int $index, int $start, int $end, string $callable): mixed
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    if (!array_key_exists($index, $owner->value)) {
-        __doria_panic("P1310", $start, $end, null, $callable,
-            ["index" => [1, $index], "length" => [2, count($owner->value)]]);
-    }
-    $removed = array_splice($owner->value, $index, 1);
-    return $removed[0];
-}
-
-function __doria_list_insert_at(__DoriaCell $owner, int $index, mixed $value, int $start, int $end, string $callable): void
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    if ($index < 0 || $index > count($owner->value)) {
-        __doria_panic("P1310", $start, $end, null, $callable,
-            ["index" => [1, $index], "length" => [2, count($owner->value)]]);
-    }
-    array_splice($owner->value, $index, 0, [$value]);
-}
-
-function __doria_dictionary_get(?array $values, int|string $key): mixed
-{
-    return $values[$key] ?? null;
-}
-
-function __doria_list_pop(__DoriaCell $owner): mixed
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    return array_pop($owner->value);
-}
-
-function __doria_dictionary_remove(__DoriaCell $owner, int|string $key): mixed
-{
-    if (!$owner->live) {
-        throw new LogicException("compiler invariant violated: moved Doria collection was borrowed");
-    }
-    $removed = $owner->value[$key] ?? null;
-    unset($owner->value[$key]);
-    return $removed;
 }
 
 function __doria_collection_set(array|SortedDictionary &$values, int|string $key, mixed $replacement, bool $dictionary, int $start, int $end, string $callable): void
@@ -1455,7 +1005,6 @@ pub fn generate_artifact(
     let mut output = String::from(
         "<?php\n\n// Decision 0148 section 21: a standard stream the process started without\n// is the null device, so writing discards, reading reports end of input and\n// no file the program opens takes its place. Before this runs PHP and its\n// extensions open descriptors of their own (scripts, the random device,\n// OPcache's lock, an extension's eventfd), each on the lowest free one, so a\n// standard descriptor that holds one of them was absent at start. Every\n// standard descriptor is judged before any is filled: filling one opens the\n// null device on the lowest free descriptor, which can be a later standard\n// one.\nfunction __doria_standard_stream_present(int $descriptor): bool\n{\n    $probe = @fopen('php://fd/' . $descriptor, 'rb');\n    if ($probe === false) { return false; }\n    $stat = @fstat($probe);\n    fclose($probe);\n    if ($stat === false) { return true; }\n    foreach ([...get_included_files(), '/dev/urandom', '/dev/random'] as $file) {\n        $script = @stat($file);\n        if ($script !== false && $stat['dev'] === $script['dev'] && $stat['ino'] === $script['ino']) {\n            return false;\n        }\n    }\n    // Linux shows each descriptor's flags. Exec closes every close-on-exec\n    // descriptor, so a standard one that carries the flag was opened after\n    // start, by PHP or an extension.\n    $info = @file_get_contents('/proc/self/fdinfo/' . $descriptor);\n    if ($info !== false) {\n        return preg_match('/^flags:\\s+([0-7]+)/m', $info, $flags) !== 1\n            || (octdec($flags[1]) & 02000000) === 0;\n    }\n    // Elsewhere PHP sees no flags. OPcache's lock is the one descriptor PHP\n    // opens at start that shows by its shape: an unlinked, empty regular file\n    // while OPcache runs.\n    $enabled = static fn (string $name): bool => filter_var(ini_get($name), FILTER_VALIDATE_BOOL);\n    return !(extension_loaded('Zend OPcache') && $enabled('opcache.enable')\n        && (PHP_SAPI !== 'cli' || $enabled('opcache.enable_cli'))\n        && $stat['nlink'] === 0 && $stat['size'] === 0 && ($stat['mode'] & 0170000) === 0100000);\n}\n\n/** @return array{0: resource, 1: resource, 2: resource} */\nfunction __doria_standard_streams(): array\n{\n    global $__doria_reserved_streams, $__doria_absent_streams;\n    $present = [];\n    foreach ([0, 1, 2] as $descriptor) {\n        $present[$descriptor] = __doria_standard_stream_present($descriptor);\n    }\n    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';\n    // Opening takes the lowest free descriptor, so each closed standard one\n    // is filled before any file the program opens.\n    foreach ([0, 1, 2] as $descriptor) {\n        for ($attempt = 0; $attempt < 3; $attempt++) {\n            $open = @fopen('php://fd/' . $descriptor, 'rb');\n            if ($open !== false) { fclose($open); break; }\n            $__doria_reserved_streams[] = fopen($null, 'r+b');\n        }\n    }\n    $streams = [];\n    foreach ([[0, 'STDIN', 'rb'], [1, 'STDOUT', 'wb'], [2, 'STDERR', 'wb']] as [$descriptor, $name, $mode]) {\n        if ($present[$descriptor] && defined($name)) {\n            $streams[] = constant($name);\n            continue;\n        }\n        // The shared runtime gives the null device only to a stream absent now.\n        if (!$present[$descriptor]) { $__doria_absent_streams |= 1 << $descriptor; }\n        $streams[] = fopen($null, $mode);\n    }\n    return $streams;\n}\n\n$__doria_reserved_streams = [];\n$__doria_absent_streams = 0;\n[$__doria_stdin, $__doria_stdout, $__doria_stderr] = __doria_standard_streams();\ndefine('__DORIA_STDIN', $__doria_stdin);\ndefine('__DORIA_STDOUT', $__doria_stdout);\ndefine('__DORIA_STDERR', $__doria_stderr);\nunset($__doria_stdin, $__doria_stdout, $__doria_stderr);\n\ninterface __DoriaDisplayable\n{\n    public function toString(): string;\n}\n\ninterface __DoriaValueEquatable\n{\n    public function __doriaEquals(mixed $other): bool;\n}\n\n// A mixed value: its type tag and its payload. A counted box shares its\n// payload among copies of the value: each owning copy holds one claim, the\n// last claim drops a payload the box owns, and only that claim may take it.\nfinal class __DoriaMixedValue\n{\n    private int $claims = 1;\n\n    public function __construct(\n        private readonly string $typeTag,\n        private mixed $value,\n        private readonly bool $counted = false,\n        private bool $payloadOwned = false,\n    ) {\n    }\n\n    public function is(string $typeTag): bool { return $this->typeTag === $typeTag; }\n    public function tag(): string { return $this->typeTag; }\n    public function &value(): mixed { return $this->value; }\n    public function counted(): bool { return $this->counted; }\n\n    public function claim(): self\n    {\n        ++$this->claims;\n        return $this;\n    }\n\n    public function release(): void\n    {\n        $claims = $this->claims;\n        if ($claims === 0) { return; }\n        $this->claims = $claims - 1;\n        if ($claims === 1 && $this->payloadOwned) {\n            $this->payloadOwned = false;\n            $payload = $this->value;\n            $this->value = null;\n            __doria_drop_value($payload);\n        }\n    }\n\n    public function take(): mixed\n    {\n        $claims = $this->claims;\n        if ($claims !== 0) { $this->claims = $claims - 1; }\n        if ($claims !== 1 || !$this->payloadOwned) { __doria_panic_at_current_site(\"P1321\"); }\n        $this->payloadOwned = false;\n        return $this->value;\n    }\n}\n\nfunction __doria_box_mixed(string $typeTag, mixed $value): __DoriaMixedValue\n{\n    if ($typeTag === 'float32') { $value = unpack('G', pack('G', $value))[1]; }\n    return new __DoriaMixedValue($value === null ? 'null' : $typeTag, $value);\n}\n\nfunction __doria_mixed_is(mixed $value, string $typeTag): bool\n{\n    return $value instanceof __DoriaMixedValue && $value->is($typeTag);\n}\n\nfunction __doria_mixed_value(mixed $value): mixed\n{\n    return $value instanceof __DoriaMixedValue ? $value->value() : $value;\n}\n\nfunction __doria_equal(mixed $left, mixed $right): bool\n{\n    if ($left instanceof __DoriaValueEquatable) { return $left->__doriaEquals($right); }\n    if ($right instanceof __DoriaValueEquatable) { return $right->__doriaEquals($left); }\n    return $left === $right;\n}\n\nfunction __doria_display(string|int|float|bool|__DoriaDisplayable $value): string\n{\n    if ($value instanceof __DoriaDisplayable) { return $value->toString(); }\n    if (is_bool($value)) { return $value ? 'true' : 'false'; }\n    if (is_float($value)) { throw new LogicException(\"compiler float display has no width\"); }\n    return (string) $value;\n}\n\nfunction __doria_less(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) < 0; }\n    return $left < $right;\n}\n\nfunction __doria_less_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) <= 0; }\n    return $left <= $right;\n}\n\nfunction __doria_greater(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) > 0; }\n    return $left > $right;\n}\n\nfunction __doria_greater_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) >= 0; }\n    return $left >= $right;\n}\n\n",
     );
-    value_result::emit_runtime(&mut output);
     output.push_str(
         "function __doria_box_nullable_mixed(string $typeTag, mixed $value): mixed\n{\n    return $value === null ? null : __doria_box_mixed($typeTag, $value);\n}\n\n",
     );
@@ -1488,7 +1037,6 @@ pub fn generate_artifact(
     );
     output.push_str(PHP_CLOSURE_BASE_RUNTIME);
     output.push_str(term::RUNTIME);
-    value_result::emit_region_runtime(&mut output);
     output.push_str(shared::RUNTIME);
     output.push_str("$__doria_sources = [\n");
     if program.sources.is_empty() {
@@ -1538,12 +1086,6 @@ pub fn generate_artifact(
     $offset = $location % 4294967296;
     [$path, $text] = $__doria_sources[$sourceId] ?? ["<unknown>", ""];
     return [$path, $text, $offset];
-}
-
-function __doria_source_line(int $location): int
-{
-    [, $text, $offset] = __doria_source_location($location);
-    return substr_count(substr($text, 0, max(0, $offset)), "\n") + 1;
 }
 
 function __doria_panic(
