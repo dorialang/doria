@@ -2,6 +2,32 @@
 
 Status: Accepted
 
+Amended: 2026-12-18 (Amendment: Implicit Main).
+
+## Amendment: Implicit Main (2026-12-18)
+
+This settles two questions the decision deferred: how top-level statements
+relate to `main`, and what happens when a program has no `main`. Stage 40c
+needs one entry model for PHP output from validated MIR: PHP output ran a
+program's top-level statements as a script, while native output rejected a
+program with no `main`. Andrew ruled on a card on 2026-12-18: "Implicit main
+everywhere (Recommended)".
+
+- **No `main`.** A program whose entry source has top-level statements and
+  no `main` runs those statements as its entry, on native output, the
+  interpreter and PHP output alike. The compiler gives the program an
+  implicit `main(): void` whose body is empty; its frame runs the
+  statements, so a panic among them reports `main` in its Call Path, and
+  normal completion exits with status `0`. A program with no statements and
+  no `main` runs nothing and exits with status `0`.
+- **With `main`.** Top-level statements keep running first, in `main`'s
+  frame, before `main`'s body.
+- **More than one `main`** stays an error.
+- A library has no entry, as before.
+
+The answers below under "How do top-level statements relate to `main`?" and
+"What happens if there is no `main`?" are superseded by this amendment.
+
 ## Decision
 
 Doria's first native milestone is not "compile the whole language."

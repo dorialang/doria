@@ -13,6 +13,19 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
+  Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
+  source declares no `main` gets an implicit `main(): void` from MIR
+  lowering (`monomorphization::implicit_entry`), whose frame runs the
+  source's top-level statements as a declared `main`'s does, so native
+  output and the interpreter build programs they rejected with "native
+  programs require exactly one top-level `main` function". The checker
+  publishes the automatic effects that escape each source's top-level
+  statements (`SemanticInfo::top_level_statement_effects`) as the implicit
+  entry's effects. The syntax-tree PHP emitter still runs top-level
+  statements at file scope outside any frame, with or without `main`, so
+  its Call Path omits `main` for a panic there; the MIR PHP emitter of Stage
+  40c runs the MIR entry and replaces it.
 - Float exponent literals, 2026-12-17 (Decision 0072 amendment; Andrew:
   "PHP-shaped exponents (Recommended)"). The lexer reads `1e20`, `1E20`,
   `1.5e-3` and `1.5e+3` as float literals, so every value Doria prints reads

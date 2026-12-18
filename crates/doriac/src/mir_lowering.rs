@@ -1823,32 +1823,45 @@ fn lower_program_impl(
         }
     }
     let synthetic_constructors = crate::monomorphization::synthetic_constructors(program);
-    let declarations =
-        crate::monomorphization::callable_declarations(program, &synthetic_constructors);
 
-    let selected_entry_source = program.selected_entry_source_id().or_else(|| {
-        (program.selected_target.kind == crate::build_plan::TargetKind::Binary)
-            .then_some(crate::source::SourceId(0))
-    });
+    let binary = program.selected_target.kind == crate::build_plan::TargetKind::Binary;
+    let selected_entry_source = program
+        .selected_entry_source_id()
+        .or_else(|| binary.then_some(crate::source::SourceId(0)));
+    let declared_main = |declaration: &crate::monomorphization::CallableDecl<'_>| {
+        declaration.is_top_level()
+            && selected_entry_source == Some(declaration.function.span.source)
+            && crate::names::source_name_is(&declaration.function.name, "main")
+    };
+    // A binary whose entry source declares no `main` runs an implicit one,
+    // whose frame runs the source's top-level statements as a declared
+    // `main`'s does (Decision 0011, Amendment: Implicit Main).
+    let implicit_entry = selected_entry_source
+        .filter(|source| {
+            binary
+                && !program.items.iter().any(|item| {
+                    matches!(item, hir::Item::Function(function)
+                        if function.span.source == *source
+                            && crate::names::source_name_is(&function.name, "main"))
+                })
+        })
+        .map(|source| crate::monomorphization::implicit_entry(program, source));
+    let mut declarations =
+        crate::monomorphization::callable_declarations(program, &synthetic_constructors);
+    if let Some(function) = &implicit_entry {
+        declarations.push(crate::monomorphization::CallableDecl::implicit_entry(
+            function,
+        ));
+    }
     let main_indices = declarations
         .iter()
         .enumerate()
-        .filter_map(|(index, declaration)| {
-            (declaration.is_top_level()
-                && selected_entry_source == Some(declaration.function.span.source)
-                && crate::names::source_name_is(&declaration.function.name, "main"))
-            .then_some(index)
-        })
+        .filter_map(|(index, declaration)| declared_main(declaration).then_some(index))
         .collect::<Vec<_>>();
-    if program.selected_target.kind == crate::build_plan::TargetKind::Binary
-        && main_indices.len() != 1
-    {
-        let span = main_indices
-            .get(1)
-            .map_or_else(Span::default, |index| declarations[*index].function.span);
+    if binary && main_indices.len() > 1 {
         return Err(vec![unsupported(
-            span,
-            "native programs require exactly one top-level `main` function",
+            declarations[main_indices[1]].function.span,
+            "a program declares at most one top-level `main` function",
         )]);
     }
     let selected_entry_statements = selected_entry_source.map_or_else(Vec::new, |source| {

@@ -464,6 +464,10 @@ pub struct SemanticInfo {
     pub callable_signatures: HashMap<Span, CallableSignatureSemanticInfo>,
     /// Exact checked effects produced at each source operation.
     pub(crate) checked_effect_sites: crate::checked_effects::EffectSiteMap,
+    /// The automatic checked effects that escape each source's top-level
+    /// statements. The program's entry runs the entry source's statements
+    /// in its frame, so these effects are the entry's own.
+    pub(crate) top_level_statement_effects: HashMap<crate::source::SourceId, Vec<ResolvedType>>,
     /// What each specialization's transport carries. Backends read this for
     /// signatures and catch routing; diagnostics never do.
     pub(crate) executable_effects: std::sync::Arc<executable_effects::ExecutableEffects>,
@@ -1669,6 +1673,7 @@ fn finish_checked_analysis(
             exact_method_calls: checker.exact_method_calls,
             callable_signatures,
             checked_effect_sites: checker.checked_effect_sites,
+            top_level_statement_effects: checker.unscoped_automatic_effects,
             executable_effects,
             throw_error_types: checker.throw_error_types,
             try_uncovered_effects: checker.try_uncovered_effects,

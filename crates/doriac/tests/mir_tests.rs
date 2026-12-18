@@ -2795,15 +2795,20 @@ fn range_foreach_binding_remains_readonly_before_mir_lowering() {
 }
 
 #[test]
-fn stage_11f_requires_exactly_one_main() {
-    let missing = unsupported_after_parsing(
+fn a_program_without_main_runs_its_top_level_statements_as_its_entry() {
+    let program = lower(
         r#"function helper(): int
 {
     return 42;
 }
+
+echo helper();
 "#,
     );
-    assert_stage_11g_unsupported(&missing, "exactly one top-level `main` function");
+    let entry = program.selected_entry.expect("a binary selects an entry");
+    assert_eq!(program.functions[entry.0].name, "main");
+    let output = doriac::mir_interpreter::interpret(&program).expect("MIR should interpret");
+    assert_eq!(output.stdout, b"42");
 
     let duplicate = unsupported_after_parsing(
         r#"function main(): int
@@ -2817,7 +2822,7 @@ function main(): int
 }
 "#,
     );
-    assert_stage_11g_unsupported(&duplicate, "exactly one top-level `main` function");
+    assert_stage_11g_unsupported(&duplicate, "at most one top-level `main` function");
 }
 
 #[test]

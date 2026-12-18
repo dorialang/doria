@@ -2513,6 +2513,17 @@ For declared non-`void` return types, no reachable path may fall through the fun
 
 The program entrypoint may be `main(): int` or `main(): void`. `main(): int` returns an explicit process status. `main(): void` may fall through or use `return;` and maps normal completion to successful status `0`. Returning a value from `main(): void` is the same semantic error as returning a value from any other `void` function.
 
+The entry source's top-level statements run first, in the entrypoint's frame, and then `main`'s body runs. A program whose entry source declares no `main` has an implicit `main(): void` with an empty body, so its top-level statements are its whole entry: they run in order, a panic among them reports `main` in its Call Path, and normal completion exits with status `0`. Native code, the interpreter and PHP output run the same entry. A program declares at most one top-level `main`. A library has no entry.
+
+```doria
+function twice(int $value): int
+{
+    return $value * 2;
+}
+
+echo twice(21);
+```
+
 The selected top-level entrypoint may omit `throws`. In that form the compiler
 infers the exact checked effects that escape its body after local catch
 subtraction. An empty set uses the ordinary nonthrowing entry ABI; a nonempty set

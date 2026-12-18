@@ -22,6 +22,10 @@ pub(crate) struct CallableInstance {
 pub(crate) enum CallableOrigin {
     Source,
     SyntheticConstructor,
+    /// The `main` of a program whose entry source declares none: its frame
+    /// runs that source's top-level statements (Decision 0011, Amendment:
+    /// Implicit Main).
+    ImplicitEntry,
 }
 
 #[derive(Clone, Copy)]
@@ -34,9 +38,20 @@ pub(crate) struct CallableDecl<'a> {
     pub(crate) class_arguments: &'a [ResolvedType],
 }
 
-impl CallableDecl<'_> {
+impl<'a> CallableDecl<'a> {
     pub(crate) fn is_top_level(self) -> bool {
         self.class.is_none()
+    }
+
+    pub(crate) fn implicit_entry(function: &'a hir::FunctionDecl) -> Self {
+        Self {
+            origin: CallableOrigin::ImplicitEntry,
+            function,
+            class: None,
+            receiver: None,
+            class_type_params: &[],
+            class_arguments: &[],
+        }
     }
 }
 
@@ -110,6 +125,71 @@ pub(crate) fn synthetic_constructors(program: &hir::Program) -> Vec<(String, hir
             ))
         })
         .collect::<Vec<_>>()
+}
+
+/// The `main` a binary runs when its entry source declares none (Decision
+/// 0011, Amendment: Implicit Main). It has no body of its own: like every
+/// `main`, its frame runs the entry source's top-level statements first. Its
+/// span is empty and sits at the end of that source, where no declaration
+/// starts.
+pub(crate) fn implicit_entry(
+    program: &hir::Program,
+    source: crate::source::SourceId,
+) -> hir::FunctionDecl {
+    let end = program
+        .source(source)
+        .map_or(program.source_text.len(), |file| file.text.len());
+    let span = Span::in_source(source, end, end);
+    let checked_effects = program
+        .semantic_info
+        .top_level_statement_effects
+        .get(&source)
+        .cloned()
+        .unwrap_or_default();
+    let effect_profile =
+        crate::checked_effects::CheckedEffectProfile::classify(checked_effects.clone());
+    let (source_identity, package) = program
+        .sources
+        .iter()
+        .find(|unit| unit.id == source)
+        .map(|unit| (unit.identity.clone(), unit.package.clone()))
+        .unwrap_or_else(|| {
+            (
+                crate::names::SourceIdentity(program.source_path.clone()),
+                crate::names::PackageIdentity::Standalone,
+            )
+        });
+    hir::FunctionDecl {
+        global_id: None,
+        source_identity,
+        package,
+        access: hir::MemberAccess::External,
+        access_span: None,
+        is_open: false,
+        open_span: None,
+        is_override: false,
+        override_span: None,
+        writable_this: false,
+        consuming_this: false,
+        is_static: false,
+        name: "main".to_string(),
+        type_params: Vec::new(),
+        params: Vec::new(),
+        return_type: Some(crate::types::TypeRef::named("void")),
+        throws: None,
+        checked_effects,
+        required_checked_effects: effect_profile.required,
+        ambient_checked_effects: effect_profile.ambient,
+        test_assertion_checked_effects: effect_profile.test_assertion,
+        body: hir::Block {
+            statements: Vec::new(),
+            span,
+        },
+        intrinsic: None,
+        foreign: false,
+        modifier_prefix_span: span,
+        span,
+    }
 }
 
 pub(crate) fn callable_declarations<'a>(
@@ -372,7 +452,9 @@ pub(crate) fn collect_callable_instances(
         let instance = instances[cursor].clone();
         cursor += 1;
         let declaration = declarations[instance.declaration];
-        if declaration.origin == CallableOrigin::SyntheticConstructor {
+        // Synthesized callables have no checked body of their own; an
+        // implicit entry's statements are the top-level scope enqueued above.
+        if declaration.origin != CallableOrigin::Source {
             continue;
         }
         let substitutions = type_substitutions(declaration, &instance.arguments)?;
@@ -402,6 +484,7 @@ fn emitted(callable: CallableDecl<'_>, semantic_info: &SemanticInfo) -> bool {
                 .constructs(&semantic_info.classes[class.0].declaration_name)
         }),
         CallableOrigin::Source => semantic_info.reachable.reaches(callable.function.span),
+        CallableOrigin::ImplicitEntry => true,
     }
 }
 
