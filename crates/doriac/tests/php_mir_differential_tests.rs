@@ -44,8 +44,6 @@ const NOT_YET_COVERED: &[&str] = &[
     "displaying values of this kind",
     "error switches with a catch-all and a fallback",
     "foreign code",
-    "format strings",
-    "formatted output",
     "grouped assignment",
     "I/O operations",
     "inline value classes",

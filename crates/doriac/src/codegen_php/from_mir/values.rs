@@ -216,7 +216,14 @@ impl Walk<'_, '_> {
             }
             Statement::BindPayloadEnumFields { .. } => return not_yet("payload enums"),
             Statement::CallNullSafe { .. } => return not_yet("null-safe calls"),
-            Statement::Printf(_) => return not_yet("formatted output"),
+            Statement::Printf(format) => {
+                let arguments = self.format(format)?;
+                self.line(&format!(
+                    "__doria_printf(0, 0, {}, {});",
+                    self.callable,
+                    arguments.join(", ")
+                ));
+            }
             Statement::AssignLocalGroup { .. } => return not_yet("grouped assignment"),
             Statement::CoreCollection { .. }
             | Statement::AdvanceCollectionIterator { .. }
@@ -686,13 +693,87 @@ impl Walk<'_, '_> {
             }
             StringExpression::Static(id) => self.context.static_property(*id),
             StringExpression::ReadFile { .. } => not_yet("I/O operations"),
-            StringExpression::Format(_) => not_yet("format strings"),
+            StringExpression::Format(format) => {
+                let arguments = self.format(format)?;
+                Ok(format!("__doria_sprintf({})", arguments.join(", ")))
+            }
             StringExpression::CollectionIndex { .. } | StringExpression::CollectionKeyAt { .. } => {
                 not_yet("collections")
             }
             StringExpression::MixedPayload(_) => not_yet("mixed values"),
             StringExpression::Intrinsic(_) => not_yet("string operations"),
         }
+    }
+
+    /// A format string and its arguments as PHP's sprintf reads them. A
+    /// `%f` argument is complete text the runtime rounds and pads, and a
+    /// displayed value is its Doria display text.
+    pub(super) fn format(&mut self, format: &mir::FormatExpression) -> Emit<Vec<String>> {
+        use crate::format_string::{FormatConversion, FormatPiece};
+        let mut text = String::new();
+        let mut arguments = Vec::new();
+        for piece in &format.pieces {
+            let (index, spec) = match piece {
+                FormatPiece::Literal(value) => {
+                    text.push_str(&value.replace('%', "%%"));
+                    continue;
+                }
+                FormatPiece::Argument { index, spec } => (*index as usize, spec),
+            };
+            let Some(argument) = format.arguments.get(index) else {
+                return malformed("a format names a missing argument");
+            };
+            let unsigned = matches!(
+                argument,
+                mir::FormatArgument::Value(value)
+                    if value.ty() == ScalarType::Integer(IntegerType::UInt64)
+            );
+            if spec.conversion == FormatConversion::Float {
+                let mir::FormatArgument::Value(value) = argument else {
+                    return malformed("`%f` formats a value that is not a number");
+                };
+                let value = self.value(value)?;
+                arguments.push(crate::codegen_php::float_text::fixed(&value, spec));
+                text.push_str("%s");
+                continue;
+            }
+            arguments.push(match (argument, spec.conversion) {
+                (mir::FormatArgument::Value(value), FormatConversion::Display) => {
+                    self.display(value)?
+                }
+                (mir::FormatArgument::Value(value), _) => self.value(value)?,
+                (
+                    mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value),
+                    _,
+                ) => self.string(value)?,
+            });
+            text.push('%');
+            if spec.left_align {
+                text.push('-');
+            }
+            if spec.zero_pad {
+                text.push('0');
+            }
+            if let Some(width) = spec.width {
+                text.push_str(&width.to_string());
+            }
+            if let Some(precision) = spec.precision {
+                text.push('.');
+                text.push_str(&precision.to_string());
+            }
+            text.push(match spec.conversion {
+                FormatConversion::Display => 's',
+                FormatConversion::Decimal if unsigned => 'u',
+                FormatConversion::Decimal => 'd',
+                FormatConversion::HexLower => 'x',
+                FormatConversion::HexUpper => 'X',
+                FormatConversion::Octal => 'o',
+                FormatConversion::Binary => 'b',
+                FormatConversion::Float => unreachable!("`%f` is written above"),
+            });
+        }
+        arguments.insert(0, emit_php_string_literal(&text));
+        Ok(arguments)
     }
 
     fn display(&mut self, value: &ValueExpression) -> Emit<String> {
@@ -1047,6 +1128,19 @@ impl Walk<'_, '_> {
     /// runtime's helper, which throws the checked Error and reports `span`.
     pub(super) fn io(&mut self, operation: &mir::CheckedIoOperation, span: Span) -> Emit<String> {
         let (helper, arguments) = match operation {
+            mir::CheckedIoOperation::WriteStream {
+                contents: mir::IoContents::Format(format),
+                stderr: false,
+            } => {
+                let arguments = self.format(format)?;
+                return Ok(format!(
+                    "__doria_printf({}, {}, {}, {})",
+                    self.location(span, span.start),
+                    self.location(span, span.end),
+                    self.callable,
+                    arguments.join(", ")
+                ));
+            }
             mir::CheckedIoOperation::WriteStream { contents, stderr } => {
                 let contents = self.io_contents(contents)?;
                 let stream = if *stderr { "stderr" } else { "stdout" };
@@ -1076,8 +1170,15 @@ impl Walk<'_, '_> {
             | mir::CheckedIoOperation::ReadStdinBytes => return not_yet("collections"),
             _ => return not_yet("I/O operations"),
         };
+        // The stream writers take the location positionally; the file and
+        // line helpers name it, as syntax-tree PHP output writes them.
+        let (start, end, callable) = if helper.starts_with("__doria_write_std") {
+            ("", "", "")
+        } else {
+            ("start: ", "end: ", "callable: ")
+        };
         Ok(format!(
-            "{helper}({}, {}, {}, {})",
+            "{helper}({}, {start}{}, {end}{}, {callable}{})",
             arguments.join(", "),
             self.location(span, span.start),
             self.location(span, span.end),
@@ -1088,7 +1189,10 @@ impl Walk<'_, '_> {
     fn io_contents(&mut self, contents: &mir::IoContents) -> Emit<String> {
         match contents {
             mir::IoContents::String(contents) => self.string(contents),
-            mir::IoContents::Format(_) => not_yet("formatted output"),
+            mir::IoContents::Format(format) => {
+                let arguments = self.format(format)?;
+                Ok(format!("__doria_sprintf({})", arguments.join(", ")))
+            }
             mir::IoContents::Bytes(_) => not_yet("collections"),
         }
     }
