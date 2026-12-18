@@ -795,6 +795,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![
             Function {
                 id: FunctionId(0),

@@ -858,7 +858,7 @@ impl Walker<'_, '_> {
                 self.rvalue(index);
                 self.read(*region);
             }
-            Operand::Scalar(_) => {}
+            Operand::Scalar(_) | Operand::Constant { .. } => {}
             Operand::Static(_) => (self.host)(HostReach::Static),
             Operand::Property { object, .. } => self.read(*object),
             Operand::CollectionIteratorPosition { receiver, .. } => self.read(*receiver),
@@ -1071,7 +1071,7 @@ impl Walker<'_, '_> {
 
     fn string(&mut self, value: &StringExpression) {
         match value {
-            StringExpression::Literal(_) => {}
+            StringExpression::Literal(_) | StringExpression::Constant { .. } => {}
             StringExpression::Static(_) => (self.host)(HostReach::Static),
             StringExpression::Local(local)
             | StringExpression::NullableLocalAssumeNonNull(local)

@@ -584,7 +584,17 @@ function main(): void { let $integer = new Box<int>(42); let $boolean = new Box<
 "#,
     )
     .expect("checked generic classes should lower to PHP");
-    assert_eq!(php.matches("class __DoriaClassSpecialization").count(), 2);
+    // Each specialization is a class named by its full type.
+    for ty in ["Box<int>", "Box<bool>"] {
+        let hex = ty
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(
+            php.matches(&format!("class __DoriaType_{hex}\n")).count(),
+            1
+        );
+    }
     assert!(php.contains("public int $value;"));
     assert!(php.contains("public bool $value;"));
     assert!(php.contains("function __construct(int $value)"));

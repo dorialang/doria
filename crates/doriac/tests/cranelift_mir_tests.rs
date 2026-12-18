@@ -620,6 +620,7 @@ fn void_program() -> Program {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

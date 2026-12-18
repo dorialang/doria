@@ -206,10 +206,11 @@ function main(): void
     assert!(php.contains("interface __DoriaFunctionValue"));
     assert!(php.contains("final class __DoriaClosureValue"));
     assert!(php.contains("final class __DoriaClosureEnvironment"));
-    assert!(php.contains("public __DoriaCell $field0;"));
-    assert!(php.contains("public __DoriaCell $field1;"));
-    assert!(php.contains("__doria_take_cell"));
-    assert!(php.contains("__doria_drop_cell"));
+    // The environment holds a read capture's value and a PHP reference to
+    // a writable capture's variable.
+    assert!(php.contains("public function __construct(mixed $capture0, mixed &$capture1)"));
+    assert!(php.contains("$this->capture0 = $capture0;"));
+    assert!(php.contains("$this->capture1 = &$capture1;"));
     assert!(!php.contains("call_user_func"));
     assert!(!php.contains("call_user_func_array"));
     assert!(!php.contains("mixed ...$arguments"));
@@ -237,6 +238,7 @@ function main(): void
     assert!(!php.contains("final class __DoriaClosureEnvironment"));
     assert!(!php.contains("callable $callback"));
     assert!(php.contains("__DoriaFunctionValue $callback"));
-    assert!(php.contains("$__doriaPropertyValue = $this->callback;"));
+    // The call reads the function value in its property.
+    assert!(php.contains(" = &$this->callback;"));
     assert!(!php.contains("__doria_drop_value($this->callback)"));
 }

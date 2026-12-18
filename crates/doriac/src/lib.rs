@@ -259,25 +259,6 @@ pub fn compile_source_to_php(
     }
 }
 
-/// PHP text whose program part is written from validated MIR, for
-/// comparison with [`compile_source_to_php`] while PHP output moves to MIR.
-pub fn compile_source_to_php_from_mir(
-    path: impl Into<String>,
-    text: impl Into<String>,
-) -> Result<String, codegen_php::PhpFromMirError> {
-    let hir = lower_source(path, text).map_err(|diagnostics| {
-        codegen_php::PhpFromMirError::Backend(backend::BackendError::from_diagnostics(diagnostics))
-    })?;
-    match backend::emit_php_from_mir(&hir)? {
-        backend::BackendOutput::Text { contents, .. }
-        | backend::BackendOutput::TextWithRuntime { contents, .. }
-        | backend::BackendOutput::TextWithCompanion { contents, .. } => Ok(contents),
-        _ => Err(codegen_php::PhpFromMirError::Backend(
-            backend::BackendError::new("PHP backend did not return text output"),
-        )),
-    }
-}
-
 pub fn compile_source_to_debug(
     path: impl Into<String>,
     text: impl Into<String>,

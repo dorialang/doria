@@ -36,7 +36,12 @@ pub(super) fn validate_inline_claim_operand(
         return Ok(());
     };
     validate_inline_use_mode(*ty, *mode)?;
-    if ty.requires_owned_cleanup() && matches!(operand, mir::Operand::Scalar(_)) {
+    if ty.requires_owned_cleanup()
+        && matches!(
+            operand,
+            mir::Operand::Scalar(_) | mir::Operand::Constant { .. }
+        )
+    {
         return Err(malformed_mir(
             "managed inline Copy state cannot be fabricated from constant bits",
         ));

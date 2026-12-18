@@ -653,19 +653,34 @@ fn literal_collection_key(value: &mir::Rvalue) -> Option<crate::ownership::clean
     use crate::ownership::cleanup::CollectionKey as K;
     match value {
         mir::Rvalue::Value(mir::ValueExpression::Integer(mir::IntegerExpression::Use {
-            operand: mir::Operand::Scalar(mir::ScalarValue::Integer(value)),
+            operand:
+                mir::Operand::Scalar(mir::ScalarValue::Integer(value))
+                | mir::Operand::Constant {
+                    value: mir::ScalarValue::Integer(value),
+                    ..
+                },
             ..
         })) => Some(K::Integer(value.mathematical_value())),
         mir::Rvalue::Value(mir::ValueExpression::Bool(mir::BoolExpression::Use {
-            operand: mir::Operand::Scalar(mir::ScalarValue::Bool(value)),
+            operand:
+                mir::Operand::Scalar(mir::ScalarValue::Bool(value))
+                | mir::Operand::Constant {
+                    value: mir::ScalarValue::Bool(value),
+                    ..
+                },
         })) => Some(K::Bool(*value)),
         mir::Rvalue::Value(mir::ValueExpression::Enum(mir::EnumExpression::Use {
-            operand: mir::Operand::Scalar(mir::ScalarValue::Enum(value)),
+            operand:
+                mir::Operand::Scalar(mir::ScalarValue::Enum(value))
+                | mir::Operand::Constant {
+                    value: mir::ScalarValue::Enum(value),
+                    ..
+                },
             ..
         })) => Some(K::Enum(*value)),
-        mir::Rvalue::String(mir::StringExpression::Literal(value)) => {
-            Some(K::String(value.clone()))
-        }
+        mir::Rvalue::String(
+            mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. },
+        ) => Some(K::String(value.clone())),
         _ => None,
     }
 }

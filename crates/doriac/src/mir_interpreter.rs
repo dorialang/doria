@@ -8186,7 +8186,8 @@ impl<'a> Interpreter<'a> {
         expression: mir::StringExpression,
     ) -> Result<(), InterpreterError> {
         match expression {
-            mir::StringExpression::Literal(value) => self.push_string(value)?,
+            mir::StringExpression::Literal(value)
+            | mir::StringExpression::Constant { value, .. } => self.push_string(value)?,
             mir::StringExpression::Local(id) => {
                 match read_local(&self.current_frame()?.locals, id)? {
                     LocalValue::String(value) => self.push_string(value.clone())?,
@@ -16913,7 +16914,7 @@ impl<'a> Interpreter<'a> {
                         .ok_or_else(|| InterpreterError::new("cursor position overflow"))?,
                 ))
             }
-            mir::Operand::Scalar(value) => Ok(*value),
+            mir::Operand::Scalar(value) | mir::Operand::Constant { value, .. } => Ok(*value),
             mir::Operand::Local(id) => match read_local(&self.current_frame()?.locals, *id)? {
                 LocalValue::Scalar(value) => Ok(*value),
                 LocalValue::String(_) => Err(InterpreterError::new(format!(

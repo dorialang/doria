@@ -1723,6 +1723,7 @@ fn lower_program_impl(
                 id,
                 class: class_id,
                 name: property.name.clone(),
+                access: property.access,
                 source_span: property.span,
                 ty,
                 writable: property.writable,
@@ -1768,6 +1769,10 @@ fn lower_program_impl(
         )?;
         constants.push(lowered);
     }
+    let constant_ids = constants
+        .iter()
+        .map(|constant| ((constant.class, constant.name.clone()), constant.id))
+        .collect::<HashMap<_, _>>();
     intern_aggregate_storage_types(&program.semantic_info, &class_ids, &mut collection_registry);
     let mut property_initializers = HashMap::new();
     for class_info in &program.semantic_info.classes {
@@ -2185,6 +2190,7 @@ fn lower_program_impl(
     let entry = selected_entry.unwrap_or(mir::FunctionId(usize::MAX));
     let mut functions = Vec::with_capacity(instances.len());
     let mut direct_functions = Vec::with_capacity(direct_method_ids.len());
+    let mut parameter_defaults = std::collections::BTreeMap::new();
     for (((instance, signature), substitutions), closure_plans) in instances
         .iter()
         .zip(callable_signatures)
@@ -2197,6 +2203,35 @@ fn lower_program_impl(
             }
         }
         let declaration = declarations[instance.declaration];
+        let defaults = signature
+            .parameter_defaults
+            .iter()
+            .zip(&signature.parameter_types)
+            .map(|(default, ty)| {
+                default
+                    .as_ref()
+                    .map(|value| {
+                        lower_static_value(
+                            value,
+                            *ty,
+                            declaration.function.span,
+                            &program.semantic_info.enums,
+                            &program.semantic_info.foreign_aggregates,
+                            &mut |field| {
+                                intern_resolved_collection_types(
+                                    &substitute_resolved_type(field, substitutions),
+                                    &class_ids,
+                                    &mut collection_registry,
+                                )
+                            },
+                        )
+                    })
+                    .transpose()
+            })
+            .collect::<DiagnosticResult<Vec<_>>>()?;
+        if defaults.iter().any(Option::is_some) {
+            parameter_defaults.insert(signature.id, defaults);
+        }
         let semantic_info = program
             .semantic_info
             .with_callable_ownership(declaration.function.span, substitutions);
@@ -2206,6 +2241,7 @@ fn lower_program_impl(
             semantic_info: &semantic_info,
             property_initializers: &property_initializers,
             static_ids: &static_ids,
+            constant_ids: &constant_ids,
             collection_registry: &collection_registry,
             enum_types: &class_ids.enum_types,
             enum_instances: &class_ids.enum_instances,
@@ -2271,6 +2307,7 @@ fn lower_program_impl(
                     semantic_info: &program.semantic_info,
                     property_initializers: &property_initializers,
                     static_ids: &static_ids,
+                    constant_ids: &constant_ids,
                     collection_registry: &collection_registry,
                     enum_types: &class_ids.enum_types,
                     enum_instances: &class_ids.enum_instances,
@@ -2307,6 +2344,7 @@ fn lower_program_impl(
                     semantic_info: &program.semantic_info,
                     property_initializers: &property_initializers,
                     static_ids: &static_ids,
+                    constant_ids: &constant_ids,
                     collection_registry: &collection_registry,
                     enum_types: &class_ids.enum_types,
                     enum_instances: &class_ids.enum_instances,
@@ -2841,6 +2879,7 @@ fn lower_program_impl(
                 })
                 .map(|(span, _)| *span)
                 .collect(),
+            parameter_defaults,
         },
         functions,
         selected_entry,
@@ -4165,6 +4204,8 @@ struct FunctionLoweringInputs<'a> {
     semantic_info: &'a SemanticInfo,
     property_initializers: &'a HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
     static_ids: &'a HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
+    /// Every constant declaration, by its class and name.
+    constant_ids: &'a HashMap<(Option<ClassId>, String), mir::ConstantId>,
     collection_registry: &'a NativeTypeRegistry,
     enum_types: &'a HashMap<crate::enums::EnumId, mir::PayloadEnumType>,
     enum_instances: &'a HashMap<crate::enums::EnumType, crate::enums::EnumId>,
@@ -9752,7 +9793,10 @@ fn lower_range_foreach_in_scope(
 
     let start_value = lower_integer_expression(start, context)?;
     ensure_expression_type(&start_value, integer_type, start.span())?;
-    let current_local = context.declare_temp(true, integer_type);
+    // The walk's position, which starts at the range's start, and the
+    // range's end are named for their roles, so readable output names them
+    // too.
+    let current_local = context.declare_role_temp("range_position", integer_type);
     context.push_statement(mir::Statement::AssignLocal {
         target: current_local,
         value: mir::Rvalue::Value(mir::ValueExpression::Integer(start_value)),
@@ -9760,7 +9804,8 @@ fn lower_range_foreach_in_scope(
 
     let end_value = lower_integer_expression(end, context)?;
     ensure_expression_type(&end_value, integer_type, end.span())?;
-    let end_local = context.declare_temp(false, integer_type);
+    let end_local = context.declare_role_temp("range_end", integer_type);
+    context.locals[end_local.0].writable = false;
     context.push_statement(mir::Statement::AssignLocal {
         target: end_local,
         value: mir::Rvalue::Value(mir::ValueExpression::Integer(end_value)),
@@ -10105,6 +10150,7 @@ struct LoweringContext<'semantic> {
     executable_effects: Option<&'semantic InstanceEffects>,
     property_initializers: HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
     static_ids: HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
+    constant_ids: &'semantic HashMap<(Option<ClassId>, String), mir::ConstantId>,
     collection_registry: NativeTypeRegistry,
     enum_types: HashMap<crate::enums::EnumId, mir::PayloadEnumType>,
     enum_instances: HashMap<crate::enums::EnumType, crate::enums::EnumId>,
@@ -10281,6 +10327,7 @@ impl<'semantic> LoweringContext<'semantic> {
             executable_effects: inputs.executable_effects,
             property_initializers: inputs.property_initializers.clone(),
             static_ids: inputs.static_ids.clone(),
+            constant_ids: inputs.constant_ids,
             collection_registry: inputs.collection_registry.clone(),
             enum_types: inputs.enum_types.clone(),
             enum_instances: inputs.enum_instances.clone(),
@@ -11713,6 +11760,44 @@ impl<'semantic> LoweringContext<'semantic> {
 
     fn constant_value(&self, expr: &hir::Expr) -> Option<&crate::const_eval::ConstValue> {
         self.constant_decl(expr).map(|decl| &decl.value)
+    }
+
+    /// The declaration a named constant read names, when the read names one
+    /// constant: a top-level constant, or a class constant of a class this
+    /// code can address.
+    fn named_constant(&self, expr: &hir::Expr) -> Option<mir::ConstantId> {
+        let key = match expr {
+            hir::Expr::Grouped { expr, .. } => return self.named_constant(expr),
+            hir::Expr::Identifier { name, .. } => (None, name.clone()),
+            hir::Expr::StaticMember {
+                class_name,
+                member,
+                span,
+            } => {
+                let class_name = self
+                    .semantic_info
+                    .static_member_targets
+                    .get(span)
+                    .map(|class| class.name.as_str())
+                    .unwrap_or(class_name);
+                (
+                    Some(self.class_id_for_static_access(class_name)?),
+                    member.clone(),
+                )
+            }
+            _ => return None,
+        };
+        self.constant_decl(expr)?;
+        self.constant_ids.get(&key).copied()
+    }
+
+    /// A scalar operand for a constant read: the named constant when `expr`
+    /// names one, else the folded value.
+    fn constant_operand(&self, expr: &hir::Expr, value: mir::ScalarValue) -> mir::Operand {
+        match self.named_constant(expr) {
+            Some(constant) => mir::Operand::Constant { constant, value },
+            None => mir::Operand::Scalar(value),
+        }
     }
 
     fn enum_case_value(&self, enum_name: &str, case_name: &str) -> Option<crate::enums::EnumValue> {
@@ -13387,7 +13472,13 @@ fn lower_string_expression(
         });
     }
     if let Some(crate::const_eval::ConstValue::String(value)) = context.constant_value(expr) {
-        return Ok(mir::StringExpression::Literal(value.clone()));
+        return Ok(match context.named_constant(expr) {
+            Some(constant) => mir::StringExpression::Constant {
+                constant,
+                value: value.clone(),
+            },
+            None => mir::StringExpression::Literal(value.clone()),
+        });
     }
     match expr {
         hir::Expr::Binary {
@@ -13672,11 +13763,15 @@ fn lower_nullable_string_expression(
     }
     if let Some(value) = context.constant_value(expr) {
         return match value {
-            crate::const_eval::ConstValue::String(value) => {
-                Ok(mir::NullableStringExpression::String(
-                    mir::StringExpression::Literal(value.clone()),
-                ))
-            }
+            crate::const_eval::ConstValue::String(value) => Ok(
+                mir::NullableStringExpression::String(match context.named_constant(expr) {
+                    Some(constant) => mir::StringExpression::Constant {
+                        constant,
+                        value: value.clone(),
+                    },
+                    None => mir::StringExpression::Literal(value.clone()),
+                }),
+            ),
             crate::const_eval::ConstValue::Null => Ok(mir::NullableStringExpression::Null),
             _ => Err(vec![unsupported(
                 expr.span(),
@@ -15232,10 +15327,17 @@ fn lower_display_string_argument(
 ) -> DiagnosticResult<mir::StringExpression> {
     materialize_nested_collection_places(expr, false, context)?;
     let value = lower_display_string_expression(expr, context)?;
-    if matches!(value, mir::StringExpression::Literal(_)) {
+    if matches!(
+        value,
+        mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+    ) {
         return Ok(value);
     }
-    Ok(materialize_string_value(value, context))
+    let part = materialize_string_value(value, context);
+    if let mir::StringExpression::Local(local) = part {
+        context.structure.expression_parts.insert(local);
+    }
+    Ok(part)
 }
 
 fn lower_display_string_expression(
@@ -18658,7 +18760,7 @@ fn lower_condition(
     }
     if let Some(crate::const_eval::ConstValue::Bool(value)) = context.constant_value(expr) {
         return Ok(mir::BoolExpression::Use {
-            operand: mir::Operand::Scalar(mir::ScalarValue::Bool(*value)),
+            operand: context.constant_operand(expr, mir::ScalarValue::Bool(*value)),
         });
     }
     match expr {
@@ -19308,7 +19410,25 @@ fn lower_is_condition(
             target: nominal_target.expect("checked nominal type-test target"),
         });
     }
+    // A value of a concrete type answers the test by its type alone; a
+    // variable read has nothing to evaluate, so the answer is the result.
+    let reads_variable = matches!(
+        unparenthesized_place(expr, context),
+        hir::Expr::Variable { .. }
+    );
     let result = match value_type {
+        mir::Type::Region(_)
+        | mir::Type::PayloadEnum(_)
+        | mir::Type::Scalar(_)
+        | mir::Type::String
+        | mir::Type::Interface(_)
+        | mir::Type::Function(_)
+            if reads_variable =>
+        {
+            mir::BoolExpression::Use {
+                operand: mir::Operand::Scalar(mir::ScalarValue::Bool(value_type == tested_type)),
+            }
+        }
         mir::Type::Region(_) => {
             let presence = lower_concrete_is_presence(expr, value_type, context)?;
             if value_type == tested_type {
@@ -22235,7 +22355,18 @@ fn materialize_string_before_later_argument(
 ) -> DiagnosticResult<mir::StringExpression> {
     materialize_nested_collection_places(expr, false, context)?;
     let value = lower_string_expression(expr, context)?;
-    Ok(materialize_string_value(value, context))
+    // A later argument cannot change a literal or a constant.
+    if matches!(
+        value,
+        mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+    ) {
+        return Ok(value);
+    }
+    let part = materialize_string_value(value, context);
+    if let mir::StringExpression::Local(local) = part {
+        context.structure.expression_parts.insert(local);
+    }
+    Ok(part)
 }
 
 fn materialize_string_value(
@@ -30119,7 +30250,10 @@ fn lower_float_expression(
         return Ok(value);
     }
     if let Some(crate::const_eval::ConstValue::Float(value)) = context.constant_value(expr) {
-        return Ok(mir::FloatExpression::constant(*value));
+        return Ok(mir::FloatExpression::Use {
+            ty: value.ty,
+            operand: context.constant_operand(expr, mir::ScalarValue::Float(*value)),
+        });
     }
     let ty = context.float_type(expr)?;
     if let Some((collection, index, value_type)) = lower_list_remove_at(expr, context)? {
@@ -30415,7 +30549,10 @@ fn lower_integer_expression(
         });
     }
     if let Some(crate::const_eval::ConstValue::Integer(value)) = context.constant_value(expr) {
-        return Ok(mir::IntegerExpression::constant(*value));
+        return Ok(mir::IntegerExpression::Use {
+            ty: value.ty,
+            operand: context.constant_operand(expr, mir::ScalarValue::Integer(*value)),
+        });
     }
     if let Some(copy) = byte_region::copy_from(expr, context)? {
         return Ok(copy);
@@ -30899,6 +31036,7 @@ fn lower_compound_value(
         mir::Rvalue::Value(value_expression_from_operand(ty, target)),
         context,
     );
+    context.structure.expression_parts.insert(target);
     let target = mir::Operand::Local(target);
     materialize_nested_collection_places(right, false, context)?;
     match ty {

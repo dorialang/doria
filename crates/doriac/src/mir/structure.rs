@@ -13,6 +13,7 @@
 //! recovers structure from the graph's shape. Cranelift, LLVM and the
 //! interpreter execute the graph and do not read the plan.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{BlockId, FinalizerRegionId, LocalId, StructuredExitKind};
@@ -30,6 +31,14 @@ pub struct StructurePlan {
     /// The block that passes a checked Error to the caller, shared by every
     /// error route that leaves the function.
     pub error_exit: Option<BlockId>,
+    /// Compiler values that each hold one operand of a single source
+    /// expression and that only that expression reads (Decision 0148,
+    /// Amendment: Readable Facts In MIR): the displayed parts of a string
+    /// interpolation, concatenation or format, and the old value a compound
+    /// assignment reads. MIR evaluates each part ahead of the expression;
+    /// PHP output writes the part where the expression reads it when
+    /// nothing runs in between.
+    pub expression_parts: BTreeSet<LocalId>,
 }
 
 impl StructurePlan {
@@ -38,7 +47,10 @@ impl StructurePlan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.constructs.is_empty() && self.exits.is_empty() && self.error_exit.is_none()
+        self.constructs.is_empty()
+            && self.exits.is_empty()
+            && self.error_exit.is_none()
+            && self.expression_parts.is_empty()
     }
 }
 
@@ -268,6 +280,14 @@ impl fmt::Display for StructurePlan {
         }
         if let Some(block) = self.error_exit {
             writeln!(formatter, "    error exit block{}", block.0)?;
+        }
+        if !self.expression_parts.is_empty() {
+            let parts = self
+                .expression_parts
+                .iter()
+                .map(|local| format!("local{}", local.0))
+                .collect::<Vec<_>>();
+            writeln!(formatter, "    expression parts {}", parts.join(" "))?;
         }
         Ok(())
     }

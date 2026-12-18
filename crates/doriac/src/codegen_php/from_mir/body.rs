@@ -108,7 +108,169 @@ pub(super) struct Walk<'c, 'a> {
     skipped: HashSet<(BlockId, usize)>,
     /// Foreach ordinals nothing but the traversal reads.
     elided: HashSet<LocalId>,
+    /// The expression parts written where their expression reads them.
+    inline_parts: HashSet<LocalId>,
+    /// The PHP expression of each such part once its assignment is reached.
+    inlined: HashMap<LocalId, String>,
     temporaries: usize,
+}
+
+/// Where a statement or terminator sits in its block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Site {
+    Statement(usize),
+    Terminator,
+}
+
+/// The expression parts PHP output writes inside the expression that reads
+/// them. A part qualifies when its one reader comes right after it, with
+/// only other qualifying parts of that reader in between, and the reader
+/// reads them in the order they were made: the part then runs exactly
+/// where MIR runs it.
+fn inline_parts(context: &Context<'_>, function: &mir::Function) -> HashSet<LocalId> {
+    use crate::mir::local_access::{statement_locals, terminator_locals, LocalAccess};
+    let parts = &function.structure.expression_parts;
+    if parts.is_empty() {
+        return HashSet::new();
+    }
+    let modes = |callee: mir::FunctionId, position: usize| {
+        context
+            .function(callee)
+            .ok()
+            .and_then(|callee| callee.parameter_modes.get(position).copied())
+    };
+    let mut writes: HashMap<LocalId, Vec<(BlockId, usize)>> = HashMap::new();
+    let mut readers: HashMap<LocalId, Vec<(BlockId, Site)>> = HashMap::new();
+    let mut reads: HashMap<(BlockId, Site), Vec<LocalId>> = HashMap::new();
+    for block in &function.blocks {
+        let mut note = |site: Site, local: LocalId, access: LocalAccess| {
+            if !parts.contains(&local) {
+                return;
+            }
+            match (access, site) {
+                (LocalAccess::Write, Site::Statement(index)) => {
+                    writes.entry(local).or_default().push((block.id, index));
+                }
+                _ => {
+                    readers.entry(local).or_default().push((block.id, site));
+                    reads.entry((block.id, site)).or_default().push(local);
+                }
+            }
+        };
+        for (index, statement) in block.statements.iter().enumerate() {
+            // Dropping a string releases nothing in PHP.
+            if !matches!(statement, Statement::DropString { .. }) {
+                statement_locals(statement, &modes, &mut |local, access| {
+                    note(Site::Statement(index), local, access)
+                });
+            }
+        }
+        terminator_locals(&block.terminator, &modes, &mut |local, access| {
+            note(Site::Terminator, local, access)
+        });
+    }
+    let mut inline = HashSet::new();
+    let facts = PartFacts {
+        writes,
+        readers,
+        reads,
+    };
+    for ((block, site), read) in &facts.reads {
+        let mut next = match site {
+            Site::Statement(index) => *index,
+            Site::Terminator => function.blocks[block.0].statements.len(),
+        };
+        facts.claim(read, *block, &mut next, &mut inline);
+    }
+    inline
+}
+
+/// Where each expression part is made and read.
+struct PartFacts {
+    writes: HashMap<LocalId, Vec<(BlockId, usize)>>,
+    readers: HashMap<LocalId, Vec<(BlockId, Site)>>,
+    reads: HashMap<(BlockId, Site), Vec<LocalId>>,
+}
+
+impl PartFacts {
+    /// Claims the longest run of `parts` made right before position `next`
+    /// of `block`, in the order a reader reads them; a claimed part's own
+    /// parts must be made right before it.
+    fn claim(
+        &self,
+        parts: &[LocalId],
+        block: BlockId,
+        next: &mut usize,
+        inline: &mut HashSet<LocalId>,
+    ) {
+        for part in parts.iter().rev() {
+            let made_once = self
+                .writes
+                .get(part)
+                .is_some_and(|writes| writes.len() == 1);
+            let read_once = self
+                .readers
+                .get(part)
+                .is_some_and(|readers| readers.len() == 1);
+            if !made_once || !read_once || *next == 0 || self.writes[part][0] != (block, *next - 1)
+            {
+                return;
+            }
+            *next -= 1;
+            inline.insert(*part);
+            if let Some(own) = self.reads.get(&(block, Site::Statement(*next))) {
+                self.claim(own, block, next, inline);
+            }
+        }
+    }
+}
+
+/// Whether a PHP expression needs no grouping as an operand: a variable,
+/// a property of one, a call, or a grouped expression.
+fn is_atom(expression: &str) -> bool {
+    let name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_$\\:>-".contains(character))
+            && !text.contains("::$")
+    };
+    if expression.starts_with('$') && name(&expression[1..]) {
+        return true;
+    }
+    let Some(open) = expression.find('(') else {
+        return false;
+    };
+    if !(open == 0 || name(&expression[..open])) || !expression.ends_with(')') {
+        return false;
+    }
+    // The call's own parentheses must enclose the rest.
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in expression[open..].char_indices() {
+        if let Some(open_quote) = quote {
+            match character {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                _ if character == open_quote => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + index == expression.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether code besides the traversal reads a foreach plan's ordinal: a
@@ -214,7 +376,55 @@ fn reference_locals(context: &Context<'_>, function: &mir::Function) -> Emit<Has
     Ok(locals)
 }
 
+/// The PHP defaults of a callable's declared parameters: the defaults the
+/// source declares, for the trailing parameters that all have one and that
+/// PHP can write as a constant expression.
+///
+/// PHP requires a method to keep every parameter optional that the method
+/// it overrides declares optional. An override that declares no default
+/// for such a parameter shows the default of the nearest method it
+/// overrides; calls from MIR pass every argument, so the default only
+/// keeps the declarations compatible.
+fn parameter_defaults(
+    context: &Context<'_>,
+    function: &mir::Function,
+) -> Emit<Vec<Option<String>>> {
+    let defaults_of = |id: mir::FunctionId| context.program.readable.parameter_defaults.get(&id);
+    let mut declared = defaults_of(function.id).cloned().unwrap_or_default();
+    if let Some(method) = &function.method {
+        let mut ancestor = context.class(method.class)?.parent;
+        while let Some(class) = ancestor {
+            let overridden = context.program.functions.iter().find(|candidate| {
+                !context.skipped.contains(&candidate.id)
+                    && candidate.method.as_ref().is_some_and(|identity| {
+                        identity.class == class && identity.name == method.name
+                    })
+            });
+            if let Some(inherited) = overridden.and_then(|overridden| defaults_of(overridden.id)) {
+                declared.resize(declared.len().max(inherited.len()), None);
+                for (own, inherited) in declared.iter_mut().zip(inherited) {
+                    if own.is_none() {
+                        own.clone_from(inherited);
+                    }
+                }
+            }
+            ancestor = context.class(class)?.parent;
+        }
+    }
+    let mut defaults = vec![None; declared.len()];
+    for (index, default) in declared.iter().enumerate().rev() {
+        match default {
+            Some(value) if !super::builds_object(value) => {
+                defaults[index] = Some(super::static_value(context, value)?);
+            }
+            _ => break,
+        }
+    }
+    Ok(defaults)
+}
+
 /// Writes one PHP function or method.
+
 pub(super) fn emit_function(
     context: &Context<'_>,
     function: &mir::Function,
@@ -222,6 +432,7 @@ pub(super) fn emit_function(
 ) -> Emit<()> {
     let mut walk = Walk::new(context, function)?;
     let receiver = usize::from(function.receiver_mode.is_some());
+    let defaults = parameter_defaults(context, function)?;
     let mut parameters = Vec::new();
     for (index, local) in function.params.iter().enumerate().skip(receiver) {
         let Some(definition) = function.locals.get(local.0) else {
@@ -236,7 +447,15 @@ pub(super) fn emit_function(
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
         let reference = if writable { "&" } else { "" };
-        parameters.push(format!("{hint}{reference}${}", walk.locals[local.0]));
+        let default = defaults
+            .get(index - receiver)
+            .and_then(Option::as_ref)
+            .map(|default| format!(" = {default}"))
+            .unwrap_or_default();
+        parameters.push(format!(
+            "{hint}{reference}${}{default}",
+            walk.locals[local.0]
+        ));
     }
     let lifecycle = function
         .method
@@ -356,8 +575,8 @@ pub(super) fn emit_function(
     }
     if reports {
         // An Error the entry does not handle ends the program with its report.
-        walk.close_open("} catch (__DoriaCheckedError $error) {");
-        walk.line("__doria_report_unhandled_error($error);");
+        walk.close_open(&format!("}} catch (__DoriaCheckedError ${UNHANDLED}) {{"));
+        walk.line(&format!("__doria_report_unhandled_error(${UNHANDLED});"));
         walk.close("}");
     }
     if walk.owns_frame {
@@ -372,61 +591,81 @@ pub(super) fn emit_function(
     Ok(())
 }
 
-/// PHP variable names for a function's locals. A source variable keeps its
-/// name; a compiler temporary gets a name no source variable can have.
+/// PHP variable names for a function's locals. A source variable, and a
+/// local a source binding lowers to, keeps its name; a compiler temporary
+/// gets a name no source variable in the function has.
 fn local_names(function: &mir::Function) -> Vec<String> {
+    // PHP's own variables, and the ones generated code declares itself.
     const RESERVED: &[&str] = &[
-        "GLOBALS", "_SERVER", "_GET", "_POST", "_FILES", "_COOKIE", "_SESSION", "_REQUEST", "_ENV",
-        "error",
+        "this", "GLOBALS", "_SERVER", "_GET", "_POST", "_FILES", "_COOKIE", "_SESSION", "_REQUEST",
+        "_ENV", RECEIVER, UNHANDLED,
     ];
-    let mut used = HashSet::new();
-    let mut names = Vec::with_capacity(function.locals.len());
-    for (index, local) in function.locals.iter().enumerate() {
+    let source = |index: usize, local: &mir::Local| {
         let receiver = index == 0 && function.receiver_mode.is_some();
-        let base = if receiver {
-            "this".to_string()
-        } else if !local.synthetic {
-            let name: String = local
-                .name
-                .chars()
-                .map(|character| {
-                    if character.is_ascii_alphanumeric() || character == '_' {
-                        character
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if name == "this" || RESERVED.contains(&name.as_str()) || name.starts_with("__doria") {
-                format!("{name}_")
-            } else {
-                name
-            }
+        !receiver && (!local.synthetic || local.binding.is_some())
+    };
+    let mut used = HashSet::new();
+    let mut names = vec![String::new(); function.locals.len()];
+    for (index, local) in function.locals.iter().enumerate() {
+        if index == 0 && function.receiver_mode.is_some() {
+            names[index] = "this".into();
+            continue;
+        }
+        if !source(index, local) {
+            continue;
+        }
+        let name: String = local
+            .name
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || character == '_' {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let base = if RESERVED.contains(&name.as_str()) {
+            format!("{name}_")
         } else {
-            let name: String = local
-                .name
-                .trim_start_matches('_')
-                .chars()
-                .map(|character| {
-                    if character.is_ascii_alphanumeric() {
-                        character
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            format!("__doria_{name}")
+            name
         };
-        let name = if used.contains(&base) {
-            format!("{base}_{index}")
-        } else {
-            base
-        };
-        used.insert(name.clone());
-        names.push(name);
+        names[index] = unused(&mut used, base, index);
+    }
+    for (index, local) in function.locals.iter().enumerate() {
+        if !names[index].is_empty() {
+            continue;
+        }
+        let role: String = local
+            .name
+            .trim_start_matches('_')
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        names[index] = unused(&mut used, format!("__doria_{role}"), index);
     }
     names
 }
+
+/// `base`, or `base` with the local's index when another local has it.
+fn unused(used: &mut HashSet<String>, base: String, index: usize) -> String {
+    let name = if used.contains(&base) {
+        format!("{base}_{index}")
+    } else {
+        base
+    };
+    used.insert(name.clone());
+    name
+}
+
+/// The variable an entry's handler binds an Error it does not handle to.
+const UNHANDLED: &str = "__doria_unhandled";
 
 /// A consuming method moves its receiver, and the receiver's drop must then
 /// find nothing. PHP cannot empty `$this`, so such a method holds its
@@ -573,6 +812,8 @@ impl<'c, 'a> Walk<'c, 'a> {
             traversals,
             skipped,
             elided,
+            inline_parts: inline_parts(context, function),
+            inlined: HashMap::new(),
             temporaries: 0,
         })
     }
@@ -646,9 +887,15 @@ impl<'c, 'a> Walk<'c, 'a> {
         location(span, offset) as i64
     }
 
+    /// A variable name for generated code that no local of the function has.
     pub(super) fn temporary(&mut self, purpose: &str) -> String {
-        self.temporaries += 1;
-        format!("__doria_{purpose}{}", self.temporaries)
+        loop {
+            self.temporaries += 1;
+            let name = format!("__doria_{purpose}{}", self.temporaries);
+            if !self.locals.contains(&name) {
+                return name;
+            }
+        }
     }
 
     pub(super) fn local(&self, local: LocalId) -> Emit<String> {
@@ -657,6 +904,13 @@ impl<'c, 'a> Walk<'c, 'a> {
                 "local{} is a foreach ordinal only its traversal reads",
                 local.0
             ));
+        }
+        if let Some(part) = self.inlined.get(&local) {
+            return Ok(if is_atom(part) {
+                part.clone()
+            } else {
+                format!("({part})")
+            });
         }
         match self.locals.get(local.0) {
             Some(name) => Ok(format!("${name}")),
@@ -696,11 +950,31 @@ impl<'c, 'a> Walk<'c, 'a> {
 
     fn statements(&mut self, block: BlockId) -> Emit<()> {
         for (index, statement) in self.block(block).statements.iter().enumerate() {
-            if !self.skipped.contains(&(block, index)) {
-                self.statement(statement)?;
+            match statement {
+                _ if self.skipped.contains(&(block, index)) => {}
+                Statement::AssignLocal { target, value } if self.inline_parts.contains(target) => {
+                    self.part(*target, value)?;
+                }
+                _ => self.statement(statement)?,
             }
         }
         Ok(())
+    }
+
+    /// An expression part: its PHP expression, for its reader to write,
+    /// unless writing it needs lines of its own.
+    fn part(&mut self, target: LocalId, value: &mir::Rvalue) -> Emit<()> {
+        self.with_loans(|walk| {
+            let mark = walk.output.len();
+            let text = walk.rvalue(value)?;
+            if walk.output.len() == mark && walk.loans.is_empty() {
+                walk.inlined.insert(target, text);
+            } else {
+                let name = walk.local(target)?;
+                walk.line(&format!("{name} = {text};"));
+            }
+            Ok(())
+        })
     }
 
     fn step(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
@@ -770,8 +1044,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 Ok(None)
             }
             Terminator::PropagateError { error } => {
-                let carrier = self.carrier(*error)?;
-                self.line(&format!("throw {carrier};"));
+                let propagate = self.propagate(*error)?;
+                self.line(&propagate);
                 Ok(None)
             }
             Terminator::Jump(target) => self.target(Some(block), *target),
@@ -787,9 +1061,8 @@ impl<'c, 'a> Walk<'c, 'a> {
             } => {
                 let place = self.indirect_returns_place(callee)?;
                 self.with_loans(|walk| {
-                    let call = walk.binding_reference(place, |walk| {
-                        walk.indirect_call(callee, args, *span)
-                    })?;
+                    let call = walk
+                        .binding_reference(place, |walk| walk.indirect_call(callee, args, *span))?;
                     let line = walk.assign_call_result(*result, call, place)?;
                     walk.line(&line);
                     Ok(())
@@ -808,9 +1081,8 @@ impl<'c, 'a> Walk<'c, 'a> {
             } => {
                 let place = self.indirect_returns_place(callee)?;
                 self.with_loans(|walk| {
-                    let call = walk.binding_reference(place, |walk| {
-                        walk.indirect_call(callee, args, *span)
-                    })?;
+                    let call = walk
+                        .binding_reference(place, |walk| walk.indirect_call(callee, args, *span))?;
                     let line = walk.assign_call_result(*result, call, place)?;
                     walk.checked(&line, *error, *failure, None)
                 })?;
@@ -1054,12 +1326,9 @@ impl<'c, 'a> Walk<'c, 'a> {
         })
     }
 
-    /// The PHP exception that carries an Error to its handler.
-    pub(super) fn carrier(&self, error: LocalId) -> Emit<String> {
-        let error = self.local(error)?;
-        Ok(format!(
-            "new __DoriaCheckedError({error}, {error}->__doriaErrorDescriptor(), {error}->__doriaErrorOrigin())"
-        ))
+    /// Carries an Error on to its handler.
+    pub(super) fn propagate(&self, error: LocalId) -> Emit<String> {
+        Ok(format!("__doria_propagate({});", self.local(error)?))
     }
 
     /// Writes an operation that can raise a checked Error. Its failure edge
@@ -1083,7 +1352,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         self.line(operation);
         self.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
         let local = self.local(error)?;
-        self.line(&format!("{local} = ${caught}->takeError();"));
+        self.line(&format!("{local} = __doria_take_error(${caught});"));
         self.with_frame(Frame::Arm { stop: None }, |walk| walk.region(failure))?;
         self.close("}");
         Ok(())
@@ -1285,8 +1554,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 }
             }
             StructuredExitKind::CheckedError { error } => {
-                let carrier = self.carrier(error)?;
-                self.line(&format!("throw {carrier};"));
+                let propagate = self.propagate(error)?;
+                self.line(&propagate);
                 Ok(())
             }
             StructuredExitKind::FunctionReturn { .. } => {
@@ -1323,7 +1592,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                         let caught = walk.temporary("caught");
                         walk.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
                         let local = walk.local(error)?;
-                        walk.line(&format!("{local} = ${caught}->takeError();"));
+                        walk.line(&format!("{local} = __doria_take_error(${caught});"));
                         walk.region(dispatcher)?;
                         walk.close("}");
                     } else {
@@ -1484,6 +1753,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         let test = condition
             .as_ref()
             .map_or_else(|| "true".to_string(), |(test, ..)| test.clone());
+        let start = self.output.len();
         match &form {
             LoopForm::For => {
                 let update = update.unwrap_or_default().join(", ");
@@ -1510,7 +1780,12 @@ impl<'c, 'a> Walk<'c, 'a> {
                 None => walk.sequence(header)?,
             }
             if let LoopForm::Labeled(label) = &form {
-                walk.line(&format!("{label}:"));
+                // Reaching the latch from the body's end runs straight on.
+                let jump = format!("goto {label};");
+                walk.trim_trailing(&jump);
+                if walk.output[start..].contains(&jump) {
+                    walk.line(&format!("{label}:"));
+                }
                 walk.sequence(latch.expect("labeled loops have a latch"))?;
             }
             walk.trim_trailing("continue;");
@@ -1789,8 +2064,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                         && self.block(*entry).statements.iter().all(|statement| {
                             matches!(
                                 statement,
-                                Statement::SetDiagnosticSite { .. }
-                                    | Statement::ControlFlowPlan(_)
+                                Statement::SetDiagnosticSite { .. } | Statement::ControlFlowPlan(_)
                             )
                         }));
                 let direct = |from: BlockId, to: BlockId| {
@@ -1811,9 +2085,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                         _ => false,
                     }
             }
-            StructureCondition::Not(inner) => {
-                self.expressible(inner, when_false, when_true, first)
-            }
+            StructureCondition::Not(inner) => self.expressible(inner, when_false, when_true, first),
             StructureCondition::And(left, right) => {
                 self.expressible(left, right.entry(), when_false, first)
                     && self.expressible(right, when_true, when_false, false)
@@ -1848,7 +2120,10 @@ impl<'c, 'a> Walk<'c, 'a> {
                 _ => return malformed("an expressible test does not branch"),
             },
             StructureCondition::Not(inner) => {
-                format!("!({})", self.condition_expression(inner, when_false, when_true)?)
+                format!(
+                    "!({})",
+                    self.condition_expression(inner, when_false, when_true)?
+                )
             }
             StructureCondition::And(left, right) => {
                 let left = self.condition_expression(left, right.entry(), when_false)?;

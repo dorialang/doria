@@ -22,7 +22,7 @@ pub(super) fn integer_literal(value: IntegerValue) -> String {
     };
     if carried == i64::MIN {
         // PHP reads the magnitude of `-9223372036854775808` as a float.
-        "PHP_INT_MIN".into()
+        "(-9223372036854775807 - 1)".into()
     } else {
         carried.to_string()
     }
@@ -430,6 +430,7 @@ impl Walk<'_, '_> {
     pub(super) fn operand(&mut self, operand: &Operand) -> Emit<String> {
         match operand {
             Operand::Scalar(value) => self.scalar(*value),
+            Operand::Constant { constant, .. } => self.context.constant(*constant),
             Operand::Local(local) | Operand::NullablePayload(local) => self.local(*local),
             Operand::Property { object, property } => self.property(*object, *property),
             Operand::Static(id) => self.context.static_property(*id),
@@ -543,6 +544,16 @@ impl Walk<'_, '_> {
                 }
                 let source = value.ty();
                 let value = self.integer(value)?;
+                // A PHP integer already holds every value of a narrower type
+                // the target contains, so a widening keeps the value.
+                let widens = if source.is_signed() == ty.is_signed() {
+                    ty.bit_width() >= source.bit_width()
+                } else {
+                    !source.is_signed() && ty.bit_width() > source.bit_width()
+                };
+                if widens {
+                    return Ok(value);
+                }
                 Ok(format!(
                     "__doria_integer_convert({value}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     source.bit_width(),
@@ -669,9 +680,10 @@ impl Walk<'_, '_> {
                     FloatBinaryOp::Divide => "/",
                 };
                 Ok(match ty {
-                    FloatType::Float64 => {
-                        format!("__doria_float_operation(\"{op}\", {left}, {right})")
-                    }
+                    // PHP's float is binary64: its operators and `fdiv` are
+                    // the IEEE operations.
+                    FloatType::Float64 if op == "/" => format!("fdiv({left}, {right})"),
+                    FloatType::Float64 => format!("({left} {op} {right})"),
                     FloatType::Float32 => {
                         format!("__doria_float32_operation(\"{op}\", {left}, {right})")
                     }
@@ -878,6 +890,7 @@ impl Walk<'_, '_> {
     pub(super) fn string(&mut self, value: &StringExpression) -> Emit<String> {
         match value {
             StringExpression::Literal(text) => Ok(emit_php_string_literal(text)),
+            StringExpression::Constant { constant, .. } => self.context.constant(*constant),
             StringExpression::Local(local)
             | StringExpression::NullableLocalAssumeNonNull(local) => self.local(*local),
             StringExpression::Property { object, property } => self.property(*object, *property),
@@ -1971,15 +1984,9 @@ impl Walk<'_, '_> {
             }
             _ => return self.runtime_io(operation),
         };
-        // The stream writers take the location positionally; the file and
-        // line helpers name it, as syntax-tree PHP output writes them.
-        let (start, end, callable) = if helper.starts_with("__doria_write_std") {
-            ("", "", "")
-        } else {
-            ("start: ", "end: ", "callable: ")
-        };
+        // A library call names the source location it reports failures at.
         Ok(format!(
-            "{helper}({}, {start}{}, {end}{}, {callable}{})",
+            "{helper}({}, start: {}, end: {}, callable: {})",
             arguments.join(", "),
             self.location(span, span.start),
             self.location(span, span.end),

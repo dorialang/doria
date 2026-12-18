@@ -207,12 +207,12 @@ fn emit_carrier(
     }
     .unwrap_or_default();
     // A returned writable borrow of a collection is a PHP reference.
-    let reference = if Context::returns_place(function_type.return_borrow, function_type.return_type)
-    {
-        "&"
-    } else {
-        ""
-    };
+    let reference =
+        if Context::returns_place(function_type.return_borrow, function_type.return_type) {
+            "&"
+        } else {
+            ""
+        };
     output.push_str(&format!(
         "    public function {reference}__invoke({}){returns}\n    {{\n",
         parameters.join(", ")

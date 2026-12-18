@@ -15,8 +15,7 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 - Stage 40c slice 2, PHP output from validated MIR, 2026-12-18 (Decision
   0148, Amendment: PHP Output From Validated MIR). `codegen_php::from_mir`
-  writes PHP from validated MIR beside the syntax-tree emitter
-  (`backend::emit_php_from_mir`, `compile_source_to_php_from_mir`):
+  writes PHP from validated MIR, and `backend::emit_php` uses it:
   functions, locals and expressions; conditionals, loops, `try`/`catch`,
   `finally`, `when` and `match` rebuilt from each function's structure
   plan; checked errors as PHP exceptions; classes, interfaces, unit enums,
@@ -24,10 +23,10 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   MIR now records member access, inherited properties, interface
   declaration names, a callable's type arguments and each virtual method's
   direct entry. Every call records its own source location as its caller's
-  diagnostic site, as native code does. `php_mir_differential_tests` runs
-  both emitters' PHP for every program on disk and requires the same
-  output and status; constructs the MIR emitter does not write yet are
-  listed by name. Stage 40c slice 3 adds object cleanup (destructors,
+  diagnostic site, as native code does. `php_native_comparison_tests` runs
+  PHP output and native output for every program on disk and requires
+  the same output, errors and status; a program PHP output rejects must
+  report a PHP-only diagnostic. Stage 40c slice 3 adds object cleanup (destructors,
   property drops in reverse declaration order, parent phases, constructor
   cleanup after a failed constructor, moves out of locals through
   `__doria_take`, replaced property values, consuming receivers), line

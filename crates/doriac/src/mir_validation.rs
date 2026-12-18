@@ -6456,7 +6456,9 @@ fn validate_inline_value_expression(
             validate_integer_expression(program, function, word)
         }
         mir::InlineValueExpression::Use { operand, .. } => match operand {
-            mir::Operand::Scalar(value) if value.ty() == scalar => {
+            mir::Operand::Scalar(value) | mir::Operand::Constant { value, .. }
+                if value.ty() == scalar =>
+            {
                 if matches!(value, mir::ScalarValue::Inline(value) if !value.fits_storage()) {
                     return Err(malformed_mir(
                         "inline constant exceeds its nominal carrier width",
@@ -6605,13 +6607,17 @@ fn validate_enum_operand(
         mir::Operand::CollectionIteratorPosition { .. } => {
             Err(malformed_mir("iterator position is int, not an enum"))
         }
-        mir::Operand::Scalar(mir::ScalarValue::Enum(value)) => {
+        mir::Operand::Scalar(mir::ScalarValue::Enum(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Enum(value),
+            ..
+        } => {
             if value.enum_id != enum_id {
                 return Err(malformed_mir("enum expression contains another enum value"));
             }
             validate_enum_expression(program, function, &mir::EnumExpression::Case(*value))
         }
-        mir::Operand::Scalar(_) => Err(malformed_mir(
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } => Err(malformed_mir(
             "enum expression contains a non-enum scalar constant",
         )),
         mir::Operand::Local(local) => {
@@ -14395,7 +14401,7 @@ fn collect_operand_class_local_accesses<'a>(
         }
         mir::Operand::CollectionLength(local) => accesses.resource_read(*local),
         mir::Operand::Local(local) => accesses.resource_read(*local),
-        mir::Operand::Scalar(_) | mir::Operand::Static(_) => {}
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } | mir::Operand::Static(_) => {}
     }
 }
 
@@ -14566,7 +14572,9 @@ fn collect_string_class_local_accesses<'a>(
             collect_enum_class_local_accesses(value, accesses)
         }
         mir::StringExpression::Local(local) => accesses.resource_read(*local),
-        mir::StringExpression::Literal(_) | mir::StringExpression::Static(_) => {}
+        mir::StringExpression::Literal(_)
+        | mir::StringExpression::Constant { .. }
+        | mir::StringExpression::Static(_) => {}
         mir::StringExpression::Property { object, property } => {
             accesses.borrow_property(*object, *property)
         }
@@ -22442,6 +22450,7 @@ fn string_observes_property(
             error_observes_property(error, receiver, property)
         }
         mir::StringExpression::Literal(_)
+        | mir::StringExpression::Constant { .. }
         | mir::StringExpression::Local(_)
         | mir::StringExpression::Static(_)
         | mir::StringExpression::MixedPayload(_)
@@ -24445,6 +24454,14 @@ fn validate_integer_operand(
     operand: &mir::Operand,
 ) -> Result<(), BackendError> {
     match operand {
+        mir::Operand::Constant { constant, value }
+            if !reads_constant(program, *constant, &mir::StaticValue::Scalar(*value)) =>
+        {
+            Err(malformed_mir(format!(
+                "a read of constant#{} does not carry the constant's value",
+                constant.0
+            )))
+        }
         mir::Operand::RegionLength(local) => {
             if ty != IntegerType::Int64
                 || !matches!(local_in(function, *local)?.ty, mir::Type::Region(_))
@@ -24469,10 +24486,19 @@ fn validate_integer_operand(
             }
             Ok(())
         }
-        mir::Operand::Scalar(mir::ScalarValue::Integer(value)) if value.ty != ty => Err(
-            malformed_mir(format!("{ty} expression contains {} constant", value.ty)),
-        ),
-        mir::Operand::Scalar(mir::ScalarValue::Integer(_)) => Ok(()),
+        mir::Operand::Scalar(mir::ScalarValue::Integer(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Integer(value),
+            ..
+        } if value.ty != ty => Err(malformed_mir(format!(
+            "{ty} expression contains {} constant",
+            value.ty
+        ))),
+        mir::Operand::Scalar(mir::ScalarValue::Integer(_))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Integer(_),
+            ..
+        } => Ok(()),
         mir::Operand::Local(local) => {
             let definition = local_in(function, *local)?;
             if definition.ty != mir::Type::Scalar(mir::ScalarType::Integer(ty)) {
@@ -24505,7 +24531,7 @@ fn validate_integer_operand(
             *property,
             mir::Type::Scalar(mir::ScalarType::Integer(ty)),
         ),
-        mir::Operand::Scalar(_) => Err(malformed_mir(
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } => Err(malformed_mir(
             "integer expression contains non-integer constant",
         )),
         mir::Operand::CollectionLength(local) => {
@@ -24578,6 +24604,14 @@ fn validate_bool_operand(
 ) -> Result<(), BackendError> {
     let expected = mir::Type::Scalar(mir::ScalarType::Bool);
     match operand {
+        mir::Operand::Constant { constant, value }
+            if !reads_constant(program, *constant, &mir::StaticValue::Scalar(*value)) =>
+        {
+            Err(malformed_mir(format!(
+                "a read of constant#{} does not carry the constant's value",
+                constant.0
+            )))
+        }
         mir::Operand::RegionLength(_) => Err(malformed_mir("byte region measurement is not bool")),
         mir::Operand::RegionIndex { region, index, .. } => {
             byte_regions::validate_element_read(program, function, *region, index, expected)
@@ -24585,8 +24619,12 @@ fn validate_bool_operand(
         mir::Operand::CollectionIteratorPosition { .. } => {
             Err(malformed_mir("iterator position is int, not bool"))
         }
-        mir::Operand::Scalar(mir::ScalarValue::Bool(_)) => Ok(()),
-        mir::Operand::Scalar(_) => Err(malformed_mir(
+        mir::Operand::Scalar(mir::ScalarValue::Bool(_))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Bool(_),
+            ..
+        } => Ok(()),
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } => Err(malformed_mir(
             "bool expression contains a non-bool constant",
         )),
         mir::Operand::Local(local) => {
@@ -24669,6 +24707,14 @@ fn validate_float_operand(
 ) -> Result<(), BackendError> {
     let expected = mir::Type::Scalar(mir::ScalarType::Float(ty));
     match operand {
+        mir::Operand::Constant { constant, value }
+            if !reads_constant(program, *constant, &mir::StaticValue::Scalar(*value)) =>
+        {
+            Err(malformed_mir(format!(
+                "a read of constant#{} does not carry the constant's value",
+                constant.0
+            )))
+        }
         mir::Operand::RegionLength(_) => Err(malformed_mir("byte region measurement is not float")),
         mir::Operand::RegionIndex { region, index, .. } => {
             byte_regions::validate_element_read(program, function, *region, index, expected)
@@ -24676,11 +24722,20 @@ fn validate_float_operand(
         mir::Operand::CollectionIteratorPosition { .. } => {
             Err(malformed_mir("iterator position is int, not float"))
         }
-        mir::Operand::Scalar(mir::ScalarValue::Float(value)) if value.ty != ty => Err(
-            malformed_mir(format!("{ty} expression contains {} constant", value.ty)),
-        ),
-        mir::Operand::Scalar(mir::ScalarValue::Float(_)) => Ok(()),
-        mir::Operand::Scalar(_) => Err(malformed_mir(format!(
+        mir::Operand::Scalar(mir::ScalarValue::Float(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Float(value),
+            ..
+        } if value.ty != ty => Err(malformed_mir(format!(
+            "{ty} expression contains {} constant",
+            value.ty
+        ))),
+        mir::Operand::Scalar(mir::ScalarValue::Float(_))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Float(_),
+            ..
+        } => Ok(()),
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } => Err(malformed_mir(format!(
             "{ty} expression contains a non-float constant"
         ))),
         mir::Operand::Local(local) => {
@@ -24778,7 +24833,15 @@ fn validate_string_expression(
     expression: &mir::StringExpression,
 ) -> Result<(), BackendError> {
     match expression {
-        mir::StringExpression::Literal(_) => Ok(()),
+        mir::StringExpression::Constant { constant, value }
+            if !reads_constant(program, *constant, &mir::StaticValue::String(value.clone())) =>
+        {
+            Err(malformed_mir(format!(
+                "a read of constant#{} does not carry the constant's value",
+                constant.0
+            )))
+        }
+        mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. } => Ok(()),
         mir::StringExpression::Local(local) => {
             let definition = local_in(function, *local)?;
             if definition.ty != mir::Type::String {
@@ -25838,6 +25901,14 @@ fn static_in(
         .get(id.0)
         .filter(|property| property.id == id)
         .ok_or_else(|| malformed_mir(format!("static{} does not exist", id.0)))
+}
+
+/// Whether a named constant read carries the value its declaration holds.
+fn reads_constant(program: &mir::Program, id: mir::ConstantId, value: &mir::StaticValue) -> bool {
+    program
+        .constants
+        .get(id.0)
+        .is_some_and(|constant| constant.value == *value)
 }
 
 fn validate_static_operand(

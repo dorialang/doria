@@ -306,14 +306,12 @@ function main(): void { exercise(); echo "|"; echo State::log; echo "\n"; }
     assert_eq!(expected.exit_status, 0);
     assert!(expected.stderr.is_empty());
     let php = doriac::compile_source_to_php("receiver-aliases.doria", source).unwrap();
-    for function in ["simple", "optional"] {
+    // A receiver is the caller's variable itself; no closure wraps a call.
+    assert!(php_function_body(&php, "simple").contains("return $owner->pick(0);"));
+    for function in ["simple", "optional", "iterate"] {
         let body = php_function_body(&php, function);
-        assert!(body.contains("$__doria_receiver_home_"), "{body}");
-        assert!(body.contains("unset($__doria_receiver_home_"), "{body}");
         assert!(!body.contains("(function()"), "{body}");
     }
-    assert!(php_function_body(&php, "iterate").contains("unset($__doria_receiver_home_"));
-    assert!(!php.contains("__doria_drop_value($__doria_receiver_home_"));
     assert_php_main_execution(&php, &expected.stdout, expected.exit_status);
     for &profile in NativeProfile::AVAILABLE {
         let output = native_execution::execute_native(&mir, profile);
@@ -456,27 +454,11 @@ function main(): void {
     assert_eq!(expected.exit_status, 0);
     assert!(expected.stderr.is_empty());
     let php = doriac::compile_source_to_php("core-adapters.doria", source).unwrap();
-    let helpers = php
-        .lines()
-        .filter(|line| line.starts_with("function __doria_core_callback_"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        helpers.len(),
-        4,
-        "one adapter per checked type and operation"
-    );
-    for helper in helpers {
-        let name = helper
-            .strip_prefix("function ")
-            .unwrap()
-            .split('(')
-            .next()
-            .unwrap();
-        assert!(
-            php.contains(&format!("\"{name}\"")),
-            "reused callback {name}"
-        );
-    }
+    // Each checked operation calls the type's own method; no adapter
+    // function or closure stands between them.
+    assert!(!php.contains("function __doria_core_callback_"));
+    assert!(php.contains("->equals("));
+    assert!(php.contains("->hash()"));
     for allocation in [
         "static fn($left, $right)",
         "static fn($value)",
@@ -700,10 +682,12 @@ function main(): void {
         b"LRless|equal|greater|less|greater|less|Fexpected\n"
     );
     let php = doriac::compile_source_to_php("primitive-comparisons.doria", source).unwrap();
-    for helper in ["__doria_compare_primitive", "__doria_compare_uint64"] {
-        assert_eq!(php.matches(&format!("function {helper}(")).count(), 1);
-        assert!(php.matches(&format!("{helper}(")).count() > 1);
-    }
+    // Each specialization compares its own operand type in place: signed
+    // values directly, uint64 values with their sign bit flipped.
+    assert!(php.contains("if (__doria_less($__doria_checked0, $__doria_checked1)) {"));
+    assert!(
+        php.contains("((($__doria_checked0) ^ PHP_INT_MIN) < (($__doria_checked1) ^ PHP_INT_MIN))")
+    );
     assert!(!php.contains("static function ($left, $right) { return $left === $right ?"));
     let script = format!(
         "{}\n{}();",
@@ -869,102 +853,34 @@ function main(): void {
     assert_php_main_execution(&php, b"valuedrop;", 0);
 }
 
+/// PHP output from MIR writes an operation as a plain PHP expression in
+/// the statement that runs it.
 fn assert_php_operation(php: &str, value: &str) {
-    // Inspect the actual executable operation inside its diagnostic scope;
-    // do not strip frames or rewrite generated code to the pre-metadata shape.
     assert!(
-        php.contains(&format!(
-            "try {{ return {value}; }} finally {{ __doria_operation_leave("
-        )) || php.lines().any(|line| {
-            line.contains(" = __doria_operation_enter(")
-                && line.contains(&format!(" = {value};"))
-                && line.contains("finally { __doria_operation_leave(")
-        }),
-        "missing scoped operation {value:?} in:\n{php}"
+        php.contains(value),
+        "missing operation {value:?} in:\n{php}"
     );
 }
 
-fn php_operation_results<'a>(php: &'a str, value: &str) -> Vec<&'a str> {
-    assert_php_operation(php, value);
-    let assignment = format!(" = {value};");
-    php.lines()
-        .filter_map(|line| {
-            let (_, body) = line.split_once("try { ")?;
-            let (name, _) = body.split_once(&assignment)?;
-            name.starts_with("$__doria_operation_value").then_some(name)
-        })
-        .collect()
-}
-
-fn php_staged_operands<'a>(php: &'a str, value: &str) -> Vec<&'a str> {
-    let assignment = format!(" = {value};");
-    php.lines()
-        .map(str::trim)
-        .filter_map(|line| {
-            line.strip_suffix(&assignment)
-                .filter(|name| name.starts_with("$__doria_expression_result"))
-        })
-        .collect()
-}
-
-fn assert_php_staged_numeric_update(php: &str, place: &str, op: &str, right: &str) {
-    let previous_assignment = format!(" = {place};");
-    let previous = php
-        .lines()
-        .map(str::trim)
-        .find_map(|line| {
-            line.strip_suffix(&previous_assignment)
-                .filter(|name| name.starts_with("$__doria_numeric_previous"))
-        })
-        .expect("numeric update must snapshot its previous value");
-    let right_assignment = format!(" = {right};");
-    let staged = php
-        .lines()
-        .map(str::trim)
-        .find_map(|line| {
-            line.strip_suffix(&right_assignment)
-                .filter(|name| name.starts_with("$__doria_statement_value"))
-        })
-        .expect("numeric update must stage its right operand");
-    let commit = format!(
-        "__doria_numeric_assign({place}, __doria_float_operation({op:?}, {previous}, {staged}));"
+/// A compound assignment writes the updated place from its own old value.
+fn assert_php_numeric_update(php: &str, place: &str, op: &str, right: &str) {
+    let update = if op == "/" {
+        format!("{place} = fdiv({place}, {right});")
+    } else {
+        format!("{place} = ({place} {op} {right});")
+    };
+    assert!(
+        php.contains(&update),
+        "missing update {update:?} in:\n{php}"
     );
-    let read = php
-        .find(&format!("{previous}{previous_assignment}"))
-        .unwrap();
-    let evaluate = php.find(&format!("{staged}{right_assignment}")).unwrap();
-    let commit = php
-        .find(&commit)
-        .expect("numeric update must commit its staged operands");
-    assert!(read < evaluate && evaluate < commit, "{php}");
 }
 
+/// The value a statement writes to standard output.
 fn assert_php_display_write(php: &str, value: &str) {
-    assert_php_operation(php, &format!("__doria_display({value})"));
-    let assignment = format!(" = __doria_display({value});");
-    let staged = php
-        .lines()
-        .find_map(|line| {
-            let (_, body) = line.split_once("try { ")?;
-            let (name, _) = body.split_once(&assignment)?;
-            name.starts_with("$__doria_operation_value").then_some(name)
-        })
-        .expect("display conversion must be staged in its statement region");
     assert!(
-        php.contains(&format!("__doria_write_stdout({staged},")),
-        "missing output of staged display value {staged}"
-    );
-}
-
-fn assert_php_statement_operation_prefix(php: &str, value: &str) {
-    assert!(
-        php.lines().any(|line| {
-            line.contains(" = __doria_operation_enter(")
-                && line.contains("try { $__doria_operation_value")
-                && line.contains(&format!(" = {value}"))
-                && line.contains("finally { __doria_operation_leave(")
-        }),
-        "missing statement operation starting with {value:?}"
+        php.contains(&format!("__doria_write_stdout({value}, "))
+            || php.contains(&format!("__doria_write_stdout(__doria_display({value}), ")),
+        "missing output of {value:?} in:\n{php}"
     );
 }
 
@@ -990,8 +906,11 @@ fn assert_php_main_execution(php: &str, stdout: &[u8], status: i32) {
 }
 
 fn php_function_body<'a>(php: &'a str, name: &str) -> &'a str {
+    // A function that returns a borrowed place returns a PHP reference.
+    let name = php_function_name(name);
     let start = php
-        .find(&format!("function {}(", php_function_name(name)))
+        .find(&format!("function {name}("))
+        .or_else(|| php.find(&format!("function &{name}(")))
         .unwrap();
     let function = &php[start..];
     // Top-level closing braces are unindented; nested blocks are not.
@@ -1026,11 +945,13 @@ function main(): void {
     assert_eq!(interpreted.stdout, b"7c8");
     assert_eq!(interpreted.exit_status, 0);
     let php = doriac::compile_source_to_php("statement-field-results.doria", source).unwrap();
+    // The call returns the payload value itself; the match reads its case.
     let body = php_function_body(&php, "select");
-    let clear = body.find("__DoriaValueResult::clear();").unwrap();
-    let evaluation = body.find(" = __doria_operation_enter(").unwrap();
-    let capture = body.find(" = __DoriaValueResult::$field0;").unwrap();
-    assert!(clear < evaluation && evaluation < capture, "{body}");
+    let call = body
+        .find(&format!(" = {}(7);", php_function_name("forward")))
+        .unwrap();
+    let test = body.find("->__doriaMatchesCase(0)").unwrap();
+    assert!(call < test, "{body}");
     assert_php_main_execution(&php, b"7c8", 0);
 }
 
@@ -2167,11 +2088,13 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("nullable Copy payload defaults should lower to PHP");
 
-    assert!(php.contains(&format!(
-        "{}|array|null $value = []",
-        php_type_name("Coordinate")
-    )));
-    assert!(php.contains("if ($value === [])"));
+    // PHP has no constant for a payload case, so the call that omits the
+    // argument passes the default itself, and `null` stays `null`.
+    let coordinate = php_type_name("Coordinate");
+    let describe = php_function_name("describe");
+    assert!(php.contains(&format!("(?{coordinate} $value): string")));
+    assert!(php.contains(&format!("{describe}(null)")));
+    assert!(php.contains(&format!("{describe}({coordinate}::__doriaCaseOrigin())")));
     assert!(!php.contains("$value ??="));
 
     let script = format!(
@@ -2263,24 +2186,16 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     .expect("PHP should lower grouped Copy declarations");
 
     assert!(php.contains("$__doria_grouped_value0 = \"user\";"));
+    // The initializer runs once; each name then receives its value in order.
     let value_call = format!("{}()", php_function_name("value"));
-    assert_php_operation(&php, &value_call);
     assert_eq!(php.matches(&format!(" = {value_call};")).count(), 1);
     let initializer = php
         .lines()
-        .find(|line| {
-            line.trim().starts_with("$__doria_grouped_value")
-                && line.contains(" = $__doria_operation_value")
-        })
-        .expect("grouped initializer temporary");
+        .find(|line| line.contains(&format!(" = {value_call};")))
+        .expect("grouped initializer");
     let (temporary, _) = initializer.trim().split_once(" = ").unwrap();
     assert_ne!(temporary, "$__doria_grouped_value0");
-    let first = php.find(&format!("$first = {temporary};")).unwrap();
-    let second = php.find(&format!("$second = {temporary};")).unwrap();
-    let third = php.find(&format!("$third = {temporary};")).unwrap();
-    let cleanup = php.find(&format!("unset({temporary});")).unwrap();
-    assert!(first < second && second < third && third < cleanup);
-    assert!(!php.contains("$first = $second ="));
+    assert!(php.contains(&format!("$first = $second = $third = {temporary};")));
 
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",
@@ -2331,8 +2246,7 @@ fn php_backend_normalizes_defaulted_cell_parameters_without_leaking_transport() 
 
     assert!(php.contains("public bool $value;"));
     assert!(php.contains("function __construct(bool $value = false)"));
-    assert!(php.contains("$value = new __DoriaCell($value);"));
-    assert!(php.contains("$this->value = $value->value;"));
+    assert!(php.contains("$this->value = $value;"));
 
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",
@@ -2397,16 +2311,9 @@ function main(): void throws Doria\Std\Io\IoError
     )
     .expect("compilation should succeed");
 
-    let results = php_operation_results(&php, "null ?? true");
-    assert_eq!(results.len(), 2);
-    for (index, literal, operator, gate) in [(0, "true", "&&", "{}"), (1, "false", "||", "!({})")] {
-        let left = php_staged_operands(&php, literal);
-        let right = php_staged_operands(&php, results[index]);
-        assert_eq!(left.len(), 1);
-        assert_eq!(right.len(), 1);
-        assert_php_operation(&php, &format!("(({}) {operator} ({}))", left[0], right[0]));
-        assert!(php.contains(&format!("if ({}) {{", gate.replace("{}", left[0]))));
-    }
+    // MIR folds `null ?? true` to `true`; each operand keeps its group.
+    assert_php_operation(&php, "((true) && (true))");
+    assert_php_operation(&php, "((false) || (true))");
     assert!(!php_function_body(&php, "main").contains("(function("));
     assert!(!php.contains("true && null ?? true"));
     assert!(!php.contains("false || null ?? true"));
@@ -2427,18 +2334,8 @@ function main(): void throws Doria\Std\Io\IoError
     )
     .expect("compilation should succeed");
 
-    let equal = php_operation_results(&php, "true === true");
-    let unequal = php_operation_results(&php, "true !== false");
-    assert_eq!(equal.len(), 1);
-    assert_eq!(unequal.len(), 1);
-    let left = php_staged_operands(&php, equal[0]);
-    let right = php_staged_operands(&php, unequal[0]);
-    let false_values = php_staged_operands(&php, "false");
-    assert_eq!(left.len(), 1);
-    assert_eq!(right.len(), 1);
-    assert_eq!(false_values.len(), 2);
-    assert_php_operation(&php, &format!("(({}) !== ({}))", left[0], false_values[0]));
-    assert_php_operation(&php, &format!("(({}) !== ({}))", false_values[1], right[0]));
+    assert_php_operation(&php, "((true === true) !== (false))");
+    assert_php_operation(&php, "((false) !== (true !== false))");
     assert!(!php_function_body(&php, "main").contains("(function("));
     assert!(!php.contains("true === true !== false"));
     assert!(!php.contains("false !== true !== false"));
@@ -2526,8 +2423,7 @@ function identity(int64 $value): int64
         "function {}(int $left, int $right): bool",
         php_function_name("isLess")
     )));
-    assert_php_operation(&php, "__doria_less($left, $right)");
-    assert!(php_function_body(&php, "isLess").contains("return $__doria_operation_value"));
+    assert!(php_function_body(&php, "isLess").contains("return __doria_less($left, $right);"));
     assert!(php.contains(&format!(
         "function {}(int $value): int",
         php_function_name("identity")
@@ -2619,9 +2515,8 @@ function total(): float64
 
     assert!(php.contains(&format!("function {}(): float", php_function_name("total"))));
     let body = php_function_body(&php, "total");
-    assert!(body.contains("$value = $__doria_operation_value"));
-    assert_php_operation(body, "__doria_float_operation(\"+\", 1.5, 2.5)");
-    assert_php_staged_numeric_update(body, "$value", "+", "1.0");
+    assert_php_operation(body, "$value = (1.5 + 2.5);");
+    assert_php_numeric_update(body, "$value", "+", "1.0");
     assert!(!php.contains("float64"));
     assert_php_execution(
         &php,
@@ -2678,7 +2573,7 @@ function divide(float $left, float64 $right): float
     .expect("PHP should lower IEEE float64 division through fdiv");
     let body = php_function_body(&php, "divide");
     assert!(body.contains("fdiv($left, $right)"), "{body}");
-    assert_php_staged_numeric_update(body, "$value", "/", "2.0");
+    assert_php_numeric_update(body, "$value", "/", "2.0");
     assert!(!php.contains(" / "), "{php}");
     assert!(!php.contains("/="), "{php}");
     assert!(!php.contains("float64"), "{php}");
@@ -2709,7 +2604,10 @@ function truncate(float $value): int
     )
     .expect("PHP converts between `int` and `float` exactly");
     let widen_body = php_function_body(&php, "widen");
-    assert!(widen_body.contains("(float) ($value)"), "{widen_body}");
+    assert!(
+        widen_body.contains("return (float) $value;"),
+        "{widen_body}"
+    );
     let truncate_body = php_function_body(&php, "truncate");
     assert!(
         truncate_body.contains("__doria_float_to_int($value, "),
@@ -2812,7 +2710,7 @@ fn php_backend_constant_folds_exact_tests_on_concrete_numeric_types() {
     for (name, value) in [("narrow", "false"), ("exact", "true")] {
         let body = php_function_body(&php, name);
         assert!(body.contains("(int $value): bool\n{"));
-        assert!(body.contains(&format!("return ({value});")));
+        assert!(body.contains(&format!("return {value};")));
         assert!(!body.contains("__doria_mixed_is("), "{body}");
     }
     assert_php_execution(
@@ -2839,12 +2737,10 @@ function main(): void { echo test(1); echo test("x"); }
     .expect("PHP should preserve nested type-test precedence");
 
     let body = php_function_body(&php, "test");
-    let left = php_staged_operands(body, "(__doria_mixed_is($value, \"int\"))");
-    let right = php_staged_operands(body, "true");
-    assert_eq!(left.len(), 1);
-    assert_eq!(right.len(), 1);
-    assert_php_operation(body, &format!("{} === {}", left[0], right[0]));
-    assert!(php_function_body(&php, "test").contains("return $__doria_operation_value"));
+    assert_php_operation(
+        body,
+        "__doria_mixed_is_tag($value, \"int\", false) === true",
+    );
     assert_php_main_execution(&php, b"truefalse", 0);
 }
 
@@ -2866,10 +2762,8 @@ function minimum(): int
     )
     .expect("in-range signed integer literals should lower to PHP");
 
-    assert_php_operation(&php, "-(1)");
-    assert!(php_function_body(&php, "negativeOne").contains("return $__doria_operation_value"));
-    assert_php_operation(&php, "(-9223372036854775807 - 1)");
-    assert!(php_function_body(&php, "minimum").contains("return $__doria_operation_value"));
+    assert!(php_function_body(&php, "negativeOne").contains("return -1;"));
+    assert!(php_function_body(&php, "minimum").contains("return (-9223372036854775807 - 1);"));
     assert_php_execution(
         &php,
         &format!(
@@ -2907,11 +2801,7 @@ function main(): void throws Doria\Std\Io\IoError
     )
     .expect("compilation should succeed");
 
-    let results = php_operation_results(&php, "__doria_less(1, 2)");
-    assert_eq!(results.len(), 1);
-    let operand = php_staged_operands(&php, &format!("({})", results[0]));
-    assert_eq!(operand.len(), 1);
-    assert_php_operation(&php, &format!("!({})", operand[0]));
+    assert_php_operation(&php, "!(__doria_less(1, 2))");
     assert!(!php_function_body(&php, "main").contains("(function("));
     assert!(!php.contains("echo !1 < 2;"));
     assert_php_main_execution(&php, b"false", 0);
@@ -2951,7 +2841,8 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     .expect("compilation should succeed");
 
     assert!(php.contains("$name = \"Doria\";"));
-    assert!(php.contains("__doria_display($name)"));
+    assert_php_display_write(&php, "(\"Hello \" . $name . \"!\")");
+    assert_php_main_execution(&php, b"Hello Doria!", 0);
 }
 
 #[test]
@@ -2969,8 +2860,7 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("compilation should succeed");
 
-    assert!(php.contains("$message = $__doria_operation_value"));
-    assert_php_operation(&php, "__doria_display($name)");
+    assert!(php.contains("$message = (\"Hello \" . $name . \"!\");"));
     assert_php_display_write(&php, "$message");
     assert_php_main_execution(&php, b"Hello Doria!", 0);
 }
@@ -2999,8 +2889,8 @@ function main(): int throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )));
     assert!(php.contains("return $value;"));
     assert!(php.contains(&format!("function {}(): int", php_function_name("main"))));
-    assert_php_operation(&php, &format!("{}(42)", php_function_name("identity")));
-    assert!(php_function_body(&php, "main").contains("return $__doria_operation_value"));
+    assert!(php_function_body(&php, "main")
+        .contains(&format!("return {}(42);", php_function_name("identity"))));
 }
 
 #[test]
@@ -3073,8 +2963,8 @@ function main(): int throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
         "function {}(int $value): bool",
         php_function_name("isAnswer")
     )));
-    assert!(php_function_body(&php, "main").contains("if ($__doria_expression_result"));
-    assert_php_operation(&php, &format!("{}(42)", php_function_name("isAnswer")));
+    assert!(php_function_body(&php, "main")
+        .contains(&format!("if ({}(42)) {{", php_function_name("isAnswer"))));
     assert_php_main_execution(&php, b"", 42);
 }
 
@@ -3100,8 +2990,9 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
         "function {}(string $name): void",
         php_function_name("greet")
     )));
-    assert!(php.contains("__doria_display($name)"));
+    assert_php_display_write(&php, "(\"Hello \" . $name . \"!\")");
     assert!(php.contains(&format!("{}(\"Doria\");", php_function_name("greet"))));
+    assert_php_main_execution(&php, b"Hello Doria!", 0);
 }
 
 #[test]
@@ -3204,7 +3095,7 @@ let writable $person = new Person("Ada");
     .expect("compilation should succeed");
 
     assert!(php.contains("$count = 1;"));
-    assert!(php.contains("$person->value->name = \"Lucy\";"));
+    assert!(php.contains("$person->name = \"Lucy\";"));
     assert!(!php.contains("($count) = 1;"));
     assert!(!php.contains("($person->name) = \"Lucy\";"));
 }
@@ -3235,10 +3126,10 @@ function main(): void throws Doria\Std\Io\IoError
     .expect("compilation should succeed");
 
     let body = php_function_body(&php, "main");
-    assert_eq!(body.matches("if ($__doria_expression_result").count(), 2);
-    assert!(body.contains("else {\n"));
-    assert!(body.contains("while (true) {"));
-    assert!(body.contains("if (!$__doria_expression_result"));
+    assert!(body.contains("if (__doria_less($count, 10)) {"));
+    assert!(body.contains("} else {\n"));
+    assert!(body.contains("if (__doria_less($count, 20)) {"));
+    assert!(body.contains("while (__doria_less($count, 10)) {"));
     assert_php_operation(&php, "__doria_less($count, 10)");
     assert_php_operation(&php, "__doria_less($count, 20)");
     for value in ["\"small\"", "\"medium\"", "\"large\"", "$count"] {
@@ -3613,11 +3504,20 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("compilation should succeed");
 
-    assert!(php.contains("__doria_range_start"));
-    assert!(php.contains("; $i__doria"));
-    assert!(php.contains(" < $__doria_range_end"));
-    assert!(php.contains(" <= $__doria_range_end"));
-    assert!(php.matches("__doria_range_start").count() >= 3);
+    // Each range keeps its position and end; the loop binds its value.
+    assert_eq!(
+        php.matches("for (; __doria_less($__doria_range_position")
+            .count(),
+        1
+    );
+    assert_eq!(
+        php.matches("while (__doria_less_equal($__doria_range_position")
+            .count(),
+        2
+    );
+    assert!(php.contains("$i = $__doria_range_position1;"));
+    assert!(php.contains("$k = $__doria_range_position7;"));
+    assert_php_main_execution(&php, b"xxxxxxxxxxxxxxxxxxxxxxxx", 0);
     assert!(!php.contains("unsupported range expression"));
 }
 
@@ -3636,14 +3536,17 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("compilation should succeed");
 
-    assert!(php.contains("$__doria_range_done"));
-    assert!(php.contains("= false;"));
-    assert!(php.contains("!$__doria_range_done"));
-    assert!(php.contains("&& $i <= $__doria_range_end"));
-    assert!(php.contains("$i < $__doria_range_end"));
-    assert!(php.contains("? $i++ : ($__doria_range_done"));
-    assert!(php.contains("= true)"));
-    assert!(!php.contains("; $i++)"));
+    // The loop leaves at the last value before its position steps past
+    // the end, so the step never overflows.
+    let test = "while (__doria_less_equal($__doria_range_position1, $__doria_range_end2)) {";
+    let guard = "if ($__doria_range_position1 === $__doria_range_end2) {\n";
+    let step =
+        "$__doria_range_position1 = __doria_integer_operation(\"+\", $__doria_range_position1, 1,";
+    let test = php.find(test).expect("inclusive range test");
+    let guard = php.find(guard).expect("inclusive range guard");
+    let step = php.find(step).expect("inclusive range step");
+    assert!(test < guard && guard < step, "{php}");
+    assert_php_main_execution(&php, b"x", 0);
 }
 
 #[test]
@@ -3716,17 +3619,15 @@ function main(): void throws Doria\Std\Io\IoError
     .expect("compilation should succeed");
 
     assert!(php.contains("$name = \"outer\";"));
+    // The inner binding gets a name of its own; the outer one keeps `$name`.
     let shadow = php_function_body(&php, "main")
         .lines()
         .find_map(|line| {
             let (name, value) = line.trim().split_once(" = ")?;
-            (name.starts_with("$name__doria") && value.starts_with("$__doria_operation_value"))
-                .then_some(name)
+            (name.starts_with("$name_") && value == "($name . \" inner\");").then_some(name)
         })
-        .expect("block-local binding must receive its own staged value");
-    assert_php_operation(&php, "__doria_display($name)");
-    assert_php_operation(&php, "__doria_display(\" inner\")");
-    assert_php_operation(&php, &format!("__doria_display({shadow})"));
+        .expect("block-local binding must receive its own value");
+    assert_php_display_write(&php, &format!("(\"block \" . {shadow})"));
     assert_php_display_write(&php, "$name");
     assert!(php.contains(&format!(
         "function {}(string $name): string",
@@ -3736,11 +3637,10 @@ function main(): void throws Doria\Std\Io\IoError
         .lines()
         .find_map(|line| {
             let (name, _) = line.trim().split_once(" = \"inner\";")?;
-            name.starts_with("$name__doria").then_some(name)
+            name.starts_with("$name_").then_some(name)
         })
         .expect("shadowed parameter must receive a distinct local name");
     assert!(php_function_body(&php, "greet").contains(&format!("return {inner};")));
-    assert!(php.contains("return $name;"));
     assert!(!php.contains("$name = $name . \" inner\";"));
     assert_php_execution(
         &php,
@@ -4381,9 +4281,7 @@ function main(): void throws Doria\Std\Io\IoError
     )
     .expect("compilation should succeed");
 
-    assert_php_statement_operation_prefix(&php, "\"Hello, \" . (function()");
-    assert_php_operation(&php, "__doria_display($name)");
-    assert!(php.contains(" . \"!\"; } finally { __doria_operation_leave("));
+    assert_php_display_write(&php, "(\"Hello, \" . $name . \"!\")");
     assert!(!php.contains("{$name}"));
     assert_php_main_execution(&php, b"Hello, Andrew!", 0);
 
@@ -4405,8 +4303,7 @@ class Person
     )
     .expect("compilation should succeed");
 
-    assert_php_statement_operation_prefix(&php, "\"Hello, \" . (function()");
-    assert_php_operation(&php, "__doria_display($this->name)");
+    assert_php_display_write(&php, "(\"Hello, \" . $this->name)");
     assert!(!php.contains("{$this->name}"));
     assert_php_execution(
         &php,
@@ -4487,9 +4384,10 @@ function main(): void throws Doria\Std\Io\IoError
 
     assert_php_display_write(&php, "\"Hello, \\$name\"");
     assert_php_display_write(&php, "\"Literal \\$name\"");
-    assert_php_statement_operation_prefix(&php, "\"Total: \" . (function()");
-    assert_php_operation(&php, "__doria_display($amount)");
-    assert!(php.contains(" . \" (\\$currency)\"; } finally { __doria_operation_leave("));
+    assert_php_display_write(
+        &php,
+        "(\"Total: \" . __doria_display($amount) . \" (\\$currency)\")",
+    );
     assert_php_main_execution(&php, b"Hello, $nameLiteral $nameTotal: 10 ($currency)", 0);
 }
 
@@ -4501,11 +4399,10 @@ fn compiles_person_example_with_explicit_interpolation() {
     let php = doriac::compile_source_to_php("examples/php/person.doria", &source)
         .expect("person example should compile");
 
-    assert_php_statement_operation_prefix(&php, "\"Hello, my name is \" . (function()");
-    assert_php_operation(&php, "__doria_display($this->name)");
-    assert_php_operation(&php, "__doria_display($this->age)");
-    assert!(php.contains(" . \" and I am \" . (function()"));
-    assert!(php.contains(" . \" years old!\"; } finally { __doria_operation_leave("));
+    assert_php_operation(
+        &php,
+        "\"Hello, my name is \" . $this->name . \" and I am \" . __doria_display($this->age) . \" years old!\"",
+    );
     assert!(!php.contains("{$this->name}"));
     assert!(!php.contains("{$this->age}"));
     assert_php_main_execution(&php, b"Hello, my name is Andrew Masiye and I am 37 years old!\n---\nHello, my name is Lucy and I am 37 years old!", 0);
@@ -4569,8 +4466,7 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     assert!(php.contains("$written === false || $written === 0"));
     assert!(php.contains("__doria_write_stderr($line, start:"));
     assert!(php.contains("__doria_printf("));
-    assert!(php.contains("\"enabled=%s\", (function()"));
-    assert_php_operation(&php, "__doria_display(false)");
+    assert!(php.contains("\"enabled=%s\", __doria_display(false));"));
     assert!(php.contains("__doria_sprintf(\"%05d\", 42)"));
     // Execute the formatting expressions independently of this fixture's
     // required input files, retaining every checked-I/O transport assertion.
@@ -5089,8 +4985,10 @@ function main(): void { let $factory = new Factory(); echo $factory->value; }
     let php = doriac::compile_source_to_php("static-call-in-property.doria", source)
         .expect("runtime Doria initializers should lower into the PHP constructor");
     assert!(php.contains("public int $value;"));
-    assert!(php.contains("$this->value = (function()"));
-    assert!(php.contains(&format!("return {}::seed();", php_type_name("Factory"))));
+    assert!(php.contains(&format!(
+        "$this->value = {}::seed();",
+        php_type_name("Factory")
+    )));
     assert_eq!(
         php.matches("__doria_frame_enter(\"Factory::__construct\",")
             .count(),
@@ -5138,11 +5036,14 @@ function main(): void { let $office = new Office(); echo $office->manager->id; }
             .expect("executable property defaults are valid Doria independently of PHP");
         let php = doriac::compile_source_to_php(path, source)
             .expect("the PHP backend should lower executable defaults into a constructor");
+        // The constructor assigns the initializer's value directly.
+        let value = expected_invocation
+            .strip_prefix("return ")
+            .expect("initializer value");
         assert!(
-            php.contains(&format!("$this->{property} = (function()")),
+            php.contains(&format!("$this->{property} = {value}")),
             "generated PHP:\n{php}"
         );
-        assert!(php.contains(&expected_invocation), "generated PHP:\n{php}");
         assert_eq!(
             php.matches(&format!("__doria_frame_enter(\"{class}::__construct\","))
                 .count(),
@@ -5297,14 +5198,15 @@ function main(): void {
     let php = doriac::compile_source_to_php("constant-property-defaults.doria", source)
         .expect("PHP constant expressions remain valid property defaults");
 
+    // The constructor initializes each property, reading constants by name.
     assert!(php.contains(&format!(
-        "public array $values = [__DORIA_CONST_SEED, {}::OFFSET];",
+        "$this->values = [__DORIA_CONST_SEED, {}::OFFSET];",
         php_type_name("Config")
     )));
-    assert!(php.contains("public bool $enabled = ((true) && (!(false)));"));
-    assert!(php.contains("public array $flags = [((true) && (!(false))), ((false) || (true)), ((true) !== (false))];"));
-    assert!(php.contains("public int $fallback = ((null) ?? (__DORIA_CONST_SEED));"));
-    assert!(!php.contains("__doria_frame_enter(\"Config::__construct\","));
+    assert_php_operation(&php, "((true) && (!(false)))");
+    assert_php_operation(&php, "((false) || (true))");
+    assert_php_operation(&php, "((true) !== (false))");
+    assert!(php.contains("$this->fallback = __DORIA_CONST_SEED;"));
     assert_initializer_php_parity(
         "constant-property-defaults.doria",
         source,
@@ -5333,9 +5235,9 @@ function main(): void {
     let php = doriac::compile_source_to_php("checked-property-defaults.doria", source).unwrap();
     assert!(php.contains("public int $value;"));
     assert!(php.contains("public array $values;"));
-    assert!(php.contains("$this->value = (function()"));
-    assert!(php.contains("$this->values = [(function()"));
-    assert!(php.contains("__doria_integer_operation(\"+\","));
+    let sum = "__doria_integer_operation(\"+\", __DORIA_CONST_SEED, 1,";
+    assert!(php.contains(&format!("$this->value = {sum}")));
+    assert!(php.contains(&format!("$this->values = [{sum}")));
     assert_php_operation(&php, "fdiv(5.0, 2.0)");
     assert_eq!(
         php.matches("__doria_frame_enter(\"Counter::__construct\",")
@@ -5415,7 +5317,9 @@ class SceneManager
     )
     .expect("PHP compatibility output should preserve constant empty collection defaults");
 
-    assert!(php.contains("public array $scenes = [];"));
+    // Each instance's constructor makes its own empty list.
+    assert!(php.contains("public array $scenes;"));
+    assert!(php.contains("$this->scenes = [];"));
     let Ok(version) = Command::new("php").arg("--version").output() else {
         return;
     };
@@ -5756,15 +5660,15 @@ function main(): void {{
     };
     assert!(
         php.contains(&format!(
-            "public function __invoke(__DoriaCell $argument0): {carrier}"
+            "public function __invoke({carrier} $argument0): {carrier}"
         )),
-        "{ty}: owned argument cell with non-nullable result"
+        "{ty}: owned argument with non-nullable result"
     );
     assert!(
         php.contains(&format!(
-            "public function __invoke(__DoriaCell $argument0): ?{carrier}"
+            "public function __invoke(?{carrier} $argument0): ?{carrier}"
         )),
-        "{ty}: owned argument cell with nullable result"
+        "{ty}: owned argument with nullable result"
     );
     let script = format!(
         "{}\n{}();",
@@ -5928,7 +5832,12 @@ fn php_backend_executes_checked_errors_with_doria_catch_coverage() {
         if path == "checked-error-catch-all.doria" {
             assert!(!php.contains("->descriptor ==="));
         } else {
-            assert!(php.contains("->error() instanceof "), "{path}");
+            // The catch takes the error once, then tests its class.
+            assert!(
+                php.contains(" = __doria_take_error($__doria_caught"),
+                "{path}"
+            );
+            assert!(php.contains(" instanceof __DoriaType_"), "{path}");
         }
         assert!(!php.contains("->descriptor ==="));
 
@@ -6277,7 +6186,7 @@ function main(): void
     )
     .expect("clause-free throwing main should compile through the checked boundary");
     assert!(inferred.contains("catch (__DoriaCheckedError"));
-    assert!(inferred.contains("__doria_report_unhandled_error($error);"));
+    assert!(inferred.contains("__doria_report_unhandled_error($__doria_unhandled);"));
 }
 
 #[test]
@@ -6307,8 +6216,7 @@ function main(): void
     .expect("explicit parent calls should compile to PHP");
 
     assert_eq!(php.matches("parent::__construct(\"typed\");").count(), 1);
-    assert_php_operation(&php, "parent::describe()");
-    assert!(php.contains("return $__doria_operation_value"));
+    assert!(php.contains("return parent::describe();"));
     assert!(!php.contains(&format!(
         "{}::__construct(\"typed\")",
         php_type_name("Base")

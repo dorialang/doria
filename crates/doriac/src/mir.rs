@@ -30,7 +30,7 @@ pub use crate::symbols::ReceiverMode;
 use crate::symbols::{BindingId, ClosureId};
 pub use crate::types::{ByteRegionKind, RetainedLifetime, ReturnBorrowKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FunctionId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -114,6 +114,10 @@ pub struct ClosureEnvironmentFieldId(pub usize);
 pub struct ReadableFacts {
     /// The calls the source writes `parent::method(...)`.
     pub parent_calls: std::collections::BTreeSet<Span>,
+    /// Each callable's declared parameter defaults, by declared parameter
+    /// (the receiver excluded). Every call passes every argument, so a
+    /// default only documents the signature.
+    pub parameter_defaults: std::collections::BTreeMap<FunctionId, Vec<Option<StaticValue>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -866,6 +870,8 @@ pub struct StaticProperty {
     pub id: StaticId,
     pub class: ClassId,
     pub name: String,
+    /// Who may read the property; PHP output declares it with this access.
+    pub access: crate::ast::MemberAccess,
     pub source_span: Span,
     pub ty: Type,
     pub writable: bool,
@@ -2096,6 +2102,12 @@ pub enum Operand {
         index_span: Span,
     },
     Scalar(ScalarValue),
+    /// A read of a named constant. `value` is the constant's value, which
+    /// every backend uses; PHP output writes the constant's name.
+    Constant {
+        constant: ConstantId,
+        value: ScalarValue,
+    },
     Local(LocalId),
     NullablePayload(LocalId),
     Static(StaticId),
@@ -2760,7 +2772,12 @@ pub struct ElementPlace<'a> {
 }
 
 impl<'a> ElementPlace<'a> {
-    fn new(collection: LocalId, index: &'a Rvalue, positional: bool, index_span: Span) -> Option<Self> {
+    fn new(
+        collection: LocalId,
+        index: &'a Rvalue,
+        positional: bool,
+        index_span: Span,
+    ) -> Option<Self> {
         Some(Self {
             collection,
             index,
@@ -3468,7 +3485,8 @@ impl Rvalue {
             })
             | Self::PayloadEnum(PayloadEnumExpression::Call { return_borrow, .. })
             | Self::NullablePayloadEnum(NullablePayloadEnumExpression::Call {
-                return_borrow, ..
+                return_borrow,
+                ..
             })
             | Self::SharedReference(SharedReferenceExpression::Call { return_borrow, .. })
             | Self::WeakReference(WeakReferenceExpression::Call { return_borrow, .. })
@@ -3491,22 +3509,22 @@ impl Rvalue {
             | Self::NullableWritableSharedReference(
                 NullableWritableSharedReferenceExpression::Call { return_borrow, .. },
             )
-            | Self::NullableWritableWeakReference(NullableWritableWeakReferenceExpression::Call {
-                return_borrow,
-                ..
-            })
+            | Self::NullableWritableWeakReference(
+                NullableWritableWeakReferenceExpression::Call { return_borrow, .. },
+            )
             | Self::SharedReferenceAccess(SharedReferenceAccessExpression::Call {
                 return_borrow,
                 ..
             })
-            | Self::NullableSharedReferenceAccess(NullableSharedReferenceAccessExpression::Call {
-                return_borrow,
-                ..
-            })
+            | Self::NullableSharedReferenceAccess(
+                NullableSharedReferenceAccessExpression::Call { return_borrow, .. },
+            )
             | Self::Region(RegionExpression::Call { return_borrow, .. })
             | Self::NullableRegion(NullableRegionExpression::Call { return_borrow, .. })
             | Self::Collection(CollectionExpression::Call { return_borrow, .. })
-            | Self::NullableCollection(NullableCollectionExpression::Call { return_borrow, .. })
+            | Self::NullableCollection(NullableCollectionExpression::Call {
+                return_borrow, ..
+            })
             | Self::NullableCollection(NullableCollectionExpression::Collection(
                 CollectionExpression::Call { return_borrow, .. },
             ))
@@ -3543,19 +3561,18 @@ impl Rvalue {
                     _ => None,
                 }
             }
-            Self::Region(value) | Self::NullableRegion(NullableRegionExpression::Present(value)) => {
-                match value {
-                    RegionExpression::CollectionIndex {
-                        index_span,
-                        collection,
-                        index,
-                        positional,
-                        remove: false,
-                        ..
-                    } => ElementPlace::new(*collection, index, *positional, *index_span),
-                    _ => None,
-                }
-            }
+            Self::Region(value)
+            | Self::NullableRegion(NullableRegionExpression::Present(value)) => match value {
+                RegionExpression::CollectionIndex {
+                    index_span,
+                    collection,
+                    index,
+                    positional,
+                    remove: false,
+                    ..
+                } => ElementPlace::new(*collection, index, *positional, *index_span),
+                _ => None,
+            },
             Self::Mixed(value) | Self::NullableMixed(NullableMixedExpression::Mixed(value)) => {
                 match value {
                     MixedExpression::CollectionIndex {
@@ -6861,6 +6878,12 @@ impl FloatExpression {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StringExpression {
     Literal(String),
+    /// A read of a named string constant. `value` is the constant's value,
+    /// which every backend uses; PHP output writes the constant's name.
+    Constant {
+        constant: ConstantId,
+        value: String,
+    },
     Local(LocalId),
     NullableLocalAssumeNonNull(LocalId),
     Property {
@@ -10189,6 +10212,7 @@ fn string_class_temporary_capacity(value: &StringExpression) -> usize {
             rvalue_class_temporary_capacity(&Rvalue::error((**value).clone()))
         }
         StringExpression::Literal(_)
+        | StringExpression::Constant { .. }
         | StringExpression::Local(_)
         | StringExpression::NullableLocalAssumeNonNull(_)
         | StringExpression::MixedPayload(_)
@@ -10769,6 +10793,9 @@ impl fmt::Display for Operand {
                 receiver.0, vtable.0
             ),
             Operand::Scalar(value) => write!(formatter, "{value}"),
+            Operand::Constant { constant, value } => {
+                write!(formatter, "constant{}({value})", constant.0)
+            }
             Operand::Local(id) => write!(formatter, "local{}", id.0),
             Operand::NullablePayload(id) => write!(formatter, "payload(local{})", id.0),
             Operand::Static(id) => write!(formatter, "static{}", id.0),
@@ -11902,6 +11929,7 @@ impl fmt::Display for IntegerExpression {
                 }
                 Operand::CollectionIteratorPosition { .. } => write!(formatter, "{operand}: {ty}"),
                 Operand::Scalar(ScalarValue::Integer(value)) => write!(formatter, "{value}: {ty}"),
+                Operand::Constant { .. } => write!(formatter, "{operand}: {ty}"),
                 Operand::Local(id) => write!(formatter, "local{}: {ty}", id.0),
                 Operand::NullablePayload(id) => {
                     write!(formatter, "payload(local{}): {ty}", id.0)
@@ -12026,6 +12054,7 @@ impl fmt::Display for FloatExpression {
                 }
                 Operand::CollectionIteratorPosition { .. } => write!(formatter, "{operand}: {ty}"),
                 Operand::Scalar(ScalarValue::Float(value)) => write!(formatter, "{value}: {ty}"),
+                Operand::Constant { .. } => write!(formatter, "{operand}: {ty}"),
                 Operand::Local(id) => write!(formatter, "local{}: {ty}", id.0),
                 Operand::NullablePayload(id) => {
                     write!(formatter, "payload(local{}): {ty}", id.0)
@@ -12084,6 +12113,12 @@ impl fmt::Display for StringExpression {
             StringExpression::Literal(value) => {
                 write!(formatter, "\"{}\"", escape_debug_string(value))
             }
+            StringExpression::Constant { constant, value } => write!(
+                formatter,
+                "constant{}(\"{}\")",
+                constant.0,
+                escape_debug_string(value)
+            ),
             StringExpression::Local(id) => write!(formatter, "local{}", id.0),
             StringExpression::NullableLocalAssumeNonNull(id) => {
                 write!(formatter, "nonnull(local{})", id.0)
@@ -12213,6 +12248,7 @@ impl fmt::Display for BoolExpression {
                 }
                 Operand::CollectionIteratorPosition { .. } => write!(formatter, "{operand}: bool"),
                 Operand::Scalar(ScalarValue::Bool(value)) => write!(formatter, "{value}: bool"),
+                Operand::Constant { .. } => write!(formatter, "{operand}: bool"),
                 Operand::Local(id) => write!(formatter, "local{}: bool", id.0),
                 Operand::NullablePayload(id) => {
                     write!(formatter, "payload(local{}): bool", id.0)

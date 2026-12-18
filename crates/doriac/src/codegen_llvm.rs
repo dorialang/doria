@@ -22539,7 +22539,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::StringExpression::Intrinsic(call) => {
                 Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
             }
-            mir::StringExpression::Literal(value) => {
+            mir::StringExpression::Literal(value)
+            | mir::StringExpression::Constant { value, .. } => {
                 let data = define_bytes(
                     self.context,
                     self.module,
@@ -24650,9 +24651,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Operand::StringIntrinsic(call) => {
                 Ok(self.lower_string_intrinsic_call(call)?.into_int_value())
             }
-            mir::Operand::Scalar(mir::ScalarValue::Integer(value)) if value.ty == ty => {
-                Ok(integer_constant(self.context, *value))
-            }
+            mir::Operand::Scalar(mir::ScalarValue::Integer(value))
+            | mir::Operand::Constant {
+                value: mir::ScalarValue::Integer(value),
+                ..
+            } if value.ty == ty => Ok(integer_constant(self.context, *value)),
             mir::Operand::Local(local) => Ok(build(self.builder.build_load(
                 integer_type(self.context, ty),
                 local_slot(&self.local_slots, *local)?,
@@ -24754,9 +24757,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
         match expression {
             mir::FloatExpression::Use { ty, operand } => match operand {
-                mir::Operand::Scalar(mir::ScalarValue::Float(value)) if value.ty == *ty => {
-                    Ok(float_constant(self.context, *value))
-                }
+                mir::Operand::Scalar(mir::ScalarValue::Float(value))
+                | mir::Operand::Constant {
+                    value: mir::ScalarValue::Float(value),
+                    ..
+                } if value.ty == *ty => Ok(float_constant(self.context, *value)),
                 mir::Operand::Local(local) => Ok(build(self.builder.build_load(
                     match ty {
                         FloatType::Float32 => self.context.f32_type(),
@@ -26807,9 +26812,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Operand::StringIntrinsic(call) => {
                 Ok(self.lower_string_intrinsic_call(call)?.into_int_value())
             }
-            mir::Operand::Scalar(mir::ScalarValue::Bool(value)) => {
-                Ok(self.context.i8_type().const_int(u64::from(*value), false))
-            }
+            mir::Operand::Scalar(mir::ScalarValue::Bool(value))
+            | mir::Operand::Constant {
+                value: mir::ScalarValue::Bool(value),
+                ..
+            } => Ok(self.context.i8_type().const_int(u64::from(*value), false)),
             mir::Operand::Local(local) => Ok(build(self.builder.build_load(
                 self.context.i8_type(),
                 local_slot(&self.local_slots, *local)?,
@@ -26889,11 +26896,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let expected = mir::Type::Scalar(mir::ScalarType::Inline(ty));
         let carrier = scalar_type(self.context, mir::ScalarType::Inline(ty)).into_int_type();
         match operand {
-            mir::Operand::Scalar(mir::ScalarValue::Inline(value)) if value.ty == ty => Ok(carrier
-                .const_int_arbitrary_precision(
-                    &[value.bits as u64, (value.bits >> 64) as u64]
-                        [..ty.storage_bytes() as usize / 8],
-                )),
+            mir::Operand::Scalar(mir::ScalarValue::Inline(value))
+            | mir::Operand::Constant {
+                value: mir::ScalarValue::Inline(value),
+                ..
+            } if value.ty == ty => Ok(carrier.const_int_arbitrary_precision(
+                &[value.bits as u64, (value.bits >> 64) as u64][..ty.storage_bytes() as usize / 8],
+            )),
             mir::Operand::RegionIndex {
                 region,
                 index,
@@ -27019,9 +27028,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.refresh_borrowed_operand(operand)?;
         let ty = self.context.i32_type();
         match operand {
-            mir::Operand::Scalar(mir::ScalarValue::Enum(value)) if value.enum_id == enum_id => {
-                Ok(ty.const_int(value.case_id.index as u64, false))
-            }
+            mir::Operand::Scalar(mir::ScalarValue::Enum(value))
+            | mir::Operand::Constant {
+                value: mir::ScalarValue::Enum(value),
+                ..
+            } if value.enum_id == enum_id => Ok(ty.const_int(value.case_id.index as u64, false)),
             mir::Operand::Local(local) => Ok(build(self.builder.build_load(
                 ty,
                 local_slot(&self.local_slots, *local)?,
@@ -28131,7 +28142,9 @@ fn resolve_string_expression_from_definitions(
     visiting: &mut HashSet<mir::LocalId>,
 ) -> Result<Vec<u8>, BackendError> {
     match expression {
-        mir::StringExpression::Literal(value) => Ok(value.as_bytes().to_vec()),
+        mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
+            Ok(value.as_bytes().to_vec())
+        }
         mir::StringExpression::Local(local) => {
             resolve_string_local(*local, definitions, values, visiting)
         }
@@ -28172,7 +28185,9 @@ fn resolve_string_expression(
     values: &HashMap<mir::LocalId, Vec<u8>>,
 ) -> Result<Vec<u8>, BackendError> {
     match expression {
-        mir::StringExpression::Literal(value) => Ok(value.as_bytes().to_vec()),
+        mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
+            Ok(value.as_bytes().to_vec())
+        }
         mir::StringExpression::Local(local) => values.get(local).cloned().ok_or_else(|| {
             malformed_mir(format!(
                 "string local local{} has no resolved value",

@@ -5105,6 +5105,7 @@ fn shared_validator_rejects_owned_nullable_class_statics() {
         ty: Type::NullableClass(ClassId(1)),
         writable: false,
         initializer: StaticValue::Null,
+        access: doriac::ast::MemberAccess::External,
     });
 
     let error = doriac::mir_validation::validate_program(&program)
@@ -8933,6 +8934,7 @@ fn valid_void_program() -> Program {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

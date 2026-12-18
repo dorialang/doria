@@ -83,10 +83,16 @@ function main(): void { echo hot(); }
             "unexpected integer sequencing/storage {allocation}: {body}"
         );
     }
-    assert!(body.contains("__doria_numeric_assign("), "{body}");
-    // A `for` lowers to a first-iteration flag so its condition carries an
-    // operation site; the update still assigns the loop variable in place.
-    assert!(body.contains("__doria_numeric_assign($index, "), "{body}");
+    // Each update assigns the checked result to the variable in place,
+    // and the `for` update steps the loop variable itself.
+    assert!(
+        body.contains("$sum = __doria_integer_operation(\"+\", $sum, $index, 64, true, "),
+        "{body}"
+    );
+    assert!(
+        body.contains("; $index = __doria_integer_operation(\"+\", $index, 1, 64, true, "),
+        "{body}"
+    );
     assert_eq!(body.matches("(function()").count(), 0, "{body}");
 }
 

@@ -19,11 +19,11 @@ mod enums;
 mod inline;
 pub(super) mod mixed;
 mod names;
+mod places;
 mod regions;
 mod runtime;
 mod shared;
 mod values;
-mod places;
 mod views;
 
 use std::cell::RefCell;
@@ -143,6 +143,24 @@ impl<'a> Context<'a> {
             self.names.class_symbol(property.class)?,
             property.name
         ))
+    }
+
+    /// The PHP name of a constant: a mangled global constant, or a class
+    /// constant of its class.
+    pub(super) fn constant(&self, id: mir::ConstantId) -> Emit<String> {
+        let Some(constant) = self.program.constants.get(id.0) else {
+            return malformed(format!("MIR names missing constant#{}", id.0));
+        };
+        if builds_object(&constant.value) {
+            return malformed(format!(
+                "MIR reads constant `{}` by name, but PHP has no constant for its value",
+                constant.name
+            ));
+        }
+        Ok(match constant.class {
+            Some(class) => format!("{}::{}", self.names.class_symbol(class)?, constant.name),
+            None => super::php_top_level_constant_name(&constant.name),
+        })
     }
 
     pub(super) fn class(&self, id: ClassId) -> Emit<&'a mir::Class> {
@@ -418,6 +436,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         }),
     };
     let mut declarations = String::new();
+    emit_interfaces(&context, &mut declarations)?;
     for definition in &program.enums {
         emit_enum(&context, definition, &mut declarations)?;
     }
@@ -437,12 +456,39 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             declarations.push('\n');
         }
     }
-    for property in &program.statics {
-        if builds_object(&property.initializer) {
-            declarations.push_str(&format!(
-                "{} = {};\n",
-                context.static_property(property.id)?,
+    // Code reads a scalar or string constant by name. PHP builds no object
+    // in a constant expression, so code reads such a constant's value.
+    for constant in program
+        .constants
+        .iter()
+        .filter(|constant| constant.class.is_none() && !builds_object(&constant.value))
+    {
+        declarations.push_str(&format!(
+            "const {} = {};\n",
+            super::php_top_level_constant_name(&constant.name),
+            static_value(&context, &constant.value)?
+        ));
+    }
+    // A static whose value is an object is set once every class exists,
+    // in its class's scope, since only the class may reach an internal one.
+    for class in &program.classes {
+        let mut initializers = Vec::new();
+        for property in program
+            .statics
+            .iter()
+            .filter(|property| property.class == class.id && builds_object(&property.initializer))
+        {
+            initializers.push(format!(
+                "    self::${} = {};\n",
+                property.name,
                 static_value(&context, &property.initializer)?
+            ));
+        }
+        if !initializers.is_empty() {
+            declarations.push_str(&format!(
+                "(\\Closure::bind(static function (): void {{\n{}}}, null, {}::class))();\n",
+                initializers.concat(),
+                context.names.class_symbol(class.id)?
             ));
         }
     }
@@ -658,16 +704,30 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             .type_hint(&property.ty)
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
+        let access = super::emit_member_access(&property.access, class.source_span.source);
         if builds_object(&property.initializer) {
             // PHP builds no object in a property's declaration: the value
             // is built once every class exists.
-            output.push_str(&format!("    public static {hint}${};\n", property.name));
+            output.push_str(&format!("    {access} static {hint}${};\n", property.name));
             continue;
         }
         let value = static_value(context, &property.initializer)?;
         output.push_str(&format!(
-            "    public static {hint}${} = {value};\n",
+            "    {access} static {hint}${} = {value};\n",
             property.name
+        ));
+    }
+    for constant in context
+        .program
+        .constants
+        .iter()
+        .filter(|constant| constant.class == Some(class.id) && !builds_object(&constant.value))
+    {
+        output.push_str(&format!(
+            "    {} const {} = {};\n",
+            super::emit_member_access(&constant.access, class.source_span.source),
+            constant.name,
+            static_value(context, &constant.value)?
         ));
     }
     for function in context.program.functions.iter().filter(|function| {
@@ -708,7 +768,7 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
 /// Whether a static's value is an object, which PHP builds only once every
 /// class exists: the static is declared empty and assigned after the
 /// declarations.
-fn builds_object(value: &mir::StaticValue) -> bool {
+pub(super) fn builds_object(value: &mir::StaticValue) -> bool {
     matches!(
         value,
         mir::StaticValue::PayloadEnum(_) | mir::StaticValue::Scalar(mir::ScalarValue::Inline(_))
@@ -784,6 +844,86 @@ fn emit_error_contract(descriptor: &mir::ErrorDescriptor, output: &mut String) {
     ));
 }
 
+/// The PHP interfaces of the program's interface types: one marker per
+/// declaration, which extends the markers of its ancestors, and one per
+/// specialization, which extends its declaration's marker. PHP binds an
+/// interface only after the interfaces it extends, so every marker follows
+/// the markers it names. Error and Displayable keep the runtime's markers.
+fn emit_interfaces(context: &Context<'_>, output: &mut String) -> Emit<()> {
+    let program = context.program;
+    let predeclared = |name: &str| matches!(name, "Error" | "Displayable");
+    // Each declaration's marker and the markers it extends.
+    let mut parents: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for interface in &program.interface_types {
+        let marker = context.names.interface_symbol(interface.id)?;
+        let entry = parents.entry(marker.clone()).or_default();
+        if predeclared(&interface.declaration_name) {
+            continue;
+        }
+        for ancestor in &interface.ancestors {
+            let parent = context.names.interface_symbol(*ancestor)?;
+            if parent != marker {
+                entry.insert(parent);
+            }
+        }
+    }
+    let predeclared_markers = program
+        .interface_types
+        .iter()
+        .filter(|interface| predeclared(&interface.declaration_name))
+        .map(|interface| context.names.interface_symbol(interface.id))
+        .collect::<Emit<BTreeSet<_>>>()?;
+    let mut written = predeclared_markers.clone();
+    fn write(
+        marker: &str,
+        parents: &std::collections::BTreeMap<String, BTreeSet<String>>,
+        written: &mut BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+        output: &mut String,
+    ) -> Emit<()> {
+        if written.contains(marker) {
+            return Ok(());
+        }
+        if !visiting.insert(marker.to_string()) {
+            return malformed(format!("interface {marker} extends itself"));
+        }
+        let extends = parents.get(marker).cloned().unwrap_or_default();
+        for parent in &extends {
+            write(parent, parents, written, visiting, output)?;
+        }
+        let clause = if extends.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " extends {}",
+                extends.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        };
+        output.push_str(&format!("interface {marker}{clause} {{}}\n"));
+        written.insert(marker.to_string());
+        Ok(())
+    }
+    let mut visiting = BTreeSet::new();
+    for marker in parents.keys() {
+        write(marker, &parents, &mut written, &mut visiting, output)?;
+    }
+    for interface in &program.interface_types {
+        if interface.id == mir::InterfaceTypeId::ERROR {
+            continue;
+        }
+        output.push_str(&format!(
+            "interface {} extends {} {{}}\n",
+            context
+                .names
+                .interface_specialization_symbol(interface.id)?,
+            context.names.interface_symbol(interface.id)?
+        ));
+    }
+    output.push('\n');
+    Ok(())
+}
+
 /// Runs the entry when PHP runs this file as a script. A file another PHP
 /// script includes declares the program and runs nothing.
 fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
@@ -795,8 +935,17 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
     };
     let invocation = format!("{}({arguments})", context.names.function_symbol(entry)?);
     let run = match entry.return_type {
+        // The entry returns the process status, from 0 through 125; any
+        // other value panics at the entry (P1111).
         mir::ReturnType::Value(mir::Type::Scalar(mir::ScalarType::Integer(_))) => {
-            format!("exit({invocation});")
+            let span = entry.source_span;
+            context.site(span);
+            format!(
+                "exit(__doria_process_status({invocation}, {}, {}, {}));",
+                location(span, span.start),
+                location(span, span.end),
+                emit_php_string_literal(&context.callable_name(entry)?),
+            )
         }
         _ => format!("{invocation};"),
     };
@@ -806,7 +955,18 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
 }
 
 /// PHP helpers PHP output from MIR calls on values.
-pub(super) const RUNTIME: &str = r#"function __doria_string_hash(string $text): int
+pub(super) const RUNTIME: &str = r#"function __doria_process_status(int $status, int $start, int $end, string $callable): int
+{
+    if ($status >= 0 && $status <= 125) { return $status; }
+    // The entry has returned, so its frame is the one the panic names.
+    $site = __doria_diagnostic_site($start, $end);
+    [$path, , $offset] = __doria_source_location($start);
+    [, , $finish] = __doria_source_location($end);
+    __doria_panic("P1111", $start, $end, null, $callable, ["status" => [1, $status]], null,
+        [[$callable, $path, $offset, $finish, $site["line"]]]);
+}
+
+function __doria_string_hash(string $text): int
 {
     return unpack('J', hash('fnv1a64', $text, true))[1];
 }

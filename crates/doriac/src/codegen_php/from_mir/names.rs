@@ -600,6 +600,8 @@ impl<'a> Names<'a> {
             Type::Collection(id) => self.collection_hint(*id),
             Type::NullableCollection(id) => nullable(self.collection_hint(*id)),
             Type::PayloadEnum(ty) => self.enum_symbol(ty.id).ok(),
+            // PHP's `mixed` holds `null` as well.
+            Type::Mixed | Type::NullableMixed => Some("mixed".into()),
             // Every function value is a carrier of this interface.
             Type::Function(_) => Some("__DoriaFunctionValue".into()),
             Type::NullableFunction(_) => Some("?__DoriaFunctionValue".into()),

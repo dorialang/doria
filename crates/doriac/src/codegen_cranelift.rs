@@ -20342,7 +20342,7 @@ fn lower_string_expression(
         mir::StringExpression::Intrinsic(call) => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
-        mir::StringExpression::Literal(value) => {
+        mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
             let data = define_data(builder, value.as_bytes(), resources)?;
             let length = builder.ins().iconst(pointer, value.len() as i64);
             runtime_call(
@@ -23208,7 +23208,11 @@ fn lower_integer_operand(
         mir::Operand::StringIntrinsic(call) => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
-        mir::Operand::Scalar(mir::ScalarValue::Integer(value)) => {
+        mir::Operand::Scalar(mir::ScalarValue::Integer(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Integer(value),
+            ..
+        } => {
             if value.ty != ty {
                 return Err(malformed_mir(format!(
                     "{ty} expression contains {} constant",
@@ -23318,7 +23322,7 @@ fn lower_integer_operand(
         mir::Operand::MixedPayload { mixed, tag } => {
             lower_mixed_payload(builder, *mixed, *tag, resources)
         }
-        mir::Operand::Scalar(_) => Err(malformed_mir(
+        mir::Operand::Scalar(_) | mir::Operand::Constant { .. } => Err(malformed_mir(
             "integer expression contains non-integer constant",
         )),
         mir::Operand::CollectionLength(_) => Err(malformed_mir(
@@ -23344,9 +23348,11 @@ fn lower_float_expression(
     }
     match expression {
         mir::FloatExpression::Use { ty, operand } => match operand {
-            mir::Operand::Scalar(mir::ScalarValue::Float(value)) if value.ty == *ty => {
-                Ok(float_constant(builder, *value))
-            }
+            mir::Operand::Scalar(mir::ScalarValue::Float(value))
+            | mir::Operand::Constant {
+                value: mir::ScalarValue::Float(value),
+                ..
+            } if value.ty == *ty => Ok(float_constant(builder, *value)),
             mir::Operand::Local(id) => {
                 let expected = mir::Type::Scalar(mir::ScalarType::Float(*ty));
                 let definition = local_definition(resources.program, resources.function_id, *id)?;
@@ -25653,9 +25659,11 @@ fn lower_bool_operand(
         mir::Operand::StringIntrinsic(call) => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
-        mir::Operand::Scalar(mir::ScalarValue::Bool(value)) => {
-            Ok(builder.ins().iconst(types::I8, i64::from(*value)))
-        }
+        mir::Operand::Scalar(mir::ScalarValue::Bool(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Bool(value),
+            ..
+        } => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
         mir::Operand::Local(id) => {
             let definition = local_definition(resources.program, resources.function_id, *id)?;
             if definition.ty != mir::Type::Scalar(mir::ScalarType::Bool) {
@@ -25762,9 +25770,14 @@ fn lower_inline_operand(
     let expected = mir::Type::Scalar(mir::ScalarType::Inline(ty));
     let pointer = resources.module.target_config().pointer_type();
     match operand {
-        mir::Operand::Scalar(mir::ScalarValue::Inline(value)) if value.ty == ty => Ok(
-            cranelift_scalar_constant(builder, mir::ScalarValue::Inline(*value)),
-        ),
+        mir::Operand::Scalar(mir::ScalarValue::Inline(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Inline(value),
+            ..
+        } if value.ty == ty => Ok(cranelift_scalar_constant(
+            builder,
+            mir::ScalarValue::Inline(*value),
+        )),
         mir::Operand::RegionIndex {
             region,
             index,
@@ -25905,7 +25918,11 @@ fn lower_enum_operand(
     refresh_borrowed_operand(builder, operand, resources)?;
     let expected = mir::Type::Scalar(mir::ScalarType::Enum(enum_id));
     match operand {
-        mir::Operand::Scalar(mir::ScalarValue::Enum(value)) if value.enum_id == enum_id => {
+        mir::Operand::Scalar(mir::ScalarValue::Enum(value))
+        | mir::Operand::Constant {
+            value: mir::ScalarValue::Enum(value),
+            ..
+        } if value.enum_id == enum_id => {
             Ok(builder.ins().iconst(types::I32, value.case_id.index as i64))
         }
         mir::Operand::Local(id) => {
@@ -26083,7 +26100,9 @@ fn resolve_string_expression_from_definitions(
     visiting: &mut HashSet<mir::LocalId>,
 ) -> Result<Vec<u8>, BackendError> {
     match expression {
-        mir::StringExpression::Literal(value) => Ok(value.as_bytes().to_vec()),
+        mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
+            Ok(value.as_bytes().to_vec())
+        }
         mir::StringExpression::Local(local) => {
             resolve_string_local(*local, definitions, values, visiting)
         }
@@ -26132,7 +26151,9 @@ fn resolve_string_expression(
     values: &HashMap<mir::LocalId, Vec<u8>>,
 ) -> Result<Vec<u8>, BackendError> {
     match expression {
-        mir::StringExpression::Literal(value) => Ok(value.as_bytes().to_vec()),
+        mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
+            Ok(value.as_bytes().to_vec())
+        }
         mir::StringExpression::Local(local) => values.get(local).cloned().ok_or_else(|| {
             malformed_mir(format!(
                 "string local local{} has no resolved value",

@@ -131,6 +131,14 @@ function __doria_rethrow_checked_error(?__DoriaCheckedError &$caught): never
     throw $forwarded;
 }
 
+// A handler takes the Error its carrier holds; the carrier ends there.
+function __doria_take_error(?__DoriaCheckedError &$caught): __DoriaErrorValue
+{
+    $error = ($caught ?? throw new LogicException('missing Doria checked-error carrier'))->takeError();
+    $caught = null;
+    return $error;
+}
+
 function __doria_detach_checked_error(__DoriaCheckedError $caught): __DoriaCheckedError
 {
     $previous = $caught->getPrevious();
@@ -154,6 +162,12 @@ function __doria_error_descriptor(string $typeName, bool $hasTransferredByteCoun
 function __doria_throw(__DoriaErrorValue $error, int $origin, string $callable): void
 {
     $error->__doriaEnsureErrorOrigin($origin, $callable);
+    __doria_propagate($error);
+}
+
+// Carries an Error that already has its origin on to its handler.
+function __doria_propagate(__DoriaErrorValue $error): never
+{
     throw new __DoriaCheckedError(
         $error,
         $error->__doriaErrorDescriptor(),
@@ -1933,7 +1947,10 @@ fn assemble_artifact(
     {
         output.push_str(PHP_CHECKED_ERROR_HELPERS);
     }
-    interface::emit_declarations(&program.semantic_info, &specialization, &mut output);
+    // PHP output from MIR declares the interfaces of its own interface types.
+    if program_text.is_none() {
+        interface::emit_declarations(&program.semantic_info, &specialization, &mut output);
+    }
     output.push_str(PHP_STAGE26_COLLECTION_HELPERS);
     output.push_str(core_collection::RUNTIME);
     if program_text.is_some() {

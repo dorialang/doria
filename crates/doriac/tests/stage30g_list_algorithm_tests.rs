@@ -1,3 +1,6 @@
+#[path = "common/execution_directory.rs"]
+mod execution_directory;
+
 use doriac::diagnostics::{Diagnostic, DiagnosticSeverity};
 use doriac::hir;
 use doriac::mir::{self, ControlFlowPlan, ListAlgorithmKind, Statement};
@@ -705,7 +708,27 @@ fn php_uses_explicit_ordered_loops_and_not_host_higher_order_functions() {
     ] {
         assert!(!php.contains(forbidden), "generated PHP used `{forbidden}`");
     }
-    assert!(php.contains("foreach ($__doriaAlgorithmSource as $__doriaAlgorithmElement)"));
-    assert!(php.contains("catch (__DoriaCheckedError $__doriaAlgorithmError)"));
-    assert!(php.contains("__doria_drop_cell($__doriaAlgorithmAccumulator)"));
+    // Each algorithm is an ordered `for` loop over the list's positions,
+    // which reads the list's length once and catches its callback's errors.
+    assert!(php.contains("= count($values);"), "{php}");
+    assert!(php.contains("= count($parts);"), "{php}");
+    assert!(php.contains("for (; "), "{php}");
+    assert!(php.contains("catch (__DoriaCheckedError $"), "{php}");
+    let directory = execution_directory::ExecutionDirectory::new();
+    let script = directory.path().join("main.php");
+    std::fs::write(&script, &php).expect("write PHP output");
+    let output = std::process::Command::new("php")
+        .arg(&script)
+        .output()
+        .expect("PHP 8.4 runs the list algorithms");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("PHP output is UTF-8"),
+        include_str!("fixtures/php_closures/stage30g_list_algorithms/expected_stdout")
+    );
+    assert_eq!(output.status.code(), Some(0));
 }

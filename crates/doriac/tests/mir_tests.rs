@@ -246,6 +246,7 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -979,6 +980,7 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -1683,6 +1685,7 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -3306,6 +3309,7 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
         pointer_types: Vec::new(),
         c_entries: Vec::new(),
         companion: Default::default(),
+        readable: Default::default(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -4329,7 +4333,8 @@ fn structure_plan_records_loops_conditions_and_structured_exits() {
          s2 If if block2 then block5 else block6 merge block7\n    \
          s3 If if (block7 && block10) then block8 else block9 merge block11\n    \
          exit block5 Continue\n    \
-         exit block8 Break\n"
+         exit block8 Break\n    \
+         expression parts local3\n"
     );
     assert_eq!(interpret(STRUCTURED_LOOP).exit_status, 5);
 }
