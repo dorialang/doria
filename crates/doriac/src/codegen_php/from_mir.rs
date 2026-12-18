@@ -23,6 +23,7 @@ mod regions;
 mod runtime;
 mod shared;
 mod values;
+mod views;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -330,6 +331,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     if !program.c_entries.is_empty() {
         return not_yet("C-callable functions");
     }
+    let names = Names::new(program)?;
     let mut skipped = HashSet::new();
     let mut direct_targets = HashMap::new();
     for function in &program.functions {
@@ -338,9 +340,12 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             .as_ref()
             .and_then(|method| method.return_adapter)
         {
-            // PHP returns any value from any method, so the adapter and the
-            // direct variant are the implementation itself.
-            skipped.insert(function.id);
+            // The direct variant is the implementation itself. So is the
+            // adapter, unless PHP represents its result differently: then
+            // PHP dispatches to the adapter (see `views`).
+            if !names.adapted(adapter.implementation) {
+                skipped.insert(function.id);
+            }
             skipped.insert(adapter.direct);
             direct_targets.insert(adapter.direct, adapter.implementation);
         }
@@ -365,12 +370,14 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         }
     }
     for table in &program.interface_vtables {
-        for entry in &table.methods {
-            // PHP dispatches an interface method by name on the object.
-            if program
-                .functions
-                .get(entry.0)
-                .is_some_and(|function| function.method.is_none())
+        for (slot, entry) in table.methods.iter().enumerate() {
+            // PHP dispatches an interface method by name on the object,
+            // unless it needs a view method (see `views`).
+            if !views::declares_entry(&names, table, slot)
+                && program
+                    .functions
+                    .get(entry.0)
+                    .is_some_and(|function| function.method.is_none())
             {
                 skipped.insert(*entry);
             }
@@ -392,7 +399,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         .collect();
     let context = Context {
         program,
-        names: Names::new(program),
+        names,
         sites,
         skipped,
         direct_targets,
@@ -411,9 +418,10 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     for definition in &program.enums {
         emit_enum(&context, definition, &mut declarations)?;
     }
-    for class in class_order(program)? {
+    for class in class_order(program, &context.names)? {
         emit_class(&context, class, &mut declarations)?;
     }
+    views::emit_collection_views(&context, &mut declarations)?;
     closures::emit_types(&context, &mut declarations)?;
     for function in &program.functions {
         let declared = !context.skipped.contains(&function.id)
@@ -445,36 +453,84 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     })
 }
 
-/// Classes with every parent first: PHP binds a class that extends another
-/// only once the parent exists.
-fn class_order(program: &mir::Program) -> Emit<Vec<&mir::Class>> {
-    let mut ordered = Vec::with_capacity(program.classes.len());
-    let mut placed = vec![false; program.classes.len()];
-    fn place<'p>(
+/// Classes in an order PHP can declare them: every parent first, and every
+/// class an overriding method's result names, since PHP checks that the
+/// result type is covariant with the parent method's when it binds the
+/// class.
+fn class_order<'p>(program: &'p mir::Program, names: &Names<'p>) -> Emit<Vec<&'p mir::Class>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Pending,
+        Placing,
+        Placed,
+    }
+    struct Order<'p, 'n> {
         program: &'p mir::Program,
-        id: ClassId,
-        placed: &mut [bool],
-        ordered: &mut Vec<&'p mir::Class>,
-        depth: usize,
-    ) -> Emit<()> {
-        if depth > program.classes.len() {
-            return malformed("class hierarchy has a cycle");
-        }
-        if placed.get(id.0).copied().unwrap_or(true) {
-            return Ok(());
-        }
-        let class = &program.classes[id.0];
-        if let Some(parent) = class.parent {
-            place(program, parent, placed, ordered, depth + 1)?;
-        }
-        placed[id.0] = true;
-        ordered.push(class);
-        Ok(())
+        names: &'n Names<'p>,
+        states: Vec<State>,
+        ordered: Vec<&'p mir::Class>,
     }
+    impl<'p> Order<'p, '_> {
+        fn place(&mut self, id: ClassId) -> Emit<()> {
+            // A class already being placed is the class itself, or one whose
+            // result names this class in turn, which no order satisfies.
+            if self.states.get(id.0) != Some(&State::Pending) {
+                return Ok(());
+            }
+            self.states[id.0] = State::Placing;
+            let class = &self.program.classes[id.0];
+            if let Some(parent) = class.parent {
+                if self.states.get(parent.0) == Some(&State::Placing) {
+                    return malformed("class hierarchy has a cycle");
+                }
+                self.place(parent)?;
+                for result in self.override_results(id)? {
+                    self.place(result)?;
+                }
+            }
+            self.states[id.0] = State::Placed;
+            self.ordered.push(class);
+            Ok(())
+        }
+
+        /// The classes the results of `id`'s overriding methods name.
+        fn override_results(&self, id: ClassId) -> Emit<Vec<ClassId>> {
+            let mut results = Vec::new();
+            for function in &self.program.functions {
+                if !function
+                    .method
+                    .as_ref()
+                    .is_some_and(|method| method.class == id && method.virtual_family.is_some())
+                {
+                    continue;
+                }
+                let mir::ReturnType::Value(ty) = function.return_type else {
+                    continue;
+                };
+                match ty {
+                    mir::Type::Class(class) | mir::Type::NullableClass(class) => {
+                        results.push(class)
+                    }
+                    mir::Type::Scalar(mir::ScalarType::Inline(inline))
+                    | mir::Type::NullableScalar(mir::ScalarType::Inline(inline)) => {
+                        results.push(self.names.inline_class(inline)?)
+                    }
+                    _ => {}
+                }
+            }
+            Ok(results)
+        }
+    }
+    let mut order = Order {
+        program,
+        names,
+        states: vec![State::Pending; program.classes.len()],
+        ordered: Vec::with_capacity(program.classes.len()),
+    };
     for class in &program.classes {
-        place(program, class.id, &mut placed, &mut ordered, 0)?;
+        order.place(class.id)?;
     }
-    Ok(ordered)
+    Ok(order.ordered)
 }
 
 fn emit_enum(
@@ -628,6 +684,7 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
         }
         body::emit_function(context, function, output)?;
     }
+    views::emit_class_views(context, class.id, output)?;
     if cleanup {
         let lines = context.phase_cleanup(class.id)?;
         if class.destructor.is_none() {

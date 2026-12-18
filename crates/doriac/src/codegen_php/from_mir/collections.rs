@@ -230,7 +230,11 @@ impl<'a> Walk<'_, 'a> {
                 transfer,
                 algebra,
             } => self.convert(*collection, *source, *transfer, *algebra),
-            E::InterfaceReceiver { .. } | E::IteratorSource { .. } => not_yet("collections"),
+            // A view object holds its collection, and a cursor its source.
+            E::InterfaceReceiver { receiver, .. } => {
+                Ok(format!("{}->value", self.local(*receiver)?))
+            }
+            E::IteratorSource { receiver, .. } => Ok(format!("{}->source", self.local(*receiver)?)),
             E::SharedAccessPayload { access, .. } => {
                 let handle = self.local(*access)?;
                 Ok(self.shared_payload(&handle, false))
@@ -760,7 +764,10 @@ impl<'a> Walk<'_, 'a> {
                 collection,
                 operation,
             } => self.core_operation(*collection, operation)?,
-            S::AdvanceCollectionIterator { .. } => return not_yet("collections"),
+            S::AdvanceCollectionIterator { receiver, .. } => {
+                let cursor = self.local(*receiver)?;
+                self.line(&format!("{cursor}->__doriaAdvance();"));
+            }
             _ => return malformed("not a collection statement"),
         }
         Ok(())

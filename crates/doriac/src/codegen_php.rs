@@ -1169,6 +1169,12 @@ interface __DoriaFunctionValue
 
 interface __DoriaOwnedObject {}
 
+/** An interface value of a value that is not an object: dropping it drops the value. */
+interface __DoriaValueView
+{
+    public function __doriaDrop(): void;
+}
+
 interface __DoriaManagedCopy
 {
     public function __doriaCopy(): mixed;
@@ -1287,6 +1293,8 @@ function __doria_drop_value(mixed &$value): void
         $value->drop();
     } elseif ($value instanceof __DoriaOrderedCollection) {
         $value->clear();
+    } elseif ($value instanceof __DoriaValueView) {
+        $value->__doriaDrop();
     } elseif ($value instanceof __DoriaManagedCopy) {
         $value->__doriaRelease();
     } elseif ($value instanceof __DoriaOwnedObject) {
@@ -2028,7 +2036,13 @@ function __doria_panic(
     ?array $frames = null,
 )
 {
-    global $__doria_catalogue, $__doria_panicking;
+    global $__doria_catalogue, $__doria_panicking, $__doria_frames, $__doria_frame_top;
+    if ($start < 0) {
+        // Code that runs at its caller's site panics there, in the
+        // caller's frame.
+        $running = __doria_error_site($__doria_frame_top === 0 ? 0 : $__doria_frames[$__doria_frame_top - 2]);
+        [$start, $end, $callable] = [$running["start"], $running["end"], null];
+    }
     if (!isset($__doria_catalogue[$code]) || !__doria_panic_facts_match($code, $facts)) {
         $code = "P1001";
         $facts = [];

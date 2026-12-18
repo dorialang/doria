@@ -347,7 +347,8 @@ function __doria_diagnostic_site(int $start, int $end): array
 function __doria_checked_origin(int $start, int $end): int
 {
     global $__doria_diagnostic_site_ids;
-    if ($start === 0 && $end === 0) { return 0; }
+    // Code that runs at its caller's site leaves the origin to its caller.
+    if ($start < 0 || $start === 0 && $end === 0) { return 0; }
     __doria_diagnostic_site($start, $end);
     return $__doria_diagnostic_site_ids[$start][$end];
 }

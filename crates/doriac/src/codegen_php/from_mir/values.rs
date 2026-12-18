@@ -416,7 +416,9 @@ impl Walk<'_, '_> {
             Operand::CollectionKeyAt {
                 collection, offset, ..
             } => self.key_at(*collection, offset),
-            Operand::CollectionIteratorPosition { .. } => not_yet("collections"),
+            Operand::CollectionIteratorPosition { receiver, .. } => {
+                Ok(format!("{}->position", self.local(*receiver)?))
+            }
             Operand::MixedPayload { mixed, .. } => self.mixed_payload(*mixed, false),
             Operand::StringIntrinsic(call) => self.string_intrinsic(call),
         }
@@ -1333,7 +1335,7 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            InterfaceValue::FromValue { .. } => not_yet("interface values of values"),
+            InterfaceValue::FromValue { value, vtable } => self.value_interface(value, *vtable),
             InterfaceValue::CollectionIndex {
                 index_span,
                 collection,
@@ -1341,7 +1343,9 @@ impl Walk<'_, '_> {
                 positional,
                 remove,
             } => self.element(*collection, index, *positional, *remove, *index_span),
-            InterfaceValue::NewCollectionIterator { .. } => not_yet("collections"),
+            InterfaceValue::NewCollectionIterator { source, vtable } => {
+                self.new_cursor(*source, *vtable)
+            }
             InterfaceValue::SharedPayload { local } => {
                 let handle = self.local(*local)?;
                 Ok(self.shared_payload(&handle, false))
@@ -1419,6 +1423,19 @@ impl Walk<'_, '_> {
         if !dispatched && method.name == "__construct" {
             return not_yet("constructor calls on other objects");
         }
+        if dispatched && self.context.names.adapted(callee.id) {
+            // The family's method returns the adapted result.
+            let call = self.sited(
+                Callee::Method {
+                    receiver,
+                    name: self.context.names.dispatch_symbol(callee)?,
+                    null_safe: false,
+                },
+                arguments,
+                span,
+            );
+            return self.adapted_result(callee, call);
+        }
         Ok(self.sited(
             Callee::Method {
                 receiver,
@@ -1446,9 +1463,15 @@ impl Walk<'_, '_> {
             return malformed("a null-safe call names no method");
         }
         let receiver = self.nullable_class(object)?;
-        let name = self.context.names.method_symbol(callee)?;
+        let dispatched = self.context.function(function)?.virtual_slot.is_some()
+            && self.context.names.adapted(callee.id);
+        let name = if dispatched {
+            self.context.names.dispatch_symbol(callee)?
+        } else {
+            self.context.names.method_symbol(callee)?
+        };
         let arguments = self.arguments(callee, args, 0, 1)?;
-        Ok(self.sited(
+        let call = self.sited(
             Callee::Method {
                 receiver,
                 name,
@@ -1456,7 +1479,12 @@ impl Walk<'_, '_> {
             },
             arguments,
             span,
-        ))
+        );
+        if dispatched {
+            // PHP skips the whole chain when the object is absent.
+            return self.adapted_result(callee, call);
+        }
+        Ok(call)
     }
 
     /// A function value.

@@ -322,8 +322,10 @@ fn receiver_named(
     names
 }
 
-/// The variable a consuming method holds its receiver in.
-const RECEIVER: &str = "__doria_receiver";
+/// The variable a consuming method holds its receiver in: a name no local
+/// takes, since a compiler temporary's starts `__doria_` and a source
+/// variable's that starts `__doria` gains a suffix.
+const RECEIVER: &str = "__doriaReceiver";
 
 impl<'c, 'a> Walk<'c, 'a> {
     fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
@@ -479,10 +481,15 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     /// A source location the PHP runtime reports a diagnostic at. The span
-    /// becomes a diagnostic site, so the runtime can show its excerpt.
-    pub(super) fn location(&self, span: crate::source::Span, offset: usize) -> u64 {
+    /// becomes a diagnostic site, so the runtime can show its excerpt. Code
+    /// without a frame of its own reports at its caller's running site, as
+    /// native output does: the runtime reads -1 as that site.
+    pub(super) fn location(&self, span: crate::source::Span, offset: usize) -> i64 {
+        if !self.owns_frame || span.source.is_compiler_owned() {
+            return -1;
+        }
         self.context.site(span);
-        location(span, offset)
+        location(span, offset) as i64
     }
 
     pub(super) fn temporary(&mut self, purpose: &str) -> String {

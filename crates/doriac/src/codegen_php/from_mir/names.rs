@@ -9,19 +9,49 @@
 //! identity, so two specializations never share one.
 
 use super::super::{hex_bytes, interface, php_function_name, php_type_symbol};
-use super::{malformed, not_yet, Emit};
+use super::{malformed, not_yet, views, Emit};
 use crate::class_layout::ClassId;
 use crate::enums::EnumId;
-use crate::mir::{self, InterfaceTypeId, ScalarType, Type};
+use crate::mir::{self, FunctionId, InterfaceTypeId, ScalarType, Type};
 use crate::numeric::FloatType;
+use std::collections::HashSet;
 
 pub(in crate::codegen_php) struct Names<'a> {
     program: &'a mir::Program,
+    /// Methods whose covariant return PHP represents differently from
+    /// their virtual family's: PHP declares them under an exact name, and
+    /// their return adapter under the family's.
+    adapted: HashSet<FunctionId>,
+    /// Interface methods PHP dispatches through a view method, because a
+    /// class's method of the same name represents a parameter or the result
+    /// differently from the interface.
+    viewed: HashSet<(InterfaceTypeId, usize)>,
 }
 
 impl<'a> Names<'a> {
-    pub(super) fn new(program: &'a mir::Program) -> Self {
-        Self { program }
+    pub(super) fn new(program: &'a mir::Program) -> Emit<Self> {
+        let mut names = Self {
+            program,
+            adapted: views::adapted_methods(program),
+            viewed: HashSet::new(),
+        };
+        names.viewed = views::viewed_methods(&names)?;
+        Ok(names)
+    }
+
+    pub(super) fn program(&self) -> &'a mir::Program {
+        self.program
+    }
+
+    /// Whether PHP declares `id` under an exact name, its return adapter
+    /// taking the virtual family's.
+    pub(super) fn adapted(&self, id: FunctionId) -> bool {
+        self.adapted.contains(&id)
+    }
+
+    /// Whether PHP dispatches an interface method through a view method.
+    pub(super) fn viewed(&self, id: InterfaceTypeId, slot: usize) -> bool {
+        self.viewed.contains(&(id, slot))
     }
 
     fn class_definition(&self, id: ClassId) -> Emit<&'a mir::Class> {
@@ -366,7 +396,32 @@ impl<'a> Names<'a> {
         ))
     }
 
+    /// The PHP method an interface call dispatches to: the method's own
+    /// name, or its view method's when a class represents it differently.
     pub(super) fn interface_method(&self, id: InterfaceTypeId, slot: usize) -> Emit<String> {
+        let (name, identity) = self.interface_method_identity(id, slot)?;
+        if self.viewed(id, slot) {
+            let interface = self.resolved_identity(&Type::Interface(id))?;
+            return Ok(format!(
+                "__doriaView_{}",
+                hex_bytes(format!("{interface}::{identity}").as_bytes())
+            ));
+        }
+        Ok(Self::member_symbol(&name, &identity))
+    }
+
+    /// The PHP method of the interface method's name, as a class declares
+    /// the method it implements it with.
+    pub(super) fn interface_member(&self, id: InterfaceTypeId, slot: usize) -> Emit<String> {
+        let (name, identity) = self.interface_method_identity(id, slot)?;
+        Ok(Self::member_symbol(&name, &identity))
+    }
+
+    fn interface_method_identity(
+        &self,
+        id: InterfaceTypeId,
+        slot: usize,
+    ) -> Emit<(String, String)> {
         let Some(method) = self
             .program
             .interface_types
@@ -375,8 +430,10 @@ impl<'a> Names<'a> {
         else {
             return malformed("interface call names a missing method");
         };
-        let identity = self.identity(&method.name, &method.arguments)?;
-        Ok(Self::member_symbol(&method.name, &identity))
+        Ok((
+            method.name.clone(),
+            self.identity(&method.name, &method.arguments)?,
+        ))
     }
 
     /// A callable's identity: its name and its own type arguments.
@@ -408,6 +465,22 @@ impl<'a> Names<'a> {
 
     /// The PHP method a Doria method becomes in its class.
     pub(super) fn method_symbol(&self, function: &mir::Function) -> Emit<String> {
+        if self.adapted(function.id) {
+            let Some(method) = &function.method else {
+                return malformed("a function has no method symbol");
+            };
+            let identity = self.callable_identity(&method.name, function)?;
+            return Ok(Self::member_symbol(
+                &method.name,
+                &format!("{identity}::<exact>"),
+            ));
+        }
+        self.dispatch_symbol(function)
+    }
+
+    /// The PHP method a call that dispatches a Doria method names: its
+    /// virtual family's, which an adapted method's return adapter declares.
+    pub(super) fn dispatch_symbol(&self, function: &mir::Function) -> Emit<String> {
         let Some(method) = &function.method else {
             return malformed("a function has no method symbol");
         };
