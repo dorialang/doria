@@ -35,7 +35,6 @@ const NOT_YET_COVERED: &[&str] = &[
     "byte regions",
     "cancellation",
     "class values of this kind",
-    "closures",
     "collections",
     "comparisons of this kind",
     "constructor calls on other objects",

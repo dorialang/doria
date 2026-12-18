@@ -1294,11 +1294,13 @@ fn emit_php_closure_runtime(
     plan: &PhpClosurePlan,
     specialization: &specialization::Plan,
     program: Option<&mir::Program>,
+    carriers: bool,
     output: &mut String,
 ) {
     output.push_str(PHP_CLOSURE_BASE_RUNTIME);
     output.push_str(term::RUNTIME);
-    if plan.descriptors.is_empty() {
+    // PHP output from MIR writes its own closure classes.
+    if !carriers || plan.descriptors.is_empty() {
         return;
     }
     let program = program.expect("validated MIR must back executable PHP closures");
@@ -1816,7 +1818,13 @@ fn assemble_artifact(
             .iter()
             .any(|class| class.declaration_name == crate::compiler_known_stream::CHILD),
     );
-    emit_php_closure_runtime(&closure_plan, &specialization, mir, &mut output);
+    emit_php_closure_runtime(
+        &closure_plan,
+        &specialization,
+        mir,
+        program_text.is_none(),
+        &mut output,
+    );
     value_result::emit_region_runtime(&mut output, &specialization);
     output.push_str(shared::RUNTIME);
     output.push_str("$__doria_sources = [\n");
@@ -2661,7 +2669,9 @@ function __doria_printf(
                 .collect::<Vec<_>>()
         })
         .collect();
-    emit_closure_entries(None, &mut output, 0, &scopes);
+    if program_text.is_none() {
+        emit_closure_entries(None, &mut output, 0, &scopes);
+    }
     // PHP binds a class that implements an interface or extends a parent when
     // execution reaches it, so every declaration precedes the statements that
     // run, whichever source order the program lists them in.

@@ -13,6 +13,7 @@
 //! them; this module writes the program's own declarations and its entry.
 
 mod body;
+mod closures;
 mod names;
 mod values;
 
@@ -68,9 +69,48 @@ pub(super) struct Context<'a> {
     /// Classes whose objects MIR drops after a field take consumed them:
     /// their properties are dropped and their destructor does not run.
     taken: HashSet<ClassId>,
+    /// The class whose code creates each closure: its body is a static
+    /// method of that class.
+    closure_classes: HashMap<mir::ClosureDescriptorId, Option<ClassId>>,
 }
 
 impl<'a> Context<'a> {
+    pub(super) fn closure_descriptor(
+        &self,
+        id: mir::ClosureDescriptorId,
+    ) -> Emit<&'a mir::ClosureDescriptor> {
+        match self.program.closure_descriptors.get(id.0) {
+            Some(descriptor) if descriptor.id == id => Ok(descriptor),
+            _ => malformed(format!("MIR names missing closure#{}", id.0)),
+        }
+    }
+
+    /// The name diagnostics give a function's frame: a closure's body is
+    /// named by where the source writes the closure.
+    pub(super) fn callable_name(&self, function: &mir::Function) -> Emit<String> {
+        match &function.closure {
+            Some(closure) => Ok(self
+                .closure_descriptor(closure.descriptor)?
+                .debug_identity
+                .clone()),
+            None => Ok(function.name.clone()),
+        }
+    }
+
+    /// The class a closure's body belongs to, if any.
+    pub(super) fn closure_class(&self, id: mir::ClosureDescriptorId) -> Option<ClassId> {
+        self.closure_classes.get(&id).copied().flatten()
+    }
+
+    /// The PHP callable that runs a closure's body.
+    pub(super) fn closure_entry_callee(&self, id: mir::ClosureDescriptorId) -> Emit<String> {
+        let entry = self.names.closure_entry(id);
+        Ok(match self.closure_class(id) {
+            Some(class) => format!("{}::{entry}", self.names.class_symbol(class)?),
+            None => entry,
+        })
+    }
+
     pub(super) fn site(&self, span: Span) -> usize {
         self.sites.borrow_mut().register(span)
     }
@@ -117,6 +157,10 @@ impl<'a> Context<'a> {
             mir::Statement::DropClass { class, .. } => {
                 self.destructor_free(*class, &mut HashSet::new())
             }
+            mir::Statement::DropFunction { local, .. } => function
+                .locals
+                .get(local.0)
+                .is_none_or(|local| !self.has_cleanup(&local.ty)),
             _ => false,
         }
     }
@@ -258,9 +302,6 @@ impl<'a> Context<'a> {
 
 /// Writes the program's declarations and entry from validated MIR.
 pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
-    if !program.closure_descriptors.is_empty() {
-        return not_yet("closures");
-    }
     if !program.companion.regions.is_empty() {
         return not_yet("unsafe regions");
     }
@@ -327,6 +368,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         skipped,
         direct_targets,
         taken,
+        closure_classes: closures::owner_classes(program)?,
     };
     let mut declarations = String::new();
     for definition in &program.enums {
@@ -339,8 +381,14 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             emit_class(&context, class, &mut declarations)?;
         }
     }
+    closures::emit_types(&context, &mut declarations)?;
     for function in &program.functions {
-        if function.method.is_none() && !context.skipped.contains(&function.id) {
+        let declared = !context.skipped.contains(&function.id)
+            || function
+                .closure
+                .as_ref()
+                .is_some_and(|closure| context.closure_class(closure.descriptor).is_none());
+        if function.method.is_none() && declared {
             body::emit_function(&context, function, &mut declarations)?;
             declarations.push('\n');
         }
@@ -524,11 +572,16 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
         ));
     }
     for function in context.program.functions.iter().filter(|function| {
-        function
+        let method = function
             .method
             .as_ref()
             .is_some_and(|method| method.class == class.id)
-            && !context.skipped.contains(&function.id)
+            && !context.skipped.contains(&function.id);
+        let closure = function
+            .closure
+            .as_ref()
+            .is_some_and(|closure| context.closure_class(closure.descriptor) == Some(class.id));
+        method || closure
     }) {
         if !output.ends_with("{\n") {
             output.push('\n');

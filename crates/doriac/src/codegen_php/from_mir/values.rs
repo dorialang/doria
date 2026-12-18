@@ -248,8 +248,13 @@ impl Walk<'_, '_> {
             Statement::AssignRegionIndex { .. } | Statement::CopyWithinByteRegion { .. } => {
                 return not_yet("byte regions");
             }
-            Statement::BindClosureEnvironment { .. } | Statement::DropFunction { .. } => {
-                return not_yet("closures");
+            Statement::BindClosureEnvironment {
+                environment,
+                bindings,
+            } => self.bind_closure_environment(*environment, bindings)?,
+            Statement::DropFunction { local, .. } => {
+                let local = self.local(*local)?;
+                self.line(&format!("__doria_drop_value({local});"));
             }
             Statement::DropSharedReference { .. }
             | Statement::DropWeakReference { .. }
@@ -314,7 +319,8 @@ impl Walk<'_, '_> {
             Rvalue::Region(_) | Rvalue::NullableRegion(_) => not_yet("byte regions"),
             Rvalue::Collection(_) | Rvalue::NullableCollection(_) => not_yet("collections"),
             Rvalue::PayloadEnum(_) | Rvalue::NullablePayloadEnum(_) => not_yet("payload enums"),
-            Rvalue::Function(_) | Rvalue::NullableFunction(_) => not_yet("closures"),
+            Rvalue::Function(value) => self.function_value(value),
+            Rvalue::NullableFunction(value) => self.nullable_function(value),
             Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
                 not_yet("foreign code")
             }
@@ -665,7 +671,10 @@ impl Walk<'_, '_> {
             | BoolExpression::NullablePayloadEnumCompare { .. }
             | BoolExpression::NullablePayloadEnumIsPresent(_) => not_yet("payload enums"),
             BoolExpression::NullableForeignAggregateIsPresent(_) => not_yet("foreign code"),
-            BoolExpression::NullableFunctionIsPresent(_) => not_yet("closures"),
+            BoolExpression::NullableFunctionIsPresent(value) => {
+                let value = self.nullable_function(value)?;
+                Ok(format!("({value} !== null)"))
+            }
         }
     }
 
@@ -1075,8 +1084,12 @@ impl Walk<'_, '_> {
         let callee = self.context.function(target)?;
         let dispatched = self.context.function(function)?.virtual_slot.is_some();
         let Some(method) = &callee.method else {
-            if callee.closure.is_some() {
-                return not_yet("closures");
+            if let Some(closure) = &callee.closure {
+                // A direct call of a closure's body passes its environment
+                // first, as the carrier does.
+                let arguments = self.arguments(callee, args, 0, 0)?;
+                let name = self.context.closure_entry_callee(closure.descriptor)?;
+                return Ok(self.sited(Callee::Named(name), arguments, span));
             }
             let arguments = self.arguments(callee, args, 0, 0)?;
             let name = self.context.names.function_symbol(callee)?;
@@ -1142,6 +1155,134 @@ impl Walk<'_, '_> {
         ))
     }
 
+    /// A function value.
+    pub(super) fn function_value(&mut self, value: &mir::FunctionExpression) -> Emit<String> {
+        match value {
+            mir::FunctionExpression::Create {
+                descriptor,
+                captures,
+                ..
+            } => self.create_closure(*descriptor, captures),
+            mir::FunctionExpression::Local {
+                local, transfer, ..
+            } => self.operand_local(*local, *transfer),
+            mir::FunctionExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            mir::FunctionExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            mir::FunctionExpression::CollectionIndex { .. } => not_yet("collections"),
+            mir::FunctionExpression::MixedPayload { .. } => not_yet("mixed values"),
+            mir::FunctionExpression::AssumePresent { value, .. } => self.nullable_function(value),
+        }
+    }
+
+    /// A function value that may be absent, null when it is.
+    pub(super) fn nullable_function(
+        &mut self,
+        value: &mir::NullableFunctionExpression,
+    ) -> Emit<String> {
+        match value {
+            mir::NullableFunctionExpression::Null { .. } => Ok("null".into()),
+            mir::NullableFunctionExpression::Present(value) => self.function_value(value),
+            mir::NullableFunctionExpression::Local {
+                local, transfer, ..
+            } => self.operand_local(*local, *transfer),
+            mir::NullableFunctionExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
+            mir::NullableFunctionExpression::Call {
+                function,
+                args,
+                span,
+                ..
+            } => self.call(*function, args, *span),
+            mir::NullableFunctionExpression::DictionaryGet { .. }
+            | mir::NullableFunctionExpression::CollectionIndex { .. } => not_yet("collections"),
+        }
+    }
+
+    /// A new function value: the closure's carrier holding its captures.
+    fn create_closure(
+        &mut self,
+        descriptor: mir::ClosureDescriptorId,
+        captures: &[mir::ClosureCaptureOperand],
+    ) -> Emit<String> {
+        let carrier = self.context.names.closure_carrier(descriptor);
+        let layout = self
+            .context
+            .closure_descriptor(descriptor)?
+            .environment_layout;
+        if layout.is_none() {
+            return Ok(format!("new {carrier}()"));
+        }
+        let mut values = Vec::with_capacity(captures.len());
+        for (index, capture) in captures.iter().enumerate() {
+            let field = super::closures::environment_field(
+                self.context,
+                layout,
+                mir::ClosureEnvironmentFieldId(index),
+            )?;
+            let value = match capture {
+                mir::ClosureCaptureOperand::BorrowLocal { local, .. } => self.local(*local)?,
+                mir::ClosureCaptureOperand::CopyValue(value)
+                | mir::ClosureCaptureOperand::MoveValue(value) => self.rvalue(value)?,
+            };
+            if field.storage == mir::ClosureEnvironmentStorage::WritableBorrow
+                && !is_variable(&value)
+            {
+                return malformed("a writable closure capture is not a place");
+            }
+            values.push(value);
+        }
+        Ok(format!(
+            "new {carrier}(new {}({}))",
+            self.context.names.closure_environment(descriptor),
+            values.join(", ")
+        ))
+    }
+
+    /// Binds a closure body's captures for one invocation: a borrow reads
+    /// or aliases the environment's field, and a consuming call takes the
+    /// values the environment owns.
+    fn bind_closure_environment(
+        &mut self,
+        environment: mir::LocalId,
+        bindings: &[(mir::ClosureEnvironmentFieldId, mir::LocalId)],
+    ) -> Emit<()> {
+        let Some(closure) = &self.function.closure else {
+            return malformed("a closure environment is bound outside a closure");
+        };
+        let environment = self.local(environment)?;
+        for (field, local) in bindings {
+            let binding = super::closures::field_binding(self.context, closure, *field)?;
+            let definition = super::closures::environment_field(
+                self.context,
+                closure.environment_layout,
+                *field,
+            )?;
+            let place = format!("{environment}->{}", super::closures::field_name(definition));
+            let local = self.local(*local)?;
+            match binding {
+                mir::ClosureEnvironmentStorage::WritableBorrow => {
+                    self.line(&format!("{local} = &{place};"));
+                }
+                mir::ClosureEnvironmentStorage::ReadonlyBorrow => {
+                    self.line(&format!("{local} = {place};"));
+                }
+                mir::ClosureEnvironmentStorage::Owned => {
+                    self.line(&format!("{local} = {place};"));
+                    self.line(&format!("{place} = null;"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A property of an object that may be absent, null when it is.
     fn null_safe_property(
         &mut self,
@@ -1187,7 +1328,36 @@ impl Walk<'_, '_> {
                     span,
                 ))
             }
-            mir::IndirectCallee::Closure(_) => not_yet("closures"),
+            mir::IndirectCallee::Closure(value) => {
+                let Some(function_type) = self
+                    .context
+                    .program
+                    .function_types
+                    .get(value.function_type().0)
+                else {
+                    return malformed("closure call names a missing function type");
+                };
+                let mut target = self.function_value(value)?;
+                if !is_variable(&target) {
+                    target = format!("({target})");
+                }
+                let mut arguments = Vec::with_capacity(args.len());
+                for (index, arg) in args.iter().enumerate() {
+                    let text = self.rvalue(arg)?;
+                    let by_reference =
+                        function_type
+                            .parameters
+                            .get(index)
+                            .is_some_and(|parameter| {
+                                parameter.mode == mir::FunctionParameterMode::Writable
+                            });
+                    if by_reference && !is_variable(&text) {
+                        return not_yet("writable arguments that are not places");
+                    }
+                    arguments.push(Argument { text, by_reference });
+                }
+                Ok(self.sited(Callee::Value(target), arguments, span))
+            }
         }
     }
 
@@ -1233,6 +1403,9 @@ impl Walk<'_, '_> {
                 null_safe,
             }
             .write(&arguments),
+            Callee::Value(value) => {
+                Callee::Value(format!("(__doria_call_site({site}, {value}))")).write(&arguments)
+            }
             Callee::Named(_) | Callee::New(_) => format!(
                 "(__doria_call_site({site}, null) ?? {})",
                 callee.write(&arguments)
@@ -1361,6 +1534,8 @@ enum Callee {
     },
     /// A construction of the class.
     New(String),
+    /// A function value, called through its carrier's `__invoke`.
+    Value(String),
 }
 
 impl Callee {
@@ -1381,6 +1556,17 @@ impl Callee {
                 format!("{receiver}{arrow}{name}({arguments})")
             }
             Self::New(class) => format!("new {class}({arguments})"),
+            Self::Value(value) => format!("{value}({arguments})"),
         }
     }
+}
+
+/// Whether PHP text is a plain variable, which PHP can pass by reference.
+fn is_variable(text: &str) -> bool {
+    text.strip_prefix('$').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|character| character == '_' || character.is_ascii_alphanumeric())
+    })
 }

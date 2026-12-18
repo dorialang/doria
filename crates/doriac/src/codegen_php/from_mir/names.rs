@@ -87,6 +87,21 @@ impl<'a> Names<'a> {
         ))
     }
 
+    /// The PHP class of a closure's function values.
+    pub(super) fn closure_carrier(&self, id: mir::ClosureDescriptorId) -> String {
+        format!("__DoriaClosureValue{}", id.0)
+    }
+
+    /// The PHP class of a closure's captures.
+    pub(super) fn closure_environment(&self, id: mir::ClosureDescriptorId) -> String {
+        format!("__DoriaClosureEnvironment{}", id.0)
+    }
+
+    /// The PHP function or static method that runs a closure's body.
+    pub(super) fn closure_entry(&self, id: mir::ClosureDescriptorId) -> String {
+        format!("__doriaClosureEntry{}", id.0)
+    }
+
     /// The marker interface the PHP runtime declares for an interface's
     /// declaration. Every specialization of it shares the marker.
     pub(super) fn interface_symbol(&self, id: InterfaceTypeId) -> Emit<String> {

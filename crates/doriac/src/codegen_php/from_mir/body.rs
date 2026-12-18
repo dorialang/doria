@@ -130,8 +130,27 @@ pub(super) fn emit_function(
             .map(|hint| format!(": {hint}"))
             .unwrap_or_default(),
     };
-    let (indent, declaration) = match &function.method {
-        Some(method) => {
+    let closure_class = function.closure.as_ref().map(|closure| {
+        (
+            closure.descriptor,
+            context.closure_class(closure.descriptor),
+        )
+    });
+    let (indent, declaration) = match (&function.method, closure_class) {
+        (None, Some((descriptor, class))) => (
+            usize::from(class.is_some()),
+            format!(
+                "{}function {}({}){return_hint}",
+                if class.is_some() {
+                    "public static "
+                } else {
+                    ""
+                },
+                context.names.closure_entry(descriptor),
+                parameters.join(", ")
+            ),
+        ),
+        (Some(method), _) => {
             let access =
                 crate::codegen_php::emit_member_access(&method.access, function.source_span.source);
             let modifier = if function.receiver_mode.is_some() {
@@ -148,7 +167,7 @@ pub(super) fn emit_function(
                 ),
             )
         }
-        None => (
+        (None, None) => (
             0,
             format!(
                 "function {}({}){return_hint}",
@@ -166,7 +185,7 @@ pub(super) fn emit_function(
         let site = context.site(function.source_span);
         walk.line(&format!(
             "__doria_frame_enter({}, {site});",
-            emit_php_string_literal(&function.name)
+            emit_php_string_literal(&context.callable_name(function)?)
         ));
         walk.open("try {");
     }
@@ -352,8 +371,12 @@ impl<'c, 'a> Walk<'c, 'a> {
             pending.extend(function.blocks[block.0].terminator.targets());
         }
         let callable = emit_php_string_literal(&match function.diagnostic_frame {
-            mir::DiagnosticFrame::Forwarded(owner) => context.function(owner)?.name.clone(),
-            mir::DiagnosticFrame::Authored | mir::DiagnosticFrame::Caller => function.name.clone(),
+            mir::DiagnosticFrame::Forwarded(owner) => {
+                context.callable_name(context.function(owner)?)?
+            }
+            mir::DiagnosticFrame::Authored | mir::DiagnosticFrame::Caller => {
+                context.callable_name(function)?
+            }
         });
         Ok(Self {
             context,
