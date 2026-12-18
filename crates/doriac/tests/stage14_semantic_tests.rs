@@ -149,3 +149,64 @@ fn rejects_nonzero_float_literals_that_round_to_infinity() {
         .iter()
         .any(|diagnostic| diagnostic.code == "E0444"));
 }
+
+#[test]
+fn exponent_literals_are_float_literals_with_contextual_rounding() {
+    check(
+        r#"
+const float AVOGADRO = 6.02214076e23;
+const float32 EPSILON = 1.1920929e-7;
+
+function scale(float32 $factor = 1.5e+3): float32
+{
+    return $factor * 1E-3;
+}
+
+function main(): int
+{
+    float $large = 1e308;
+    float $tiny = 5e-324;
+    float $vanishing = 1e-400;
+    float32 $narrow = 3.4028235e38;
+    float32 $subnormal = 1e-45;
+    float32 $flushed = 1e-99999999999999999999;
+    let $inferred = 1e3;
+    float $same = $inferred;
+    if ($large > $tiny and $vanishing == 0.0 and scale() > EPSILON and AVOGADRO > 1E20) {
+        return 42;
+    }
+    return 0;
+}
+"#,
+    );
+}
+
+#[test]
+fn exponent_literals_never_adopt_integer_context() {
+    for source in [
+        "int $value = 1e3;",
+        "int8 $value = 1E2;",
+        "uint64 $value = 1e+0;",
+        "function count(): int { return 2e1; }",
+    ] {
+        assert!(!reject(source).is_empty(), "source should fail: {source}");
+    }
+}
+
+#[test]
+fn rejects_exponent_literals_that_round_to_infinity() {
+    for source in [
+        "float $value = 1e309;",
+        "float $value = 1e99999999999999999999;",
+        "float32 $value = 1e39;",
+        "float32 $value = 3.5e38;",
+        "function wide(float32 $value): void {} function main(): void { wide(1e39); }",
+    ] {
+        assert!(
+            reject(source)
+                .iter()
+                .any(|diagnostic| diagnostic.code == "E0444"),
+            "source should report E0444: {source}"
+        );
+    }
+}

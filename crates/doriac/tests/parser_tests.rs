@@ -657,6 +657,28 @@ int[] $numbers = [1, 2, 3];
 }
 
 #[test]
+fn parses_exponent_float_literals_with_their_source_text() {
+    let source = "let $large = 1e20;\nlet $small = -1.5E-3;\n";
+    let program =
+        doriac::parse_source("test.doria", source).expect("exponent float literals should parse");
+    let Item::Statement(Stmt::VarDecl(large)) = &program.items[0] else {
+        panic!("expected the first declaration");
+    };
+    assert!(matches!(
+        &large.initializer,
+        Expr::Float { value, span } if value == "1e20" && &source[span.start..span.end] == "1e20"
+    ));
+    let Item::Statement(Stmt::VarDecl(small)) = &program.items[1] else {
+        panic!("expected the second declaration");
+    };
+    assert!(matches!(
+        &small.initializer,
+        Expr::Unary { op: UnaryOp::Negate, expr, .. }
+            if matches!(expr.as_ref(), Expr::Float { value, .. } if value == "1.5E-3")
+    ));
+}
+
+#[test]
 fn parses_sequence_fill_literal_without_confusing_element_lists() {
     let program = doriac::parse_source(
         "test.doria",

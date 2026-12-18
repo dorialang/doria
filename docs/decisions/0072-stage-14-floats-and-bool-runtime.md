@@ -55,6 +55,10 @@ Stage 14 retains the decimal syntax already accepted by the lexer and parser:
 trailing-dot, suffix, NaN, or infinity syntax. Negative values remain unary
 negation.
 
+> **Amendment of 2026-12-17 (Exponent Float Literals):** float literals
+> accept an exponent, such as `1e20` or `1.5e-3`. See the amendment at the end
+> of this record.
+
 An unconstrained floating literal defaults to canonical `float64`. In an
 expected `float32` context it rounds directly to binary32; in an expected
 `float`/`float64` context it rounds directly to binary64. Contextual literal
@@ -110,3 +114,35 @@ unsupported-feature diagnostic.
 - Cranelift scalar ABI, float operations, bool control flow, and conversions
 - PHP compatibility diagnostics/lowering, LSP and editor status
 - Examples, durable parity manifest/matrix, documentation, and CI
+
+## Amendment, 2026-12-17: Exponent Float Literals
+
+Andrew ruled on a card, "PHP-shaped exponents (Recommended)": accept `1e20`,
+`1E20`, `1.5e-3` and `1.5e+3`. A float literal may end in an exponent: `e`
+or `E`, an optional `+` or `-`, and one or more decimal digits. The digits
+before the exponent are an integer part with an optional `.` and fraction
+digits.
+
+```doria
+float $distance = 1.5e11;
+float32 $epsilon = 1.1920929e-7;
+float $count = 1e3;
+```
+
+- A literal with an exponent is always a float literal, as in PHP, so `1e3`
+  is a `float` and never adopts integer context. Every finite nonzero value
+  Doria prints, such as `1e20`, `1.5e-6` or `1.2345678901234568e20`, reads
+  back as the same value.
+- Contextual typing, rounding and the range rule above apply unchanged: in an
+  expected `float32` context the literal rounds directly to binary32, a
+  nonzero literal that rounds to infinity is a compile-time error (E0444),
+  and a literal that rounds to a subnormal or zero is valid. `1e400` and, as
+  a `float32`, `1e39` are rejected; `1e-400` is zero.
+- An exponent without digits, such as `1e`, `1E+` or `1.5e-`, is a lexical
+  error (L0001, "Exponent Has No Digits").
+- `_` digit separators, in float literals and their exponents as elsewhere,
+  stay with the planned numeric-literals slice. Leading-dot, trailing-dot,
+  suffix, NaN and infinity literals are unchanged by this amendment.
+- PHP output keeps each literal's exact value: a `float32` literal is emitted
+  as its binary32 value, and a `float64` literal keeps its source text, which
+  PHP reads as the same float.

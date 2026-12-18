@@ -446,3 +446,65 @@ fn lexes_non_doria_visibility_words_as_identifiers() {
     assert!(matches!(kinds[1], TokenKind::Identifier(ref word) if word == "protected"));
     assert!(matches!(kinds[2], TokenKind::Identifier(ref word) if word == "private"));
 }
+
+#[test]
+fn lexes_float_literals_with_exponents() {
+    let source = SourceFile::new(
+        "test.doria",
+        "1e20 1E20 1.5e-3 1.5e+3 0e0 007E2 1.25 42 0..10",
+    );
+    let tokens = Lexer::new(&source).lex().expect("exponent literals lex");
+    let literals: Vec<_> = tokens
+        .iter()
+        .map(|token| (&token.kind, &source.text[token.span.start..token.span.end]))
+        .collect();
+    for (index, text) in ["1e20", "1E20", "1.5e-3", "1.5e+3", "0e0", "007E2", "1.25"]
+        .into_iter()
+        .enumerate()
+    {
+        let (kind, span) = literals[index];
+        assert!(
+            matches!(kind, TokenKind::FloatLiteral(value) if value == text) && span == text,
+            "expected float literal `{text}`, got {:?}",
+            literals[index]
+        );
+    }
+    assert!(matches!(literals[7].0, TokenKind::IntLiteral(value) if value == "42"));
+    assert!(matches!(literals[8].0, TokenKind::IntLiteral(value) if value == "0"));
+    assert!(matches!(literals[9].0, TokenKind::DotDot));
+    assert!(matches!(literals[10].0, TokenKind::IntLiteral(value) if value == "10"));
+}
+
+#[test]
+fn rejects_exponents_without_digits() {
+    for (source, literal, mantissa) in [
+        ("1e;", "1e", "1"),
+        ("1E;", "1E", "1"),
+        ("1e+;", "1e+", "1"),
+        ("1e-;", "1e-", "1"),
+        ("1.5e;", "1.5e", "1.5"),
+        ("1.5E- 3;", "1.5E-", "1.5"),
+        ("1e+$x;", "1e+", "1"),
+        ("2else", "2e", "2"),
+    ] {
+        let file = SourceFile::new("test.doria", source);
+        let diagnostics = Lexer::new(&file)
+            .lex()
+            .expect_err("an exponent without digits must be rejected");
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic for {source}, got {diagnostics:#?}");
+        };
+        assert_eq!(diagnostic.code, "L0001", "{source}");
+        assert_eq!(diagnostic.title, "Exponent Has No Digits", "{source}");
+        assert_eq!(
+            &source[diagnostic.span.start..diagnostic.span.end],
+            literal,
+            "{source}"
+        );
+        let help = diagnostic.help.as_deref().unwrap_or_default();
+        assert!(
+            help.contains(&format!("`{literal}5`")) && help.contains(&format!("`{mantissa}`")),
+            "{source}: {help}"
+        );
+    }
+}

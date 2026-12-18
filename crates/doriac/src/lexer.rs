@@ -607,6 +607,29 @@ impl<'source> Lexer<'source> {
             }
         }
 
+        // An exponent is `e` or `E`, an optional sign, then digits. It always
+        // makes a float literal, so every value Doria prints reads back.
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            let mantissa_end = self.index;
+            self.advance();
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.advance();
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.exponent_without_digits(start, mantissa_end);
+                return Token {
+                    kind: TokenKind::FloatLiteral(
+                        self.source.text[start..mantissa_end].to_string(),
+                    ),
+                    span: self.span(start, self.index),
+                };
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.advance();
+            }
+        }
+
         let value = self.source.text[start..self.index].to_string();
         Token {
             kind: if is_float {
@@ -754,6 +777,30 @@ impl<'source> Lexer<'source> {
                 .with_primary_label("This Character Is Not Valid Doria Syntax")
                 .with_explanation("This character does not begin any token in Doria source code.")
                 .with_help("Remove the character or replace it with valid Doria syntax."),
+        );
+    }
+
+    /// Reports a float literal whose `e` or `E`, and optional sign, is not
+    /// followed by a digit. `mantissa_end` is where the `e` begins.
+    fn exponent_without_digits(&mut self, start: usize, mantissa_end: usize) {
+        let literal = &self.source.text[start..self.index];
+        let mantissa = &self.source.text[start..mantissa_end];
+        self.diagnostics.push(
+            Diagnostic::new(
+                "L0001",
+                format!("the exponent of `{literal}` has no digits"),
+                self.span(start, self.index),
+            )
+            .with_title("Exponent Has No Digits")
+            .with_primary_label("This Exponent Needs A Digit")
+            .with_explanation(
+                "A float literal's exponent is `e` or `E`, an optional `+` or `-`, and one \
+                 or more digits, as in `1e20` or `1.5e-3`.",
+            )
+            .with_help(format!(
+                "Add digits after `{literal}`, as in `{literal}5`, or write `{mantissa}` \
+                 without an exponent."
+            )),
         );
     }
 

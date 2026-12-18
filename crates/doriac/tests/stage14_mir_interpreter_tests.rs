@@ -192,3 +192,25 @@ fn invalid_float_to_int_conversions_use_doria_panic_contract() {
         assert!(stderr.ends_with("\n\nProcess Exited With Status 101\n"));
     }
 }
+
+#[test]
+fn interpreter_reads_exponent_literals_as_their_decimal_values() {
+    let output = run(r#"
+function main(): int throws Doria\Std\Io\IoError
+{
+    float32 $narrow = 1e-45;
+    echo "" . 1e20 . " " . 1.5e-6 . " " . 1E+3 . " " . -2.5e-1 . " " . $narrow;
+    if (1e20 == 100000000000000000000.0
+        and 1.5e-3 == 0.0015
+        and 1.5E+3 == 1500.0
+        and 0e0 == 0.0
+        and 1e-400 == 0.0
+        and $narrow > 0.0) {
+        return 42;
+    }
+    return 0;
+}
+"#);
+    assert_eq!(output.stdout, b"1e20 1.5e-6 1000.0 -0.25 1e-45");
+    assert_eq!(output.exit_status, 42);
+}

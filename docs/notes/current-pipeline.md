@@ -13,6 +13,14 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Float exponent literals, 2026-12-17 (Decision 0072 amendment; Andrew:
+  "PHP-shaped exponents (Recommended)"). The lexer reads `1e20`, `1E20`,
+  `1.5e-3` and `1.5e+3` as float literals, so every value Doria prints reads
+  back. An exponent without digits (`1e`, `1.5e-`) is L0001 "Exponent Has No
+  Digits". Values come from the one `FloatValue::parse_decimal`, so E0444,
+  float32 rounding, MIR constants, the interpreter, Cranelift, LLVM and PHP
+  output needed no change. `_` separators stay with the numeric-literals
+  slice.
 - Callback-provenance solver scaling, 2026-11-16. `doriac metadata` on
   doria-tui ran 1 h 46 min at 6.2 GB: the nonblocking call-context solver
   gave every call a context keyed by its caller, so contexts grew with the
@@ -122,7 +130,8 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   and 888 MB; release: 6.6 MB and 7.0 MB). Function size does not matter.
   Cause not investigated. It stopped the first runs of the float32 table on
   an 8 GB machine, so that test checks the table as fifteen small programs.
-  Float literals have no exponent syntax. No stage owns scalar math or the
+  Float literals then had no exponent syntax (added 2026-12-17, Decision
+  0072 amendment). No stage owns scalar math or the
   `declare` grammar today; the geometry-math decision puts both in Stage 47's
   first slice.
 - Stage 46, the terminal layer, delivered 2026-11-11 under Decision 0140.

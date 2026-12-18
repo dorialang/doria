@@ -51,8 +51,9 @@ fn assert_backends_agree(source: &str) -> String {
     expected
 }
 
-/// The exact decimal text of a finite float, as a Doria literal. Doria has no
-/// exponent syntax, and a binary32 value needs at most 149 fraction digits.
+/// The exact decimal text of a finite float, as a Doria literal without an
+/// exponent, so long literal text is exercised too. A binary32 value needs at
+/// most 149 fraction digits.
 fn exact_literal(value: f64) -> String {
     assert!(value.is_finite());
     let text = format!("{:.1100}", value.abs());
@@ -503,6 +504,60 @@ function together(float $wide, float32 $narrow): void {{
         zeros = "0".repeat(200),
     );
     let printed = assert_backends_agree(&program(&prelude, &statements));
+    assert_eq!(printed, expected);
+}
+
+/// Canonical display text is a Doria literal: every finite nonzero value
+/// printed, with an exponent or without one, reads back as the same value on
+/// every backend at both widths. The other exponent spellings (`E`, `+`,
+/// leading zeros, exponents past the range) round the same way.
+#[test]
+fn printed_floats_read_back_as_literals_on_every_backend() {
+    use doriac::numeric::FloatValue;
+
+    let mut statements = Vec::new();
+    let mut expected = String::new();
+    for magnitude in FLOAT64_DISPLAY {
+        for value in [magnitude, -magnitude] {
+            let text = FloatValue::from_f64(value).display();
+            statements.push(format!("echo {text}; echo \"\\n\";"));
+            expected.push_str(&text);
+            expected.push('\n');
+        }
+    }
+    for bits in FLOAT32_DISPLAY {
+        for value in [f32::from_bits(bits), -f32::from_bits(bits)] {
+            let text = FloatValue::from_f32(value).display();
+            statements.push(format!("show({text});"));
+            expected.push_str(&text);
+            expected.push('\n');
+        }
+    }
+    for (literal, value) in [
+        ("1E20", 1e20),
+        ("1e+20", 1e20),
+        ("1.5E-3", 1.5e-3),
+        ("1.5e+3", 1.5e3),
+        ("007e-2", 0.07),
+        ("2.5e0", 2.5),
+        ("1e-400", 0.0),
+        ("1e-99999999999999999999", 0.0),
+    ] {
+        statements.push(format!("echo {literal}; echo \"\\n\";"));
+        expected.push_str(&FloatValue::from_f64(value).display());
+        expected.push('\n');
+    }
+    for (literal, value) in [
+        ("3.4028235E+38", f32::MAX),
+        ("1e-46", 0.0),
+        ("7.1e-46", 1e-45),
+    ] {
+        statements.push(format!("show({literal});"));
+        expected.push_str(&FloatValue::from_f32(value).display());
+        expected.push('\n');
+    }
+    let prelude = "function show(float32 $value): void { echo $value; echo \"\\n\"; }\n";
+    let printed = assert_backends_agree(&program(prelude, &statements));
     assert_eq!(printed, expected);
 }
 
