@@ -26,11 +26,19 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   direct entry. Every call records its own source location as its caller's
   diagnostic site, as native code does. `php_mir_differential_tests` runs
   both emitters' PHP for every program on disk and requires the same
-  output and status; constructs the MIR emitter does not write yet
-  (collections, strings, I/O with results, closures, destructors and other
-  ownership cleanup, payload enums, mixed and inline values, shared
-  references, unsafe regions) are listed by name. The syntax-tree emitter
-  stays the production PHP path until the switch-over.
+  output and status; constructs the MIR emitter does not write yet are
+  listed by name. Stage 40c slice 3 adds object cleanup (destructors,
+  property drops in reverse declaration order, parent phases, constructor
+  cleanup after a failed constructor, moves out of locals through
+  `__doria_take`, replaced property values, consuming receivers), line
+  and file reads and writes with checked results, format strings and
+  formatted output, null-safe calls and properties, and nullable
+  interface values. Still unwritten: closures, collections, payload
+  enums, mixed and inline values, shared references, byte regions,
+  grouped assignment, unsafe regions, type tests of generic interface
+  specializations and property takes of interface values. The
+  syntax-tree emitter stays the production PHP path until the
+  switch-over.
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR
