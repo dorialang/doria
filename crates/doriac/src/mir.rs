@@ -375,6 +375,10 @@ impl Program {
 pub struct EnumDefinition {
     pub id: EnumId,
     pub name: String,
+    /// The declaration this enum applies; a generic enum's specialization
+    /// also records its type arguments, as a class does.
+    pub declaration_name: String,
+    pub arguments: Vec<Type>,
     pub source_span: Span,
     pub backing_type: Option<EnumBackingType>,
     pub cases: Vec<EnumCaseDefinition>,

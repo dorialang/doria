@@ -2660,6 +2660,25 @@ fn lower_program_impl(
             Ok(mir::EnumDefinition {
                 id: enum_info.id,
                 name: enum_info.name.clone(),
+                declaration_name: enum_info.source_type.name.clone(),
+                arguments: enum_info
+                    .source_type
+                    .arguments
+                    .iter()
+                    .map(|argument| {
+                        intern_resolved_collection_types(
+                            argument,
+                            &class_ids,
+                            &mut collection_registry,
+                        )
+                        .ok_or_else(|| {
+                            vec![unsupported(
+                                source_span,
+                                "enum specialization argument has no executable type",
+                            )]
+                        })
+                    })
+                    .collect::<DiagnosticResult<Vec<_>>>()?,
                 source_span,
                 backing_type: enum_info.backing_type,
                 cases: enum_info

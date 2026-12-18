@@ -85,6 +85,20 @@ impl Walk<'_, '_> {
             Statement::ControlFlowPlan(_) | Statement::MatchResultPlan { .. } => {}
             statement if self.context.releases(self.function, statement) => {}
             Statement::AssignLocal { target, value } => {
+                // A writable borrow of a collection place binds a PHP
+                // reference to the place: PHP copies an array on write.
+                let borrows = self
+                    .function
+                    .locals
+                    .get(target.0)
+                    .is_some_and(|local| local.writable && !local.owned);
+                if borrows {
+                    if let Some(place) = self.collection_borrow(value)? {
+                        let target = self.local(*target)?;
+                        self.line(&format!("{target} = &{place};"));
+                        return Ok(());
+                    }
+                }
                 let value = self.rvalue(value)?;
                 let target = self.local(*target)?;
                 self.line(&format!("{target} = {value};"));
@@ -214,7 +228,14 @@ impl Walk<'_, '_> {
                 let value = self.rvalue(value)?;
                 self.line(&format!("{place} = {value};"));
             }
-            Statement::BindPayloadEnumFields { .. } => return not_yet("payload enums"),
+            Statement::BindPayloadEnumFields {
+                source,
+                ty,
+                case,
+                mode,
+                targets,
+                ..
+            } => self.bind_payload_fields(*source, *ty, *case, *mode, targets)?,
             Statement::CallNullSafe {
                 object,
                 function,
@@ -232,14 +253,24 @@ impl Walk<'_, '_> {
                     arguments.join(", ")
                 ));
             }
-            Statement::AssignLocalGroup { .. } => return not_yet("grouped assignment"),
+            Statement::AssignLocalGroup { targets, value } => {
+                // PHP assigns right to left from one evaluation of the value.
+                let mut line = String::new();
+                for target in targets {
+                    line.push_str(&self.local(*target)?);
+                    line.push_str(" = ");
+                }
+                line.push_str(&self.rvalue(value)?);
+                line.push(';');
+                self.line(&line);
+            }
             Statement::CoreCollection { .. }
             | Statement::AdvanceCollectionIterator { .. }
             | Statement::CollectionAdd { .. }
             | Statement::CollectionSet { .. }
             | Statement::AssignCollectionIndex { .. }
             | Statement::CollectionClear { .. }
-            | Statement::DropCollection { .. } => return not_yet("collections"),
+            | Statement::DropCollection { .. } => self.collection_statement(statement)?,
             Statement::WriteFile { .. }
             | Statement::AppendFile { .. }
             | Statement::WriteFileBytes { .. }
@@ -261,7 +292,7 @@ impl Walk<'_, '_> {
             | Statement::DropWritableSharedReference { .. }
             | Statement::DropWritableWeakReference { .. }
             | Statement::DropSharedReferenceAccess { .. } => return not_yet("shared references"),
-            Statement::DropPayloadEnum { .. } => return not_yet("payload enums"),
+            Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
             Statement::DropInlineValue { .. } => return not_yet("inline values"),
             Statement::Pointer { .. }
             | Statement::ForeignCall { .. }
@@ -273,9 +304,11 @@ impl Walk<'_, '_> {
                 let local = self.local(*local)?;
                 self.line(&format!("__doria_drop_value({local});"));
             }
-            Statement::DropString { .. }
-            | Statement::DropMixed { .. }
-            | Statement::EndBorrow { .. } => {}
+            Statement::DropMixed { local } => {
+                let local = self.local(*local)?;
+                self.line(&format!("__doria_drop_value({local});"));
+            }
+            Statement::DropString { .. } | Statement::EndBorrow { .. } => {}
         }
         Ok(())
     }
@@ -292,7 +325,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn property(
+    pub(super) fn property(
         &self,
         object: mir::LocalId,
         property: crate::class_layout::PropertyId,
@@ -315,10 +348,13 @@ impl Walk<'_, '_> {
             Rvalue::NullableClass(value) => self.nullable_class(value),
             Rvalue::Interface(value) => self.interface(&value.value),
             Rvalue::NullableInterface(value) => self.nullable_interface(&value.value),
-            Rvalue::Mixed(_) | Rvalue::NullableMixed(_) => not_yet("mixed values"),
+            Rvalue::Mixed(value) => self.mixed(value),
+            Rvalue::NullableMixed(value) => self.nullable_mixed(value),
             Rvalue::Region(_) | Rvalue::NullableRegion(_) => not_yet("byte regions"),
-            Rvalue::Collection(_) | Rvalue::NullableCollection(_) => not_yet("collections"),
-            Rvalue::PayloadEnum(_) | Rvalue::NullablePayloadEnum(_) => not_yet("payload enums"),
+            Rvalue::Collection(value) => self.collection(value),
+            Rvalue::NullableCollection(value) => self.nullable_collection(value),
+            Rvalue::PayloadEnum(value) => self.payload_enum(value),
+            Rvalue::NullablePayloadEnum(value) => self.nullable_payload_enum(value),
             Rvalue::Function(value) => self.function_value(value),
             Rvalue::NullableFunction(value) => self.nullable_function(value),
             Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
@@ -337,7 +373,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn value(&mut self, value: &ValueExpression) -> Emit<String> {
+    pub(super) fn value(&mut self, value: &ValueExpression) -> Emit<String> {
         match value {
             ValueExpression::Integer(value) => self.integer(value),
             ValueExpression::Float(value) => self.float(value),
@@ -354,11 +390,19 @@ impl Walk<'_, '_> {
             Operand::Property { object, property } => self.property(*object, *property),
             Operand::Static(id) => self.context.static_property(*id),
             Operand::RegionLength(_) | Operand::RegionIndex { .. } => not_yet("byte regions"),
-            Operand::CollectionLength(_)
-            | Operand::CollectionIteratorPosition { .. }
-            | Operand::CollectionIndex { .. }
-            | Operand::CollectionKeyAt { .. } => not_yet("collections"),
-            Operand::MixedPayload { .. } => not_yet("mixed values"),
+            Operand::CollectionLength(collection) => self.collection_length(*collection),
+            Operand::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+            } => self.element(*collection, index, *positional, *remove, *index_span),
+            Operand::CollectionKeyAt {
+                collection, offset, ..
+            } => self.key_at(*collection, offset),
+            Operand::CollectionIteratorPosition { .. } => not_yet("collections"),
+            Operand::MixedPayload { mixed, .. } => self.mixed_payload(*mixed, false),
             Operand::StringIntrinsic(_) => not_yet("string operations"),
         }
     }
@@ -391,7 +435,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn integer(&mut self, value: &IntegerExpression) -> Emit<String> {
+    pub(super) fn integer(&mut self, value: &IntegerExpression) -> Emit<String> {
         match value {
             IntegerExpression::Use { operand, .. } => self.operand(operand),
             IntegerExpression::Unary {
@@ -619,8 +663,17 @@ impl Walk<'_, '_> {
                     }
                     _ => return not_yet("type tests of this kind"),
                 };
+                let mixed = matches!(
+                    self.function.locals.get(local.0).map(|local| local.ty),
+                    Some(mir::Type::Mixed | mir::Type::NullableMixed)
+                );
                 let local = self.local(*local)?;
-                Ok(format!("{local} instanceof {symbol}"))
+                Ok(if mixed {
+                    // A mixed value answers for the object it holds.
+                    format!("__doria_mixed_holds({local}, {symbol}::class)")
+                } else {
+                    format!("{local} instanceof {symbol}")
+                })
             }
             BoolExpression::Not(value) => {
                 let value = self.bool(value)?;
@@ -651,10 +704,19 @@ impl Walk<'_, '_> {
                 Ok(format!("({value} !== null)"))
             }
             BoolExpression::CancellationRequested { .. } => not_yet("cancellation"),
-            BoolExpression::CollectionHas { .. }
-            | BoolExpression::CollectionIsEmpty { .. }
-            | BoolExpression::CollectionEqual { .. }
-            | BoolExpression::NullableCollectionIsPresent(_) => not_yet("collections"),
+            BoolExpression::CollectionHas {
+                collection,
+                value,
+                op,
+            } => self.collection_has(*collection, value, *op),
+            BoolExpression::CollectionIsEmpty { collection } => {
+                Ok(format!("{} === 0", self.collection_length(*collection)?))
+            }
+            BoolExpression::NullableCollectionIsPresent(value) => {
+                let value = self.nullable_collection(value)?;
+                Ok(format!("({value} !== null)"))
+            }
+            BoolExpression::CollectionEqual { .. } => not_yet("byte regions"),
             BoolExpression::NullableByteRegionIsPresent(_) => not_yet("byte regions"),
             BoolExpression::NullableSharedReferenceIsPresent(_)
             | BoolExpression::NullableWeakReferenceIsPresent(_)
@@ -664,12 +726,12 @@ impl Walk<'_, '_> {
                 not_yet("shared references")
             }
             BoolExpression::NullableMixedIsPresent(_) | BoolExpression::MixedIs { .. } => {
-                not_yet("mixed values")
+                self.mixed_bool(value)
             }
             BoolExpression::PayloadEnumCompare { .. }
             | BoolExpression::PayloadEnumIsCase { .. }
             | BoolExpression::NullablePayloadEnumCompare { .. }
-            | BoolExpression::NullablePayloadEnumIsPresent(_) => not_yet("payload enums"),
+            | BoolExpression::NullablePayloadEnumIsPresent(_) => self.payload_enum_bool(value),
             BoolExpression::NullableForeignAggregateIsPresent(_) => not_yet("foreign code"),
             BoolExpression::NullableFunctionIsPresent(value) => {
                 let value = self.nullable_function(value)?;
@@ -717,10 +779,17 @@ impl Walk<'_, '_> {
                 let arguments = self.format(format)?;
                 Ok(format!("__doria_sprintf({})", arguments.join(", ")))
             }
-            StringExpression::CollectionIndex { .. } | StringExpression::CollectionKeyAt { .. } => {
-                not_yet("collections")
-            }
-            StringExpression::MixedPayload(_) => not_yet("mixed values"),
+            StringExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+            } => self.element(*collection, index, *positional, *remove, *index_span),
+            StringExpression::CollectionKeyAt {
+                collection, offset, ..
+            } => self.key_at(*collection, offset),
+            StringExpression::MixedPayload(mixed) => self.mixed_payload(*mixed, false),
             StringExpression::Intrinsic(_) => not_yet("string operations"),
         }
     }
@@ -845,6 +914,29 @@ impl Walk<'_, '_> {
                 let value = self.nullable_scalar(value)?;
                 Ok(format!("{value}?->value"))
             }
+            NullableScalarExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access,
+                ..
+            } => self.optional_element(*collection, key, *access, *index_span),
+            NullableScalarExpression::CollectionIndexOf { collection, value } => {
+                self.collection_index_of(*collection, value)
+            }
+            NullableScalarExpression::Parse { ty, value } => {
+                let value = self.string(value)?;
+                match ty {
+                    ScalarType::Integer(IntegerType::Int64) => {
+                        Ok(format!("__doria_parse_int({value})"))
+                    }
+                    ScalarType::Float(FloatType::Float64) => {
+                        Ok(format!("__doria_parse_float({value})"))
+                    }
+                    _ => malformed("only int and float parse"),
+                }
+            }
+            NullableScalarExpression::TryConvert { .. } => not_yet("C boundary conversions"),
             _ => not_yet("nullable values of this kind"),
         }
     }
@@ -882,6 +974,12 @@ impl Walk<'_, '_> {
                 let value = self.nullable_scalar(value)?;
                 Ok(format!("{value}?->value"))
             }
+            NullableStringExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access,
+            } => self.optional_element(*collection, key, *access, *index_span),
             _ => not_yet("nullable values of this kind"),
         }
     }
@@ -901,7 +999,7 @@ impl Walk<'_, '_> {
         })
     }
 
-    fn class_value(&mut self, value: &ClassExpression) -> Emit<String> {
+    pub(super) fn class_value(&mut self, value: &ClassExpression) -> Emit<String> {
         match value {
             ClassExpression::Local {
                 local, transfer, ..
@@ -938,6 +1036,17 @@ impl Walk<'_, '_> {
                 let right = self.class_value(right)?;
                 Ok(format!("({left} ?? {right})"))
             }
+            ClassExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                transfer,
+                ..
+            } => self.element(*collection, index, *positional, *transfer, *index_span),
+            ClassExpression::MixedPayload {
+                mixed, transfer, ..
+            } => self.mixed_payload(*mixed, *transfer),
             _ => not_yet("class values of this kind"),
         }
     }
@@ -974,6 +1083,13 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.null_safe_call(object, *function, args, *span),
+            NullableClassExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access,
+                ..
+            } => self.optional_element(*collection, key, *access, *index_span),
             _ => not_yet("nullable values of this kind"),
         }
     }
@@ -1004,14 +1120,36 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            mir::NullableInterfaceValue::DictionaryGet { .. }
-            | mir::NullableInterfaceValue::CollectionIndex { .. } => not_yet("collections"),
+            mir::NullableInterfaceValue::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access,
+            } => self.optional_element(*collection, key, *access, *index_span),
+            mir::NullableInterfaceValue::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+            } => self.element(*collection, index, *positional, *remove, *index_span),
             mir::NullableInterfaceValue::SharedPayload { .. } => not_yet("shared references"),
         }
     }
 
-    fn interface(&mut self, value: &InterfaceValue) -> Emit<String> {
+    pub(super) fn interface(&mut self, value: &InterfaceValue) -> Emit<String> {
         match value {
+            InterfaceValue::NarrowedLocal {
+                local, transfer, ..
+            } if matches!(
+                self.function.locals.get(local.0).map(|local| local.ty),
+                Some(mir::Type::Mixed | mir::Type::NullableMixed)
+            ) =>
+            {
+                // A mixed value narrowed to an interface is the object it
+                // holds.
+                self.mixed_payload(*local, *transfer)
+            }
             InterfaceValue::Local { local, transfer }
             | InterfaceValue::NarrowedLocal {
                 local, transfer, ..
@@ -1039,8 +1177,14 @@ impl Walk<'_, '_> {
                 ..
             } => self.call(*function, args, *span),
             InterfaceValue::FromValue { .. } => not_yet("interface values of values"),
-            InterfaceValue::NewCollectionIterator { .. }
-            | InterfaceValue::CollectionIndex { .. } => not_yet("collections"),
+            InterfaceValue::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+            } => self.element(*collection, index, *positional, *remove, *index_span),
+            InterfaceValue::NewCollectionIterator { .. } => not_yet("collections"),
             InterfaceValue::SharedPayload { .. } => not_yet("shared references"),
         }
     }
@@ -1175,8 +1319,17 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            mir::FunctionExpression::CollectionIndex { .. } => not_yet("collections"),
-            mir::FunctionExpression::MixedPayload { .. } => not_yet("mixed values"),
+            mir::FunctionExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+                ..
+            } => self.element(*collection, index, *positional, *remove, *index_span),
+            mir::FunctionExpression::MixedPayload {
+                mixed, transfer, ..
+            } => self.mixed_payload(*mixed, *transfer),
             mir::FunctionExpression::AssumePresent { value, .. } => self.nullable_function(value),
         }
     }
@@ -1201,8 +1354,21 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            mir::NullableFunctionExpression::DictionaryGet { .. }
-            | mir::NullableFunctionExpression::CollectionIndex { .. } => not_yet("collections"),
+            mir::NullableFunctionExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access,
+                ..
+            } => self.optional_element(*collection, key, *access, *index_span),
+            mir::NullableFunctionExpression::CollectionIndex {
+                index_span,
+                collection,
+                index,
+                positional,
+                remove,
+                ..
+            } => self.element(*collection, index, *positional, *remove, *index_span),
         }
     }
 
@@ -1310,7 +1476,12 @@ impl Walk<'_, '_> {
                 slot,
             } => {
                 let name = self.context.names.interface_method(*interface, *slot)?;
-                let receiver = self.local(*receiver)?;
+                // The first argument passes the receiver: a consuming
+                // method takes it out of its local.
+                let receiver = match args.first() {
+                    Some(first) => self.rvalue(first)?,
+                    None => self.local(*receiver)?,
+                };
                 let mut arguments = Vec::new();
                 for arg in args.iter().skip(1) {
                     arguments.push(Argument {

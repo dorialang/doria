@@ -466,7 +466,7 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
     public function clear(): void
     {
         $entries = $this->entries;
-        $this->entries = $this->buckets = [];
+        $this->entries = $this->buckets = $this->hashes = [];
         self::releasePairsInReverse($entries);
     }
 
@@ -623,6 +623,62 @@ final class __DoriaCoreCollection extends __DoriaOrderedCollection implements It
     public function &getIterator(): Traversable
     {
         foreach ($this->entries as $index => $entry) { yield ($this->isMap() ? $entry[0] : $index) => $this->entries[$index][1]; }
+    }
+
+    // A positional store for PHP output from MIR: MIR computes every hash,
+    // comparison and position, and the store keeps entries in that order
+    // with each entry's hash beside it.
+    private array $hashes = [];
+    public static function positional(int $mode): self { return new self($mode, null, null, null, null, null); }
+    public function count(): int { return count($this->entries); }
+    public function pairs(): array
+    {
+        $pairs = [];
+        foreach ($this->entries as $position => $entry) { $pairs[] = [$this->isMap() ? $entry[0] : $position, $entry[1]]; }
+        return $pairs;
+    }
+    public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return $this->entries[$position][1];
+    }
+    public function keyAt(int $position): mixed { return $this->entries[$position][0]; }
+    public function insertAt(int $position, mixed $key, mixed $value, ?int $hash): void
+    {
+        array_splice($this->entries, $position, 0, [[$key, $value]]);
+        if ($hash !== null) { array_splice($this->hashes, $position, 0, [$hash]); }
+    }
+    public function removeAt(int $position): array
+    {
+        if ($this->hashes) { array_splice($this->hashes, $position, 1); }
+        return array_splice($this->entries, $position, 1)[0];
+    }
+    public function swapAt(int $left, int $right): void
+    {
+        [$this->entries[$left], $this->entries[$right]] = [$this->entries[$right], $this->entries[$left]];
+        if ($this->hashes) { [$this->hashes[$left], $this->hashes[$right]] = [$this->hashes[$right], $this->hashes[$left]]; }
+    }
+    public function exchange(int $position, mixed $value): mixed
+    {
+        $previous = $this->entries[$position][1];
+        $this->entries[$position][1] = $value;
+        return $previous;
+    }
+    // The next position after `$previous` (-1 to start) whose hash is
+    // `$hash`, or -1.
+    public function hashNext(int $hash, int $previous): int
+    {
+        for ($position = $previous + 1, $count = count($this->hashes); $position < $count; ++$position) {
+            if ($this->hashes[$position] === $hash) { return $position; }
+        }
+        return -1;
+    }
+    public function hashPosition(int $slot): int
+    {
+        if ($slot < 0 || $slot >= count($this->entries)) {
+            throw new LogicException("compiler invariant violated: core collection hash candidate is absent");
+        }
+        return $slot;
     }
 }
 "#;

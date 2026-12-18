@@ -70,7 +70,58 @@ const NOT_YET_COVERED: &[&str] = &[
 ];
 
 /// Programs whose two PHP outputs behave differently, and why.
-const DIFFERENCES: &[(&str, &str)] = &[];
+const DIFFERENCES: &[(&str, &str)] = &[
+    (
+        "crates/doriac/tests/fixtures/native_stack/dictionary_get.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/dictionary_index.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/dictionary_set_remove.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/int_parse.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/list_first.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/list_index.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "crates/doriac/tests/fixtures/native_stack/list_pop.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "examples/native/main_stage23_int_parse.doria",
+        INT_PARSE_UNDECLARED,
+    ),
+    (
+        "examples/native/main_stage23_mixed_collections.doria",
+        "syntax-tree PHP output displays the mixed box in place of its value; PHP output from MIR matches native output",
+    ),
+    (
+        "examples/native/main_stage23_mixed_round_trip.doria",
+        "syntax-tree PHP output calls a method on the mixed box in place of its payload; PHP output from MIR matches native output",
+    ),
+    (
+        "examples/native/main_stage23_mixed_shared_take_panic.doria",
+        "syntax-tree PHP output takes a payload another copy of the mixed value shares; PHP output from MIR panics with P1321, as native output does",
+    ),
+    (
+        "examples/native/main_stage23c_oversized_fill_panic.doria",
+        "syntax-tree PHP output exhausts memory filling the list; PHP output from MIR panics with P1313 before allocating, as native output does",
+    ),
+];
+
+const INT_PARSE_UNDECLARED: &str = "syntax-tree PHP output calls `Int::parse` on a PHP class it never declares; PHP output from MIR parses the text and matches native output";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Run {

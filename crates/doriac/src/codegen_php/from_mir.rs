@@ -14,6 +14,9 @@
 
 mod body;
 mod closures;
+pub(super) mod collections;
+mod enums;
+pub(super) mod mixed;
 mod names;
 mod values;
 
@@ -72,6 +75,8 @@ pub(super) struct Context<'a> {
     /// The class whose code creates each closure: its body is a static
     /// method of that class.
     closure_classes: HashMap<mir::ClosureDescriptorId, Option<ClassId>>,
+    /// Whether no drop in the program can be observed.
+    drops_unobservable: bool,
 }
 
 impl<'a> Context<'a> {
@@ -145,9 +150,11 @@ impl<'a> Context<'a> {
     /// releases a value whose last use has passed, and no destructor runs.
     pub(super) fn releases(&self, function: &mir::Function, statement: &mir::Statement) -> bool {
         match statement {
-            mir::Statement::DropString { .. }
-            | mir::Statement::DropMixed { .. }
-            | mir::Statement::EndBorrow { .. } => true,
+            mir::Statement::DropString { .. } | mir::Statement::EndBorrow { .. } => true,
+            mir::Statement::DropMixed { .. } => self.destructor_free_program(),
+            mir::Statement::DropCollection { collection, .. } => {
+                !self.collection_has_cleanup(*collection)
+            }
             // An Error or interface value can be an object whose class has
             // cleanup.
             mir::Statement::DropError { local } => function
@@ -192,16 +199,7 @@ impl<'a> Context<'a> {
             .filter(|property| {
                 property.borrowed_source.is_none() || !property.ty.has_move_ownership()
             })
-            .filter(|property| match property.ty {
-                mir::Type::Scalar(_)
-                | mir::Type::NullableScalar(_)
-                | mir::Type::String
-                | mir::Type::NullableString => false,
-                mir::Type::Class(owned) | mir::Type::NullableClass(owned) => {
-                    !self.destructor_free(owned, &mut HashSet::new())
-                }
-                _ => !self.destructor_free_program(),
-            })
+            .filter(|property| self.has_cleanup(&property.ty))
             .collect()
     }
 
@@ -240,21 +238,24 @@ impl<'a> Context<'a> {
             | mir::Type::NullableScalar(_)
             | mir::Type::String
             | mir::Type::NullableString => false,
+            mir::Type::Collection(collection) | mir::Type::NullableCollection(collection) => {
+                self.collection_has_cleanup(*collection)
+            }
             mir::Type::Class(class) | mir::Type::NullableClass(class) => {
                 !self.destructor_free(*class, &mut HashSet::new())
+            }
+            mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) => {
+                ty.capabilities.needs_drop && !self.destructor_free_program()
             }
             _ => !self.destructor_free_program(),
         }
     }
 
-    /// Whether no class in the program has a destructor, so no drop runs
-    /// Doria code.
+    /// Whether no drop in the program can be observed: no class has a
+    /// destructor, and no value is mixed, whose shared payload a take
+    /// checks it owns alone.
     pub(super) fn destructor_free_program(&self) -> bool {
-        !self
-            .program
-            .classes
-            .iter()
-            .any(|class| class.destructor.is_some())
+        self.drops_unobservable
     }
 
     /// Whether dropping an object whose static class is `class` runs no
@@ -369,12 +370,22 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         direct_targets,
         taken,
         closure_classes: closures::owner_classes(program)?,
+        drops_unobservable: !program
+            .classes
+            .iter()
+            .any(|class| class.destructor.is_some())
+            && !program.functions.iter().any(|function| {
+                function
+                    .locals
+                    .iter()
+                    .any(|local| matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed))
+            }),
     };
     let mut declarations = String::new();
+    // Every enum comes from MIR, the compiler-known ones included: MIR
+    // records each specialization the program uses.
     for definition in &program.enums {
-        if !definition.source_span.source.is_compiler_owned() {
-            emit_enum(&context, definition, &mut declarations)?;
-        }
+        emit_enum(&context, definition, &mut declarations)?;
     }
     for class in class_order(program)? {
         if !class.source_span.source.is_compiler_owned() {
@@ -391,6 +402,22 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         if function.method.is_none() && declared {
             body::emit_function(&context, function, &mut declarations)?;
             declarations.push('\n');
+        }
+    }
+    for property in &program.statics {
+        if let mir::StaticValue::PayloadEnum(value) = &property.initializer {
+            if !context
+                .class(property.class)?
+                .source_span
+                .source
+                .is_compiler_owned()
+            {
+                declarations.push_str(&format!(
+                    "{} = {};\n",
+                    context.static_property(property.id)?,
+                    enums::constant(&context, value)?
+                ));
+            }
         }
     }
     let entry = match program.selected_entry {
@@ -441,7 +468,7 @@ fn emit_enum(
     output: &mut String,
 ) -> Emit<()> {
     if definition.payload_type().is_some() {
-        return not_yet("payload enums");
+        return enums::emit_declaration(context, definition, output);
     }
     let symbol = context.names.enum_symbol(definition.id)?;
     let backing = match definition.backing_type {
@@ -547,25 +574,13 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             .type_hint(&property.ty)
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
-        let value = match &property.initializer {
-            mir::StaticValue::Scalar(mir::ScalarValue::Integer(value)) => {
-                values::integer_literal(*value)
-            }
-            mir::StaticValue::Scalar(mir::ScalarValue::Float(value)) => {
-                values::float_literal(*value)
-            }
-            mir::StaticValue::Scalar(mir::ScalarValue::Bool(value)) => value.to_string(),
-            mir::StaticValue::Scalar(mir::ScalarValue::Enum(value)) => {
-                context.names.enum_case(*value)?
-            }
-            mir::StaticValue::String(value) => emit_php_string_literal(value),
-            mir::StaticValue::Null => "null".into(),
-            mir::StaticValue::Scalar(mir::ScalarValue::Inline(_)) => {
-                return not_yet("inline values");
-            }
-            mir::StaticValue::PayloadEnum(_) => return not_yet("payload enums"),
-            mir::StaticValue::ForeignAggregate(_) => return not_yet("foreign code"),
-        };
+        if let mir::StaticValue::PayloadEnum(_) = &property.initializer {
+            // PHP builds no object in a property's declaration: the value
+            // is built once every class exists.
+            output.push_str(&format!("    public static {hint}${};\n", property.name));
+            continue;
+        }
+        let value = static_value(context, &property.initializer)?;
         output.push_str(&format!(
             "    public static {hint}${} = {value};\n",
             property.name
@@ -603,6 +618,25 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
     }
     output.push_str("}\n\n");
     Ok(())
+}
+
+/// A static value as a PHP expression.
+pub(super) fn static_value(context: &Context<'_>, value: &mir::StaticValue) -> Emit<String> {
+    Ok(match value {
+        mir::StaticValue::Scalar(mir::ScalarValue::Integer(value)) => {
+            values::integer_literal(*value)
+        }
+        mir::StaticValue::Scalar(mir::ScalarValue::Float(value)) => values::float_literal(*value),
+        mir::StaticValue::Scalar(mir::ScalarValue::Bool(value)) => value.to_string(),
+        mir::StaticValue::Scalar(mir::ScalarValue::Enum(value)) => {
+            context.names.enum_case(*value)?
+        }
+        mir::StaticValue::String(value) => emit_php_string_literal(value),
+        mir::StaticValue::Null => "null".into(),
+        mir::StaticValue::Scalar(mir::ScalarValue::Inline(_)) => return not_yet("inline values"),
+        mir::StaticValue::PayloadEnum(value) => enums::constant(context, value)?,
+        mir::StaticValue::ForeignAggregate(_) => return not_yet("foreign code"),
+    })
 }
 
 /// A method that runs one class phase of an object's cleanup once, with no
@@ -656,11 +690,13 @@ fn emit_error_contract(descriptor: &mir::ErrorDescriptor, output: &mut String) {
 /// Runs the entry when PHP runs this file as a script. A file another PHP
 /// script includes declares the program and runs nothing.
 fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
-    let user_parameters = entry.params.len() - usize::from(entry.receiver_mode.is_some());
-    if user_parameters > 0 {
-        return not_yet("program arguments");
-    }
-    let invocation = format!("{}()", context.names.function_symbol(entry)?);
+    // An entry that declares a parameter receives the program's arguments.
+    let arguments = match entry.params.len() - usize::from(entry.receiver_mode.is_some()) {
+        0 => "",
+        1 => "array_slice($_SERVER['argv'] ?? [], 1)",
+        _ => return malformed("an entry declares more than one parameter"),
+    };
+    let invocation = format!("{}({arguments})", context.names.function_symbol(entry)?);
     let run = match entry.return_type {
         mir::ReturnType::Value(mir::Type::Scalar(mir::ScalarType::Integer(_))) => {
             format!("exit({invocation});")
@@ -671,6 +707,33 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
         "if (isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {{\n    {run}\n}}\n"
     ))
 }
+
+/// PHP helpers PHP output from MIR calls on values.
+pub(super) const RUNTIME: &str = r#"
+// Doria reads a number from text trimmed of Unicode white space: an optional
+// sign and decimal digits for an integer that fits int.
+function __doria_parse_int(string $text): ?int
+{
+    $text = preg_replace('/^\p{White_Space}+|\p{White_Space}+$/u', '', $text) ?? $text;
+    if (preg_match('/^([+-]?)0*([0-9]+)$/', $text, $parts) !== 1) { return null; }
+    [, $sign, $digits] = $parts;
+    $limit = $sign === '-' ? '9223372036854775808' : '9223372036854775807';
+    if (strlen($digits) > 19 || (strlen($digits) === 19 && strcmp($digits, $limit) > 0)) { return null; }
+    return $sign === '-' ? ($digits === '9223372036854775808' ? PHP_INT_MIN : -(int) $digits) : (int) $digits;
+}
+
+// A float in decimal or exponent form, or infinity or NaN by name.
+function __doria_parse_float(string $text): ?float
+{
+    $text = preg_replace('/^\p{White_Space}+|\p{White_Space}+$/u', '', $text) ?? $text;
+    if (preg_match('/^([+-]?)(inf|infinity|nan)$/i', $text, $parts) === 1) {
+        $value = strtolower($parts[2]) === 'nan' ? NAN : INF;
+        return $parts[1] === '-' ? -$value : $value;
+    }
+    if (preg_match('/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/', $text) !== 1) { return null; }
+    return (float) $text;
+}
+"#;
 
 /// A source location as the PHP runtime reads it.
 pub(super) fn location(span: Span, offset: usize) -> u64 {

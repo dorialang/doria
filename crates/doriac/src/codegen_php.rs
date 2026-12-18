@@ -540,11 +540,36 @@ function __doria_report_unhandled_error(__DoriaCheckedError $caught): void
 "#;
 
 const PHP_STAGE26_COLLECTION_HELPERS: &str = r#"
-abstract class __DoriaOrderedCollection
+abstract class __DoriaOrderedCollection implements Countable
 {
     public function __construct(protected bool $unsigned = false) {}
 
     abstract public function clear(): void;
+    abstract public function count(): int;
+    abstract public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed;
+    /** @return list<array{0: mixed, 1: mixed}> each element's key, or its position, and value in order */
+    abstract public function pairs(): array;
+
+    public function valueAt(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        return $this->place($position, $start, $end, $callable);
+    }
+
+    public function setAt(int $position, mixed $replacement, int $start = 0, int $end = 0, string $callable = "main"): void
+    {
+        $place = &$this->place($position, $start, $end, $callable);
+        $previous = $place;
+        $place = $replacement;
+        __doria_drop_value($previous);
+    }
+
+    protected function requirePosition(int $position, int $start, int $end, string $callable): void
+    {
+        if ($position < 0 || $position >= $this->count()) {
+            __doria_panic("P1310", $start, $end, null, $callable,
+                ["index" => [1, $position], "length" => [2, $this->count()]]);
+        }
+    }
 
     protected function compare(mixed $left, mixed $right): int
     {
@@ -749,6 +774,40 @@ final class SortedDictionary extends __DoriaOrderedCollection implements ArrayAc
             yield $entry[0] => $this->entries[$index][1];
         }
     }
+
+    // Positional access, as PHP output from MIR reads and writes elements
+    // by their position in the collection's order.
+    public function count(): int { return count($this->entries); }
+    public function pairs(): array { return $this->entries; }
+    public function keyAt(int $position): mixed { return $this->entries[$position][0]; }
+    public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return $this->entries[$position][1];
+    }
+    public function &placeOf(mixed $key, int $start, int $end, string $callable): mixed
+    {
+        [$found, $index] = $this->locate($key);
+        if (!$found) { __doria_panic('P1312', $start, $end, null, $callable); }
+        return $this->entries[$index][1];
+    }
+    public function take(mixed $key, int $start, int $end, string $callable): mixed
+    {
+        [$found, $index] = $this->locate($key);
+        if (!$found) { __doria_panic('P1312', $start, $end, null, $callable); }
+        return array_splice($this->entries, $index, 1)[0][1];
+    }
+    public function takeAt(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return array_splice($this->entries, $position, 1)[0][1];
+    }
+    public function initialize(mixed $key, mixed $value): void { $this->entries[] = [$key, $value]; }
+    public function finish(): self
+    {
+        usort($this->entries, fn($left, $right) => $this->compare($left[0], $right[0]));
+        return $this;
+    }
 }
 
 final class SortedSet extends __DoriaOrderedCollection implements IteratorAggregate
@@ -835,6 +894,32 @@ final class SortedSet extends __DoriaOrderedCollection implements IteratorAggreg
         return __DoriaCell::borrowed($this->values[$index]);
     }
     public function getIterator(): Traversable { yield from $this->values; }
+
+    // Positional access, as PHP output from MIR reads and writes elements
+    // by their position in the collection's order.
+    public function count(): int { return count($this->values); }
+    public function pairs(): array
+    {
+        $pairs = [];
+        foreach ($this->values as $position => $value) { $pairs[] = [$position, $value]; }
+        return $pairs;
+    }
+    public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return $this->values[$position];
+    }
+    public function takeAt(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return array_splice($this->values, $position, 1)[0];
+    }
+    public function initialize(mixed $key, mixed $value): void { $this->values[] = $value; }
+    public function finish(): self
+    {
+        usort($this->values, fn($left, $right) => $this->compare($left, $right));
+        return $this;
+    }
 }
 
 final class PriorityQueue extends __DoriaOrderedCollection
@@ -903,6 +988,30 @@ final class PriorityQueue extends __DoriaOrderedCollection
     public function __doriaBorrowElementCell(string $member): __DoriaCell
     {
         return $this->heap ? __DoriaCell::borrowed($this->heap[0]) : new __DoriaCell(null);
+    }
+
+    // Positional access, as PHP output from MIR reads and writes elements
+    // by their position in the collection's order.
+    // The heap's first element is its least; its order is the sorted order.
+    public function count(): int { return count($this->heap); }
+    public function pairs(): array
+    {
+        $values = $this->heap;
+        usort($values, fn($left, $right) => $this->compare($left, $right));
+        $pairs = [];
+        foreach ($values as $position => $value) { $pairs[] = [$position, $value]; }
+        return $pairs;
+    }
+    public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return $this->heap[$position];
+    }
+    public function initialize(mixed $key, mixed $value): void { $this->heap[] = $value; }
+    public function finish(): self
+    {
+        for ($root = intdiv(count($this->heap), 2) - 1; $root >= 0; --$root) { $this->siftDown($root); }
+        return $this;
     }
 }
 
@@ -1010,6 +1119,24 @@ final class Deque extends __DoriaOrderedCollection implements IteratorAggregate
             yield $offset => $this->values[$index];
         }
     }
+
+    // Positional access, as PHP output from MIR reads and writes elements
+    // by their position in the collection's order.
+    public function count(): int { return $this->count; }
+    public function pairs(): array
+    {
+        $pairs = [];
+        for ($offset = 0; $offset < $this->count; ++$offset) {
+            $pairs[] = [$offset, $this->values[($this->head + $offset) % $this->capacity]];
+        }
+        return $pairs;
+    }
+    public function &place(int $position, int $start = 0, int $end = 0, string $callable = "main"): mixed
+    {
+        $this->requirePosition($position, $start, $end, $callable);
+        return $this->values[($this->head + $position) % $this->capacity];
+    }
+    public function initialize(mixed $key, mixed $value): void { $this->pushBack($value); }
 }
 
 function __doria_collection_projection(mixed $collection, bool $keys): array
@@ -1147,7 +1274,9 @@ function __doria_take(mixed &$place): mixed
 function __doria_drop_value(mixed &$value): void
 {
     if (!__doria_cleanup_enabled()) { return; }
-    if ($value instanceof __DoriaMixedValue) {
+    if ($value instanceof __DoriaMixedValue && $value->counted()) {
+        $value->release();
+    } elseif ($value instanceof __DoriaMixedValue) {
         $payload = $value->value();
         __doria_drop_value($payload);
     } elseif ($value instanceof __DoriaFunctionValue) {
@@ -1780,7 +1909,7 @@ fn assemble_artifact(
     let closure_plan = Rc::new(closure_plan);
 
     let mut output = String::from(
-        "<?php\n\n// Decision 0148 section 21: a standard stream the process started without\n// is the null device, so writing discards, reading reports end of input and\n// no file the program opens takes its place. Before this runs PHP and its\n// extensions open descriptors of their own (scripts, the random device,\n// OPcache's lock, an extension's eventfd), each on the lowest free one, so a\n// standard descriptor that holds one of them was absent at start. Every\n// standard descriptor is judged before any is filled: filling one opens the\n// null device on the lowest free descriptor, which can be a later standard\n// one.\nfunction __doria_standard_stream_present(int $descriptor): bool\n{\n    $probe = @fopen('php://fd/' . $descriptor, 'rb');\n    if ($probe === false) { return false; }\n    $stat = @fstat($probe);\n    fclose($probe);\n    if ($stat === false) { return true; }\n    foreach ([...get_included_files(), '/dev/urandom', '/dev/random'] as $file) {\n        $script = @stat($file);\n        if ($script !== false && $stat['dev'] === $script['dev'] && $stat['ino'] === $script['ino']) {\n            return false;\n        }\n    }\n    // Linux shows each descriptor's flags. Exec closes every close-on-exec\n    // descriptor, so a standard one that carries the flag was opened after\n    // start, by PHP or an extension.\n    $info = @file_get_contents('/proc/self/fdinfo/' . $descriptor);\n    if ($info !== false) {\n        return preg_match('/^flags:\\s+([0-7]+)/m', $info, $flags) !== 1\n            || (octdec($flags[1]) & 02000000) === 0;\n    }\n    // Elsewhere PHP sees no flags. OPcache's lock is the one descriptor PHP\n    // opens at start that shows by its shape: an unlinked, empty regular file\n    // while OPcache runs.\n    $enabled = static fn (string $name): bool => filter_var(ini_get($name), FILTER_VALIDATE_BOOL);\n    return !(extension_loaded('Zend OPcache') && $enabled('opcache.enable')\n        && (PHP_SAPI !== 'cli' || $enabled('opcache.enable_cli'))\n        && $stat['nlink'] === 0 && $stat['size'] === 0 && ($stat['mode'] & 0170000) === 0100000);\n}\n\n/** @return array{0: resource, 1: resource, 2: resource} */\nfunction __doria_standard_streams(): array\n{\n    global $__doria_reserved_streams, $__doria_absent_streams;\n    $present = [];\n    foreach ([0, 1, 2] as $descriptor) {\n        $present[$descriptor] = __doria_standard_stream_present($descriptor);\n    }\n    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';\n    // Opening takes the lowest free descriptor, so each closed standard one\n    // is filled before any file the program opens.\n    foreach ([0, 1, 2] as $descriptor) {\n        for ($attempt = 0; $attempt < 3; $attempt++) {\n            $open = @fopen('php://fd/' . $descriptor, 'rb');\n            if ($open !== false) { fclose($open); break; }\n            $__doria_reserved_streams[] = fopen($null, 'r+b');\n        }\n    }\n    $streams = [];\n    foreach ([[0, 'STDIN', 'rb'], [1, 'STDOUT', 'wb'], [2, 'STDERR', 'wb']] as [$descriptor, $name, $mode]) {\n        if ($present[$descriptor] && defined($name)) {\n            $streams[] = constant($name);\n            continue;\n        }\n        // The shared runtime gives the null device only to a stream absent now.\n        if (!$present[$descriptor]) { $__doria_absent_streams |= 1 << $descriptor; }\n        $streams[] = fopen($null, $mode);\n    }\n    return $streams;\n}\n\n$__doria_reserved_streams = [];\n$__doria_absent_streams = 0;\n[$__doria_stdin, $__doria_stdout, $__doria_stderr] = __doria_standard_streams();\ndefine('__DORIA_STDIN', $__doria_stdin);\ndefine('__DORIA_STDOUT', $__doria_stdout);\ndefine('__DORIA_STDERR', $__doria_stderr);\nunset($__doria_stdin, $__doria_stdout, $__doria_stderr);\n\ninterface __DoriaDisplayable\n{\n    public function toString(): string;\n}\n\ninterface __DoriaValueEquatable\n{\n    public function __doriaEquals(mixed $other): bool;\n}\n\nfinal class __DoriaMixedValue\n{\n    public function __construct(\n        private readonly string $typeTag,\n        private mixed $value,\n    ) {\n    }\n\n    public function is(string $typeTag): bool { return $this->typeTag === $typeTag; }\n    public function &value(): mixed { return $this->value; }\n}\n\nfunction __doria_box_mixed(string $typeTag, mixed $value): __DoriaMixedValue\n{\n    if ($typeTag === 'float32') { $value = unpack('G', pack('G', $value))[1]; }\n    return new __DoriaMixedValue($value === null ? 'null' : $typeTag, $value);\n}\n\nfunction __doria_mixed_is(mixed $value, string $typeTag): bool\n{\n    return $value instanceof __DoriaMixedValue && $value->is($typeTag);\n}\n\nfunction __doria_mixed_value(mixed $value): mixed\n{\n    return $value instanceof __DoriaMixedValue ? $value->value() : $value;\n}\n\nfunction __doria_equal(mixed $left, mixed $right): bool\n{\n    if ($left instanceof __DoriaValueEquatable) { return $left->__doriaEquals($right); }\n    if ($right instanceof __DoriaValueEquatable) { return $right->__doriaEquals($left); }\n    return $left === $right;\n}\n\nfunction __doria_display(string|int|float|bool|__DoriaDisplayable $value): string\n{\n    if ($value instanceof __DoriaDisplayable) { return $value->toString(); }\n    if (is_bool($value)) { return $value ? 'true' : 'false'; }\n    if (is_float($value)) { throw new LogicException(\"compiler float display has no width\"); }\n    return (string) $value;\n}\n\nfunction __doria_less(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) < 0; }\n    return $left < $right;\n}\n\nfunction __doria_less_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) <= 0; }\n    return $left <= $right;\n}\n\nfunction __doria_greater(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) > 0; }\n    return $left > $right;\n}\n\nfunction __doria_greater_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) >= 0; }\n    return $left >= $right;\n}\n\n",
+        "<?php\n\n// Decision 0148 section 21: a standard stream the process started without\n// is the null device, so writing discards, reading reports end of input and\n// no file the program opens takes its place. Before this runs PHP and its\n// extensions open descriptors of their own (scripts, the random device,\n// OPcache's lock, an extension's eventfd), each on the lowest free one, so a\n// standard descriptor that holds one of them was absent at start. Every\n// standard descriptor is judged before any is filled: filling one opens the\n// null device on the lowest free descriptor, which can be a later standard\n// one.\nfunction __doria_standard_stream_present(int $descriptor): bool\n{\n    $probe = @fopen('php://fd/' . $descriptor, 'rb');\n    if ($probe === false) { return false; }\n    $stat = @fstat($probe);\n    fclose($probe);\n    if ($stat === false) { return true; }\n    foreach ([...get_included_files(), '/dev/urandom', '/dev/random'] as $file) {\n        $script = @stat($file);\n        if ($script !== false && $stat['dev'] === $script['dev'] && $stat['ino'] === $script['ino']) {\n            return false;\n        }\n    }\n    // Linux shows each descriptor's flags. Exec closes every close-on-exec\n    // descriptor, so a standard one that carries the flag was opened after\n    // start, by PHP or an extension.\n    $info = @file_get_contents('/proc/self/fdinfo/' . $descriptor);\n    if ($info !== false) {\n        return preg_match('/^flags:\\s+([0-7]+)/m', $info, $flags) !== 1\n            || (octdec($flags[1]) & 02000000) === 0;\n    }\n    // Elsewhere PHP sees no flags. OPcache's lock is the one descriptor PHP\n    // opens at start that shows by its shape: an unlinked, empty regular file\n    // while OPcache runs.\n    $enabled = static fn (string $name): bool => filter_var(ini_get($name), FILTER_VALIDATE_BOOL);\n    return !(extension_loaded('Zend OPcache') && $enabled('opcache.enable')\n        && (PHP_SAPI !== 'cli' || $enabled('opcache.enable_cli'))\n        && $stat['nlink'] === 0 && $stat['size'] === 0 && ($stat['mode'] & 0170000) === 0100000);\n}\n\n/** @return array{0: resource, 1: resource, 2: resource} */\nfunction __doria_standard_streams(): array\n{\n    global $__doria_reserved_streams, $__doria_absent_streams;\n    $present = [];\n    foreach ([0, 1, 2] as $descriptor) {\n        $present[$descriptor] = __doria_standard_stream_present($descriptor);\n    }\n    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';\n    // Opening takes the lowest free descriptor, so each closed standard one\n    // is filled before any file the program opens.\n    foreach ([0, 1, 2] as $descriptor) {\n        for ($attempt = 0; $attempt < 3; $attempt++) {\n            $open = @fopen('php://fd/' . $descriptor, 'rb');\n            if ($open !== false) { fclose($open); break; }\n            $__doria_reserved_streams[] = fopen($null, 'r+b');\n        }\n    }\n    $streams = [];\n    foreach ([[0, 'STDIN', 'rb'], [1, 'STDOUT', 'wb'], [2, 'STDERR', 'wb']] as [$descriptor, $name, $mode]) {\n        if ($present[$descriptor] && defined($name)) {\n            $streams[] = constant($name);\n            continue;\n        }\n        // The shared runtime gives the null device only to a stream absent now.\n        if (!$present[$descriptor]) { $__doria_absent_streams |= 1 << $descriptor; }\n        $streams[] = fopen($null, $mode);\n    }\n    return $streams;\n}\n\n$__doria_reserved_streams = [];\n$__doria_absent_streams = 0;\n[$__doria_stdin, $__doria_stdout, $__doria_stderr] = __doria_standard_streams();\ndefine('__DORIA_STDIN', $__doria_stdin);\ndefine('__DORIA_STDOUT', $__doria_stdout);\ndefine('__DORIA_STDERR', $__doria_stderr);\nunset($__doria_stdin, $__doria_stdout, $__doria_stderr);\n\ninterface __DoriaDisplayable\n{\n    public function toString(): string;\n}\n\ninterface __DoriaValueEquatable\n{\n    public function __doriaEquals(mixed $other): bool;\n}\n\n// A mixed value: its type tag and its payload. A counted box shares its\n// payload among copies of the value: each owning copy holds one claim, the\n// last claim drops a payload the box owns, and only that claim may take it.\nfinal class __DoriaMixedValue\n{\n    private int $claims = 1;\n\n    public function __construct(\n        private readonly string $typeTag,\n        private mixed $value,\n        private readonly bool $counted = false,\n        private bool $payloadOwned = false,\n    ) {\n    }\n\n    public function is(string $typeTag): bool { return $this->typeTag === $typeTag; }\n    public function tag(): string { return $this->typeTag; }\n    public function &value(): mixed { return $this->value; }\n    public function counted(): bool { return $this->counted; }\n\n    public function claim(): self\n    {\n        ++$this->claims;\n        return $this;\n    }\n\n    public function release(): void\n    {\n        $claims = $this->claims;\n        if ($claims === 0) { return; }\n        $this->claims = $claims - 1;\n        if ($claims === 1 && $this->payloadOwned) {\n            $this->payloadOwned = false;\n            $payload = $this->value;\n            $this->value = null;\n            __doria_drop_value($payload);\n        }\n    }\n\n    public function take(): mixed\n    {\n        $claims = $this->claims;\n        if ($claims !== 0) { $this->claims = $claims - 1; }\n        if ($claims !== 1 || !$this->payloadOwned) { __doria_panic_at_current_site(\"P1321\"); }\n        $this->payloadOwned = false;\n        return $this->value;\n    }\n}\n\nfunction __doria_box_mixed(string $typeTag, mixed $value): __DoriaMixedValue\n{\n    if ($typeTag === 'float32') { $value = unpack('G', pack('G', $value))[1]; }\n    return new __DoriaMixedValue($value === null ? 'null' : $typeTag, $value);\n}\n\nfunction __doria_mixed_is(mixed $value, string $typeTag): bool\n{\n    return $value instanceof __DoriaMixedValue && $value->is($typeTag);\n}\n\nfunction __doria_mixed_value(mixed $value): mixed\n{\n    return $value instanceof __DoriaMixedValue ? $value->value() : $value;\n}\n\nfunction __doria_equal(mixed $left, mixed $right): bool\n{\n    if ($left instanceof __DoriaValueEquatable) { return $left->__doriaEquals($right); }\n    if ($right instanceof __DoriaValueEquatable) { return $right->__doriaEquals($left); }\n    return $left === $right;\n}\n\nfunction __doria_display(string|int|float|bool|__DoriaDisplayable $value): string\n{\n    if ($value instanceof __DoriaDisplayable) { return $value->toString(); }\n    if (is_bool($value)) { return $value ? 'true' : 'false'; }\n    if (is_float($value)) { throw new LogicException(\"compiler float display has no width\"); }\n    return (string) $value;\n}\n\nfunction __doria_less(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) < 0; }\n    return $left < $right;\n}\n\nfunction __doria_less_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) <= 0; }\n    return $left <= $right;\n}\n\nfunction __doria_greater(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) > 0; }\n    return $left > $right;\n}\n\nfunction __doria_greater_equal(string|int|float|bool $left, string|int|float|bool $right): bool\n{\n    if (is_string($left) && is_string($right)) { return strcmp($left, $right) >= 0; }\n    return $left >= $right;\n}\n\n",
     );
     value_result::emit_runtime(program, &mut output, &specialization);
     emit_primitive_comparison_runtime(&mut output);
@@ -1799,6 +1928,11 @@ fn assemble_artifact(
     interface::emit_declarations(&program.semantic_info, &specialization, &mut output);
     output.push_str(PHP_STAGE26_COLLECTION_HELPERS);
     output.push_str(core_collection::RUNTIME);
+    if program_text.is_some() {
+        output.push_str(from_mir::RUNTIME);
+        output.push_str(from_mir::collections::RUNTIME);
+        output.push_str(from_mir::mixed::RUNTIME);
+    }
     if let Some(runtime) = &runtime {
         native_runtime::emit(&mut output, program, runtime);
     }
@@ -2693,9 +2827,10 @@ function __doria_printf(
         None => None,
     };
     for item in declarations.into_iter().chain(statements) {
-        // From MIR, the program's own declarations and statements come from
-        // MIR; compiler-known declarations keep the runtime's PHP.
-        if mir_text.is_some() && !item_is_compiler_known(item) {
+        // From MIR, the program's own declarations and statements, and every
+        // enum, come from MIR; compiler-known classes and functions keep the
+        // runtime's PHP.
+        if mir_text.is_some() && (!item_is_compiler_known(item) || matches!(item, Item::Enum(_))) {
             continue;
         }
         emit_item(item, &program.semantic_info, &mut output, 0, &mut scopes);

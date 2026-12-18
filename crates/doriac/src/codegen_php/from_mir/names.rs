@@ -149,14 +149,71 @@ impl<'a> Names<'a> {
                 list(arguments)?
             ))
         };
+        let enumeration = |id: EnumId| -> Emit<String> {
+            let Some(definition) = self.program.enums.get(id.0) else {
+                return malformed(format!("MIR names missing enum#{}", id.0));
+            };
+            let name = &definition.declaration_name;
+            Ok(if definition.arguments.is_empty() {
+                format!("enum:{}:{name}", name.len())
+            } else {
+                format!(
+                    "enum:{}:{name}[{}]",
+                    name.len(),
+                    list(&definition.arguments)?
+                )
+            })
+        };
+        let shared = |kind: &str, payload: &mir::SharedPayload| -> Emit<String> {
+            let payload = match payload {
+                mir::SharedPayload::Class(id) => Type::Class(*id),
+                mir::SharedPayload::Collection(id) => Type::Collection(*id),
+                mir::SharedPayload::Interface(id) => Type::Interface(*id),
+            };
+            Ok(format!("{kind}[{}]", self.resolved_identity(&payload)?))
+        };
         Ok(match ty {
-            Type::Scalar(ScalarType::Enum(id)) => match self.program.enums.get(id.0) {
-                Some(definition) => format!("enum:{}:{}", definition.name.len(), definition.name),
-                None => return malformed(format!("MIR names missing enum#{}", id.0)),
-            },
+            Type::Scalar(ScalarType::Enum(id)) => enumeration(*id)?,
+            Type::PayloadEnum(payload) => enumeration(payload.id)?,
             Type::Scalar(scalar) => self.scalar_identity(*scalar)?,
             Type::String => "string".into(),
             Type::Mixed => "mixed".into(),
+            Type::Collection(id) => self.collection_identity(*id)?,
+            Type::Function(id) => self.function_identity(*id)?,
+            Type::SharedReference(payload) => shared("SharedReference", payload)?,
+            Type::WeakReference(payload) => shared("WeakReference", payload)?,
+            Type::WritableSharedReference(payload) => shared("WritableSharedReference", payload)?,
+            Type::WritableWeakReference(payload) => shared("WritableWeakReference", payload)?,
+            Type::ReadonlySharedReferenceAccess(payload) => {
+                shared("ReadonlySharedReferenceAccess", payload)?
+            }
+            Type::WritableSharedReferenceAccess(payload) => {
+                shared("WritableSharedReferenceAccess", payload)?
+            }
+            Type::NullableMixed => self.nullable_identity(Type::Mixed)?,
+            Type::NullableCollection(id) => self.nullable_identity(Type::Collection(*id))?,
+            Type::NullablePayloadEnum(payload) => {
+                self.nullable_identity(Type::PayloadEnum(*payload))?
+            }
+            Type::NullableFunction(id) => self.nullable_identity(Type::Function(*id))?,
+            Type::NullableSharedReference(payload) => {
+                self.nullable_identity(Type::SharedReference(*payload))?
+            }
+            Type::NullableWeakReference(payload) => {
+                self.nullable_identity(Type::WeakReference(*payload))?
+            }
+            Type::NullableWritableSharedReference(payload) => {
+                self.nullable_identity(Type::WritableSharedReference(*payload))?
+            }
+            Type::NullableWritableWeakReference(payload) => {
+                self.nullable_identity(Type::WritableWeakReference(*payload))?
+            }
+            Type::NullableReadonlySharedReferenceAccess(payload) => {
+                self.nullable_identity(Type::ReadonlySharedReferenceAccess(*payload))?
+            }
+            Type::NullableWritableSharedReferenceAccess(payload) => {
+                self.nullable_identity(Type::WritableSharedReferenceAccess(*payload))?
+            }
             Type::Class(id) => {
                 let class = self.class_definition(*id)?;
                 nominal("class", &class.declaration_name, &class.arguments)?
@@ -182,6 +239,109 @@ impl<'a> Names<'a> {
 
     fn nullable_identity(&self, value: Type) -> Emit<String> {
         Ok(format!("nullable[{}]", self.resolved_identity(&value)?))
+    }
+
+    fn collection_identity(&self, id: mir::CollectionTypeId) -> Emit<String> {
+        let Some(collection) = self.program.collection_types.get(id.0) else {
+            return malformed(format!("MIR names missing collection#{}", id.0));
+        };
+        let value = self.resolved_identity(&collection.value)?;
+        let key = || match &collection.key {
+            Some(key) => self.resolved_identity(key),
+            None => malformed("a keyed collection has no key type"),
+        };
+        Ok(match collection.kind {
+            mir::CollectionKind::Bytes => "Bytes".into(),
+            mir::CollectionKind::ForeignString(_) => return not_yet("foreign code"),
+            mir::CollectionKind::TypedArray => format!("array[{value}]"),
+            mir::CollectionKind::List => format!("List[{value}]"),
+            mir::CollectionKind::Dictionary => format!("Dictionary[{}][{value}]", key()?),
+            mir::CollectionKind::SortedDictionary => {
+                format!("SortedDictionary[{}][{value}]", key()?)
+            }
+            mir::CollectionKind::Set => format!("Set[{value}]"),
+            mir::CollectionKind::SortedSet => format!("SortedSet[{value}]"),
+            mir::CollectionKind::PriorityQueue => format!("PriorityQueue[{value}]"),
+            mir::CollectionKind::Deque => format!("Deque[{value}]"),
+        })
+    }
+
+    /// A function type's identity: its invocation mode, its parameters
+    /// with their ownership, its return, its checked errors and the
+    /// parameter its returned borrow comes from.
+    fn function_identity(&self, id: mir::FunctionTypeId) -> Emit<String> {
+        let Some(function) = self.program.function_types.get(id.0) else {
+            return malformed(format!("MIR names missing function type#{}", id.0));
+        };
+        let length_prefixed = |identities: Vec<String>| {
+            identities
+                .into_iter()
+                .map(|identity| format!("{}:{identity}", identity.len()))
+                .collect::<String>()
+        };
+        let invocation = match function.invocation_mode {
+            mir::FunctionInvocationMode::Readonly => "readonly",
+            mir::FunctionInvocationMode::Writable => "writable",
+            mir::FunctionInvocationMode::Once => "once",
+        };
+        let parameters = function
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let ownership = match parameter.mode {
+                    mir::FunctionParameterMode::Readonly => "readonly",
+                    mir::FunctionParameterMode::Writable => "writable",
+                    mir::FunctionParameterMode::Take => "take",
+                };
+                Ok(format!(
+                    "{ownership}:{}",
+                    self.resolved_identity(&parameter.ty)?
+                ))
+            })
+            .collect::<Emit<Vec<_>>>()?;
+        let return_type = match &function.return_type {
+            mir::ReturnType::Void => "void".into(),
+            mir::ReturnType::Value(ty) => self.resolved_identity(ty)?,
+        };
+        let effects = function
+            .checked_effects
+            .iter()
+            .map(|effect| match effect {
+                mir::CheckedEffect::Any => Ok("Error".into()),
+                mir::CheckedEffect::Interface(id) => self.resolved_identity(&Type::Interface(*id)),
+                mir::CheckedEffect::Concrete(descriptor) => {
+                    match self.program.error_descriptors.get(descriptor.0) {
+                        Some(descriptor) => self.resolved_identity(&Type::Class(descriptor.class)),
+                        None => malformed("function type names a missing error"),
+                    }
+                }
+            })
+            .collect::<Emit<Vec<_>>>()?;
+        let borrow = match function.return_borrow {
+            None => "owned".into(),
+            Some(borrow) => {
+                let mir::BorrowSource::Parameter(index) = borrow.source else {
+                    return malformed("a function type's returned borrow names its receiver");
+                };
+                format!(
+                    "{}-{}-parameter-{index}",
+                    match borrow.kind {
+                        mir::ReturnBorrowKind::Value => "value",
+                        mir::ReturnBorrowKind::Retained => "retained",
+                    },
+                    if borrow.writable {
+                        "writable"
+                    } else {
+                        "readonly"
+                    }
+                )
+            }
+        };
+        Ok(format!(
+            "function:{invocation}:params[{}]:return[{return_type}]:effects[{}]:borrow[{borrow}]",
+            length_prefixed(parameters),
+            length_prefixed(effects)
+        ))
     }
 
     pub(super) fn interface_method(&self, id: InterfaceTypeId, slot: usize) -> Emit<String> {
@@ -266,6 +426,24 @@ impl<'a> Names<'a> {
             Type::NullableClass(id) => format!("?{}", self.class_identity(*id)?),
             Type::Interface(id) => self.interface_identity(*id)?,
             Type::NullableInterface(id) => format!("?{}", self.interface_identity(*id)?),
+            Type::PayloadEnum(payload) => self.scalar_identity(ScalarType::Enum(payload.id))?,
+            Type::NullablePayloadEnum(payload) => {
+                format!("?{}", self.scalar_identity(ScalarType::Enum(payload.id))?)
+            }
+            // Every other type spells its resolved identity, which no
+            // declaration name can take.
+            Type::Collection(_)
+            | Type::NullableCollection(_)
+            | Type::Function(_)
+            | Type::NullableFunction(_)
+            | Type::SharedReference(_)
+            | Type::WeakReference(_)
+            | Type::WritableSharedReference(_)
+            | Type::WritableWeakReference(_)
+            | Type::NullableSharedReference(_)
+            | Type::NullableWeakReference(_)
+            | Type::NullableWritableSharedReference(_)
+            | Type::NullableWritableWeakReference(_) => self.resolved_identity(ty)?,
             _ => {
                 return not_yet("type arguments other than values, strings, classes and interfaces")
             }
@@ -306,8 +484,21 @@ impl<'a> Names<'a> {
             Type::NullableClass(id) => nullable(self.class_symbol(*id).ok()),
             Type::Interface(id) => self.interface_symbol(*id).ok(),
             Type::NullableInterface(id) => nullable(self.interface_symbol(*id).ok()),
+            Type::Collection(id) => self.collection_hint(*id),
+            Type::NullableCollection(id) => nullable(self.collection_hint(*id)),
+            Type::PayloadEnum(ty) => self.enum_symbol(ty.id).ok(),
+            Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),
             _ => None,
         }
+    }
+
+    fn collection_hint(&self, id: mir::CollectionTypeId) -> Option<String> {
+        let collection = self.program.collection_types.get(id.0)?;
+        Some(
+            super::collections::Storage::of(collection)
+                .type_hint()
+                .to_string(),
+        )
     }
 
     fn scalar_hint(&self, scalar: ScalarType) -> Option<String> {
