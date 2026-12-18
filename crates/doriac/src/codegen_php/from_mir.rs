@@ -9,8 +9,8 @@
 //! function's structure plan the way MIR validation checks it, and turns
 //! checked errors into PHP exceptions.
 //!
-//! Compiler-known declarations keep the PHP the shared PHP runtime gives
-//! them; this module writes the program's own declarations and its entry.
+//! It writes every declaration the program uses, the compiler-known ones
+//! included, and the program's entry.
 
 mod body;
 mod closures;
@@ -332,7 +332,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             skipped.insert(function.id);
             direct_targets.insert(function.id, implementation);
         }
-        if function.source_span.source.is_compiler_owned() || function.closure.is_some() {
+        if function.closure.is_some() {
             skipped.insert(function.id);
         }
     }
@@ -382,15 +382,11 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             }),
     };
     let mut declarations = String::new();
-    // Every enum comes from MIR, the compiler-known ones included: MIR
-    // records each specialization the program uses.
     for definition in &program.enums {
         emit_enum(&context, definition, &mut declarations)?;
     }
     for class in class_order(program)? {
-        if !class.source_span.source.is_compiler_owned() {
-            emit_class(&context, class, &mut declarations)?;
-        }
+        emit_class(&context, class, &mut declarations)?;
     }
     closures::emit_types(&context, &mut declarations)?;
     for function in &program.functions {
@@ -406,11 +402,6 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     }
     for property in &program.statics {
         if let mir::StaticValue::PayloadEnum(value) = &property.initializer {
-            if !context
-                .class(property.class)?
-                .source_span
-                .source
-                .is_compiler_owned()
             {
                 declarations.push_str(&format!(
                     "{} = {};\n",
@@ -709,7 +700,11 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
 }
 
 /// PHP helpers PHP output from MIR calls on values.
-pub(super) const RUNTIME: &str = r#"
+pub(super) const RUNTIME: &str = r#"function __doria_string_hash(string $text): int
+{
+    return unpack('J', hash('fnv1a64', $text, true))[1];
+}
+
 // Doria reads a number from text trimmed of Unicode white space: an optional
 // sign and decimal digits for an integer that fits int.
 function __doria_parse_int(string $text): ?int

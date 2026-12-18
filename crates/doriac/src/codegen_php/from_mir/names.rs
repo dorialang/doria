@@ -51,11 +51,6 @@ impl<'a> Names<'a> {
     }
 
     pub(super) fn class_symbol(&self, id: ClassId) -> Emit<String> {
-        let class = self.class_definition(id)?;
-        if class.source_span.source.is_compiler_owned() && !class.arguments.is_empty() {
-            // The shared PHP runtime names its own specializations.
-            return not_yet("specializations of compiler-known classes");
-        }
         Ok(php_type_symbol(&self.class_identity(id)?))
     }
 
@@ -378,9 +373,6 @@ impl<'a> Names<'a> {
     pub(super) fn function_symbol(&self, function: &mir::Function) -> Emit<String> {
         if function.method.is_some() {
             return malformed("a method has no function symbol");
-        }
-        if function.source_span.source.is_compiler_owned() && !function.type_arguments.is_empty() {
-            return not_yet("specializations of compiler-known functions");
         }
         Ok(php_function_name(
             &self.callable_identity(&function.name, function)?,

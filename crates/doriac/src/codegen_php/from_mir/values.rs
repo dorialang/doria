@@ -403,7 +403,7 @@ impl Walk<'_, '_> {
             } => self.key_at(*collection, offset),
             Operand::CollectionIteratorPosition { .. } => not_yet("collections"),
             Operand::MixedPayload { mixed, .. } => self.mixed_payload(*mixed, false),
-            Operand::StringIntrinsic(_) => not_yet("string operations"),
+            Operand::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
 
@@ -606,10 +606,11 @@ impl Walk<'_, '_> {
                         "(({left}) ^ PHP_INT_MIN) {} (({right}) ^ PHP_INT_MIN)",
                         comparison(*op)
                     )),
-                    ScalarType::Integer(_) | ScalarType::Float(_) => {
+                    // PHP orders `false` before `true`, as Doria does.
+                    ScalarType::Integer(_) | ScalarType::Float(_) | ScalarType::Bool => {
                         Ok(format!("{left} {} {right}", comparison(*op)))
                     }
-                    ScalarType::Bool | ScalarType::Enum(_) if !ordering => {
+                    ScalarType::Enum(_) if !ordering => {
                         Ok(format!("{left} {} {right}", comparison(*op)))
                     }
                     _ => not_yet("comparisons of this kind"),
@@ -790,13 +791,25 @@ impl Walk<'_, '_> {
                 collection, offset, ..
             } => self.key_at(*collection, offset),
             StringExpression::MixedPayload(mixed) => self.mixed_payload(*mixed, false),
-            StringExpression::Intrinsic(_) => not_yet("string operations"),
+            StringExpression::Intrinsic(call) => self.string_intrinsic(call),
         }
     }
 
     /// A format string and its arguments as PHP's sprintf reads them. A
     /// `%f` argument is complete text the runtime rounds and pads, and a
     /// displayed value is its Doria display text.
+    /// A compiler-known string operation. PHP output rejects the text
+    /// operations before emission; the hash a Hashable contract reads is
+    /// FNV-1a over the UTF-8 bytes, as native output computes it.
+    fn string_intrinsic(&mut self, call: &mir::StringIntrinsicCall) -> Emit<String> {
+        match (call.kind, call.args.as_slice()) {
+            (mir::StringIntrinsicKind::Hash, [text]) => {
+                Ok(format!("__doria_string_hash({})", self.rvalue(text)?))
+            }
+            _ => not_yet("string operations"),
+        }
+    }
+
     pub(super) fn format(&mut self, format: &mir::FormatExpression) -> Emit<Vec<String>> {
         use crate::format_string::{FormatConversion, FormatPiece};
         let mut text = String::new();
@@ -1208,7 +1221,7 @@ impl Walk<'_, '_> {
                     .params
                     .get(index)
                     .is_some_and(|local| function.is_writable_borrowed_place(*local));
-            if by_reference && !text.starts_with('$') {
+            if by_reference && !is_reference_place(&text) {
                 return not_yet("writable arguments that are not places");
             }
             written.push(Argument { text, by_reference });
@@ -1522,7 +1535,7 @@ impl Walk<'_, '_> {
                             .is_some_and(|parameter| {
                                 parameter.mode == mir::FunctionParameterMode::Writable
                             });
-                    if by_reference && !is_variable(&text) {
+                    if by_reference && !is_reference_place(&text) {
                         return not_yet("writable arguments that are not places");
                     }
                     arguments.push(Argument { text, by_reference });
@@ -1733,6 +1746,19 @@ impl Callee {
 }
 
 /// Whether PHP text is a plain variable, which PHP can pass by reference.
+/// Whether `text` is a PHP place a reference can bind: a variable or a
+/// chain of property reads from one.
+fn is_reference_place(text: &str) -> bool {
+    let mut parts = text.split("->");
+    parts.next().is_some_and(is_variable)
+        && parts.all(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|character| character == '_' || character.is_ascii_alphanumeric())
+        })
+}
+
 fn is_variable(text: &str) -> bool {
     text.strip_prefix('$').is_some_and(|name| {
         !name.is_empty()

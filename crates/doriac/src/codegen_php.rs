@@ -2827,10 +2827,9 @@ function __doria_printf(
         None => None,
     };
     for item in declarations.into_iter().chain(statements) {
-        // From MIR, the program's own declarations and statements, and every
-        // enum, come from MIR; compiler-known classes and functions keep the
-        // runtime's PHP.
-        if mir_text.is_some() && (!item_is_compiler_known(item) || matches!(item, Item::Enum(_))) {
+        // From MIR, every declaration and statement comes from MIR, the
+        // compiler-known ones included.
+        if mir_text.is_some() {
             continue;
         }
         emit_item(item, &program.semantic_info, &mut output, 0, &mut scopes);
@@ -12950,16 +12949,4 @@ mod type_hint_tests {
             "?__DoriaBytes"
         );
     }
-}
-
-/// Whether a declaration belongs to the compiler rather than the program.
-fn item_is_compiler_known(item: &Item) -> bool {
-    let package = match item {
-        Item::Class(declaration) => &declaration.package,
-        Item::Enum(declaration) => &declaration.package,
-        Item::Function(declaration) => &declaration.package,
-        Item::Constant(declaration) => &declaration.package,
-        Item::Statement(_) => return false,
-    };
-    *package == crate::names::PackageIdentity::CompilerKnown
 }
