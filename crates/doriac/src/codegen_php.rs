@@ -1135,6 +1135,15 @@ function __doria_take_cell(__DoriaCell $cell): mixed
     return $value;
 }
 
+// Moves a value out of a variable, which no longer holds it: a later drop
+// of the variable finds nothing to drop.
+function __doria_take(mixed &$place): mixed
+{
+    $value = $place;
+    $place = null;
+    return $value;
+}
+
 function __doria_drop_value(mixed &$value): void
 {
     if (!__doria_cleanup_enabled()) { return; }

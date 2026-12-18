@@ -158,6 +158,9 @@ pub(super) fn emit_function(
         ),
     };
     walk.indent = indent + 1;
+    if walk.locals.first().map(String::as_str) == Some(RECEIVER) {
+        walk.line(&format!("${RECEIVER} = $this;"));
+    }
     let entry = context.program.selected_entry == Some(function.id);
     if walk.owns_frame {
         let site = context.site(function.source_span);
@@ -171,8 +174,28 @@ pub(super) fn emit_function(
     if reports {
         walk.open("try {");
     }
+    // A destructor runs once per object, and its class phase's cleanup
+    // follows its body however the body ends, as MIR's drop of the object
+    // runs it after the destructor returns.
+    let destructor_cleanup = match &function.method {
+        Some(method) if method.name == "__destruct" => {
+            walk.line("if (!__doria_begin_destroy($this, __CLASS__)) { return; }");
+            Some(context.phase_cleanup(method.class)?).filter(|lines| !lines.is_empty())
+        }
+        _ => None,
+    };
+    if destructor_cleanup.is_some() {
+        walk.open("try {");
+    }
     walk.sequence(function.entry_block)?;
     walk.trim_trailing("return;");
+    if let Some(lines) = destructor_cleanup {
+        walk.close_open("} finally {");
+        for line in lines {
+            walk.line(&line);
+        }
+        walk.close("}");
+    }
     if reports {
         // An Error the entry does not handle ends the program with its report.
         walk.close_open("} catch (__DoriaCheckedError $error) {");
@@ -246,6 +269,29 @@ fn local_names(function: &mir::Function) -> Vec<String> {
     }
     names
 }
+
+/// A consuming method moves its receiver, and the receiver's drop must then
+/// find nothing. PHP cannot empty `$this`, so such a method holds its
+/// receiver in a variable of its own from entry.
+fn receiver_named(
+    context: &Context<'_>,
+    function: &mir::Function,
+    mut names: Vec<String>,
+) -> Vec<String> {
+    let moves_receiver = function.receiver_mode == Some(crate::symbols::ReceiverMode::Consuming)
+        && function
+            .params
+            .first()
+            .and_then(|receiver| function.locals.get(receiver.0))
+            .is_some_and(|receiver| context.has_cleanup(&receiver.ty));
+    if moves_receiver {
+        names[0] = RECEIVER.into();
+    }
+    names
+}
+
+/// The variable a consuming method holds its receiver in.
+const RECEIVER: &str = "__doria_receiver";
 
 impl<'c, 'a> Walk<'c, 'a> {
     fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
@@ -330,7 +376,7 @@ impl<'c, 'a> Walk<'c, 'a> {
             exits,
             output: String::new(),
             indent: 0,
-            locals: local_names(function),
+            locals: receiver_named(context, function, local_names(function)),
             callable,
             owns_frame: function.owns_diagnostic_frame(),
             pending_site: None,
@@ -657,7 +703,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                                 .get(origin.0)
                                 .is_some_and(|origin| origin.span == span)
                         }) => {}
-                statement if self.context.releases(statement) => {}
+                statement if self.context.releases(self.function, statement) => {}
                 _ => return false,
             }
         }

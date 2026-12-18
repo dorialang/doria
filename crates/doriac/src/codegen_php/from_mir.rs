@@ -65,6 +65,9 @@ pub(super) struct Context<'a> {
     skipped: HashSet<FunctionId>,
     /// For a direct variant, the method it calls without dispatch.
     direct_targets: HashMap<FunctionId, FunctionId>,
+    /// Classes whose objects MIR drops after a field take consumed them:
+    /// their properties are dropped and their destructor does not run.
+    taken: HashSet<ClassId>,
 }
 
 impl<'a> Context<'a> {
@@ -100,31 +103,121 @@ impl<'a> Context<'a> {
 
     /// Whether PHP's own reference counting does what a statement does: it
     /// releases a value whose last use has passed, and no destructor runs.
-    pub(super) fn releases(&self, statement: &mir::Statement) -> bool {
+    pub(super) fn releases(&self, function: &mir::Function, statement: &mir::Statement) -> bool {
         match statement {
             mir::Statement::DropString { .. }
             | mir::Statement::DropMixed { .. }
-            | mir::Statement::DropError { .. }
             | mir::Statement::EndBorrow { .. } => true,
-            mir::Statement::DropClass {
-                class,
-                runs_destructor,
-                ..
-            } => !runs_destructor || self.destructor_free(*class, &mut HashSet::new()),
+            // An Error or interface value can be an object whose class has
+            // cleanup.
+            mir::Statement::DropError { local } => function
+                .locals
+                .get(local.0)
+                .is_none_or(|local| !self.has_cleanup(&local.ty)),
+            mir::Statement::DropClass { class, .. } => {
+                self.destructor_free(*class, &mut HashSet::new())
+            }
             _ => false,
         }
+    }
+
+    /// Whether dropping an object of exactly `class` runs Doria code: the
+    /// class's destructor, the cleanup of a property it declares, or its
+    /// parent's cleanup. Such a class gives PHP a `__destruct` that runs
+    /// that cleanup once, as MIR's drop of the object does.
+    pub(super) fn owns_cleanup(&self, class: ClassId) -> bool {
+        let Ok(definition) = self.class(class) else {
+            return false;
+        };
+        definition.constructed
+            && (definition.destructor.is_some()
+                || definition
+                    .parent
+                    .is_some_and(|parent| self.owns_cleanup(parent))
+                || !self.dropped_properties(definition).is_empty())
+    }
+
+    /// The properties `class` declares whose values its cleanup drops, in
+    /// declaration order. A property that retains a borrowed place owns
+    /// nothing.
+    pub(super) fn dropped_properties(&self, class: &'a mir::Class) -> Vec<&'a mir::Property> {
+        class
+            .properties
+            .iter()
+            .filter(|property| !property.inherited)
+            .filter(|property| {
+                property.borrowed_source.is_none() || !property.ty.has_move_ownership()
+            })
+            .filter(|property| match property.ty {
+                mir::Type::Scalar(_)
+                | mir::Type::NullableScalar(_)
+                | mir::Type::String
+                | mir::Type::NullableString => false,
+                mir::Type::Class(owned) | mir::Type::NullableClass(owned) => {
+                    !self.destructor_free(owned, &mut HashSet::new())
+                }
+                _ => !self.destructor_free_program(),
+            })
+            .collect()
+    }
+
+    /// PHP statements that run one class phase of an object's cleanup
+    /// after its destructor body, as MIR's property drop does: the
+    /// properties the class declares, last first, then the parent's
+    /// cleanup. `$this` is the object.
+    pub(super) fn phase_cleanup(&self, class: ClassId) -> Emit<Vec<String>> {
+        let definition = self.class(class)?;
+        let mut lines: Vec<String> = self
+            .dropped_properties(definition)
+            .into_iter()
+            .rev()
+            .map(|property| {
+                format!(
+                    "if (isset($this->{0})) {{ $__doria_property_value = $this->{0}; unset($this->{0}); __doria_drop_value($__doria_property_value); }}",
+                    property.name
+                )
+            })
+            .collect();
+        if definition
+            .parent
+            .is_some_and(|parent| self.owns_cleanup(parent))
+        {
+            lines.push("parent::__destruct();".into());
+        }
+        Ok(lines)
+    }
+
+    /// Whether dropping a value of type `ty` can run Doria code. Moving
+    /// such a value out of a variable must leave the variable empty, so
+    /// that the variable's own drop does not run that code a second time.
+    pub(super) fn has_cleanup(&self, ty: &mir::Type) -> bool {
+        match ty {
+            mir::Type::Scalar(_)
+            | mir::Type::NullableScalar(_)
+            | mir::Type::String
+            | mir::Type::NullableString => false,
+            mir::Type::Class(class) | mir::Type::NullableClass(class) => {
+                !self.destructor_free(*class, &mut HashSet::new())
+            }
+            _ => !self.destructor_free_program(),
+        }
+    }
+
+    /// Whether no class in the program has a destructor, so no drop runs
+    /// Doria code.
+    pub(super) fn destructor_free_program(&self) -> bool {
+        !self
+            .program
+            .classes
+            .iter()
+            .any(|class| class.destructor.is_some())
     }
 
     /// Whether dropping an object whose static class is `class` runs no
     /// destructor: neither the class nor any class derived from it has one,
     /// and neither has any object its properties own.
     fn destructor_free(&self, class: ClassId, visited: &mut HashSet<ClassId>) -> bool {
-        if !self
-            .program
-            .classes
-            .iter()
-            .any(|class| class.destructor.is_some())
-        {
+        if self.destructor_free_program() {
             return true;
         }
         if !visited.insert(class) {
@@ -213,12 +306,27 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             }
         }
     }
+    let taken = program
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.statements)
+        .filter_map(|statement| match statement {
+            mir::Statement::DropClass {
+                class,
+                runs_destructor: false,
+                ..
+            } => Some(*class),
+            _ => None,
+        })
+        .collect();
     let context = Context {
         program,
         names: Names::new(program),
         sites,
         skipped,
         direct_targets,
+        taken,
     };
     let mut declarations = String::new();
     for definition in &program.enums {
@@ -333,6 +441,10 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             interfaces.insert(context.names.interface_symbol(table.interface)?);
         }
     }
+    let cleanup = context.owns_cleanup(class.id);
+    if cleanup {
+        interfaces.insert("__DoriaOwnedObject".to_string());
+    }
     if !interfaces.is_empty() {
         header.push_str(" implements ");
         header.push_str(&interfaces.into_iter().collect::<Vec<_>>().join(", "));
@@ -410,8 +522,36 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
         }
         body::emit_function(context, function, output)?;
     }
+    if cleanup {
+        let lines = context.phase_cleanup(class.id)?;
+        if class.destructor.is_none() {
+            emit_cleanup_method("public function __destruct()", &lines, output);
+        }
+        if context.taken.contains(&class.id) {
+            emit_cleanup_method(
+                "public function __doriaReleaseTaken(): void",
+                &lines,
+                output,
+            );
+        }
+    }
     output.push_str("}\n\n");
     Ok(())
+}
+
+/// A method that runs one class phase of an object's cleanup once, with no
+/// destructor body of its own.
+fn emit_cleanup_method(declaration: &str, lines: &[String], output: &mut String) {
+    if !output.ends_with("{\n") {
+        output.push('\n');
+    }
+    output.push_str(&format!(
+        "    {declaration}\n    {{\n        if (!__doria_begin_destroy($this, __CLASS__)) {{ return; }}\n"
+    ));
+    for line in lines {
+        output.push_str(&format!("        {line}\n"));
+    }
+    output.push_str("    }\n");
 }
 
 /// The error contract every Doria Error class offers the PHP runtime: its

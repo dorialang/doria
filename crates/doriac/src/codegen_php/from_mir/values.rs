@@ -83,7 +83,7 @@ impl Walk<'_, '_> {
                 }
             }
             Statement::ControlFlowPlan(_) | Statement::MatchResultPlan { .. } => {}
-            statement if self.context.releases(statement) => {}
+            statement if self.context.releases(self.function, statement) => {}
             Statement::AssignLocal { target, value } => {
                 let value = self.rvalue(value)?;
                 let target = self.local(*target)?;
@@ -106,11 +106,25 @@ impl Walk<'_, '_> {
                 object,
                 property,
                 value,
+                kind,
                 ..
             } => {
                 let place = self.property(*object, *property)?;
                 let value = self.rvalue(value)?;
-                self.line(&format!("{place} = {value};"));
+                let replaces = !matches!(kind, mir::PropertyWriteKind::Initialize)
+                    && self.context.has_cleanup(&self.property_type(*property)?);
+                if replaces {
+                    // The property's previous value is dropped once the new
+                    // value is stored, as MIR's replacing write does.
+                    let stored = self.temporary("stored");
+                    let previous = self.temporary("previous");
+                    self.line(&format!("${stored} = {value};"));
+                    self.line(&format!("${previous} = {place} ?? null;"));
+                    self.line(&format!("{place} = ${stored};"));
+                    self.line(&format!("__doria_drop_value(${previous});"));
+                } else {
+                    self.line(&format!("{place} = {value};"));
+                }
             }
             Statement::TakeProperty {
                 target,
@@ -118,8 +132,18 @@ impl Walk<'_, '_> {
                 property,
             } => {
                 let place = self.property(*object, *property)?;
-                let target = self.local(*target)?;
-                self.line(&format!("{target} = {place};"));
+                let target_name = self.local(*target)?;
+                self.line(&format!("{target_name} = {place};"));
+                // The property no longer holds the value, so the object's
+                // cleanup does not drop it.
+                let moved = self
+                    .function
+                    .locals
+                    .get(target.0)
+                    .is_some_and(|local| self.context.has_cleanup(&local.ty));
+                if moved {
+                    self.line(&format!("unset({place});"));
+                }
             }
             Statement::EnsureErrorOrigin { error, origin } => {
                 let Some(origin) = self.context.program.error_origins.get(origin.0) else {
@@ -159,8 +183,32 @@ impl Walk<'_, '_> {
                     self.callable
                 ));
             }
-            Statement::DropClass { .. } => return not_yet("destructors"),
-            Statement::CleanupConstructorPhase { .. } => return not_yet("constructor cleanup"),
+            Statement::DropClass {
+                local,
+                class,
+                runs_destructor,
+            } => {
+                let local = self.local(*local)?;
+                if *runs_destructor {
+                    // The object's class, which can derive from `class`,
+                    // runs its own cleanup.
+                    self.line(&format!("__doria_drop_value({local});"));
+                } else if self.context.owns_cleanup(*class) {
+                    self.line(&format!("{local}->__doriaReleaseTaken();"));
+                }
+            }
+            Statement::CleanupConstructorPhase { object, class } => {
+                if self.function.params.first() != Some(object)
+                    || self.function.receiver_mode.is_none()
+                {
+                    return malformed(
+                        "constructor cleanup names an object other than the receiver",
+                    );
+                }
+                for line in self.context.phase_cleanup(*class)? {
+                    self.line(&line);
+                }
+            }
             Statement::AssignStatic { target, value } => {
                 let place = self.context.static_property(*target)?;
                 let value = self.rvalue(value)?;
@@ -201,12 +249,27 @@ impl Walk<'_, '_> {
             | Statement::HostRecord { .. }
             | Statement::RegionSlot { .. }
             | Statement::CallHost { .. } => return not_yet("foreign code"),
+            Statement::DropError { local } => {
+                let local = self.local(*local)?;
+                self.line(&format!("__doria_drop_value({local});"));
+            }
             Statement::DropString { .. }
             | Statement::DropMixed { .. }
-            | Statement::DropError { .. }
             | Statement::EndBorrow { .. } => {}
         }
         Ok(())
+    }
+
+    fn property_type(&self, property: crate::class_layout::PropertyId) -> Emit<mir::Type> {
+        match self
+            .context
+            .class(property.class)?
+            .properties
+            .get(property.index)
+        {
+            Some(definition) => Ok(definition.ty),
+            None => malformed("MIR names a missing property"),
+        }
     }
 
     fn property(
@@ -695,12 +758,35 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// A local read as an operand. A read that transfers the value moves it
+    /// out of the local, as MIR's transfer does, when dropping the value
+    /// runs Doria code: the local's own drop then finds nothing.
+    pub(super) fn operand_local(&self, local: mir::LocalId, transfer: bool) -> Emit<String> {
+        let name = self.local(local)?;
+        let Some(definition) = self.function.locals.get(local.0) else {
+            return malformed(format!("MIR names missing local{}", local.0));
+        };
+        Ok(if transfer && self.context.has_cleanup(&definition.ty) {
+            format!("__doria_take({name})")
+        } else {
+            name
+        })
+    }
+
     fn class_value(&mut self, value: &ClassExpression) -> Emit<String> {
         match value {
-            ClassExpression::Local { local, .. }
-            | ClassExpression::NullableLocalAssumeNonNull { local, .. }
-            | ClassExpression::InterfacePayload { local, .. } => self.local(*local),
-            ClassExpression::InterfaceReceiver { receiver, .. } => self.local(*receiver),
+            ClassExpression::Local {
+                local, transfer, ..
+            }
+            | ClassExpression::NullableLocalAssumeNonNull {
+                local, transfer, ..
+            }
+            | ClassExpression::InterfacePayload {
+                local, transfer, ..
+            } => self.operand_local(*local, *transfer),
+            ClassExpression::InterfaceReceiver {
+                receiver, transfer, ..
+            } => self.operand_local(*receiver, *transfer),
             ClassExpression::Upcast { value, .. } => self.class_value(value),
             ClassExpression::Property {
                 object, property, ..
@@ -733,7 +819,9 @@ impl Walk<'_, '_> {
             NullableClassExpression::Null(_) => Ok("null".into()),
             NullableClassExpression::Class(value) => self.class_value(value),
             NullableClassExpression::Upcast { value, .. } => self.nullable_class(value),
-            NullableClassExpression::Local { local, .. } => self.local(*local),
+            NullableClassExpression::Local {
+                local, transfer, ..
+            } => self.operand_local(*local, *transfer),
             NullableClassExpression::Property {
                 object, property, ..
             } => self.property(*object, *property),
@@ -754,15 +842,26 @@ impl Walk<'_, '_> {
 
     fn interface(&mut self, value: &InterfaceValue) -> Emit<String> {
         match value {
-            InterfaceValue::Local { local, .. }
-            | InterfaceValue::NarrowedLocal { local, .. }
-            | InterfaceValue::NullableLocalAssumeNonNull { local, .. } => self.local(*local),
+            InterfaceValue::Local { local, transfer }
+            | InterfaceValue::NarrowedLocal {
+                local, transfer, ..
+            }
+            | InterfaceValue::NullableLocalAssumeNonNull { local, transfer } => {
+                self.operand_local(*local, *transfer)
+            }
             InterfaceValue::Upcast { source, .. } => self.interface(&source.value),
             InterfaceValue::FromClass { object, .. } => self.class_value(object),
             InterfaceValue::FromNullableClass { object, .. } => self.nullable_class(object),
             InterfaceValue::Property {
-                object, property, ..
-            } => self.property(*object, *property),
+                object,
+                property,
+                transfer,
+            } => {
+                if *transfer && !self.context.destructor_free_program() {
+                    return not_yet("property takes of interface values");
+                }
+                self.property(*object, *property)
+            }
             InterfaceValue::Call {
                 function,
                 args,
