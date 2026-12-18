@@ -193,6 +193,19 @@ pub(super) fn emit_function(
     if reports {
         walk.open("try {");
     }
+    // A runtime-owned class's storage exists before its constructor body
+    // runs.
+    if let Some(method) = function
+        .method
+        .as_ref()
+        .filter(|method| method.name == "__construct")
+    {
+        if let Some(payload) = context.class(method.class)?.runtime_payload {
+            for line in super::runtime::constructor_prologue(context, payload)? {
+                walk.line(&line);
+            }
+        }
+    }
     // A destructor runs once per object, and its class phase's cleanup
     // follows its body however the body ends, as MIR's drop of the object
     // runs it after the destructor returns.
@@ -647,8 +660,47 @@ impl<'c, 'a> Walk<'c, 'a> {
                 self.checked(&line, *error, *failure, Some(*span))?;
                 self.target(None, *success)
             }
-            Terminator::CheckedDeadlineFromNow { .. } => not_yet("deadlines"),
-            Terminator::CheckedCancellationRequest { .. } => not_yet("cancellation"),
+            Terminator::CheckedDeadlineFromNow {
+                duration,
+                result,
+                error,
+                success,
+                failure,
+                span,
+            } => {
+                let deadline = self
+                    .context
+                    .names
+                    .inline_symbol(crate::inline_value::InlineValueType::Deadline)?;
+                let duration = self.local(*duration)?;
+                let mut call = format!("{deadline}::__doriaFromNow({duration}->__doriaLowWord())");
+                if let Some(site) = self.call_site(*span) {
+                    call = format!("__doria_call_site({site}, null) ?? {call}");
+                }
+                let line = self.assign_result(*result, call)?;
+                self.checked(&line, *error, *failure, None)?;
+                self.target(None, *success)
+            }
+            Terminator::CheckedCancellationRequest {
+                source,
+                error,
+                success,
+                failure,
+                span,
+                ..
+            } => {
+                if let Some(site) = self.call_site(*span) {
+                    self.set_site(site);
+                }
+                let source = self.local(*source)?;
+                self.checked(
+                    &format!("{source}->__doriaCancel();"),
+                    *error,
+                    *failure,
+                    None,
+                )?;
+                self.target(None, *success)
+            }
         }
     }
 

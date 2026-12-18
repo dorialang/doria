@@ -54,6 +54,30 @@ impl<'a> Names<'a> {
         Ok(php_type_symbol(&self.class_identity(id)?))
     }
 
+    /// The class that declares a compiler-known inline value type. PHP
+    /// carries every inline value as an object of that class.
+    pub(super) fn inline_class(&self, ty: crate::inline_value::InlineValueType) -> Emit<ClassId> {
+        if ty == crate::inline_value::InlineValueType::Pointer {
+            return not_yet("foreign code");
+        }
+        if let Some(class) = ty.nominal_class() {
+            return Ok(class);
+        }
+        match self
+            .program
+            .classes
+            .iter()
+            .find(|class| class.inline_copy_type() == Some(ty))
+        {
+            Some(class) => Ok(class.id),
+            None => malformed(format!("MIR names no class for inline value {}", ty.name())),
+        }
+    }
+
+    pub(super) fn inline_symbol(&self, ty: crate::inline_value::InlineValueType) -> Emit<String> {
+        self.class_symbol(self.inline_class(ty)?)
+    }
+
     pub(super) fn enum_symbol(&self, id: EnumId) -> Emit<String> {
         match self.program.enums.get(id.0) {
             Some(definition) => Ok(php_type_symbol(&definition.name)),
@@ -168,6 +192,9 @@ impl<'a> Names<'a> {
             Ok(format!("{kind}[{}]", self.resolved_identity(&payload)?))
         };
         Ok(match ty {
+            Type::Scalar(ScalarType::Inline(inline)) => {
+                self.resolved_identity(&Type::Class(self.inline_class(*inline)?))?
+            }
             Type::Scalar(ScalarType::Enum(id)) => enumeration(*id)?,
             Type::PayloadEnum(payload) => enumeration(payload.id)?,
             Type::Scalar(scalar) => self.scalar_identity(*scalar)?,
@@ -459,7 +486,7 @@ impl<'a> Names<'a> {
                 Some(definition) => definition.name.clone(),
                 None => return malformed(format!("MIR names missing enum#{}", id.0)),
             },
-            ScalarType::Inline(_) => return not_yet("inline values"),
+            ScalarType::Inline(inline) => self.class_identity(self.inline_class(inline)?)?,
         })
     }
 
@@ -479,6 +506,8 @@ impl<'a> Names<'a> {
             Type::Collection(id) => self.collection_hint(*id),
             Type::NullableCollection(id) => nullable(self.collection_hint(*id)),
             Type::PayloadEnum(ty) => self.enum_symbol(ty.id).ok(),
+            Type::Region(kind) if kind.array.is_none() => Some("__DoriaByteRegion".into()),
+            Type::NullableRegion(kind) if kind.array.is_none() => Some("?__DoriaByteRegion".into()),
             Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),
             _ => None,
         }
@@ -499,7 +528,7 @@ impl<'a> Names<'a> {
             ScalarType::Float(_) => Some("float".into()),
             ScalarType::Bool => Some("bool".into()),
             ScalarType::Enum(id) => self.enum_symbol(id).ok(),
-            ScalarType::Inline(_) => None,
+            ScalarType::Inline(inline) => self.inline_symbol(inline).ok(),
         }
     }
 }

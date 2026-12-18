@@ -124,7 +124,6 @@ impl<'a> Walk<'_, 'a> {
     fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
         let collection = self.collection_local_type(local)?;
         match Storage::of(collection) {
-            Storage::Bytes => not_yet("byte regions"),
             Storage::ForeignString => not_yet("foreign code"),
             storage => Ok((storage, collection)),
         }
@@ -153,7 +152,7 @@ impl<'a> Walk<'_, 'a> {
                 "__DoriaCoreCollection::positional({})",
                 Storage::core_mode(collection.kind)
             ),
-            Storage::Bytes => return not_yet("byte regions"),
+            Storage::Bytes => format!("__DoriaBytes::allocate(0, 0, 0, {})", self.callable),
             Storage::ForeignString => return not_yet("foreign code"),
         })
     }
@@ -233,11 +232,20 @@ impl<'a> Walk<'_, 'a> {
             } => self.convert(*collection, *source, *transfer, *algebra),
             E::InterfaceReceiver { .. } | E::IteratorSource { .. } => not_yet("collections"),
             E::SharedAccessPayload { .. } => not_yet("shared references"),
-            E::FromBytes { .. }
-            | E::BytesFromArray { .. }
-            | E::BytesAllocate { .. }
-            | E::ReadFileBytes { .. }
-            | E::ReadStdinBytes { .. } => not_yet("byte regions"),
+            E::FromBytes { source, .. } => Ok(format!("{}->toArray()", self.local(*source)?)),
+            E::BytesFromArray { source, .. } => Ok(format!(
+                "__DoriaBytes::fromArray({}, 0, 0, {})",
+                self.local(*source)?,
+                self.callable
+            )),
+            E::BytesAllocate {
+                length,
+                length_span,
+                ..
+            } => self.bytes_allocate(length, *length_span),
+            E::ReadFileBytes { .. } | E::ReadStdinBytes { .. } => {
+                malformed("MIR reads bytes through checked I/O")
+            }
             E::ForeignString { .. } => not_yet("foreign code"),
             E::StringIntrinsic(_) => not_yet("string operations"),
         }
@@ -324,7 +332,7 @@ impl<'a> Walk<'_, 'a> {
             }
             Storage::Core if entries.is_empty() => self.empty_collection(id)?,
             Storage::Core => return malformed("a core collection literal has entries"),
-            Storage::Bytes => return not_yet("byte regions"),
+            Storage::Bytes => format!("__DoriaBytes::fromArray({list}, 0, 0, {})", self.callable),
             Storage::ForeignString => return not_yet("foreign code"),
         })
     }
@@ -413,6 +421,8 @@ impl<'a> Walk<'_, 'a> {
             (Storage::SortedDictionary, false) if keyed => {
                 format!("__doria_collection_index({values}, {index}, true, {site})")
             }
+            (Storage::Bytes, false) => format!("{values}->get({index}, {site})"),
+            (Storage::Bytes, true) => return malformed("a byte is never removed from Bytes"),
             (Storage::List | Storage::Map, true) => {
                 format!("__doria_collection_remove({values}, {index}, {keyed}, {site})")
             }
@@ -439,6 +449,7 @@ impl<'a> Walk<'_, 'a> {
         let values = self.local(collection)?;
         let site = self.site_arguments(span);
         Ok(match storage {
+            Storage::Bytes => return not_yet("writable borrows of a byte"),
             Storage::Map if positional => format!("__doria_collection_place_at({values}, {index})"),
             Storage::List | Storage::Map => {
                 format!("__doria_collection_place({values}, {index}, {keyed}, {site})")
@@ -719,6 +730,7 @@ impl<'a> Walk<'_, 'a> {
                     Storage::List | Storage::Map | Storage::SortedDictionary => format!(
                         "__doria_collection_set({values}, {index}, {value}, {keyed}, {site});"
                     ),
+                    Storage::Bytes => format!("{values}->set({index}, {value}, {site});"),
                     _ => format!("{values}->setAt({index}, {value}, {site});"),
                 });
             }

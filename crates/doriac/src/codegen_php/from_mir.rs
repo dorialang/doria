@@ -16,8 +16,11 @@ mod body;
 mod closures;
 pub(super) mod collections;
 mod enums;
+mod inline;
 pub(super) mod mixed;
 mod names;
+mod regions;
+mod runtime;
 mod values;
 
 use std::cell::RefCell;
@@ -182,6 +185,7 @@ impl<'a> Context<'a> {
         };
         definition.constructed
             && (definition.destructor.is_some()
+                || definition.runtime_payload.is_some()
                 || definition
                     .parent
                     .is_some_and(|parent| self.owns_cleanup(parent))
@@ -209,7 +213,11 @@ impl<'a> Context<'a> {
     /// cleanup. `$this` is the object.
     pub(super) fn phase_cleanup(&self, class: ClassId) -> Emit<Vec<String>> {
         let definition = self.class(class)?;
-        let mut lines: Vec<String> = self
+        let mut lines = match definition.runtime_payload {
+            Some(payload) => runtime::drop_lines(payload)?,
+            None => Vec::new(),
+        };
+        lines.extend(self
             .dropped_properties(definition)
             .into_iter()
             .rev()
@@ -218,8 +226,7 @@ impl<'a> Context<'a> {
                     "if (isset($this->{0})) {{ $__doria_property_value = $this->{0}; unset($this->{0}); __doria_drop_value($__doria_property_value); }}",
                     property.name
                 )
-            })
-            .collect();
+            }));
         if definition
             .parent
             .is_some_and(|parent| self.owns_cleanup(parent))
@@ -234,6 +241,10 @@ impl<'a> Context<'a> {
     /// that the variable's own drop does not run that code a second time.
     pub(super) fn has_cleanup(&self, ty: &mir::Type) -> bool {
         match ty {
+            mir::Type::Scalar(mir::ScalarType::Inline(inline))
+            | mir::Type::NullableScalar(mir::ScalarType::Inline(inline)) => {
+                inline::has_cleanup(*inline)
+            }
             mir::Type::Scalar(_)
             | mir::Type::NullableScalar(_)
             | mir::Type::String
@@ -274,10 +285,15 @@ impl<'a> Context<'a> {
             .filter(|candidate| candidate.id == class || candidate.ancestors.contains(&class))
             .all(|candidate| {
                 candidate.destructor.is_none()
+                    && candidate.runtime_payload.is_none()
                     && candidate
                         .properties
                         .iter()
                         .all(|property| match property.ty {
+                            mir::Type::Scalar(mir::ScalarType::Inline(inline))
+                            | mir::Type::NullableScalar(mir::ScalarType::Inline(inline)) => {
+                                !inline::has_cleanup(inline)
+                            }
                             mir::Type::Scalar(_)
                             | mir::Type::NullableScalar(_)
                             | mir::Type::String
@@ -370,16 +386,14 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         direct_targets,
         taken,
         closure_classes: closures::owner_classes(program)?,
-        drops_unobservable: !program
-            .classes
-            .iter()
-            .any(|class| class.destructor.is_some())
-            && !program.functions.iter().any(|function| {
-                function
-                    .locals
-                    .iter()
-                    .any(|local| matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed))
-            }),
+        drops_unobservable: !program.classes.iter().any(|class| {
+            class.destructor.is_some() || (class.constructed && class.runtime_payload.is_some())
+        }) && !program.functions.iter().any(|function| {
+            function
+                .locals
+                .iter()
+                .any(|local| matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed))
+        }),
     };
     let mut declarations = String::new();
     for definition in &program.enums {
@@ -401,14 +415,12 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         }
     }
     for property in &program.statics {
-        if let mir::StaticValue::PayloadEnum(value) = &property.initializer {
-            {
-                declarations.push_str(&format!(
-                    "{} = {};\n",
-                    context.static_property(property.id)?,
-                    enums::constant(&context, value)?
-                ));
-            }
+        if builds_object(&property.initializer) {
+            declarations.push_str(&format!(
+                "{} = {};\n",
+                context.static_property(property.id)?,
+                static_value(&context, &property.initializer)?
+            ));
         }
     }
     let entry = match program.selected_entry {
@@ -487,14 +499,12 @@ fn emit_enum(
 }
 
 fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) -> Emit<()> {
-    if class.runtime_payload.is_some() {
-        return not_yet("runtime-owned classes");
-    }
-    if class.inline_copy_type().is_some() {
-        return not_yet("inline value classes");
-    }
+    let inline = class.inline_copy_type();
     let symbol = context.names.class_symbol(class.id)?;
-    let mut header = format!("class {symbol}");
+    let mut header = match inline {
+        Some(_) => format!("final class {symbol}"),
+        None => format!("class {symbol}"),
+    };
     if let Some(parent) = class.parent {
         header.push_str(&format!(" extends {}", context.names.class_symbol(parent)?));
     }
@@ -520,7 +530,10 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             }
         }
     }
-    let cleanup = context.owns_cleanup(class.id);
+    if let Some(ty) = inline {
+        interfaces.extend(inline::markers(ty).iter().map(|marker| marker.to_string()));
+    }
+    let cleanup = inline.is_none() && context.owns_cleanup(class.id);
     if cleanup {
         interfaces.insert("__DoriaOwnedObject".to_string());
     }
@@ -530,6 +543,12 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
     }
     output.push_str(&header);
     output.push_str("\n{\n");
+    if let Some(ty) = inline {
+        inline::emit_members(context, ty, output)?;
+    }
+    if let Some(payload) = class.runtime_payload {
+        runtime::emit_members(context, payload, output)?;
+    }
     if let Some(descriptor) = class.error_descriptor {
         let descriptor = context
             .program
@@ -565,7 +584,7 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
             .type_hint(&property.ty)
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
-        if let mir::StaticValue::PayloadEnum(_) = &property.initializer {
+        if builds_object(&property.initializer) {
             // PHP builds no object in a property's declaration: the value
             // is built once every class exists.
             output.push_str(&format!("    public static {hint}${};\n", property.name));
@@ -611,6 +630,16 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
     Ok(())
 }
 
+/// Whether a static's value is an object, which PHP builds only once every
+/// class exists: the static is declared empty and assigned after the
+/// declarations.
+fn builds_object(value: &mir::StaticValue) -> bool {
+    matches!(
+        value,
+        mir::StaticValue::PayloadEnum(_) | mir::StaticValue::Scalar(mir::ScalarValue::Inline(_))
+    )
+}
+
 /// A static value as a PHP expression.
 pub(super) fn static_value(context: &Context<'_>, value: &mir::StaticValue) -> Emit<String> {
     Ok(match value {
@@ -624,7 +653,9 @@ pub(super) fn static_value(context: &Context<'_>, value: &mir::StaticValue) -> E
         }
         mir::StaticValue::String(value) => emit_php_string_literal(value),
         mir::StaticValue::Null => "null".into(),
-        mir::StaticValue::Scalar(mir::ScalarValue::Inline(_)) => return not_yet("inline values"),
+        mir::StaticValue::Scalar(mir::ScalarValue::Inline(value)) => {
+            inline::constant(context, *value)?
+        }
         mir::StaticValue::PayloadEnum(value) => enums::constant(context, value)?,
         mir::StaticValue::ForeignAggregate(_) => return not_yet("foreign code"),
     })
@@ -703,6 +734,16 @@ fn emit_entry(context: &Context<'_>, entry: &mir::Function) -> Emit<String> {
 pub(super) const RUNTIME: &str = r#"function __doria_string_hash(string $text): int
 {
     return unpack('J', hash('fnv1a64', $text, true))[1];
+}
+
+// Waits for one terminal event: `$kind` is the runtime's wait kind and
+// `$instant` the duration or deadline it waits for.
+function __doria_terminal_await_event(int $generation, int $kind, ?object $instant, ?object $cancellation): int
+{
+    return __doria_terminal_runtime()->dr_v1_terminal_await_event($generation, $kind,
+        $instant === null ? 0 : $instant->__doriaLowWord(),
+        $instant === null ? 0 : $instant->__doriaHighWord(),
+        $cancellation?->__doriaCancellationState());
 }
 
 // Doria reads a number from text trimmed of Unicode white space: an optional

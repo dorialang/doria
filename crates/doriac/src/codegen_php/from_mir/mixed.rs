@@ -32,7 +32,10 @@ impl Walk<'_, '_> {
             MixedTag::Enum(id) => self.enum_tag(id)?,
             MixedTag::PayloadEnum(ty) => self.enum_tag(ty.id)?,
             MixedTag::Function(id) => names.resolved_identity(&mir::Type::Function(id))?,
-            MixedTag::Inline(_) => return not_yet("inline values"),
+            MixedTag::Inline(ty) => {
+                let class = names.inline_class(ty)?;
+                format!("class:{}", self.context.class(class)?.name)
+            }
             MixedTag::Pointer(_) | MixedTag::ForeignAggregate(_) | MixedTag::Boundary(_) => {
                 return not_yet("foreign code");
             }

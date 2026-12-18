@@ -277,7 +277,7 @@ impl Walk<'_, '_> {
             | Statement::WriteStreamBytes { .. }
             | Statement::CompletePendingRequest { .. } => return not_yet("I/O operations"),
             Statement::AssignRegionIndex { .. } | Statement::CopyWithinByteRegion { .. } => {
-                return not_yet("byte regions");
+                self.region_statement(statement)?
             }
             Statement::BindClosureEnvironment {
                 environment,
@@ -293,7 +293,7 @@ impl Walk<'_, '_> {
             | Statement::DropWritableWeakReference { .. }
             | Statement::DropSharedReferenceAccess { .. } => return not_yet("shared references"),
             Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
-            Statement::DropInlineValue { .. } => return not_yet("inline values"),
+            Statement::DropInlineValue { local, ty, .. } => self.drop_inline_value(*local, *ty)?,
             Statement::Pointer { .. }
             | Statement::ForeignCall { .. }
             | Statement::ForeignField { .. }
@@ -350,7 +350,8 @@ impl Walk<'_, '_> {
             Rvalue::NullableInterface(value) => self.nullable_interface(&value.value),
             Rvalue::Mixed(value) => self.mixed(value),
             Rvalue::NullableMixed(value) => self.nullable_mixed(value),
-            Rvalue::Region(_) | Rvalue::NullableRegion(_) => not_yet("byte regions"),
+            Rvalue::Region(value) => self.byte_region(value),
+            Rvalue::NullableRegion(value) => self.nullable_region(value),
             Rvalue::Collection(value) => self.collection(value),
             Rvalue::NullableCollection(value) => self.nullable_collection(value),
             Rvalue::PayloadEnum(value) => self.payload_enum(value),
@@ -379,17 +380,22 @@ impl Walk<'_, '_> {
             ValueExpression::Float(value) => self.float(value),
             ValueExpression::Bool(value) => self.bool(value),
             ValueExpression::Enum(value) => self.enumeration(value),
-            ValueExpression::Inline(_) => not_yet("inline values"),
+            ValueExpression::Inline(value) => self.inline_value(value),
         }
     }
 
-    fn operand(&mut self, operand: &Operand) -> Emit<String> {
+    pub(super) fn operand(&mut self, operand: &Operand) -> Emit<String> {
         match operand {
             Operand::Scalar(value) => self.scalar(*value),
             Operand::Local(local) | Operand::NullablePayload(local) => self.local(*local),
             Operand::Property { object, property } => self.property(*object, *property),
             Operand::Static(id) => self.context.static_property(*id),
-            Operand::RegionLength(_) | Operand::RegionIndex { .. } => not_yet("byte regions"),
+            Operand::RegionLength(region) => self.region_length(*region),
+            Operand::RegionIndex {
+                region,
+                index,
+                index_span,
+            } => self.region_index(*region, index, *index_span),
             Operand::CollectionLength(collection) => self.collection_length(*collection),
             Operand::CollectionIndex {
                 index_span,
@@ -413,7 +419,7 @@ impl Walk<'_, '_> {
             ScalarValue::Float(value) => Ok(float_literal(value)),
             ScalarValue::Bool(value) => Ok(if value { "true" } else { "false" }.into()),
             ScalarValue::Enum(value) => self.context.names.enum_case(value),
-            ScalarValue::Inline(_) => not_yet("inline values"),
+            ScalarValue::Inline(value) => super::inline::constant(self.context, value),
         }
     }
 
@@ -535,10 +541,64 @@ impl Walk<'_, '_> {
                 let value = self.enumeration(value)?;
                 Ok(format!("{value}->value"))
             }
-            IntegerExpression::InlineWord(_) => not_yet("inline values"),
+            IntegerExpression::InlineWord(value) => self.inline_word(value),
             IntegerExpression::LastSystemCode => not_yet("system codes"),
-            IntegerExpression::CopyRegion { .. } => not_yet("byte regions"),
-            IntegerExpression::Terminal { .. } => not_yet("terminal operations"),
+            IntegerExpression::CopyRegion {
+                destination,
+                source,
+                span,
+            } => self.copy_region(destination, source, *span),
+            IntegerExpression::Terminal { call, .. } => self.terminal(*call),
+        }
+    }
+
+    /// One call into the terminal layer, which PHP output reaches through
+    /// the same native runtime as every other target.
+    fn terminal(&mut self, call: mir::TerminalCall) -> Emit<String> {
+        match call {
+            mir::TerminalCall::Operate {
+                operation,
+                first,
+                second,
+                text,
+            } => {
+                let text = self.local(text)?;
+                Ok(format!(
+                    "__doria_terminal_runtime()->dr_v1_host_terminal_operate({}, {}, {}, {text}, strlen({text}))",
+                    self.local(operation)?,
+                    self.local(first)?,
+                    self.local(second)?,
+                ))
+            }
+            mir::TerminalCall::AwaitEvent {
+                generation,
+                wait,
+                cancellation,
+            } => {
+                let Some(mir::Type::PayloadEnum(ty)) =
+                    self.function.locals.get(wait.0).map(|local| local.ty)
+                else {
+                    return malformed("a terminal wait is not an enum value");
+                };
+                let Some(definition) = self.context.program.enums.get(ty.id.0) else {
+                    return malformed(format!("MIR names missing enum#{}", ty.id.0));
+                };
+                let case = |name: &str| -> Emit<usize> {
+                    match definition.cases.iter().position(|case| case.name == name) {
+                        Some(index) => Ok(index),
+                        None => malformed(format!("a terminal wait has no case {name}")),
+                    }
+                };
+                let (immediate, after, until) = (case("Immediate")?, case("For")?, case("Until")?);
+                let wait = self.local(wait)?;
+                // The runtime's wait kinds: 0 immediate, 1 indefinite, 2 a
+                // duration, 3 a deadline.
+                Ok(format!(
+                    "__doria_terminal_await_event({}, match (true) {{ {wait}->__doriaMatchesCase({immediate}) => 0, {wait}->__doriaMatchesCase({after}) => 2, {wait}->__doriaMatchesCase({until}) => 3, default => 1 }}, {wait}->__doriaMatchesCase({after}) || {wait}->__doriaMatchesCase({until}) ? {wait}->__doriaPayloadAt(0) : null, {})",
+                    self.local(generation)?,
+                    self.local(cancellation)?,
+                ))
+            }
         }
     }
 
@@ -612,6 +672,10 @@ impl Walk<'_, '_> {
                     }
                     ScalarType::Enum(_) if !ordering => {
                         Ok(format!("{left} {} {right}", comparison(*op)))
+                    }
+                    ScalarType::Inline(_) if !ordering => {
+                        let negate = if *op == CompareOp::NotEqual { "!" } else { "" };
+                        Ok(format!("{negate}__doria_equal({left}, {right})"))
                     }
                     _ => not_yet("comparisons of this kind"),
                 }
@@ -704,7 +768,10 @@ impl Walk<'_, '_> {
                 let value = self.nullable_interface(&value.value)?;
                 Ok(format!("({value} !== null)"))
             }
-            BoolExpression::CancellationRequested { .. } => not_yet("cancellation"),
+            BoolExpression::CancellationRequested { source } => {
+                let source = self.local(*source)?;
+                Ok(format!("{source}->__doriaCancellationRequested()"))
+            }
             BoolExpression::CollectionHas {
                 collection,
                 value,
@@ -717,8 +784,15 @@ impl Walk<'_, '_> {
                 let value = self.nullable_collection(value)?;
                 Ok(format!("({value} !== null)"))
             }
-            BoolExpression::CollectionEqual { .. } => not_yet("byte regions"),
-            BoolExpression::NullableByteRegionIsPresent(_) => not_yet("byte regions"),
+            BoolExpression::CollectionEqual { left, right } => {
+                let left = self.local(*left)?;
+                let right = self.local(*right)?;
+                Ok(format!("__doria_equal({left}, {right})"))
+            }
+            BoolExpression::NullableByteRegionIsPresent(value) => {
+                let value = self.nullable_region(value)?;
+                Ok(format!("{value} !== null"))
+            }
             BoolExpression::NullableSharedReferenceIsPresent(_)
             | BoolExpression::NullableWeakReferenceIsPresent(_)
             | BoolExpression::NullableWritableSharedReferenceIsPresent(_)
@@ -893,9 +967,12 @@ impl Walk<'_, '_> {
         })
     }
 
-    fn nullable_scalar(&mut self, value: &NullableScalarExpression) -> Emit<String> {
+    pub(super) fn nullable_scalar(&mut self, value: &NullableScalarExpression) -> Emit<String> {
         match value {
             NullableScalarExpression::Null(_) => Ok("null".into()),
+            NullableScalarExpression::InlineClaim { ty, value, mode } => {
+                self.inline_claim(*ty, value, *mode)
+            }
             NullableScalarExpression::Value(value) => self.value(value),
             NullableScalarExpression::Local { local, .. } => self.local(*local),
             NullableScalarExpression::Property {
@@ -1628,6 +1705,41 @@ impl Walk<'_, '_> {
     /// A checked I/O operation as a PHP expression: a call of the shared
     /// runtime's helper, which throws the checked Error and reports `span`.
     pub(super) fn io(&mut self, operation: &mir::CheckedIoOperation, span: Span) -> Emit<String> {
+        let byte_operation = match operation {
+            mir::CheckedIoOperation::ReadFile { path, bytes: true } => {
+                Some((2, self.string(path)?, "null".to_string()))
+            }
+            mir::CheckedIoOperation::ReadStdinBytes => Some((3, "null".into(), "null".into())),
+            mir::CheckedIoOperation::WriteFile {
+                path,
+                contents: mir::IoContents::Bytes(bytes),
+                append,
+            } => Some((
+                if *append { 5 } else { 4 },
+                self.string(path)?,
+                self.local(*bytes)?,
+            )),
+            mir::CheckedIoOperation::WriteStream {
+                contents: mir::IoContents::Bytes(bytes),
+                stderr,
+            } => Some((
+                if *stderr { 7 } else { 6 },
+                "null".into(),
+                self.local(*bytes)?,
+            )),
+            _ => None,
+        };
+        if let Some((code, path, contents)) = byte_operation {
+            // The shared runtime's byte operations: 2 reads a file, 3 reads
+            // standard input, 4 writes and 5 appends to a file, 6 and 7
+            // write standard output and standard error.
+            return Ok(format!(
+                "__DoriaNativeStandardIo::get()->intrinsic({code}, {path}, {contents}, {}, {}, {})",
+                self.location(span, span.start),
+                self.location(span, span.end),
+                self.callable
+            ));
+        }
         let (helper, arguments) = match operation {
             mir::CheckedIoOperation::WriteStream {
                 contents: mir::IoContents::Format(format),
@@ -1667,8 +1779,6 @@ impl Walk<'_, '_> {
                 };
                 (helper.into(), vec![path, contents])
             }
-            mir::CheckedIoOperation::ReadFile { bytes: true, .. }
-            | mir::CheckedIoOperation::ReadStdinBytes => return not_yet("collections"),
             _ => return not_yet("I/O operations"),
         };
         // The stream writers take the location positionally; the file and

@@ -185,7 +185,10 @@ impl Walk<'_, '_> {
                     fields.join(", ")
                 ))
             }
-            PayloadEnumExpression::Use { place, mode, .. } => self.payload_place(place, *mode),
+            PayloadEnumExpression::Use { ty, place, mode } => {
+                let value = self.payload_place(place, *mode)?;
+                self.payload_copy(ty, *mode, value, false)
+            }
             PayloadEnumExpression::Call {
                 function,
                 args,
@@ -207,8 +210,9 @@ impl Walk<'_, '_> {
         match value {
             NullablePayloadEnumExpression::Null(_) => Ok("null".into()),
             NullablePayloadEnumExpression::Value(value) => self.payload_enum(value),
-            NullablePayloadEnumExpression::Use { place, mode, .. } => {
-                self.payload_place(place, *mode)
+            NullablePayloadEnumExpression::Use { ty, place, mode } => {
+                let value = self.payload_place(place, *mode)?;
+                self.payload_copy(ty, *mode, value, true)
             }
             NullablePayloadEnumExpression::Call {
                 function,
@@ -233,6 +237,28 @@ impl Walk<'_, '_> {
 
     /// A read of a payload enum place. A move out of a local leaves it
     /// empty when the value has cleanup; every other use shares the object.
+    /// `value` read with the claim `mode` takes: a copy of a value whose
+    /// fields own cleanup is a new value holding copies of the fields.
+    fn payload_copy(
+        &self,
+        ty: &mir::PayloadEnumType,
+        mode: PayloadEnumUseMode,
+        value: String,
+        nullable: bool,
+    ) -> Emit<String> {
+        if mode != PayloadEnumUseMode::Copy {
+            return Ok(value);
+        }
+        let Some(definition) = self.context.program.enums.get(ty.id.0) else {
+            return malformed(format!("MIR names missing enum#{}", ty.id.0));
+        };
+        if !owns_cleanup(self.context, definition) {
+            return Ok(value);
+        }
+        let access = if nullable { "?->" } else { "->" };
+        Ok(format!("{value}{access}__doriaCopy()"))
+    }
+
     fn payload_place(
         &mut self,
         place: &PayloadEnumPlace,
