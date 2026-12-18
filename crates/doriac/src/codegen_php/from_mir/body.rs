@@ -619,10 +619,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 failure,
                 span,
             } => {
-                if result.is_some() {
-                    return not_yet("I/O operations with results");
-                }
-                let line = self.io(operation, *span)?;
+                let operation = self.io(operation, *span)?;
+                let line = self.assign_result(*result, operation)?;
                 self.checked(&line, *error, *failure, Some(*span))?;
                 self.target(None, *success)
             }

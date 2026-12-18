@@ -1043,22 +1043,53 @@ impl Walk<'_, '_> {
         Ok(self.sited(Callee::New(symbol), arguments, span))
     }
 
+    /// A checked I/O operation as a PHP expression: a call of the shared
+    /// runtime's helper, which throws the checked Error and reports `span`.
     pub(super) fn io(&mut self, operation: &mir::CheckedIoOperation, span: Span) -> Emit<String> {
-        match operation {
+        let (helper, arguments) = match operation {
             mir::CheckedIoOperation::WriteStream { contents, stderr } => {
-                let mir::IoContents::String(contents) = contents else {
-                    return not_yet("formatted output");
-                };
-                let contents = self.string(contents)?;
+                let contents = self.io_contents(contents)?;
                 let stream = if *stderr { "stderr" } else { "stdout" };
-                Ok(format!(
-                    "__doria_write_{stream}({contents}, {}, {}, {});",
-                    self.location(span, span.start),
-                    self.location(span, span.end),
-                    self.callable
-                ))
+                (format!("__doria_write_{stream}"), vec![contents])
             }
-            _ => not_yet("I/O operations"),
+            mir::CheckedIoOperation::ReadLine { prompt } => {
+                ("__doria_read_line".into(), vec![self.string(prompt)?])
+            }
+            mir::CheckedIoOperation::ReadFile { path, bytes: false } => {
+                ("__doria_read_file".into(), vec![self.string(path)?])
+            }
+            mir::CheckedIoOperation::WriteFile {
+                path,
+                contents,
+                append,
+            } => {
+                let path = self.string(path)?;
+                let contents = self.io_contents(contents)?;
+                let helper = if *append {
+                    "__doria_append_file"
+                } else {
+                    "__doria_write_file"
+                };
+                (helper.into(), vec![path, contents])
+            }
+            mir::CheckedIoOperation::ReadFile { bytes: true, .. }
+            | mir::CheckedIoOperation::ReadStdinBytes => return not_yet("collections"),
+            _ => return not_yet("I/O operations"),
+        };
+        Ok(format!(
+            "{helper}({}, {}, {}, {})",
+            arguments.join(", "),
+            self.location(span, span.start),
+            self.location(span, span.end),
+            self.callable
+        ))
+    }
+
+    fn io_contents(&mut self, contents: &mir::IoContents) -> Emit<String> {
+        match contents {
+            mir::IoContents::String(contents) => self.string(contents),
+            mir::IoContents::Format(_) => not_yet("formatted output"),
+            mir::IoContents::Bytes(_) => not_yet("collections"),
         }
     }
 }

@@ -48,7 +48,6 @@ const NOT_YET_COVERED: &[&str] = &[
     "formatted output",
     "grouped assignment",
     "I/O operations",
-    "I/O operations with results",
     "inline value classes",
     "inline values",
     "interface values of values",
