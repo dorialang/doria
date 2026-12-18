@@ -4444,6 +4444,32 @@ function main(): int {
 }
 
 #[test]
+fn branching_results_box_into_mixed_and_shared_receivers() {
+    let source = r#"
+interface Reading { function read(int $number): int; }
+class Reader implements Reading {
+    function __construct(int $bias) {}
+    function read(int $number): int { return $this->bias + $number; }
+}
+function describe(mixed $value): string {
+    if ($value is int) { return "int {$value}"; }
+    if ($value is string) { return "string {$value}"; }
+    return "other";
+}
+function main(): void {
+    let $flag = true;
+    SharedReference<Reading> $shared = shared new Reader(11);
+    echo describe(when ($flag): int { return 11; } else { return 13; }) . "\n";
+    echo describe(match ($flag) { true => "yes", false => "no", }) . "\n";
+    echo (when ($flag): SharedReference<Reading> { return $shared; } else { return $shared; })->read(2);
+}
+"#;
+    let output = interpret(source);
+    assert_eq!(output.stdout, b"int 11\nstring yes\n13");
+    assert!(!lower_object(source).is_empty());
+}
+
+#[test]
 fn constant_table_holds_every_declaration_with_its_folded_value() {
     let source = r#"
 enum Color { case Red; case Green; }

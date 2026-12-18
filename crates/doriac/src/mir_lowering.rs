@@ -16680,7 +16680,77 @@ fn lower_branching_rvalue(
             "branching lowering requires match, when, coalesce, or a short-circuit boolean expression"
         ),
     }?;
+    if matches!(expected, mir::Type::Mixed | mir::Type::NullableMixed)
+        && !matches!(result, mir::Type::Mixed | mir::Type::NullableMixed)
+    {
+        let boxed = box_mixed_payload(expr, value, transfer, context)?;
+        return Ok(if expected == mir::Type::NullableMixed {
+            mir::Rvalue::NullableMixed(mir::NullableMixedExpression::Mixed(boxed))
+        } else {
+            mir::Rvalue::Mixed(boxed)
+        });
+    }
     adapt_return_value(value, expected, expr.span(), &context.collection_registry)
+}
+
+/// The `mixed` box of `value`, the lowered value of `expr` in its own
+/// checked type. Every boxing site uses this one rule for the box's tag and
+/// for whether the box owns its payload: `lower_mixed_expression` after
+/// lowering an operand in its type, and `lower_branching_rvalue` after
+/// merging the arms of a branching expression in its type.
+fn box_mixed_payload(
+    expr: &hir::Expr,
+    value: mir::Rvalue,
+    transfer: bool,
+    context: &mut LoweringContext,
+) -> DiagnosticResult<mir::MixedExpression> {
+    match value {
+        mir::Rvalue::Value(value) => {
+            let checked = context.resolved_expression_type(expr)?;
+            let tag =
+                context.mixed_tag(mir::Type::Scalar(value.ty()), Some(&checked), expr.span())?;
+            Ok(mir::MixedExpression::BoxValue { value, tag })
+        }
+        mir::Rvalue::String(value) => {
+            let payload_owned = transfer || !value.is_borrowed_place();
+            Ok(mir::MixedExpression::BoxString {
+                value,
+                payload_owned,
+            })
+        }
+        mir::Rvalue::Interface(value) => {
+            let payload_owned = !value.value.is_borrowed();
+            Ok(mir::MixedExpression::BoxInterface {
+                value: Box::new(value),
+                payload_owned,
+            })
+        }
+        mir::Rvalue::Class(value) => {
+            let payload_owned = transfer || value.owned_temporary_class().is_some();
+            Ok(mir::MixedExpression::BoxClass {
+                value,
+                payload_owned,
+            })
+        }
+        mir::Rvalue::PayloadEnum(value) => Ok(mir::MixedExpression::BoxPayloadEnum {
+            value: Box::new(value),
+        }),
+        mir::Rvalue::Function(value) => {
+            let payload_owned = !mir::function_expression_is_borrowed(&value);
+            Ok(mir::MixedExpression::BoxFunction {
+                value: Box::new(value),
+                payload_owned,
+            })
+        }
+        value => Err(vec![Diagnostic::unsupported_stage(
+            "M1101",
+            format!(
+                "boxing a `{}` value into `mixed` is not supported",
+                value.ty()
+            ),
+            expr.span(),
+        )]),
+    }
 }
 
 fn lower_short_circuit_bool_rvalue(
@@ -23829,9 +23899,10 @@ fn lower_mixed_expression(
         .contains_key(&expr.span())
     {
         if let mir::Type::PayloadEnum(ty) = context.expression_type(expr)? {
-            return Ok(mir::MixedExpression::BoxPayloadEnum {
-                value: Box::new(lower_payload_enum_expression(expr, ty, transfer, context)?),
-            });
+            let value = mir::Rvalue::PayloadEnum(lower_payload_enum_expression(
+                expr, ty, transfer, context,
+            )?);
+            return box_mixed_payload(expr, value, transfer, context);
         }
     }
     if let (
@@ -23860,48 +23931,38 @@ fn lower_mixed_expression(
         mir::Type::Region(_) | mir::Type::NullableRegion(_) => {
             unreachable!("byte region boxing is rejected by semantic lifetime checking")
         }
-        ty @ mir::Type::Scalar(_) => {
-            let checked = context.resolved_expression_type(expr)?;
-            let tag = context.mixed_tag(ty, Some(&checked), expr.span())?;
-            Ok(mir::MixedExpression::BoxValue {
-                value: lower_value_expression(expr, context)?,
-                tag,
-            })
+        mir::Type::Scalar(_) => {
+            let value = mir::Rvalue::Value(lower_value_expression(expr, context)?);
+            box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::String => {
-            let value = lower_string_expression(expr, context)?;
-            let payload_owned = transfer || !value.is_borrowed_place();
-            Ok(mir::MixedExpression::BoxString {
-                value,
-                payload_owned,
-            })
+            let value = mir::Rvalue::String(lower_string_expression(expr, context)?);
+            box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::Interface(interface) => {
             let value = lower_interface_expression(expr, interface, transfer, context)?;
-            let payload_owned = !value.is_borrowed();
-            Ok(mir::MixedExpression::BoxInterface {
-                value: Box::new(mir::InterfaceExpression { interface, value }),
-                payload_owned,
-            })
+            let value = mir::Rvalue::Interface(mir::InterfaceExpression { interface, value });
+            box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::Class(class) => {
-            let value = lower_class_expression(expr, class, transfer, context)?;
-            let payload_owned = transfer || value.owned_temporary_class().is_some();
-            Ok(mir::MixedExpression::BoxClass {
-                value,
-                payload_owned,
-            })
+            let value =
+                mir::Rvalue::Class(lower_class_expression(expr, class, transfer, context)?);
+            box_mixed_payload(expr, value, transfer, context)
         }
-        mir::Type::PayloadEnum(ty) => Ok(mir::MixedExpression::BoxPayloadEnum {
-            value: Box::new(lower_payload_enum_expression(expr, ty, transfer, context)?),
-        }),
+        mir::Type::PayloadEnum(ty) => {
+            let value = mir::Rvalue::PayloadEnum(lower_payload_enum_expression(
+                expr, ty, transfer, context,
+            )?);
+            box_mixed_payload(expr, value, transfer, context)
+        }
         mir::Type::Function(function_type) => {
-            let value = lower_function_expression(expr, function_type, transfer, context)?;
-            let payload_owned = !mir::function_expression_is_borrowed(&value);
-            Ok(mir::MixedExpression::BoxFunction {
-                value: Box::new(value),
-                payload_owned,
-            })
+            let value = mir::Rvalue::Function(lower_function_expression(
+                expr,
+                function_type,
+                transfer,
+                context,
+            )?);
+            box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::Mixed => Err(vec![unsupported(
             expr.span(),
@@ -27252,6 +27313,22 @@ fn lower_shared_reference_expression(
         transfer,
         context,
     )? {
+        return Ok(value);
+    }
+    let inner = unparenthesized_place(expr, context);
+    if is_branching_expr(inner) {
+        let mir::Rvalue::SharedReference(value) = lower_branching_rvalue(
+            inner,
+            mir::Type::SharedReference(expected),
+            transfer,
+            context,
+        )?
+        else {
+            return Err(vec![unsupported(
+                expr.span(),
+                "branching expression does not produce the expected shared reference",
+            )]);
+        };
         return Ok(value);
     }
     if let Some((collection, index, value_type)) = lower_list_remove_at(expr, context)? {
