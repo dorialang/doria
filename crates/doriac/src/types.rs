@@ -103,23 +103,8 @@ impl CollectionFamily {
     }
 }
 
-/// Preserve compiler-checked nominal kinds when substituting source type syntax.
-pub(crate) fn resolve_nominal_kinds<I>(
-    ty: ResolvedType,
-    enums: &HashMap<ClassType<ResolvedType>, crate::enums::EnumType>,
-    interfaces: &HashMap<crate::types::InterfaceType<ResolvedType>, I>,
-) -> ResolvedType {
-    resolve_nominal_kinds_with(ty, &|nominal| {
-        if let Some(definition) = enums.get(&nominal) {
-            ResolvedType::Enum(definition.clone())
-        } else if interfaces.contains_key(&nominal) {
-            ResolvedType::Interface(nominal)
-        } else {
-            ResolvedType::Class(nominal)
-        }
-    })
-}
-
+/// Preserve compiler-checked nominal kinds when substituting source type
+/// syntax. `resolve` names the kind of each nominal type.
 pub(crate) fn resolve_nominal_kinds_with(
     ty: ResolvedType,
     resolve: &impl Fn(ClassType<ResolvedType>) -> ResolvedType,
@@ -1520,6 +1505,23 @@ mod specialization_tests {
         assert_ne!(plain_id, concrete_id);
         assert_eq!(types.display(plain_id), "Packet");
         assert_eq!(types.resolved(plain_id), plain);
+    }
+
+    /// Resolves each nominal type from enum and interface tables.
+    fn resolve_nominal_kinds<I>(
+        ty: ResolvedType,
+        enums: &HashMap<ClassType<ResolvedType>, crate::enums::EnumType>,
+        interfaces: &HashMap<InterfaceType<ResolvedType>, I>,
+    ) -> ResolvedType {
+        resolve_nominal_kinds_with(ty, &|nominal| {
+            if let Some(definition) = enums.get(&nominal) {
+                ResolvedType::Enum(definition.clone())
+            } else if interfaces.contains_key(&nominal) {
+                ResolvedType::Interface(nominal)
+            } else {
+                ResolvedType::Class(nominal)
+            }
+        })
     }
 
     #[test]

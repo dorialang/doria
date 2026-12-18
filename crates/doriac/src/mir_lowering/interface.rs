@@ -1250,7 +1250,7 @@ mod tests {
         let hir = checked_hir(text, scope);
         let mir = lower_program(&hir).unwrap();
         crate::mir_validation::validate_program(&mir).unwrap();
-        let php = crate::codegen_php::generate(&hir, Some(&mir)).unwrap();
+        let php = crate::codegen_php::generate(&mir).unwrap();
         let directory = test_directory();
         let file = directory.join("program.php");
         std::fs::write(&file, &php).unwrap();
@@ -1718,15 +1718,6 @@ function main(): void { Base $first = new Child(); Base $second = new Inherited(
         assert_native_output(&program, &output.stdout);
         assert_php_output(source, &output.stdout);
         assert_eq!(program.closure_descriptors.len(), 3);
-        let plan = crate::php_closure::PhpClosurePlan::build(&hir, Some(&program));
-        assert_eq!(plan.descriptors.len(), 3);
-        for descriptor in &program.closure_descriptors {
-            assert_eq!(
-                plan.descriptor(descriptor.source_closure, Some(descriptor.source_instance))
-                    .descriptor,
-                descriptor.id
-            );
-        }
         let mut duplicate = program.clone();
         duplicate.closure_descriptors[1].source_instance =
             duplicate.closure_descriptors[0].source_instance;
@@ -1738,16 +1729,14 @@ function main(): void { Base $first = new Child(); Base $second = new Inherited(
     }
 
     #[test]
-    fn php_closure_planning_walks_receivers_loop_clauses_and_finalizers() {
+    fn closure_lifetimes_through_receivers_loop_clauses_and_finalizers_match() {
         let source = include_str!(
             "../../../../examples/native/main_stage35_interface_closure_lifetimes.doria"
         );
         let hir = checked_hir(source, crate::build_plan::SourceScope::Main);
         let program = lower_program(&hir).unwrap();
         crate::mir_validation::validate_program(&program).unwrap();
-        let plan = crate::php_closure::PhpClosurePlan::build(&hir, Some(&program));
-        assert_eq!(plan.closures.len(), hir.semantic_info.closures.len());
-        assert_eq!(plan.closures.len(), 5);
+        assert_eq!(hir.semantic_info.closures.len(), 5);
         let output = crate::mir_interpreter::interpret(&program).unwrap();
         assert_eq!(output.stdout, b"1drop;3drop;4drop;");
         assert_native_output(&program, &output.stdout);

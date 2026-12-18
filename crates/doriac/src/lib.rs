@@ -75,7 +75,6 @@ pub mod numeric;
 pub mod ownership;
 pub mod parser;
 pub mod performance;
-mod php_closure;
 pub mod pointer_intrinsics;
 pub mod property_hooks;
 pub mod return_analysis;

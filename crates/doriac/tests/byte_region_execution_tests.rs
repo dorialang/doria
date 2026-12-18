@@ -670,7 +670,7 @@ function main(): void {
 }
 
 #[test]
-fn set_helper_loans_execute_natively_and_preserve_the_php_method_boundary() {
+fn set_helper_loans_execute_natively_and_in_php() {
     let body = r#"
 class Pair {
     writable Set<int> $left = Set::from([]);
@@ -697,12 +697,11 @@ function main(): void {
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&mir, profile, "true:false;false:true;");
     }
-    let errors = doriac::compile_source_to_php(PATH, &source).unwrap_err();
-    assert!(
-        errors.iter().any(|error| error.code == "B2301"
-            && error.message.contains("collection method `add`")),
-        "{errors:#?}"
-    );
+    if let Some(output) = php(&source) {
+        assert_eq!(output.status.code(), Some(0), "{source}\n{output:?}");
+        assert_eq!(output.stdout, b"true:false;false:true;", "{source}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
 }
 
 #[test]

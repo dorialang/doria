@@ -424,7 +424,6 @@ fn parameter_defaults(
 }
 
 /// Writes one PHP function or method.
-
 pub(super) fn emit_function(
     context: &Context<'_>,
     function: &mir::Function,
@@ -1821,9 +1820,21 @@ impl<'c, 'a> Walk<'c, 'a> {
             (mir::ForeachIterationKind::DictionaryKey, Some(first)) => Some(self.local(first)?),
             _ => None,
         };
+        // A writable binding that borrows its element in place binds a
+        // PHP reference to it, so writes through the binding reach the
+        // collection.
+        let borrowed = self.reference_locals.contains(&plan.value_binding);
+        // The binding outlives the loop in PHP; it stops naming the last
+        // element.
+        let release = borrowed.then(|| format!("unset({value});"));
+        let element = if borrowed {
+            format!("&{value}")
+        } else {
+            value.clone()
+        };
         let binding = match &key {
-            Some(key) => format!("{key} => {value}"),
-            None => value.clone(),
+            Some(key) => format!("{key} => {element}"),
+            None => element,
         };
         self.open(&format!("foreach ({iterable} as {binding}) {{"));
         let read_key = match (key, plan.projection) {
@@ -1853,6 +1864,9 @@ impl<'c, 'a> Walk<'c, 'a> {
             Ok(())
         })?;
         self.close("}");
+        if let Some(release) = release {
+            self.line(&release);
+        }
         Ok(())
     }
 

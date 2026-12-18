@@ -2771,7 +2771,7 @@ entries. Focused regressions cover catches, lifecycle calls, traits and callback
 This preserves the accepted source contracts above;
 fresh Linux/Windows execution and broader regression verification remain open.
 
-The PHP backend is currently implemented as a compatibility/debugging backend. It emits `<?php` and lowers Doria-only syntax away:
+The PHP backend is currently implemented as a compatibility/debugging backend. It writes `<?php` from the validated MIR program every other target runs, so Doria-only syntax is gone before it starts:
 
 - `let` is removed.
 - `writable` is removed.
@@ -2780,7 +2780,8 @@ The PHP backend is currently implemented as a compatibility/debugging backend. I
 - Doria readonly/writable rules are enforced before Doria IR lowering and backend emission, not at PHP runtime.
 - Every integer width keeps its exact Doria behavior in PHP output when the operands' types are known to the compiler: checked `+`, `-`, `*` and unary `-`; `/` and `%` with their zero-divisor and overflow panics; `<<` and `>>` with the shift-count panic; `&`, `|`, `^` and `~`; their compound assignments; and `Target::from(value)` conversions between integer widths with the out-of-range panic. Panic codes, messages and the operand a panic points at match the native targets.
 - `uint64` uses all 64 bits of a PHP integer as a private bit pattern, never a floating-point conversion. Its arithmetic, division, shifts, comparison, display and collection ordering are computed on that pattern.
-- An integer operation whose operand types the backend cannot establish produces a clear backend unsupported-feature diagnostic rather than PHP behavior that differs from Doria's.
+- MIR gives every integer operation its operand types, so each one keeps its Doria behavior.
+- A valid program PHP output cannot keep the behavior of gets a PHP-only diagnostic naming the construct: B2501 for the Unicode `String` operations, B2301 for typed array regions, B2001 for a class constant named `class`, and B4601 for a `Set`, `Dictionary` or `SortedDictionary` keyed by an enum.
 - Both float widths keep their exact Doria behavior in PHP output. A `float32` is carried in a PHP float that always holds a binary32 value: its literals and constants are that value, and each `+`, `-`, `*`, `/`, compound assignment, `++` and `--` is computed in binary64 and rounded once to binary32, which equals the binary32 operation. `Int::toFloat` rounds to nearest with ties to even, and `Float::toInt` truncates toward zero with the P1110 panic on NaN, an infinity or a value outside `int`.
 - Float display in PHP output is the canonical text of the native targets at the value's own width, and `%f` is the exact value rounded to the requested fraction digits with ties to even. Both are computed from the value's exact decimal expansion, never by PHP's float-to-string conversion.
 

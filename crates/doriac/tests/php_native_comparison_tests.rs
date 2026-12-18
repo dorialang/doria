@@ -82,14 +82,15 @@ fn programs() -> Vec<PathBuf> {
 }
 
 /// Runs `command` in `directory` with no input, for at most 20 seconds.
+/// The compiler's launch policy retries a native program another worker's
+/// fork still holds open for writing.
 fn run(mut command: Command, directory: &ExecutionDirectory) -> Run {
-    let mut child = command
+    command
         .current_dir(directory.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the program starts");
+        .stderr(Stdio::piped());
+    let mut child = doriac::native_process::spawn(&mut command).expect("the program starts");
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
     let out = std::thread::spawn(move || {

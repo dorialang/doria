@@ -11,35 +11,30 @@
 //! it back after, and the exit the region took continues as the source
 //! statement at the unsafe site would.
 
-use super::*;
-use crate::foreign::UnsafeContextFact;
+use super::{emit_php_string_literal, hex_bytes};
+use crate::backend::BackendError;
+use crate::diagnostics::Diagnostic;
+use crate::mir;
+use crate::numeric::{FloatType, IntegerType};
+use crate::source::Span;
 
-/// The companion plan PHP emission reads at each unsafe site.
+/// The companion plan of a program with unsafe regions.
 #[derive(Debug)]
 pub(super) struct Sites {
     program: mir::Program,
-    compilation_context: crate::names::CompilationContext,
-    compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
-    unsafe_contexts: HashMap<Span, UnsafeContextFact>,
 }
 
 impl Sites {
     /// The plan of a program whose MIR has a companion; `None` without one.
-    pub(super) fn build(
-        program: &Program,
-        mir: Option<&mir::Program>,
-    ) -> Result<Option<Rc<Self>>, BackendError> {
-        let Some(mir) = mir.filter(|mir| !mir.companion.regions.is_empty()) else {
+    pub(super) fn build(program: &mir::Program) -> Result<Option<Self>, BackendError> {
+        if program.companion.regions.is_empty() {
             return Ok(None);
-        };
+        }
         let sites = Self {
-            program: mir.clone(),
-            compilation_context: program.semantic_info.compilation_context.clone(),
-            compilation_contexts: program.semantic_info.compilation_contexts.clone(),
-            unsafe_contexts: program.semantic_info.unsafe_contexts.clone(),
+            program: program.clone(),
         };
         sites.check_supported()?;
-        Ok(Some(Rc::new(sites)))
+        Ok(Some(sites))
     }
 
     pub(super) fn program(&self) -> &mir::Program {
@@ -119,33 +114,6 @@ impl Sites {
         let lowering = region.lowerings[0];
         let function = &self.program.functions[lowering.function.0];
         (function, &function.unsafe_regions[lowering.region])
-    }
-
-    /// The companion region of the unsafe context at `span` in the
-    /// specialization with `substitutions`, with its first lowering.
-    fn region_at(
-        &self,
-        span: Span,
-        form: crate::foreign::UnsafeContextForm,
-        substitutions: &HashMap<String, ResolvedType>,
-    ) -> Option<(usize, &mir::Function, &mir::UnsafeRegion)> {
-        let fact = self
-            .unsafe_contexts
-            .get(&span)
-            .filter(|fact| fact.form == form)?;
-        let compilation = self
-            .compilation_contexts
-            .get(&fact.span.source)
-            .unwrap_or(&self.compilation_context);
-        let id = crate::foreign::region_identity(compilation, fact.span, substitutions);
-        let index = self
-            .program
-            .companion
-            .regions
-            .iter()
-            .position(|region| region.id == id)?;
-        let (function, region) = self.lowering(&self.program.companion.regions[index]);
-        Some((index, function, region))
     }
 }
 
@@ -242,12 +210,8 @@ fn declarations(program: &mir::Program) -> String {
 }
 
 /// Emits the companion's loader and host after the shared runtime's.
-pub(super) fn emit_runtime(
-    output: &mut String,
-    program: &Program,
-    sites: &Sites,
-) -> Result<(), BackendError> {
-    let source = crate::source::SourceFile::new(&program.source_path, &program.source_text);
+pub(super) fn emit_runtime(output: &mut String, sites: &Sites) -> Result<(), BackendError> {
+    let source = &sites.program().source;
     output.push_str("$__doria_native_failures += [\n");
     for (key, explanation) in [
         ("companionMissing", "The native companion library or its sidecar is missing or unreadable."),
@@ -265,7 +229,7 @@ pub(super) fn emit_runtime(
         output.push_str(&format!(
             "    {} => {},\n",
             emit_php_string_literal(key),
-            emit_php_string_literal(&(diagnostic.render(&source) + "\n"))
+            emit_php_string_literal(&(diagnostic.render(source) + "\n"))
         ));
     }
     output.push_str("];\n");
@@ -306,151 +270,6 @@ pub(super) fn emit_runtime(
             ),
     );
     Ok(())
-}
-
-/// The PHP frame entries a region call starts with: every local it takes
-/// from its surroundings that lowers a source binding, from that binding's
-/// place, as `[local => value, ...]`; and the places each output that lowers a
-/// binding goes back to after the call, as `(local, place)`.
-fn frame_exchange(
-    function: &mir::Function,
-    region: &mir::UnsafeRegion,
-    scopes: &PhpNameScopes,
-) -> (String, Vec<(mir::LocalId, String)>) {
-    let place = |local: mir::LocalId| {
-        function.locals[local.0].binding.map(|binding| {
-            scopes.place(binding).map_or_else(
-                || {
-                    let declaration = scopes
-                        .closure_plan
-                        .binding_resolution
-                        .declarations_by_id
-                        .get(&binding)
-                        .expect("a MIR local names a declared binding");
-                    format!("${}", scopes.php_name(&declaration.name))
-                },
-                PhpBindingPlace::read,
-            )
-        })
-    };
-    // A region reads only the locals its own code names, which lower
-    // source bindings. An input that lowers none (its result, or a
-    // temporary the statement around it destroys) gets its value inside
-    // the region, so it starts with none.
-    let seeds = region
-        .inputs
-        .iter()
-        .filter_map(|input| place(input.local).map(|read| format!("{} => {read}", input.local.0)))
-        .collect::<Vec<_>>();
-    let writes = region
-        .outputs
-        .iter()
-        .filter_map(|output| place(output.local).map(|place| (output.local, place)))
-        .collect();
-    (format!("[{}]", seeds.join(", ")), writes)
-}
-
-/// Emits `unsafe { }` at `block` as a region call, when the block is one.
-pub(super) fn emit_region_block(
-    block: &Block,
-    output: &mut String,
-    indent: usize,
-    scopes: &mut PhpNameScopes,
-) -> bool {
-    emit_region_statement(
-        block.span,
-        crate::foreign::UnsafeContextForm::Block,
-        output,
-        indent,
-        scopes,
-    )
-}
-
-/// Emits `unsafe(<expression>);` as a region call, when `expr` is one.
-pub(super) fn emit_region_expression_statement(
-    expr: &Expr,
-    output: &mut String,
-    indent: usize,
-    scopes: &mut PhpNameScopes,
-) -> bool {
-    let Expr::Grouped { span, .. } = expr else {
-        return false;
-    };
-    emit_region_statement(
-        *span,
-        crate::foreign::UnsafeContextForm::Expression,
-        output,
-        indent,
-        scopes,
-    )
-}
-
-fn emit_region_statement(
-    span: Span,
-    form: crate::foreign::UnsafeContextForm,
-    output: &mut String,
-    indent: usize,
-    scopes: &mut PhpNameScopes,
-) -> bool {
-    let Some(sites) = scopes.companion.clone() else {
-        return false;
-    };
-    let Some((index, function, region)) = sites.region_at(span, form, &scopes.substitutions) else {
-        return false;
-    };
-    let frame = scopes.fresh_temp("__doria_region");
-    let (seeds, writes) = frame_exchange(function, region, scopes);
-    writeln(
-        output,
-        indent,
-        &format!("${frame} = __DoriaCompanion::run({index}, {seeds});"),
-    );
-    for (local, place) in writes {
-        writeln(output, indent, &format!("{place} = ${frame}[{}];", local.0));
-    }
-    for (position, exit) in region.exits.iter().enumerate() {
-        let transfer = match exit.kind {
-            mir::UnsafeRegionExitKind::Break => "break;",
-            mir::UnsafeRegionExitKind::Continue => "continue;",
-            mir::UnsafeRegionExitKind::Return | mir::UnsafeRegionExitKind::CheckedError { .. } => {
-                unreachable!("the companion plan check admits only break and continue exits")
-            }
-        };
-        writeln(
-            output,
-            indent,
-            &format!("if (${frame}[-1] === {position}) {{ {transfer} }}"),
-        );
-    }
-    true
-}
-
-/// `unsafe(<expression>)` as a value: one PHP expression that calls the
-/// region, gives its outputs back to their bindings' places and reads its
-/// result.
-pub(super) fn emit_region_value(expr: &Expr, scopes: &PhpNameScopes) -> Option<String> {
-    let Expr::Grouped { span, .. } = expr else {
-        return None;
-    };
-    let sites = scopes.companion.clone()?;
-    let (index, function, region) = sites.region_at(
-        *span,
-        crate::foreign::UnsafeContextForm::Expression,
-        &scopes.substitutions,
-    )?;
-    let result = region.result?;
-    let (seeds, writes) = frame_exchange(function, region, scopes);
-    let (locals, places): (Vec<_>, Vec<_>) = writes
-        .into_iter()
-        .map(|(local, place)| (local.0.to_string(), place))
-        .unzip();
-    let mut arguments = vec![
-        format!("__DoriaCompanion::run({index}, {seeds})"),
-        result.0.to_string(),
-        format!("[{}]", locals.join(", ")),
-    ];
-    arguments.extend(places);
-    Some(format!("__DoriaCompanion::value({})", arguments.join(", ")))
 }
 
 const RUNTIME: &str = r#"

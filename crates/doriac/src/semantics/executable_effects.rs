@@ -192,7 +192,6 @@ pub(super) struct Regions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InstanceEffects {
     contract: Option<Vec<ResolvedType>>,
-    sites: HashMap<Span, Vec<ResolvedType>>,
     tries: HashMap<Span, Vec<ResolvedType>>,
     unreachable_catches: HashSet<Span>,
 }
@@ -202,11 +201,6 @@ impl InstanceEffects {
     /// `None` when that is the template's.
     pub(crate) fn contract(&self) -> Option<&[ResolvedType]> {
         self.contract.as_deref()
-    }
-
-    /// The effects an operation can raise here, or `None` for the template's.
-    pub(crate) fn site(&self, span: Span) -> Option<&[ResolvedType]> {
-        self.sites.get(&span).map(Vec::as_slice)
     }
 
     /// What escapes a `try` statement's catches, or `None` for the template's.
@@ -276,7 +270,6 @@ struct Replay<'a> {
     coverage: &'a crate::checked_effects::CatchCoverageMap,
     template: &'a EffectSiteMap,
     record: bool,
-    site_effects: HashMap<Span, Vec<ResolvedType>>,
     try_effects: HashMap<Span, Vec<ResolvedType>>,
     unreachable_catches: HashSet<Span>,
 }
@@ -297,7 +290,6 @@ impl<'a> Replay<'a> {
             coverage,
             template,
             record,
-            site_effects: HashMap::new(),
             try_effects: HashMap::new(),
             unreachable_catches: HashSet::new(),
         }
@@ -319,9 +311,6 @@ impl<'a> Replay<'a> {
                         Some(region) => self.region(region),
                         None => self.template_site(span),
                     };
-                    if self.record {
-                        self.site_effects.insert(span, escaped.clone());
-                    }
                     extend(&mut effects, escaped);
                 }
                 Member::Closure(span) => {
@@ -345,9 +334,6 @@ impl<'a> Replay<'a> {
                 &mut effects,
                 self.automatic.get(callee).into_iter().flatten().cloned(),
             );
-        }
-        if self.record {
-            self.site_effects.insert(span, effects.clone());
         }
         effects
     }
@@ -386,9 +372,6 @@ impl<'a> Replay<'a> {
         extend(&mut escaped, uncovered);
         if let Some(finally) = &statement.finally {
             extend(&mut escaped, self.region(finally));
-        }
-        if self.record {
-            self.site_effects.insert(span, escaped.clone());
         }
         escaped
     }
@@ -582,12 +565,6 @@ impl Checker<'_> {
                     .collect(),
                 ..InstanceEffects::default()
             };
-            for (span, site) in replay.site_effects {
-                let template = crate::checked_effects::effects_at(&self.checked_effect_sites, span);
-                if !same_set(template, &site) {
-                    effects.sites.insert(key(span), site);
-                }
-            }
             for (span, uncovered) in replay.try_effects {
                 let template = self
                     .try_uncovered_effects

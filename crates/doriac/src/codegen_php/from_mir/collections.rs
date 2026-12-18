@@ -254,7 +254,7 @@ impl<'a> Walk<'_, 'a> {
                 malformed("MIR reads bytes through checked I/O")
             }
             E::ForeignString { .. } => not_yet("foreign code"),
-            E::StringIntrinsic(_) => not_yet("string operations"),
+            E::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
 
@@ -693,8 +693,13 @@ impl<'a> Walk<'_, 'a> {
                 let value = self.rvalue(value)?;
                 let site = self.site_arguments(*index_span);
                 self.line(&match storage {
+                    // A positional write in a keyed store replaces the
+                    // value at that position, whatever its key.
                     Storage::Map if *positional => {
                         format!("__doria_collection_set_at({values}, {index}, {value});")
+                    }
+                    Storage::SortedDictionary if *positional => {
+                        format!("{values}->setAt({index}, {value}, {site});")
                     }
                     Storage::List | Storage::Map | Storage::SortedDictionary => format!(
                         "__doria_collection_set({values}, {index}, {value}, {keyed}, {site});"
@@ -854,6 +859,13 @@ fn key_cast(storage: Storage, key: Option<Type>) -> Option<&'static str> {
 
 /// PHP helpers PHP output from MIR calls on collections.
 pub(in crate::codegen_php) const RUNTIME: &str = r#"
+/** A collection's keys or values, in order, as `foreach` reads them. */
+function __doria_collection_projection(mixed $collection, bool $keys): iterable
+{
+    if (is_array($collection)) { return $keys ? array_keys($collection) : array_values($collection); }
+    return $keys ? $collection->keys : $collection->values;
+}
+
 function __doria_collection_missing(array $values, int|string $key, bool $dictionary, int $start, int $end, string $callable): never
 {
     __doria_panic($dictionary ? "P1312" : "P1310", $start, $end, null, $callable,

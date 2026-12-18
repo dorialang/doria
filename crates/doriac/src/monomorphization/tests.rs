@@ -11,15 +11,22 @@ fn assert_dispatch_output(program: &hir::Program, expected: &[u8]) {
     let output = crate::mir_interpreter::interpret(&native).unwrap();
     assert_eq!(output.stdout, expected);
     assert!(output.runtime_diagnostic.is_none(), "{output:?}");
-    assert_php_dispatch_output(program, Some(&native), expected);
+    assert_php_dispatch_output(&native, expected);
 }
 
-fn assert_php_dispatch_output(
-    program: &hir::Program,
-    native: Option<&crate::mir::Program>,
-    expected: &[u8],
-) {
-    let php = crate::codegen_php::generate(program, native).unwrap();
+/// PHP output for a checked program, through the PHP backend.
+fn php_output(program: &hir::Program) -> Result<String, crate::backend::BackendError> {
+    use crate::backend::Backend;
+    match crate::backend::PhpBackend.emit(program)? {
+        crate::backend::BackendOutput::Text { contents, .. }
+        | crate::backend::BackendOutput::TextWithRuntime { contents, .. }
+        | crate::backend::BackendOutput::TextWithCompanion { contents, .. } => Ok(contents),
+        output => panic!("PHP backend wrote {output:?}"),
+    }
+}
+
+fn assert_php_dispatch_output(native: &crate::mir::Program, expected: &[u8]) {
+    let php = crate::codegen_php::generate(native).unwrap();
     let body = format!(
         "{}\n__DoriaFunction_6d61696e();",
         php.strip_prefix("<?php").unwrap()
@@ -777,10 +784,7 @@ function main(): void { let $value = new Base(); echo $value->inspect(); }
     );
     program.semantic_info.virtual_dispatch = Default::default();
     let native = crate::mir_lowering::lower_program(&program).unwrap_err();
-    let php = crate::codegen_php::generate(&program, None)
-        .unwrap_err()
-        .diagnostics
-        .unwrap();
+    let php = php_output(&program).unwrap_err().diagnostics.unwrap();
     assert_eq!(native, php);
     assert_eq!(native[0].code, "I2401");
     assert!(native[0]
@@ -860,10 +864,7 @@ function main(): void { echo inspect(new Reader<int>()); }
             program.semantic_info.callable_admissions = admissions;
             let expected = collect(&program).unwrap_err();
             let native = crate::mir_lowering::lower_program(&program).unwrap_err();
-            let php = crate::codegen_php::generate(&program, None)
-                .unwrap_err()
-                .diagnostics
-                .unwrap();
+            let php = php_output(&program).unwrap_err().diagnostics.unwrap();
             assert_eq!(native, expected);
             assert_eq!(php, expected);
             assert_eq!(native[0].code, "I2401");
@@ -875,7 +876,7 @@ function main(): void { echo inspect(new Reader<int>()); }
         let output = crate::mir_interpreter::interpret(&native).unwrap();
         assert_eq!(output.stdout, b"1");
         assert!(output.runtime_diagnostic.is_none(), "{output:?}");
-        assert!(crate::codegen_php::generate(&program, Some(&native))
+        assert!(crate::codegen_php::generate(&native)
             .unwrap()
             .starts_with("<?php"));
     }
@@ -912,7 +913,7 @@ function main(): void { echo inspect(new Reader<int>()); }
     }).unwrap();
     conformance.implementations[0].implementation = Some(other);
     let native = crate::mir_lowering::lower_program(&program).unwrap_err();
-    let Err(php) = crate::codegen_php::generate(&program, None) else {
+    let Err(php) = php_output(&program) else {
         panic!("PHP must reject a changed canonical witness");
     };
     let php = php.diagnostics.unwrap();
@@ -971,7 +972,7 @@ function main(): void { echo inspect(new Reader<int>()); }
         let Err(native) = crate::mir_lowering::lower_program(&program) else {
             panic!("native must reject inconsistent witness facts");
         };
-        let Err(php) = crate::codegen_php::generate(&program, None) else {
+        let Err(php) = php_output(&program) else {
             panic!("PHP must reject inconsistent witness facts");
         };
         let php = php.diagnostics.unwrap();
@@ -1943,20 +1944,11 @@ fn covariant_collection_views_preserve_borrowed_storage_and_nominal_witnesses() 
 }
 
 #[test]
-fn covariant_php_views_preserve_checked_source_without_native_ir() {
-    let program = checked_hir(include_str!(
-        "../../tests/fixtures/virtual_borrowed_collection_views.doria"
-    ));
-    assert_php_dispatch_output(&program, None, b"12787823456");
-}
-
-#[test]
 fn covariant_php_views_preserve_inherited_witnesses_defaults_and_core_protocols() {
     let program = checked_hir(include_str!(
         "../../tests/fixtures/covariant_dispatch_protocols.doria"
     ));
     assert_dispatch_output(&program, b"5516p978");
-    assert_php_dispatch_output(&program, None, b"5516p978");
     assert_native_dispatch_output(&program, "5516p978");
 }
 

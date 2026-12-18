@@ -1,107 +1,37 @@
 //! Lazy, verified loading of the compiler-owned PHP runtime dependency.
-use super::*;
+
+use super::{emit_php_string_literal, hex_bytes};
+use crate::diagnostics::Diagnostic;
+use crate::mir;
 use crate::runtime_artifact::SharedRuntimeDependency;
-use crate::source::SourceFile;
+use crate::source::Span;
 
-pub(super) fn required(program: &Program) -> bool {
-    let runtime_classes = program
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Class(class)
-                if runtime_declaration(class.span.source)
-                    && (mir::RuntimeClassPayload::for_declaration(
-                        &class.name,
-                        class.span.source,
-                    )
-                    .is_some()
-                        || crate::compiler_known_stream::is_pending_request(&class.name)
-                        || crate::inline_value::InlineValueKind::for_name(&class.name)
-                            .is_some_and(|kind| kind.requires_owned_cleanup())) =>
-            {
-                Some(class.name.as_str())
-            }
-            _ => None,
+/// Whether the program's PHP output calls the shared native runtime: it
+/// holds a class whose objects own native state (files, readiness sets,
+/// transfers, cancellation, child processes, pending requests, inline
+/// values that need cleanup), uses a standard device as a stream, uses the
+/// terminal, or reads the monotonic clock for a deadline. MIR holds the
+/// classes and functions the program reaches.
+pub(super) fn required(program: &mir::Program) -> bool {
+    program.classes.iter().any(|class| {
+        class.runtime_payload.is_some()
+            || class.source_span.source == crate::compiler_known_term::SOURCE_ID
+            || crate::compiler_known_stream::is_pending_request(&class.declaration_name)
+            || crate::compiler_known_stream::standard_device(&class.declaration_name).is_some()
+            || crate::inline_value::InlineValueKind::for_name(&class.declaration_name)
+                .is_some_and(|kind| kind.requires_owned_cleanup())
+    }) || program.functions.iter().any(|function| {
+        function.method.as_ref().is_some_and(|method| {
+            method.name == "fromNow"
+                && program.classes.get(method.class.0).is_some_and(|class| {
+                    class.declaration_name == crate::compiler_known_time::DEADLINE
+                })
         })
-        .collect::<HashSet<_>>();
-    term::used(program)
-        || program.semantic_info.call_targets.values().any(|target| {
-        matches!(target, crate::semantics::CallableTarget::Method { class_type, method_name, .. }
-            if class_type.name == crate::compiler_known_time::DEADLINE && method_name == "fromNow")
-    }) || program
-        .semantic_info
-        .expression_types
-        .iter()
-        .any(|(span, ty)| {
-            !runtime_declaration(span.source) && uses_runtime_storage(ty, &runtime_classes)
-        })
-        || program
-            .semantic_info
-            .callable_signatures
-            .iter()
-            .any(|(span, signature)| {
-                !runtime_declaration(span.source)
-                    && signature
-                        .parameters
-                        .iter()
-                        .map(|parameter| &parameter.r#type)
-                        .chain(std::iter::once(&signature.return_type))
-                        .any(|ty| uses_runtime_storage(ty, &runtime_classes))
-            })
-        || program
-            .semantic_info
-            .property_families
-            .values()
-            .any(|property| {
-                !runtime_declaration(property.root_declaration.source)
-                    && uses_runtime_storage(&property.ty, &runtime_classes)
-            })
-        // A standard enum carrying a runtime class (a lock outcome returning
-        // the file) needs the runtime only when authored code holds that class,
-        // which the expression and signature checks above already see.
-        || program.semantic_info.enums.iter().any(|definition| {
-            !runtime_declaration(definition.declaration.source)
-                && definition
-                    .cases
-                    .iter()
-                    .flat_map(|case| &case.payload)
-                    .any(|payload| uses_runtime_storage(&payload.ty, &runtime_classes))
-        })
+    })
 }
 
-fn runtime_declaration(source: crate::source::SourceId) -> bool {
-    source == crate::compiler_known_stream::SOURCE_ID
-        || source == crate::compiler_known_concurrency::SOURCE_ID
-}
-
-fn uses_runtime_storage(ty: &ResolvedType, runtime_classes: &HashSet<&str>) -> bool {
-    match ty {
-        ResolvedType::Class(class) => runtime_classes.contains(class.name.as_str()),
-        ResolvedType::Nullable(inner)
-        | ResolvedType::TypedArray(inner)
-        | ResolvedType::List(inner)
-        | ResolvedType::Set(inner)
-        | ResolvedType::SortedSet(inner)
-        | ResolvedType::PriorityQueue(inner)
-        | ResolvedType::Deque(inner)
-        | ResolvedType::SharedHandle(_, inner) => uses_runtime_storage(inner, runtime_classes),
-        ResolvedType::Dictionary(key, value) | ResolvedType::SortedDictionary(key, value) => {
-            uses_runtime_storage(key, runtime_classes)
-                || uses_runtime_storage(value, runtime_classes)
-        }
-        ResolvedType::Function(function) => {
-            uses_runtime_storage(&function.return_type, runtime_classes)
-                || function
-                    .parameters
-                    .iter()
-                    .any(|parameter| uses_runtime_storage(&parameter.ty, runtime_classes))
-        }
-        _ => false,
-    }
-}
-
-pub(super) fn emit(output: &mut String, program: &Program, runtime: &SharedRuntimeDependency) {
-    let source = SourceFile::new(&program.source_path, &program.source_text);
+pub(super) fn emit(output: &mut String, program: &mir::Program, runtime: &SharedRuntimeDependency) {
+    let source = &program.source;
     output.push_str("$__doria_native_failures = [\n");
     for (key, explanation) in [
         ("ffi", "This PHP deployment does not permit FFI. Native-backed Doria operations require the PHP FFI extension to be enabled by the operator."),
@@ -115,7 +45,7 @@ pub(super) fn emit(output: &mut String, program: &Program, runtime: &SharedRunti
             .with_explanation(explanation)
             .with_help("Deploy the generated PHP output together with its compiler-published .doria-runtime directory on a matching platform.");
         output.push_str(&format!("    {} => {},\n", emit_php_string_literal(key),
-            emit_php_string_literal(&(diagnostic.render(&source) + "\n"))));
+            emit_php_string_literal(&(diagnostic.render(source) + "\n"))));
     }
     output.push_str("];\n");
     output.push_str(&format!(

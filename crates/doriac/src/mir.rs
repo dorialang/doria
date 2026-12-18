@@ -2195,6 +2195,70 @@ pub enum StringIntrinsicKind {
     AssertionCollectionPresentation,
 }
 
+impl StringIntrinsicKind {
+    /// The operation's name in Doria source: a `String` method, a string
+    /// property, or for a compiler-private operation its name in angle
+    /// brackets.
+    pub const fn source_name(self) -> &'static str {
+        use StringIntrinsicKind as Kind;
+        match self {
+            Kind::Hash => "<hash>",
+            Kind::GraphemeLength => "length",
+            Kind::DisplayWidth => "displayWidth",
+            Kind::GraphemeBoundaryAfter => "<graphemeBoundaryAfter>",
+            Kind::TextBetween => "<textBetween>",
+            Kind::ByteLength => "byteLength",
+            Kind::IsEmpty => "isEmpty",
+            Kind::ToBytes => "bytes",
+            Kind::Trim => "trim",
+            Kind::TrimStart => "trimStart",
+            Kind::TrimEnd => "trimEnd",
+            Kind::Lower => "lower",
+            Kind::Upper => "upper",
+            Kind::LowerFirst => "lowerFirst",
+            Kind::UpperFirst => "upperFirst",
+            Kind::Contains => "contains",
+            Kind::StartsWith => "startsWith",
+            Kind::EndsWith => "endsWith",
+            Kind::ContainsIgnoreCase => "containsIgnoreCase",
+            Kind::StartsWithIgnoreCase => "startsWithIgnoreCase",
+            Kind::EndsWithIgnoreCase => "endsWithIgnoreCase",
+            Kind::EqualsIgnoreCase => "equalsIgnoreCase",
+            Kind::IndexOf => "indexOf",
+            Kind::LastIndexOf => "lastIndexOf",
+            Kind::IndexOfIgnoreCase => "indexOfIgnoreCase",
+            Kind::LastIndexOfIgnoreCase => "lastIndexOfIgnoreCase",
+            Kind::CountOccurrences => "countOccurrences",
+            Kind::Replace => "replace",
+            Kind::Split => "split",
+            Kind::Join => "join",
+            Kind::Slice => "slice",
+            Kind::Repeat => "repeat",
+            Kind::PadStart => "padStart",
+            Kind::PadEnd => "padEnd",
+            Kind::FromBytes => "fromBytes",
+            Kind::AssertionQuote => "<assertionQuote>",
+            Kind::AssertionDifference => "<assertionDifference>",
+            Kind::AssertionBytesDifference => "<assertionBytesDifference>",
+            Kind::AssertionCountDifference => "<assertionCountDifference>",
+            Kind::AssertionErrorPresentation => "<assertionErrorPresentation>",
+            Kind::AssertionCollectionPresentation => "<assertionCollectionPresentation>",
+        }
+    }
+
+    /// Whether source reads the operation as a property of a string.
+    pub const fn is_property(self) -> bool {
+        matches!(
+            self,
+            Self::GraphemeLength
+                | Self::DisplayWidth
+                | Self::ByteLength
+                | Self::IsEmpty
+                | Self::ToBytes
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringIntrinsicCall {
     pub kind: StringIntrinsicKind,

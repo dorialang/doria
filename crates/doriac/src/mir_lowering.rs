@@ -16100,7 +16100,7 @@ fn lower_string_intrinsic_call(
                 context,
             )?],
             None => lower_call_args_with_ownership(
-                &format!("String::{}", string_intrinsic_name(kind)),
+                &format!("String::{}", kind.source_name()),
                 args,
                 signature.clone(),
                 span,
@@ -16168,7 +16168,7 @@ fn string_intrinsic_signature(
                 "I1301",
                 format!(
                     "checked String `{}` call has no interned {what} MIR type",
-                    string_intrinsic_name(kind)
+                    kind.source_name()
                 ),
                 span,
             )]
@@ -16190,7 +16190,7 @@ fn string_intrinsic_signature(
                 "I1301",
                 format!(
                     "String `{}` is not lowered as a String intrinsic call",
-                    string_intrinsic_name(kind)
+                    kind.source_name()
                 ),
                 span,
             )]),
@@ -16348,57 +16348,10 @@ fn lower_text_intrinsic(
 fn public_string_member(
     kind: mir::StringIntrinsicKind,
 ) -> Option<&'static crate::string_surface::StringMember> {
-    let name = string_intrinsic_name(kind);
+    let name = kind.source_name();
     crate::string_surface::property(name)
         .or_else(|| crate::string_surface::companion(name))
         .filter(|member| member.is_executable())
-}
-
-const fn string_intrinsic_name(kind: mir::StringIntrinsicKind) -> &'static str {
-    use mir::StringIntrinsicKind as Kind;
-    match kind {
-        Kind::Hash => "<hash>",
-        Kind::GraphemeLength => "length",
-        Kind::DisplayWidth => "displayWidth",
-        Kind::GraphemeBoundaryAfter => "<graphemeBoundaryAfter>",
-        Kind::TextBetween => "<textBetween>",
-        Kind::ByteLength => "byteLength",
-        Kind::IsEmpty => "isEmpty",
-        Kind::ToBytes => "bytes",
-        Kind::Trim => "trim",
-        Kind::TrimStart => "trimStart",
-        Kind::TrimEnd => "trimEnd",
-        Kind::Lower => "lower",
-        Kind::Upper => "upper",
-        Kind::LowerFirst => "lowerFirst",
-        Kind::UpperFirst => "upperFirst",
-        Kind::Contains => "contains",
-        Kind::StartsWith => "startsWith",
-        Kind::EndsWith => "endsWith",
-        Kind::ContainsIgnoreCase => "containsIgnoreCase",
-        Kind::StartsWithIgnoreCase => "startsWithIgnoreCase",
-        Kind::EndsWithIgnoreCase => "endsWithIgnoreCase",
-        Kind::EqualsIgnoreCase => "equalsIgnoreCase",
-        Kind::IndexOf => "indexOf",
-        Kind::LastIndexOf => "lastIndexOf",
-        Kind::IndexOfIgnoreCase => "indexOfIgnoreCase",
-        Kind::LastIndexOfIgnoreCase => "lastIndexOfIgnoreCase",
-        Kind::CountOccurrences => "countOccurrences",
-        Kind::Replace => "replace",
-        Kind::Split => "split",
-        Kind::Join => "join",
-        Kind::Slice => "slice",
-        Kind::Repeat => "repeat",
-        Kind::PadStart => "padStart",
-        Kind::PadEnd => "padEnd",
-        Kind::FromBytes => "fromBytes",
-        Kind::AssertionQuote => "<assertionQuote>",
-        Kind::AssertionDifference => "<assertionDifference>",
-        Kind::AssertionBytesDifference => "<assertionBytesDifference>",
-        Kind::AssertionCountDifference => "<assertionCountDifference>",
-        Kind::AssertionErrorPresentation => "<assertionErrorPresentation>",
-        Kind::AssertionCollectionPresentation => "<assertionCollectionPresentation>",
-    }
 }
 
 fn lower_instance_method_call(

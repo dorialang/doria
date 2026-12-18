@@ -162,17 +162,15 @@ fn assert_checked_execution(name: &str, source: &str, status: i32) {
     }
     assert!(hir.semantic_info.closures.is_empty());
     assert!(hir.semantic_info.callable_value_calls.is_empty());
-    for native in [Some(&mir), None] {
-        let php = crate::codegen_php::generate(&hir, native).unwrap();
-        let script = crate::php_execution::Script::new(&format!(
-            "{}\nexit(__DoriaFunction_6d61696e());",
-            php.strip_prefix("<?php").unwrap()
-        ));
-        let output = script.command(&["-d", "ffi.enable=0"]).output().unwrap();
-        assert_eq!(output.status.code(), Some(status), "{name}: {output:?}");
-        assert!(output.stdout.is_empty(), "{name}: {output:?}");
-        assert!(output.stderr.is_empty(), "{name}: {output:?}");
-    }
+    let php = crate::codegen_php::generate(&mir).unwrap();
+    let script = crate::php_execution::Script::new(&format!(
+        "{}\nexit(__DoriaFunction_6d61696e());",
+        php.strip_prefix("<?php").unwrap()
+    ));
+    let output = script.command(&["-d", "ffi.enable=0"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(status), "{name}: {output:?}");
+    assert!(output.stdout.is_empty(), "{name}: {output:?}");
+    assert!(output.stderr.is_empty(), "{name}: {output:?}");
 }
 
 #[test]
@@ -500,20 +498,16 @@ function main(): int {{
             assert!(output.stdout.is_empty(), "{profile:?}: {output:?}");
             assert!(output.stderr.is_empty(), "{profile:?}: {output:?}");
         }
-        // The production PHP backend requires MIR for closure descriptors.
-        // Closure-free variants also exercise its MIR-independent path.
-        for native in std::iter::once(Some(&mir)).chain((!captured).then_some(None)) {
-            let php = crate::codegen_php::generate(&hir, native).unwrap();
-            let body = format!(
-                "{}\nexit(__DoriaFunction_6d61696e());",
-                php.strip_prefix("<?php").unwrap()
-            );
-            let script = crate::php_execution::Script::new(&body);
-            let output = script.command(&["-d", "ffi.enable=0"]).output().unwrap();
-            assert_eq!(output.status.code(), Some(85), "{output:?}\n{php}");
-            assert!(output.stdout.is_empty(), "{output:?}\n{php}");
-            assert!(output.stderr.is_empty(), "{output:?}\n{php}");
-        }
+        let php = crate::codegen_php::generate(&mir).unwrap();
+        let body = format!(
+            "{}\nexit(__DoriaFunction_6d61696e());",
+            php.strip_prefix("<?php").unwrap()
+        );
+        let script = crate::php_execution::Script::new(&body);
+        let output = script.command(&["-d", "ffi.enable=0"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(85), "{output:?}\n{php}");
+        assert!(output.stdout.is_empty(), "{output:?}\n{php}");
+        assert!(output.stderr.is_empty(), "{output:?}\n{php}");
         let (_, public) =
             crate::analyze_source_for_ide("public-conditional.doria", &source).unwrap();
         assert!(public.diagnostics.is_empty(), "{:?}", public.diagnostics);

@@ -1,7 +1,12 @@
 //! PHP consumes compiler-measured excerpts, not host Unicode or terminal rules.
 
-use super::*;
-use crate::source::{SourceFile, SourceId};
+use std::collections::HashMap;
+
+use super::{emit_php_string_literal, hex_bytes, php_source_location};
+use crate::backend::BackendError;
+use crate::diagnostics::Diagnostic;
+use crate::mir;
+use crate::source::Span;
 use doria_diagnostic_catalogue::source_excerpt::{self, SourceExcerpt};
 use unicode_width::UnicodeWidthStr;
 
@@ -24,23 +29,25 @@ impl Sites {
     }
 
     /// Emit site data only; the program prelude owns the runtime declarations.
-    pub(super) fn emit_metadata(&self, program: &Program) -> Result<String, BackendError> {
-        let standalone = program
-            .sources
-            .is_empty()
-            .then(|| SourceFile::new(&program.source_path, &program.source_text));
+    pub(super) fn emit_metadata(&self, program: &mir::Program) -> Result<String, BackendError> {
         let mut output = format!(
             "$__doria_source_gutter_gap = {};\n$__doria_diagnostic_sites = [\n    0 => [\"start\" => 0, \"end\" => 0, \"line\" => 1, \"gutter\" => 0, \"lines\" => [], \"known\" => false],\n",
             emit_php_string_literal(source_excerpt::GUTTER_GAP),
         );
         for (index, span) in self.spans.iter().enumerate() {
             let source = program
-                .source(span.source)
-                .or_else(|| standalone.as_ref().filter(|_| span.source == SourceId(0)))
+                .sources
+                .iter()
+                .find(|source| source.id == span.source)
+                .map(|source| &source.source)
+                .or_else(|| {
+                    (program.sources.is_empty() && span.source == program.source.id)
+                        .then_some(&program.source)
+                })
                 .ok_or_else(|| {
                     excerpt_error(
                         *span,
-                        "diagnostic source is absent from the HIR source inventory",
+                        "diagnostic source is absent from the MIR source inventory",
                     )
                 })?;
             if span.start > span.end || span.end > source.text.len() {
@@ -87,92 +94,6 @@ impl Sites {
         }
         output.push_str("];\n$__doria_diagnostic_site_ids = [];\nforeach ($__doria_diagnostic_sites as $__doria_site_id => $__doria_site) {\n    if ($__doria_site[\"known\"]) { $__doria_diagnostic_site_ids[$__doria_site[\"start\"]][$__doria_site[\"end\"]] = $__doria_site_id; }\n}\n");
         Ok(output)
-    }
-}
-
-/// Only authored entries create logical frames. Their existing body, including
-/// all Doria cleanup, stays inside the frame's normal/checked exit boundary.
-pub(super) fn emit_frame_body(
-    output: &mut String,
-    body: &str,
-    indent: usize,
-    span: Span,
-    scopes: &PhpNameScopes,
-) {
-    if scopes.compiler_owned_callable {
-        // Declaration ownership, not a missing source or a helper-like name,
-        // identifies transport code. It must not become an authored frame.
-        output.push_str(body);
-        return;
-    }
-    writeln(
-        output,
-        indent + 1,
-        &format!(
-            "__doria_frame_enter({}, {});",
-            scopes.callable_identity(),
-            scopes.checked_origin(span),
-        ),
-    );
-    writeln(output, indent + 1, "try {");
-    for line in body.lines() {
-        output.push_str("    ");
-        output.push_str(line);
-        output.push('\n');
-    }
-    writeln(output, indent + 1, "} finally {");
-    writeln(output, indent + 2, "__doria_frame_leave();");
-    writeln(output, indent + 1, "}");
-}
-
-/// Metadata-only scopes preserve original evaluation and storage/ownership
-/// plans. Every nested operand restores the enclosing invocation before its
-/// actual dispatch, including checked propagation. Panic exits without unwind.
-pub(super) fn operation(value: String, span: Span, scopes: &PhpNameScopes) -> String {
-    if scopes.compiler_owned_callable {
-        // Compiler transport must leave the enclosing authored site intact.
-        return value;
-    }
-    let token = scopes.expression_temp("__doria_operation_", span);
-    emit_expression_body(scopes, &format!(
-        "${token} = __doria_operation_enter({}); try {{ return {value}; }} finally {{ __doria_operation_leave(${token}); }}",
-        scopes.checked_origin(span),
-    ), &[])
-}
-
-pub(super) fn emit_set_site(
-    output: &mut String,
-    indent: usize,
-    span: Span,
-    scopes: &PhpNameScopes,
-) {
-    if !scopes.compiler_owned_callable {
-        writeln(
-            output,
-            indent,
-            &format!("__doria_set_site({});", scopes.checked_origin(span)),
-        );
-    }
-}
-
-pub(super) fn statement_span(statement: &Stmt) -> Span {
-    match statement {
-        Stmt::Block(block) => block.span,
-        Stmt::VarDecl(decl) => decl.span,
-        Stmt::Assignment(assignment) => assignment.span,
-        Stmt::Echo { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::Break { span }
-        | Stmt::Continue { span }
-        | Stmt::Expr { span, .. } => *span,
-        Stmt::If(statement) => statement.span,
-        Stmt::While(statement) => statement.span,
-        Stmt::DoWhile(statement) => statement.span,
-        Stmt::For(statement) => statement.span,
-        Stmt::Foreach(statement) => statement.span,
-        Stmt::Increment(statement) => statement.span,
-        Stmt::Throw(statement) => statement.span,
-        Stmt::Try(statement) => statement.span,
     }
 }
 
@@ -389,7 +310,11 @@ function __doria_source_excerpt(array $site, string $label): string
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen_php::php_function_name;
     use crate::diagnostics::{render_diagnostics, ColorChoice, RenderOptions};
+    use crate::hir::{ClassMember, Item};
+    use crate::php_execution;
+    use crate::source::SourceId;
     use std::process::Output;
 
     fn run_php(php: &str, tail: &str) -> Output {
@@ -557,7 +482,7 @@ function main(): void {
             .any(|class| class.name == crate::compiler_known_io::IO_ERROR));
         let mir = crate::mir_lowering::lower_program(&program).unwrap();
         crate::mir_validation::validate_program(&mir).unwrap();
-        let php = super::super::generate(&program, Some(&mir)).unwrap();
+        let php = super::super::generate(&mir).unwrap();
         for class in compiler_classes {
             for function in class.members.iter().flat_map(ClassMember::callables) {
                 let identity = format!("{}::{}", class.name, function.name);
@@ -613,7 +538,7 @@ function main(): void {
     #[test]
     fn missing_registered_sources_remain_invariant_errors() {
         let program =
-            crate::lower_source("missing-source.doria", "function main(): void {}").unwrap();
+            crate::lower_source_to_mir("missing-source.doria", "function main(): void {}").unwrap();
         for source in [SourceId(77), crate::compiler_known_io::SYNTHETIC_SOURCE_ID] {
             let span = Span::in_source(source, 4, 5);
             let mut sites = Sites::default();
@@ -677,6 +602,7 @@ function main(): void {
             Span::new(text.len(), text.len()),
         ];
         let php = crate::compile_source_to_php("excerpt.doria", &text).unwrap();
+        let mir = crate::lower_hir_to_mir(&program).unwrap();
         for helper in [
             "__doria_frame_enter",
             "__doria_frame_leave",
@@ -705,7 +631,7 @@ function main(): void {
             let id = sites.register(span);
             assert_eq!(sites.register(span), id);
             assert_eq!(sites.spans.len(), 1);
-            let metadata = sites.emit_metadata(&program).unwrap();
+            let metadata = sites.emit_metadata(&mir).unwrap();
             assert!(
                 !metadata.contains("function "),
                 "site data must not redeclare runtime helpers",

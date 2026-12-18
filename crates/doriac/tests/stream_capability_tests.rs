@@ -3409,14 +3409,10 @@ fn typed_registration_returns_complete_file_owners_and_cleans_up_rejected_values
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&program, profile, expected);
     }
-    // This ordinary generic control is not the public native-backed readiness set.
-    let diagnostics = doriac::compile_source_to_php("typed-registration.doria", source)
-        .expect_err("PHP retains its array-backed Dictionary method boundary");
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "B2301" && diagnostic.message.contains("containsKey")
-        }),
-        "{diagnostics:#?}"
+    let directory = assert_php_execution(source, expected);
+    assert_eq!(
+        std::fs::read(directory.path().join("registered.txt")).unwrap(),
+        b"abc\n"
     );
 }
 

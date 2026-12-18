@@ -206,20 +206,13 @@ fn assert_standard_parity(program: &mir::Program, input: &[u8], stdout: &[u8], s
     }
 }
 
-fn assert_php_parity(
-    hir: &doriac::hir::Program,
-    program: &mir::Program,
-    input: &[u8],
-    stdout: &[u8],
-    stderr: &[u8],
-) {
+fn assert_php_parity(program: &mir::Program, input: &[u8], stdout: &[u8], stderr: &[u8]) {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let directory = native_execution::ExecutionDirectory::new();
     let path = directory.path().join("main.php");
     let artifact = doriac::codegen_php::generate_artifact(
-        hir,
-        Some(program),
+        program,
         &doriac::native_link::NativeLinking::default(),
     )
     .unwrap();
@@ -334,7 +327,7 @@ function main(): void {
         );
     }
     assert_standard_parity(&program, b"", b"iiooee7", b"");
-    assert_php_parity(&hir, &program, b"", b"iiooee7", b"");
+    assert_php_parity(&program, b"", b"iiooee7", b"");
 }
 
 #[test]
@@ -512,7 +505,7 @@ function main(): void {
     let program =
         doriac::mir_lowering::lower_program(&hir).unwrap_or_else(|errors| panic!("{errors:#?}"));
     assert_standard_parity(&program, b"", b"", b"");
-    assert_php_parity(&hir, &program, b"", b"", b"");
+    assert_php_parity(&program, b"", b"", b"");
 }
 
 #[test]
@@ -645,7 +638,7 @@ function main(): void {
     let program =
         doriac::mir_lowering::lower_program(&hir).unwrap_or_else(|errors| panic!("{errors:#?}"));
     assert_standard_parity(&program, b"", b"", b"");
-    assert_php_parity(&hir, &program, b"", b"", b"");
+    assert_php_parity(&program, b"", b"", b"");
 }
 
 #[test]
@@ -772,7 +765,7 @@ function main(): void {
     let program =
         doriac::mir_lowering::lower_program(&hir).unwrap_or_else(|errors| panic!("{errors:#?}"));
     assert_standard_parity(&program, b"", b"", b"");
-    assert_php_parity(&hir, &program, b"", b"", b"");
+    assert_php_parity(&program, b"", b"", b"");
 }
 
 #[test]
@@ -1103,7 +1096,6 @@ function main(): void throws IoError {{
                 },
             );
             assert_php_parity(
-                &hir,
                 &program,
                 b"prefix\n\xff\0Qline\n",
                 if stream == StandardIoStream::Output {

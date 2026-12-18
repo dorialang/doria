@@ -708,7 +708,7 @@ function main(): void {
 }
 
 #[test]
-fn php_compares_enum_values_exactly_and_refuses_their_order_and_hash() {
+fn php_compares_orders_and_hashes_enum_values_and_refuses_enum_keys() {
     let enums = "enum Focus { case Search; case List; } enum Cell { case Empty; case Glyph(string $text, int $width); }";
     let source = format!(
         r#"{enums}
@@ -739,18 +739,40 @@ function main(): void {{
         .unwrap();
     assert_eq!(output.stdout, expected.stdout, "{output:?}");
 
+    // An enum's order and hash are the ones native output computes.
     for body in [
-        "function order<T implements Comparable<T>>(T $left, T $right): Ordering { return $left->compare($right); } function main(): void { order(Focus::List, Focus::Search); }",
-        "function code<T implements Hashable>(T $value): uint64 { return $value->hash(); } function main(): void { code(Cell::Empty); }",
+        "function order<T implements Comparable<T>>(T $left, T $right): Ordering { return $left->compare($right); } function main(): void { echo order(Focus::List, Focus::Search) == Ordering::Greater ? \"greater\" : \"other\"; }",
+        "function code<T implements Hashable>(T $value): uint64 { return $value->hash(); } function main(): void { echo code(Cell::Empty); echo \" \"; echo code(Cell::Glyph(\"a\", 1)); }",
+        // A sorted set orders its elements through the enum's order.
+        "function main(): void { writable SortedSet<Focus> $sorted = SortedSet::from([]); $sorted->add(Focus::List); $sorted->add(Focus::Search); foreach ($sorted as Focus $focus) { echo $focus == Focus::Search ? \"s\" : \"l\"; } }",
+    ] {
+        let source = format!("{enums} {body}");
+        let program = doriac::lower_source_to_mir("enum-core.doria", &source).unwrap();
+        let expected = doriac::mir_interpreter::interpret(&program).unwrap();
+        assert!(!expected.stdout.is_empty(), "{body}");
+        let php = doriac::compile_source_to_php("enum-core.doria", &source).unwrap();
+        let script = format!(
+            "{}\n{}();",
+            php.strip_prefix("<?php").unwrap(),
+            php_function_name("main")
+        );
+        let output = php_execution::Script::new(&script)
+            .command(&[])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, expected.stdout, "{body}: {output:?}");
+    }
+
+    // PHP's array keys take no enum objects.
+    for body in [
         "function main(): void { writable Set<Focus> $seen = Set::from([]); $seen->add(Focus::List); }",
         "function main(): void { writable Dictionary<Focus, int> $counts = []; $counts[Focus::List] = 1; }",
-        "function main(): void { writable SortedSet<Focus> $sorted = SortedSet::from([]); $sorted->add(Focus::List); }",
     ] {
         let source = format!("{enums} {body}");
         doriac::check_source("enum-core.doria", &source)
             .expect("PHP compatibility limitations must not affect Doria checking");
         let diagnostics = doriac::compile_source_to_php("enum-core.doria", &source)
-            .expect_err("PHP output must refuse an enum order, hash or key it does not generate");
+            .expect_err("PHP output must refuse a collection keyed by enum values");
         assert_eq!(diagnostics[0].code, "B4601", "{body}: {diagnostics:?}");
         assert_eq!(
             diagnostics[0].title,
@@ -4104,24 +4126,20 @@ function main(): void
 }
 
 #[test]
-fn php_backend_rejects_shared_ownership_in_every_declared_type_position() {
+fn php_backend_writes_shared_ownership_in_every_declared_type_position() {
     for source in [
         "class Node {} function inspect(SharedReference<Node> $node): void {}",
         "class Node {} function make(): SharedReference<Node> { return shared new Node(); }",
         "class Node {} class Box { ?SharedReference<Node> $node = null; }",
         "class Node {} function main(): void throws Doria\\Std\\Io\\IoError, Doria\\Std\\Io\\InvalidUtf8Error { ?SharedReference<Node> $node = null; }",
     ] {
-        let diagnostics = doriac::compile_source_to_php("shared-type.doria", source)
-            .expect_err("PHP must reject shared ownership at the type boundary");
-        assert!(
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == "B2301"
-                    && diagnostic
-                        .message
-                        .contains("cannot preserve Doria shared ownership")
-            }),
-            "expected shared-ownership capability diagnostic, got {diagnostics:?}"
-        );
+        let php = doriac::compile_source_to_php("shared-type.doria", source)
+            .unwrap_or_else(|diagnostics| panic!("{source}: {diagnostics:#?}"));
+        // Loading the program declares every class and function it writes.
+        let script = php_execution::Script::new(php.strip_prefix("<?php").unwrap());
+        let output = script.command(&[]).output().unwrap();
+        assert!(output.status.success(), "{source}: {output:?}");
+        assert!(output.stderr.is_empty(), "{source}: {output:?}");
     }
 }
 
@@ -5419,7 +5437,7 @@ function read(?Label $left, ?Label $right): ?string
 }
 
 #[test]
-fn php_collection_boundaries_distinguish_implemented_search_from_deferred_operations() {
+fn php_collection_operations_run_as_native_output_does() {
     for (name, source) in [
         (
             "list indexOf",
@@ -5481,6 +5499,7 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     foreach ($items as writable int $item) {
         $item += 1;
     }
+    echo $items[0];
 }
 "#,
         ),
@@ -5495,41 +5514,31 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
         ),
     ] {
         let expected = match name {
-            "list indexOf" => Some("0"),
-            "list remove" => Some(""),
-            "dictionary containsValue" => Some("true"),
-            "set endpoints" => Some("11"),
-            "default collection clear" => Some(""),
-            "byte I/O" => Some(""),
-            _ => None,
+            "list indexOf" => "0",
+            "list remove" => "",
+            "dictionary containsValue" => "true",
+            "set endpoints" => "11",
+            "default collection clear" => "",
+            "writable foreach" => "2",
+            "byte I/O" => "",
+            _ => unreachable!("every case names its output"),
         };
-        if let Some(expected) = expected {
-            let php = doriac::compile_source("search.doria", source, BackendTarget::Php).unwrap();
-            let directory = native_execution::ExecutionDirectory::new();
-            let path = directory.path().join("main.php");
-            doriac::backend::publish_output(&path, php).unwrap();
-            let output = Command::new("php").arg(path).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                output.stderr.is_empty(),
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(output.stdout, expected.as_bytes(), "{name}");
-            continue;
-        }
-        let diagnostics = doriac::compile_source_to_php("stage23.doria", source)
-            .err()
-            .unwrap_or_else(|| panic!("PHP accepted unsupported {name}"));
-        assert_eq!(diagnostics[0].code, "B2301", "{name}: {diagnostics:?}");
+        let php = doriac::compile_source("search.doria", source, BackendTarget::Php).unwrap();
+        let directory = native_execution::ExecutionDirectory::new();
+        let path = directory.path().join("main.php");
+        doriac::backend::publish_output(&path, php).unwrap();
+        let output = Command::new("php").arg(path).output().unwrap();
         assert!(
-            diagnostics[0].message.contains("native") && diagnostics[0].message.contains("debug"),
-            "{name}: {diagnostics:?}"
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
+        assert!(
+            output.stderr.is_empty(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected.as_bytes(), "{name}");
     }
 }
 

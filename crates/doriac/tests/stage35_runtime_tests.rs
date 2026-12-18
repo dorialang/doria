@@ -1101,7 +1101,7 @@ fn durable_interface_fixtures_preserve_php_execution_and_cleanup() {
         let source = std::fs::read_to_string(root.join(path)).unwrap();
         let hir = doriac::lower_source(path, source).unwrap();
         let mir = doriac::mir_lowering::lower_program(&hir).unwrap();
-        let php = doriac::codegen_php::generate(&hir, Some(&mir)).unwrap();
+        let php = doriac::codegen_php::generate(&mir).unwrap();
         let stem = std::path::Path::new(path).file_stem().unwrap();
         let fixture = root
             .join("crates/doriac/tests/fixtures/native_io")
@@ -1143,7 +1143,7 @@ fn php_host_collection_and_shutdown_preserve_strong_cycles() {
     let hir = doriac::lower_source("shared-cycles.doria", source).unwrap();
     let mir = doriac::mir_lowering::lower_program(&hir).unwrap();
     let expected = doriac::mir_interpreter::interpret(&mir).unwrap().stdout;
-    let php = doriac::codegen_php::generate(&hir, Some(&mir)).unwrap();
+    let php = doriac::codegen_php::generate(&mir).unwrap();
     for enabled in [true, false] {
         let script = format!(
             "{}\n{}\n__DoriaFunction_6d61696e(); echo \"before host collection\\n\"; gc_collect_cycles(); echo \"after host collection\\n\";

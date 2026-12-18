@@ -32,12 +32,29 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `__doria_take`, replaced property values, consuming receivers), line
   and file reads and writes with checked results, format strings and
   formatted output, null-safe calls and properties, and nullable
-  interface values. Still unwritten: closures, collections, payload
-  enums, mixed and inline values, shared references, byte regions,
-  grouped assignment, unsafe regions, type tests of generic interface
-  specializations and property takes of interface values. The
-  syntax-tree emitter stays the production PHP path until the
-  switch-over.
+  interface values, then the rest of the language: closures,
+  collections, payload enums, mixed and inline values, shared
+  references, byte regions and grouped assignment. Every PHP path now
+  writes PHP from validated MIR (`codegen_php::generate` and
+  `generate_artifact` take a `mir::Program`), and the syntax-tree
+  emitter is removed with everything only it used: its validation pass,
+  `php_closure`, the specialization plan, property hooks, value
+  arguments, assignment places, concurrency and enum-core emitters, the
+  HIR expression visitor and the per-site effect record of
+  `executable_effects`. The PHP-only rejections live in
+  `codegen_php::from_mir::rejections` and read MIR: B2501 for the
+  Unicode `String` operations, B2301 for typed array regions, B2001 for
+  a class constant named `class`, and B4601 for a `Set`, `Dictionary` or
+  `SortedDictionary` keyed by an enum. B1301 has no case left: PHP
+  output writes every integer operation MIR checks. Rejections the syntax-tree
+  emitter needed and MIR output does not are gone: shared ownership,
+  writable element iteration, the collection methods and constructors
+  it did not write, and an enum's `hash` and `compare`, each now held
+  to native output by `php_native_comparison_tests`. Still unwritten:
+  byte regions over text, C-callable functions and foreign values
+  (E0784), and a few MIR shapes the emitter reports as not written yet.
+  The static `__DoriaValueResult` channel and the byte-region cells stay
+  in the stream and standard I/O runtimes.
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR
@@ -47,10 +64,8 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   programs require exactly one top-level `main` function". The checker
   publishes the automatic effects that escape each source's top-level
   statements (`SemanticInfo::top_level_statement_effects`) as the implicit
-  entry's effects. The syntax-tree PHP emitter still runs top-level
-  statements at file scope outside any frame, with or without `main`, so
-  its Call Path omits `main` for a panic there; the MIR PHP emitter of Stage
-  40c runs the MIR entry and replaces it.
+  entry's effects. PHP output runs the MIR entry too, so a panic in
+  top-level statements names `main` in its Call Path.
 - Float exponent literals, 2026-12-17 (Decision 0072 amendment; Andrew:
   "PHP-shaped exponents (Recommended)"). The lexer reads `1e20`, `1E20`,
   `1.5e-3` and `1.5e+3` as float literals, so every value Doria prints reads

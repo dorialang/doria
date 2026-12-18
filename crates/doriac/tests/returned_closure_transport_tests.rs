@@ -134,7 +134,7 @@ fn assert_callback_hook_execution(source: &str, stdout: &str) -> doriac::mir::Pr
     let mir = doriac::mir_lowering::lower_program(&hir)
         .unwrap_or_else(|diagnostics| panic!("{source}\n{diagnostics:#?}"));
     assert_mir_execution(&mir, stdout);
-    let php = doriac::codegen_php::generate(&hir, Some(&mir)).unwrap();
+    let php = doriac::codegen_php::generate(&mir).unwrap();
     let Ok(version) = std::process::Command::new("php").arg("--version").output() else {
         eprintln!("PHP unavailable; callback compatibility execution skipped");
         return mir;
@@ -2428,16 +2428,8 @@ function main(): void {
 }
 "#;
     assert_returned_closure_execution(source, "7drop;07drop;7drop;11drop;");
-    let hir = lower_callback_hook_hir(source);
-    let mir = doriac::mir_lowering::lower_program(&hir).unwrap();
-    let error = doriac::codegen_php::generate(&hir, Some(&mir))
-        .expect_err("PHP keeps its explicit shared-ownership boundary");
-    assert!(error
-        .diagnostics
-        .as_ref()
-        .unwrap()
-        .iter()
-        .any(|diagnostic| diagnostic.code == "B2301"));
+    // PHP output keeps the shared owners until the statement ends, too.
+    assert_callback_hook_execution(source, "7drop;07drop;7drop;11drop;");
 }
 
 #[test]

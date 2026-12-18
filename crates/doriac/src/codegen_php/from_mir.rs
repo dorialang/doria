@@ -21,12 +21,13 @@ pub(super) mod mixed;
 mod names;
 mod places;
 mod regions;
+mod rejections;
 mod runtime;
 mod shared;
 mod values;
 mod views;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::diagnostic_sites::Sites;
@@ -43,6 +44,9 @@ pub enum Gap {
     /// The program uses a construct this emitter does not write yet. The
     /// name says which one.
     NotYetCovered(&'static str),
+    /// The program uses a construct PHP output cannot keep the behavior of.
+    /// The diagnostic names the construct and its source span.
+    Unsupported(Box<crate::diagnostics::Diagnostic>),
     /// The MIR does not have the shape validation guarantees.
     Malformed(String),
 }
@@ -62,6 +66,9 @@ pub(super) fn malformed<T>(message: impl Into<String>) -> Emit<T> {
 pub(super) struct ProgramText {
     pub(super) declarations: String,
     pub(super) entry: String,
+    /// Whether the program's code calls the native standard I/O device,
+    /// which needs the shared runtime.
+    pub(super) native_standard_io: bool,
 }
 
 /// Program-wide facts every function body reads.
@@ -83,6 +90,8 @@ pub(super) struct Context<'a> {
     closure_classes: HashMap<mir::ClosureDescriptorId, Option<ClassId>>,
     /// Whether no drop in the program can be observed.
     drops_unobservable: bool,
+    /// Set when code calls the native standard I/O device.
+    native_standard_io: Cell<bool>,
 }
 
 impl<'a> Context<'a> {
@@ -120,6 +129,12 @@ impl<'a> Context<'a> {
             Some(class) => format!("{}::{entry}", self.names.class_symbol(class)?),
             None => entry,
         })
+    }
+
+    /// Records that code calls the native standard I/O device, so the
+    /// program loads the shared runtime.
+    pub(super) fn uses_native_standard_io(&self) {
+        self.native_standard_io.set(true);
     }
 
     pub(super) fn site(&self, span: Span) -> usize {
@@ -434,8 +449,10 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
                     || shared::is_handle(&local.ty)
             })
         }),
+        native_standard_io: Cell::new(false),
     };
     let mut declarations = String::new();
+    rejections::check(&context)?;
     emit_interfaces(&context, &mut declarations)?;
     for definition in &program.enums {
         emit_enum(&context, definition, &mut declarations)?;
@@ -499,6 +516,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
     Ok(ProgramText {
         declarations,
         entry,
+        native_standard_io: context.native_standard_io.get(),
     })
 }
 

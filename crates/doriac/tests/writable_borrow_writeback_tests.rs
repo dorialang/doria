@@ -102,7 +102,7 @@ fn assert_execution(source: &str, expected: &str) {
     let program = doriac::mir_lowering::lower_program(&hir)
         .unwrap_or_else(|diagnostics| panic!("MIR lowering failed:\n{source}\n{diagnostics:#?}"));
     assert_native_output(&program, expected, source);
-    let php = doriac::codegen_php::generate(&hir, Some(&program))
+    let php = doriac::codegen_php::generate(&program)
         .unwrap_or_else(|diagnostics| panic!("PHP generation failed:\n{source}\n{diagnostics:#?}"));
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",

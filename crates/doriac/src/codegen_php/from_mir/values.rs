@@ -942,11 +942,12 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A compiler-known string operation. PHP output rejects the text
-    /// operations before emission; the hash a Hashable contract reads is
-    /// FNV-1a over the UTF-8 bytes, as native output computes it, and
-    /// `String::fromBytes` validates through the byte runtime.
-    fn string_intrinsic(&mut self, call: &mir::StringIntrinsicCall) -> Emit<String> {
+    /// A compiler-known string operation. PHP keeps the Unicode text
+    /// operations exactly only with optional extensions, so it refuses them
+    /// (B2501); the hash a Hashable contract reads is FNV-1a over the UTF-8
+    /// bytes, as native output computes it, and `String::fromBytes`
+    /// validates through the byte runtime.
+    pub(super) fn string_intrinsic(&mut self, call: &mir::StringIntrinsicCall) -> Emit<String> {
         match (call.kind, call.args.as_slice()) {
             (mir::StringIntrinsicKind::Hash, [text]) => {
                 Ok(format!("__doria_string_hash({})", self.rvalue(text)?))
@@ -955,7 +956,7 @@ impl Walk<'_, '_> {
             (mir::StringIntrinsicKind::FromBytes, [bytes]) => {
                 Ok(format!("{}->__doriaUtf8String()", self.rvalue(bytes)?))
             }
-            _ => not_yet("string operations"),
+            _ => super::rejections::string_operation(call),
         }
     }
 
@@ -1109,7 +1110,9 @@ impl Walk<'_, '_> {
                 self.local(*group)?,
                 super::runtime::transfer_kind(*key)?
             )),
-            NullableScalarExpression::RegionIndex { .. } => not_yet("typed array regions"),
+            NullableScalarExpression::RegionIndex { index_span, .. } => {
+                super::rejections::array_region(*index_span)
+            }
             NullableScalarExpression::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
@@ -1244,11 +1247,14 @@ impl Walk<'_, '_> {
                 "{}->__doriaOwner()->readinessSource->value",
                 self.local(*file)?
             )),
-            ClassExpression::StandardReadinessSource { class, stream, .. } => Ok(format!(
-                "__DoriaNativeStandardIo::get()->source({}, {}::class)->value",
-                stream.runtime_tag(),
-                self.context.names.class_symbol(*class)?
-            )),
+            ClassExpression::StandardReadinessSource { class, stream, .. } => {
+                self.context.uses_native_standard_io();
+                Ok(format!(
+                    "__DoriaNativeStandardIo::get()->source({}, {}::class)->value",
+                    stream.runtime_tag(),
+                    self.context.names.class_symbol(*class)?
+                ))
+            }
         }
     }
 
@@ -1933,6 +1939,7 @@ impl Walk<'_, '_> {
             _ => None,
         };
         if let Some((code, path, contents)) = byte_operation {
+            self.context.uses_native_standard_io();
             // The shared runtime's byte operations: 2 reads a file, 3 reads
             // standard input, 4 writes and 5 appends to a file, 6 and 7
             // write standard output and standard error.

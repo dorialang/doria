@@ -729,7 +729,7 @@ function main(): void
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&mir, profile, expected);
     }
-    assert_php_keeps_writable_iteration_native(source);
+    assert_php_execution(source, expected);
 }
 
 #[test]
@@ -771,18 +771,28 @@ function main(): void
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&mir, profile, expected);
     }
-    assert_php_keeps_writable_iteration_native(source);
+    assert_php_execution(source, expected);
 }
 
-/// PHP output cannot hand out a writable borrow of a collection element, so it
-/// reports B2301 for this valid program and names the native targets.
-fn assert_php_keeps_writable_iteration_native(source: &str) {
-    let errors = doriac::compile_source_to_php("indexed-foreach.doria", source)
-        .expect_err("PHP output cannot preserve writable element iteration");
-    assert!(
-        errors.iter().any(|diagnostic| diagnostic.code == "B2301"),
-        "{errors:#?}"
-    );
+/// PHP output writes each writable element binding back to its collection
+/// as native output does, so the program prints the same text.
+fn assert_php_execution(source: &str, expected: &str) {
+    let php = doriac::compile_source(
+        "indexed-foreach.doria",
+        source,
+        doriac::backend::BackendTarget::Php,
+    )
+    .unwrap_or_else(|diagnostics| panic!("PHP compatibility output: {diagnostics:#?}"));
+    let directory = native_execution::ExecutionDirectory::new();
+    let path = directory.path().join("main.php");
+    doriac::backend::publish_output(&path, php).unwrap();
+    let output = std::process::Command::new("php")
+        .arg(&path)
+        .output()
+        .expect("PHP is required for writable iteration compatibility");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
 #[test]
@@ -1017,7 +1027,7 @@ function main(): void
         }
     }
     assert_eq!(writable_loops, 10);
-    assert_php_keeps_writable_iteration_native(source);
+    assert_php_execution(source, expected);
 }
 
 #[test]
@@ -1054,24 +1064,7 @@ function main(): void
 "#;
     let expected = "6 2 40 3 \n";
     assert_writable_copy_bindings_execute(source, expected);
-    // PHP lowers writable deque iteration to a PHP reference, which already
-    // writes through on every exit.
-    let php = doriac::compile_source(
-        "indexed-foreach.doria",
-        source,
-        doriac::backend::BackendTarget::Php,
-    )
-    .unwrap_or_else(|diagnostics| panic!("PHP compatibility output: {diagnostics:#?}"));
-    let directory = native_execution::ExecutionDirectory::new();
-    let path = directory.path().join("main.php");
-    doriac::backend::publish_output(&path, php).unwrap();
-    let Ok(output) = std::process::Command::new("php").arg(&path).output() else {
-        eprintln!("PHP unavailable; writable deque compatibility execution skipped");
-        return;
-    };
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_php_execution(source, expected);
 }
 
 #[test]

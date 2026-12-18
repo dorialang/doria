@@ -202,8 +202,9 @@ unconstrained element or value positions, but supply no null hash or ordering.
 
 A unit enum is a key or element of all five. An enum with payload cases in
 those positions is part of Doria and not implemented by this compiler yet
-(E0783); PHP output does not generate enum keys, `hash` or `compare` yet
-(B4601).
+(E0783). PHP output computes an enum's `hash` and `compare` and orders enum
+elements of `SortedSet` and `PriorityQueue`; it does not keep a `Set`,
+`Dictionary` or `SortedDictionary` keyed by an enum yet (B4601).
 
 ---
 

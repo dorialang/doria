@@ -662,12 +662,15 @@ impl super::body::Walk<'_, '_> {
                 self.local(*request)?,
                 self.outcome_method(outcome.id)?
             ),
-            Io::TransferStandardBytes { stream, region, .. } => format!(
-                "__DoriaNativeStandardIo::get()->transfer({}, {}, {})",
-                stream.runtime_tag(),
-                stream.is_input(),
-                self.local(*region)?
-            ),
+            Io::TransferStandardBytes { stream, region, .. } => {
+                self.context.uses_native_standard_io();
+                format!(
+                    "__DoriaNativeStandardIo::get()->transfer({}, {}, {})",
+                    stream.runtime_tag(),
+                    stream.is_input(),
+                    self.local(*region)?
+                )
+            }
             Io::NewReadinessSet { class } => {
                 format!("{}::__doriaNew()", self.context.names.class_symbol(*class)?)
             }

@@ -544,7 +544,7 @@ fn assert_borrow_execution(source: &str, expected: &str) {
     for &profile in doriac::backend::NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&program, profile, expected);
     }
-    let php = doriac::codegen_php::generate(&hir, Some(&program)).unwrap();
+    let php = doriac::codegen_php::generate(&program).unwrap();
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",
         php.strip_prefix("<?php").unwrap()

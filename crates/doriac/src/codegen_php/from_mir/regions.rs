@@ -32,7 +32,7 @@ impl Walk<'_, '_> {
                 span,
             } => {
                 if kind.array.is_some() {
-                    return not_yet("typed array regions");
+                    return super::rejections::array_region(*span);
                 }
                 let source_type = source.ty();
                 let source = self.rvalue(source)?;

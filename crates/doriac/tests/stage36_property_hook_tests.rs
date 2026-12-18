@@ -96,7 +96,7 @@ fn assert_hook_php_execution(source: &str, stdout: &str) {
     assert_hook_execution(source, stdout);
     let hir = lower_hook_integration_hir(source);
     let mir = doriac::mir_lowering::lower_program(&hir).unwrap();
-    let php = doriac::codegen_php::generate(&hir, Some(&mir)).unwrap();
+    let php = doriac::codegen_php::generate(&mir).unwrap();
     let Ok(version) = std::process::Command::new("php").arg("--version").output() else {
         eprintln!("PHP unavailable; hook compatibility execution skipped");
         return;
