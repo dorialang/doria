@@ -702,7 +702,7 @@ impl Place {
     }
 }
 
-fn boxer_name(name: &str) -> String {
+pub(super) fn boxer_name(name: &str) -> String {
     format!("__DoriaValueBox_{}", hex_bytes(name.as_bytes()))
 }
 

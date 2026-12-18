@@ -10936,6 +10936,20 @@ impl<'semantic> LoweringContext<'semantic> {
             .is_empty()
     }
 
+    /// Records that an Error a call at `span` raises was first thrown at
+    /// the call, when nothing the call ran has recorded where. A callable
+    /// that runs in its caller's diagnostic frame, such as a compiler-known
+    /// module's function, raises its runtime's Errors without an origin of
+    /// their own: they are first thrown at the authored call.
+    fn ensure_call_origin(&mut self, error: mir::LocalId, span: Span) {
+        if span.source.is_compiler_owned() {
+            return;
+        }
+        if let Some(origin) = self.error_origin_ids.get(&span).copied() {
+            self.push_statement(mir::Statement::EnsureErrorOrigin { error, origin });
+        }
+    }
+
     fn route_checked_error(&mut self, source: mir::LocalId) {
         let escaping_finalizer = self
             .executing_finalizers
@@ -21525,6 +21539,9 @@ fn emit_indirect_call(
             // provenance proves that this invocation cannot produce one.
             context.terminate_current(mir::Terminator::Unreachable);
         } else {
+            // The callee is known only when the call runs, and may be a
+            // compiler-known implementation.
+            context.ensure_call_origin(error, span);
             context.route_checked_error(error);
         }
         context.statement_owned_locals = statement_temporaries;
@@ -22946,6 +22963,12 @@ fn materialize_checked_signature_call(
 
     let statement_temporaries = context.statement_owned_locals.clone();
     context.current_block = Some(failure);
+    if signature
+        .source_declaration
+        .is_some_and(|declaration| declaration.source.is_compiler_owned())
+    {
+        context.ensure_call_origin(error, span);
+    }
     context.route_checked_error(error);
     context.statement_owned_locals = statement_temporaries;
     context.current_block = Some(success);
@@ -27264,6 +27287,12 @@ fn lower_class_expression(
 
                 let statement_temporaries = context.statement_owned_locals.clone();
                 context.current_block = Some(failure);
+                if signature
+                    .source_declaration
+                    .is_some_and(|declaration| declaration.source.is_compiler_owned())
+                {
+                    context.ensure_call_origin(error, *span);
+                }
                 context.route_checked_error(error);
                 context.statement_owned_locals = statement_temporaries;
                 context.current_block = Some(success);

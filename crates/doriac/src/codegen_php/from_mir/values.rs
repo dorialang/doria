@@ -274,8 +274,13 @@ impl Walk<'_, '_> {
             Statement::WriteFile { .. }
             | Statement::AppendFile { .. }
             | Statement::WriteFileBytes { .. }
-            | Statement::WriteStreamBytes { .. }
-            | Statement::CompletePendingRequest { .. } => return not_yet("I/O operations"),
+            | Statement::WriteStreamBytes { .. } => return not_yet("I/O operations"),
+            Statement::CompletePendingRequest {
+                request, outcome, ..
+            } => {
+                let line = self.complete_pending_request(*request, *outcome)?;
+                self.line(&line);
+            }
             Statement::AssignRegionIndex { .. } | Statement::CopyWithinByteRegion { .. } => {
                 self.region_statement(statement)?
             }
@@ -869,21 +874,26 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A format string and its arguments as PHP's sprintf reads them. A
-    /// `%f` argument is complete text the runtime rounds and pads, and a
-    /// displayed value is its Doria display text.
     /// A compiler-known string operation. PHP output rejects the text
     /// operations before emission; the hash a Hashable contract reads is
-    /// FNV-1a over the UTF-8 bytes, as native output computes it.
+    /// FNV-1a over the UTF-8 bytes, as native output computes it, and
+    /// `String::fromBytes` validates through the byte runtime.
     fn string_intrinsic(&mut self, call: &mir::StringIntrinsicCall) -> Emit<String> {
         match (call.kind, call.args.as_slice()) {
             (mir::StringIntrinsicKind::Hash, [text]) => {
                 Ok(format!("__doria_string_hash({})", self.rvalue(text)?))
             }
+            // The bytes as text when they are valid UTF-8, else null.
+            (mir::StringIntrinsicKind::FromBytes, [bytes]) => {
+                Ok(format!("{}->__doriaUtf8String()", self.rvalue(bytes)?))
+            }
             _ => not_yet("string operations"),
         }
     }
 
+    /// A format string and its arguments as PHP's sprintf reads them. A
+    /// `%f` argument is complete text the runtime rounds and pads, and a
+    /// displayed value is its Doria display text.
     pub(super) fn format(&mut self, format: &mir::FormatExpression) -> Emit<Vec<String>> {
         use crate::format_string::{FormatConversion, FormatPiece};
         let mut text = String::new();
@@ -1027,7 +1037,13 @@ impl Walk<'_, '_> {
                 }
             }
             NullableScalarExpression::TryConvert { .. } => not_yet("C boundary conversions"),
-            _ => not_yet("nullable values of this kind"),
+            NullableScalarExpression::TransferGroupKey { group, key } => Ok(format!(
+                "{}->__doriaHostedGroup()->observed({})",
+                self.local(*group)?,
+                super::runtime::transfer_kind(*key)?
+            )),
+            NullableScalarExpression::RegionIndex { .. } => not_yet("typed array regions"),
+            NullableScalarExpression::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
 
@@ -1070,7 +1086,19 @@ impl Walk<'_, '_> {
                 key,
                 access,
             } => self.optional_element(*collection, key, *access, *index_span),
-            _ => not_yet("nullable values of this kind"),
+            NullableStringExpression::ReadLine {
+                prompt,
+                prompt_span,
+            } => {
+                let prompt = self.string(prompt)?;
+                Ok(format!(
+                    "__doria_read_line({prompt}, start: {}, end: {}, callable: {})",
+                    self.location(*prompt_span, prompt_span.start),
+                    self.location(*prompt_span, prompt_span.end),
+                    self.callable
+                ))
+            }
+            NullableStringExpression::Intrinsic(call) => self.string_intrinsic(call),
         }
     }
 
@@ -1137,6 +1165,15 @@ impl Walk<'_, '_> {
             ClassExpression::MixedPayload {
                 mixed, transfer, ..
             } => self.mixed_payload(*mixed, *transfer),
+            ClassExpression::FileReadinessSource { file, .. } => Ok(format!(
+                "{}->__doriaOwner()->readinessSource->value",
+                self.local(*file)?
+            )),
+            ClassExpression::StandardReadinessSource { class, stream, .. } => Ok(format!(
+                "__DoriaNativeStandardIo::get()->source({}, {}::class)->value",
+                stream.runtime_tag(),
+                self.context.names.class_symbol(*class)?
+            )),
             _ => not_yet("class values of this kind"),
         }
     }
@@ -1180,7 +1217,7 @@ impl Walk<'_, '_> {
                 access,
                 ..
             } => self.optional_element(*collection, key, *access, *index_span),
-            _ => not_yet("nullable values of this kind"),
+            NullableClassExpression::SharedPayload { .. } => not_yet("shared references"),
         }
     }
 
@@ -1779,7 +1816,7 @@ impl Walk<'_, '_> {
                 };
                 (helper.into(), vec![path, contents])
             }
-            _ => return not_yet("I/O operations"),
+            _ => return self.runtime_io(operation),
         };
         // The stream writers take the location positionally; the file and
         // line helpers name it, as syntax-tree PHP output writes them.

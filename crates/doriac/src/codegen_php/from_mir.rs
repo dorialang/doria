@@ -352,6 +352,13 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             skipped.insert(function.id);
         }
     }
+    for class in &program.classes {
+        if runtime::carrier(class).is_some() {
+            // The shared runtime creates the class's objects with the
+            // private constructor its carrier members declare.
+            skipped.extend(class.constructor);
+        }
+    }
     for table in &program.interface_vtables {
         for entry in &table.methods {
             // PHP dispatches an interface method by name on the object.
@@ -548,6 +555,9 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
     }
     if let Some(payload) = class.runtime_payload {
         runtime::emit_members(context, payload, output)?;
+    }
+    if let Some(carrier) = runtime::carrier(class) {
+        runtime::emit_carrier_members(context, carrier, output)?;
     }
     if let Some(descriptor) = class.error_descriptor {
         let descriptor = context
