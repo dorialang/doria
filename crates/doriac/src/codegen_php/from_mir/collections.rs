@@ -231,7 +231,10 @@ impl<'a> Walk<'_, 'a> {
                 algebra,
             } => self.convert(*collection, *source, *transfer, *algebra),
             E::InterfaceReceiver { .. } | E::IteratorSource { .. } => not_yet("collections"),
-            E::SharedAccessPayload { .. } => not_yet("shared references"),
+            E::SharedAccessPayload { access, .. } => {
+                let handle = self.local(*access)?;
+                Ok(self.shared_payload(&handle, false))
+            }
             E::FromBytes { source, .. } => Ok(format!("{}->toArray()", self.local(*source)?)),
             E::BytesFromArray { source, .. } => Ok(format!(
                 "__DoriaBytes::fromArray({}, 0, 0, {})",
@@ -623,6 +626,10 @@ impl<'a> Walk<'_, 'a> {
                 transfer: false,
                 ..
             } => Some(self.element_place(*source, index, *positional, *index_span)?),
+            E::SharedAccessPayload { access, .. } => {
+                let handle = self.local(*access)?;
+                Some(self.shared_payload(&handle, false))
+            }
             _ => None,
         })
     }

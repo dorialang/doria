@@ -21,6 +21,7 @@ pub(super) mod mixed;
 mod names;
 mod regions;
 mod runtime;
+mod shared;
 mod values;
 
 use std::cell::RefCell;
@@ -258,6 +259,10 @@ impl<'a> Context<'a> {
             mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) => {
                 ty.capabilities.needs_drop && !self.destructor_free_program()
             }
+            // Releasing a handle is observable: a weak handle acquires
+            // nothing once the last strong handle is gone, and an access
+            // conflicts with another until it ends.
+            ty if shared::is_handle(ty) => true,
             _ => !self.destructor_free_program(),
         }
     }
@@ -396,10 +401,10 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         drops_unobservable: !program.classes.iter().any(|class| {
             class.destructor.is_some() || (class.constructed && class.runtime_payload.is_some())
         }) && !program.functions.iter().any(|function| {
-            function
-                .locals
-                .iter()
-                .any(|local| matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed))
+            function.locals.iter().any(|local| {
+                matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed)
+                    || shared::is_handle(&local.ty)
+            })
         }),
     };
     let mut declarations = String::new();

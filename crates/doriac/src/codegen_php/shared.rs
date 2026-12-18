@@ -114,7 +114,7 @@ final class __DoriaSharedControl
     public int $readers = 0;
     public bool $writer = false;
 
-    public function __construct(public ?object $payload)
+    public function __construct(public mixed $payload)
     {
         self::$livePayloads[spl_object_id($this)] = $this;
     }
@@ -146,7 +146,7 @@ final class __DoriaSharedHandle
         return $this->control;
     }
 
-    public function payload(): object
+    public function &payload(): mixed
     {
         $control = $this->checked();
         if ($control->payload === null

@@ -509,6 +509,13 @@ impl<'a> Names<'a> {
             Type::Region(kind) if kind.array.is_none() => Some("__DoriaByteRegion".into()),
             Type::NullableRegion(kind) if kind.array.is_none() => Some("?__DoriaByteRegion".into()),
             Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),
+            Type::NullableSharedReference(_)
+            | Type::NullableWeakReference(_)
+            | Type::NullableWritableSharedReference(_)
+            | Type::NullableWritableWeakReference(_)
+            | Type::NullableReadonlySharedReferenceAccess(_)
+            | Type::NullableWritableSharedReferenceAccess(_) => Some("?__DoriaSharedHandle".into()),
+            ty if super::shared::is_handle(ty) => Some("__DoriaSharedHandle".into()),
             _ => None,
         }
     }

@@ -292,11 +292,11 @@ impl Walk<'_, '_> {
                 let local = self.local(*local)?;
                 self.line(&format!("__doria_drop_value({local});"));
             }
-            Statement::DropSharedReference { .. }
-            | Statement::DropWeakReference { .. }
-            | Statement::DropWritableSharedReference { .. }
-            | Statement::DropWritableWeakReference { .. }
-            | Statement::DropSharedReferenceAccess { .. } => return not_yet("shared references"),
+            Statement::DropSharedReference { local, .. }
+            | Statement::DropWeakReference { local, .. }
+            | Statement::DropWritableSharedReference { local, .. }
+            | Statement::DropWritableWeakReference { local, .. }
+            | Statement::DropSharedReferenceAccess { local, .. } => self.drop_handle(*local)?,
             Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
             Statement::DropInlineValue { local, ty, .. } => self.drop_inline_value(*local, *ty)?,
             Statement::Pointer { .. }
@@ -366,16 +366,20 @@ impl Walk<'_, '_> {
             Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
                 not_yet("foreign code")
             }
-            Rvalue::SharedReference(_)
-            | Rvalue::WeakReference(_)
-            | Rvalue::NullableSharedReference(_)
-            | Rvalue::NullableWeakReference(_)
-            | Rvalue::WritableSharedReference(_)
-            | Rvalue::WritableWeakReference(_)
-            | Rvalue::NullableWritableSharedReference(_)
-            | Rvalue::NullableWritableWeakReference(_)
-            | Rvalue::SharedReferenceAccess(_)
-            | Rvalue::NullableSharedReferenceAccess(_) => not_yet("shared references"),
+            Rvalue::SharedReference(value) => self.shared_reference(value),
+            Rvalue::WeakReference(value) => self.weak_reference(value),
+            Rvalue::NullableSharedReference(value) => self.nullable_shared_reference(value),
+            Rvalue::NullableWeakReference(value) => self.nullable_weak_reference(value),
+            Rvalue::WritableSharedReference(value) => self.writable_shared_reference(value),
+            Rvalue::WritableWeakReference(value) => self.writable_weak_reference(value),
+            Rvalue::NullableWritableSharedReference(value) => {
+                self.nullable_writable_shared_reference(value)
+            }
+            Rvalue::NullableWritableWeakReference(value) => {
+                self.nullable_writable_weak_reference(value)
+            }
+            Rvalue::SharedReferenceAccess(value) => self.shared_access(value),
+            Rvalue::NullableSharedReferenceAccess(value) => self.nullable_shared_access(value),
         }
     }
 
@@ -798,12 +802,25 @@ impl Walk<'_, '_> {
                 let value = self.nullable_region(value)?;
                 Ok(format!("{value} !== null"))
             }
-            BoolExpression::NullableSharedReferenceIsPresent(_)
-            | BoolExpression::NullableWeakReferenceIsPresent(_)
-            | BoolExpression::NullableWritableSharedReferenceIsPresent(_)
-            | BoolExpression::NullableWritableWeakReferenceIsPresent(_)
-            | BoolExpression::NullableSharedReferenceAccessIsPresent(_) => {
-                not_yet("shared references")
+            BoolExpression::NullableSharedReferenceIsPresent(value) => {
+                let value = self.nullable_shared_reference(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::NullableWeakReferenceIsPresent(value) => {
+                let value = self.nullable_weak_reference(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::NullableWritableSharedReferenceIsPresent(value) => {
+                let value = self.nullable_writable_shared_reference(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::NullableWritableWeakReferenceIsPresent(value) => {
+                let value = self.nullable_writable_weak_reference(value)?;
+                Ok(format!("{value} !== null"))
+            }
+            BoolExpression::NullableSharedReferenceAccessIsPresent(value) => {
+                let value = self.nullable_shared_access(value)?;
+                Ok(format!("{value} !== null"))
             }
             BoolExpression::NullableMixedIsPresent(_) | BoolExpression::MixedIs { .. } => {
                 self.mixed_bool(value)
@@ -1165,6 +1182,14 @@ impl Walk<'_, '_> {
             ClassExpression::MixedPayload {
                 mixed, transfer, ..
             } => self.mixed_payload(*mixed, *transfer),
+            ClassExpression::SharedPayload { reference, .. } => {
+                let handle = self.shared_reference(reference)?;
+                Ok(self.shared_payload(&handle, false))
+            }
+            ClassExpression::SharedAccessPayload { access, .. } => {
+                let handle = self.local(*access)?;
+                Ok(self.shared_payload(&handle, false))
+            }
             ClassExpression::FileReadinessSource { file, .. } => Ok(format!(
                 "{}->__doriaOwner()->readinessSource->value",
                 self.local(*file)?
@@ -1174,7 +1199,6 @@ impl Walk<'_, '_> {
                 stream.runtime_tag(),
                 self.context.names.class_symbol(*class)?
             )),
-            _ => not_yet("class values of this kind"),
         }
     }
 
@@ -1217,7 +1241,10 @@ impl Walk<'_, '_> {
                 access,
                 ..
             } => self.optional_element(*collection, key, *access, *index_span),
-            NullableClassExpression::SharedPayload { .. } => not_yet("shared references"),
+            NullableClassExpression::SharedPayload { reference, .. } => {
+                let handle = self.nullable_shared_reference(reference)?;
+                Ok(self.shared_payload(&handle, true))
+            }
         }
     }
 
@@ -1260,7 +1287,10 @@ impl Walk<'_, '_> {
                 positional,
                 remove,
             } => self.element(*collection, index, *positional, *remove, *index_span),
-            mir::NullableInterfaceValue::SharedPayload { .. } => not_yet("shared references"),
+            mir::NullableInterfaceValue::SharedPayload { local } => {
+                let handle = self.local(*local)?;
+                Ok(self.shared_payload(&handle, true))
+            }
         }
     }
 
@@ -1312,7 +1342,10 @@ impl Walk<'_, '_> {
                 remove,
             } => self.element(*collection, index, *positional, *remove, *index_span),
             InterfaceValue::NewCollectionIterator { .. } => not_yet("collections"),
-            InterfaceValue::SharedPayload { .. } => not_yet("shared references"),
+            InterfaceValue::SharedPayload { local } => {
+                let handle = self.local(*local)?;
+                Ok(self.shared_payload(&handle, false))
+            }
         }
     }
 
