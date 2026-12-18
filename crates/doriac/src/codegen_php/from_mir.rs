@@ -438,7 +438,20 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
     }
     for table in &context.program.interface_vtables {
         if table.implementing_type == mir::ImplementingType::Class(class.id) {
-            interfaces.insert(context.names.interface_symbol(table.interface)?);
+            interfaces.insert(
+                context
+                    .names
+                    .interface_specialization_symbol(table.interface)?,
+            );
+            let declaration = context
+                .program
+                .interface_types
+                .get(table.interface.0)
+                .map(|interface_type| interface_type.declaration_name.as_str());
+            if declaration == Some("Displayable") {
+                // The runtime displays a value through its Displayable marker.
+                interfaces.insert(context.names.interface_symbol(table.interface)?);
+            }
         }
     }
     let cleanup = context.owns_cleanup(class.id);

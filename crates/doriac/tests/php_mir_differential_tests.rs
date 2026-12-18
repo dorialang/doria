@@ -65,7 +65,6 @@ const NOT_YET_COVERED: &[&str] = &[
     "system codes",
     "terminal operations",
     "type arguments other than values, strings, classes and interfaces",
-    "type tests of generic interface specializations",
     "type tests of this kind",
     "unsafe regions",
     "writable arguments that are not places",

@@ -99,6 +99,76 @@ impl<'a> Names<'a> {
         }
     }
 
+    /// The PHP interface the runtime declares for one specialization of an
+    /// interface: `__DoriaInterface_` and its resolved identity. A class
+    /// implements the specializations it conforms to, and a type test or a
+    /// mixed tag names exactly one. Error keeps its runtime marker.
+    pub(super) fn interface_specialization_symbol(&self, id: InterfaceTypeId) -> Emit<String> {
+        if id == InterfaceTypeId::ERROR {
+            return Ok(interface::declaration_name("Error"));
+        }
+        Ok(format!(
+            "__DoriaInterface_{}",
+            hex_bytes(self.resolved_identity(&Type::Interface(id))?.as_bytes())
+        ))
+    }
+
+    /// A type's resolved identity, spelled as the PHP runtime spells it in
+    /// specialization and mixed tag names: a length-prefixed name and its
+    /// bracketed, length-prefixed arguments.
+    pub(super) fn resolved_identity(&self, ty: &Type) -> Emit<String> {
+        let list = |arguments: &[Type]| -> Emit<String> {
+            Ok(arguments
+                .iter()
+                .map(|argument| {
+                    let identity = self.resolved_identity(argument)?;
+                    Ok(format!("{}:{identity}", identity.len()))
+                })
+                .collect::<Emit<Vec<_>>>()?
+                .join(""))
+        };
+        let nominal = |kind: &str, name: &str, arguments: &[Type]| -> Emit<String> {
+            Ok(format!(
+                "{kind}:{}:{name}[{}]",
+                name.len(),
+                list(arguments)?
+            ))
+        };
+        Ok(match ty {
+            Type::Scalar(ScalarType::Enum(id)) => match self.program.enums.get(id.0) {
+                Some(definition) => format!("enum:{}:{}", definition.name.len(), definition.name),
+                None => return malformed(format!("MIR names missing enum#{}", id.0)),
+            },
+            Type::Scalar(scalar) => self.scalar_identity(*scalar)?,
+            Type::String => "string".into(),
+            Type::Mixed => "mixed".into(),
+            Type::Class(id) => {
+                let class = self.class_definition(*id)?;
+                nominal("class", &class.declaration_name, &class.arguments)?
+            }
+            Type::Interface(id) if *id == InterfaceTypeId::ERROR => "Error".into(),
+            Type::Interface(id) => match self.program.interface_types.get(id.0) {
+                Some(interface_type) => nominal(
+                    "interface",
+                    &interface_type.declaration_name,
+                    &interface_type.arguments,
+                )?,
+                None => return malformed(format!("MIR names missing interface#{}", id.0)),
+            },
+            Type::NullableScalar(scalar) => self.nullable_identity(Type::Scalar(*scalar))?,
+            Type::NullableString => self.nullable_identity(Type::String)?,
+            Type::NullableClass(id) => self.nullable_identity(Type::Class(*id))?,
+            Type::NullableInterface(id) => self.nullable_identity(Type::Interface(*id))?,
+            _ => {
+                return not_yet("type arguments other than values, strings, classes and interfaces")
+            }
+        })
+    }
+
+    fn nullable_identity(&self, value: Type) -> Emit<String> {
+        Ok(format!("nullable[{}]", self.resolved_identity(&value)?))
+    }
+
     pub(super) fn interface_method(&self, id: InterfaceTypeId, slot: usize) -> Emit<String> {
         let Some(method) = self
             .program

@@ -467,6 +467,8 @@ impl NativeTypeRegistry {
                     fact.specialization.clone(),
                 )),
                 declaration_name: fact.specialization.name.clone(),
+                // Set once every class and interface has its MIR identity.
+                arguments: Vec::new(),
                 ancestors: Vec::new(),
                 requirement_origins: fact
                     .requirements
@@ -2700,6 +2702,29 @@ fn lower_program_impl(
             })
         })
         .collect::<DiagnosticResult<Vec<_>>>()?;
+
+    // An interface specialization's type arguments can name classes and
+    // other interfaces, so they are recorded once every one has its id.
+    let interface_arguments = collection_registry
+        .interface_ids
+        .iter()
+        .map(|(interface, id)| (*id, interface.arguments.clone()))
+        .collect::<Vec<_>>();
+    for (id, arguments) in interface_arguments {
+        let arguments = arguments
+            .iter()
+            .map(|argument| {
+                intern_resolved_collection_types(argument, &class_ids, &mut collection_registry)
+                    .ok_or_else(|| {
+                        vec![unsupported(
+                            Span::default(),
+                            "interface specialization argument has no executable type",
+                        )]
+                    })
+            })
+            .collect::<DiagnosticResult<Vec<_>>>()?;
+        collection_registry.interface_types[id.0].arguments = arguments;
+    }
 
     let NativeTypeRegistry {
         types: collection_types,

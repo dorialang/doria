@@ -653,6 +653,10 @@ pub struct InterfaceType {
     pub name: String,
     /// The declared interface this type specializes, as the source names it.
     pub declaration_name: String,
+    /// The type arguments of this specialization, empty for an interface
+    /// declared without type parameters. With `declaration_name` they are
+    /// the specialization's identity.
+    pub arguments: Vec<Type>,
     pub ancestors: Vec<InterfaceTypeId>,
     /// Nominal requirements survive pruning of unreachable executable methods.
     pub requirement_origins: Vec<Span>,
@@ -691,6 +695,7 @@ impl InterfaceType {
             id: InterfaceTypeId::ERROR,
             name: "Error".into(),
             declaration_name: "Error".into(),
+            arguments: Vec::new(),
             ancestors: Vec::new(),
             requirement_origins: Vec::new(),
             methods: Vec::new(),

@@ -1538,6 +1538,7 @@ fn interface_carrier_validation_rejects_unknown_and_mismatched_views() {
                 id: mir::InterfaceTypeId(1),
                 name: "Other".into(),
                 declaration_name: "Other".into(),
+                arguments: vec![],
                 ancestors: vec![],
                 requirement_origins: vec![],
                 methods: vec![],

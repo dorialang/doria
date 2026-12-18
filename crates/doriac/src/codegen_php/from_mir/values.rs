@@ -609,19 +609,7 @@ impl Walk<'_, '_> {
                         self.context.names.class_symbol(*id)?
                     }
                     mir::Type::Interface(id) | mir::Type::NullableInterface(id) => {
-                        // PHP output names an interface by its declaration,
-                        // so it cannot tell one specialization from another.
-                        let interfaces = &self.context.program.interface_types;
-                        let declaration = interfaces.get(id.0).map(|ty| &ty.declaration_name);
-                        if interfaces
-                            .iter()
-                            .filter(|ty| Some(&ty.declaration_name) == declaration)
-                            .count()
-                            > 1
-                        {
-                            return not_yet("type tests of generic interface specializations");
-                        }
-                        self.context.names.interface_symbol(*id)?
+                        self.context.names.interface_specialization_symbol(*id)?
                     }
                     _ => return not_yet("type tests of this kind"),
                 };
