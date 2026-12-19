@@ -31,41 +31,47 @@ pub use crate::symbols::ReceiverMode;
 use crate::symbols::{BindingId, ClosureId};
 pub use crate::types::{ByteRegionKind, RetainedLifetime, ReturnBorrowKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct FunctionId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct LocalId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StaticId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConstantId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CollectionTypeId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FinalizerRegionId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ErrorDescriptorId(pub usize);
 
 /// An invariant, fully substituted interface specialization. Error occupies
 /// the first identity so checked outcomes use the ordinary interface carrier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct InterfaceTypeId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InterfaceVtableId(pub usize);
 
 /// Concrete payload identity is independent of the interface view. Collection
 /// identities are reserved for compiler-known implementers, not fake classes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImplementingType {
     Class(ClassId),
     Collection(CollectionTypeId),
@@ -77,41 +83,45 @@ impl InterfaceTypeId {
     pub const ERROR: Self = Self(0);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ErrorOriginId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionTypeId(pub usize);
 
 /// The exact checked type of a data or C function pointer (Decision 0148
 /// sections 3 and 12), which a `mixed` box records so that `is` tests the
 /// access and pointee, or the C signature, exactly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct PointerTypeId(pub usize);
 
 /// A pointer type of the program, interned by its canonical checked type.
 /// MIR carries no pointee: every pointer value is one address word, and the
 /// identity exists only for exact `mixed` tags.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PointerType {
     pub id: PointerTypeId,
     /// The canonical Doria spelling, such as `WritablePointer<int32>`.
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClosureDescriptorId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct ClosureEnvironmentLayoutId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClosureEnvironmentFieldId(pub usize);
 
 /// Source facts that PHP output writes the way the source reads them
 /// (Decision 0148, amendment "Readable Facts In MIR"). Execution never
 /// depends on them: every backend runs the same program without them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct ReadableFacts {
     /// The calls the source writes `parent::method(...)`.
     pub parent_calls: std::collections::BTreeSet<Span>,
@@ -123,7 +133,7 @@ pub struct ReadableFacts {
     pub implicit_constructors: std::collections::BTreeSet<FunctionId>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Program {
     pub sources: Vec<SourceUnit>,
     pub packages: Vec<PackageUnit>,
@@ -210,7 +220,7 @@ impl PartialEq for Program {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct SourceUnit {
     pub id: SourceId,
     pub identity: SourceIdentity,
@@ -240,7 +250,7 @@ impl SourceUnit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PackageUnit {
     pub identity: PackageIdentity,
     pub normal_dependencies: Vec<PackageIdentity>,
@@ -257,7 +267,7 @@ impl PackageUnit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct SelectedTarget {
     pub package: PackageIdentity,
     pub kind: TargetKind,
@@ -280,7 +290,7 @@ impl SelectedTarget {
 /// a shared reference to an interface (control block and interface view),
 /// is boxed: the handle addresses one runtime allocation holding both words
 /// (`native_abi::HANDLE_BOX_CREATE`), and `reclaim` frees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum HandleCarrier {
     Word,
     Boxed,
@@ -408,7 +418,7 @@ impl Program {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct EnumDefinition {
     pub id: EnumId,
     pub name: String,
@@ -443,7 +453,7 @@ impl EnumDefinition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct EnumCaseDefinition {
     pub id: EnumCaseId,
     pub name: String,
@@ -452,7 +462,7 @@ pub struct EnumCaseDefinition {
     pub payload: Vec<EnumPayloadDefinition>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct EnumPayloadDefinition {
     pub name: String,
     pub ty: Type,
@@ -460,7 +470,7 @@ pub struct EnumPayloadDefinition {
 
 impl Eq for Program {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CollectionKind {
     Bytes,
     /// `CString` or `Utf16String` (Decision 0148 section 9): one runtime
@@ -512,7 +522,7 @@ impl CollectionKind {
 /// Backend-neutral ordering identity for collection kinds whose public
 /// semantics depend on a total order. This prevents native backends from
 /// guessing signedness or delegating string order to their host platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CollectionComparator {
     SignedInteger(u8),
     UnsignedInteger(u8),
@@ -545,7 +555,7 @@ impl CollectionComparator {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CollectionType {
     pub id: CollectionTypeId,
     pub kind: CollectionKind,
@@ -587,7 +597,7 @@ impl CollectionType {
 
 /// The compiler performs all user comparisons before these storage operations.
 /// Operands are materialized locals so mutation cannot hide a call or transfer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum CoreCollectionOperation {
     Insert {
         position: LocalId,
@@ -688,7 +698,7 @@ impl CoreCollectionOperation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct InterfaceType {
     pub id: InterfaceTypeId,
     pub name: String,
@@ -744,7 +754,7 @@ impl InterfaceType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct InterfaceMethod {
     /// Every checked declaration satisfied by this slot, including redeclared
     /// inherited contracts. Display names do not establish nominal capability.
@@ -756,7 +766,7 @@ pub struct InterfaceMethod {
     pub exact_dynamic_return: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct InterfaceVtable {
     pub id: InterfaceVtableId,
     pub implementing_type: ImplementingType,
@@ -769,7 +779,7 @@ pub struct InterfaceVtable {
     pub error_descriptor: Option<ErrorDescriptorId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum StreamCallbackTarget {
     /// A closed concrete receiver calls its existing entry directly.
     Static {
@@ -782,7 +792,7 @@ pub enum StreamCallbackTarget {
     InterfaceDescriptor,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct StreamCallbackPlan {
     pub receiver: Type,
     pub operation: crate::compiler_known_stream::StreamOperation,
@@ -887,7 +897,7 @@ impl Program {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct StaticProperty {
     pub id: StaticId,
     pub class: ClassId,
@@ -905,7 +915,7 @@ pub struct StaticProperty {
 /// declaration for backends that also emit declarations: PHP output declares
 /// a top-level constant as a PHP constant and a class constant in each PHP
 /// class of its class's specializations.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct Constant {
     pub id: ConstantId,
     /// The class specialization that declares the constant; `None` for a
@@ -923,7 +933,7 @@ pub struct Constant {
     pub value: StaticValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum StaticValue {
     Scalar(ScalarValue),
     String(String),
@@ -937,7 +947,7 @@ pub enum StaticValue {
 /// writes it. Execution never reads it: the constructor phase initializes
 /// the property with the expression's value. Output that declares property
 /// defaults, such as PHP, declares the property with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ConstantExpression {
     /// A literal or an enum case.
     Value(StaticValue),
@@ -954,13 +964,13 @@ pub enum ConstantExpression {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ConstantArrayElement {
     pub key: Option<ConstantExpression>,
     pub value: ConstantExpression,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum ConstantOperator {
     And,
     Or,
@@ -1002,7 +1012,7 @@ impl fmt::Display for ConstantExpression {
 /// A foreign struct or union built from constant fields (Decision 0148
 /// section 6): every byte zero, with each field's value stored at its
 /// offset in the target's C layout. A union holds at most one field.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ForeignAggregateConstant {
     pub ty: ForeignAggregateType,
     pub fields: Vec<ForeignFieldConstant>,
@@ -1012,7 +1022,7 @@ pub struct ForeignAggregateConstant {
 /// bytes from the start of the aggregate. `ty` is a scalar, a nullable
 /// pointer, whose `null` is address zero, or a nested foreign struct or
 /// union.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ForeignFieldConstant {
     pub offset: u64,
     pub ty: Type,
@@ -1065,14 +1075,14 @@ impl ForeignAggregateConstant {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PayloadEnumConstant {
     pub ty: PayloadEnumType,
     pub case: EnumCaseId,
     pub fields: Vec<StaticValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct Class {
     pub id: ClassId,
     pub name: String,
@@ -1109,7 +1119,7 @@ impl Class {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeClassPayload {
     OwnedFile,
     ReadinessSet,
@@ -1185,7 +1195,7 @@ impl RuntimeClassPayload {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ErrorDescriptor {
     pub id: ErrorDescriptorId,
     pub class: ClassId,
@@ -1197,13 +1207,13 @@ pub struct ErrorDescriptor {
 
 /// An expression of the program's own code, outside unsafe code, whose
 /// value is a C value (Decision 0148 sections 3 to 9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct ForeignValueSite {
     pub span: Span,
     pub kind: ForeignValueKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum ForeignValueKind {
     /// A C boundary integer or float, such as `CSize` or `CInt`.
     BoundaryValue,
@@ -1218,26 +1228,26 @@ pub enum ForeignValueKind {
     Layout,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct AssertionErrorDescriptor {
     pub fact_properties: [PropertyId; 12],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ErrorOrigin {
     pub id: ErrorOriginId,
     pub span: Span,
     pub callable: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckedEffect {
     Concrete(ErrorDescriptorId),
     Interface(InterfaceTypeId),
     Any,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct Property {
     pub id: PropertyId,
     pub name: String,
@@ -1267,7 +1277,7 @@ impl Property {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticFrame {
     Authored,
     /// A dispatch adapter forwards to this authored implementation.
@@ -1277,7 +1287,7 @@ pub enum DiagnosticFrame {
     Caller,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Function {
     pub id: FunctionId,
     pub name: String,
@@ -1459,27 +1469,27 @@ impl Function {
 
 impl Eq for Function {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FunctionInvocationMode {
     Readonly,
     Writable,
     Once,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FunctionParameterMode {
     Readonly,
     Writable,
     Take,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionParameter {
     pub mode: FunctionParameterMode,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionType {
     pub id: FunctionTypeId,
     pub invocation_mode: FunctionInvocationMode,
@@ -1517,7 +1527,7 @@ impl FunctionType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ClosureDescriptor {
     pub id: ClosureDescriptorId,
     pub source_closure: ClosureId,
@@ -1531,20 +1541,20 @@ pub struct ClosureDescriptor {
     pub debug_identity: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClosureOwner {
     Callable(FunctionId),
     PropertyInitializer(PropertyId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClosureEnvironmentPlacement {
     None,
     Stack,
     Heap,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClosureEnvironmentStorage {
     ReadonlyBorrow,
     WritableBorrow,
@@ -1563,7 +1573,7 @@ impl ClosureEnvironmentStorage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClosureCaptureAcquisition {
     ReadonlyBorrow,
     WritableBorrow,
@@ -1571,7 +1581,7 @@ pub enum ClosureCaptureAcquisition {
     Move,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ClosureEnvironmentField {
     pub id: ClosureEnvironmentFieldId,
     pub logical_index: usize,
@@ -1582,14 +1592,14 @@ pub struct ClosureEnvironmentField {
     pub environment_binding: BindingId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ClosureEnvironmentLayout {
     pub id: ClosureEnvironmentLayoutId,
     pub fields: Vec<ClosureEnvironmentField>,
     pub logical_release_order: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ClosureFunction {
     pub descriptor: ClosureDescriptorId,
     pub function_type: FunctionTypeId,
@@ -1598,7 +1608,7 @@ pub struct ClosureFunction {
     pub capture_locals: Vec<(ClosureEnvironmentFieldId, LocalId)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct MethodIdentity {
     pub class: ClassId,
     pub name: String,
@@ -1611,13 +1621,13 @@ pub struct MethodIdentity {
     pub virtual_family: Option<VirtualMethodFamily>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct VirtualReturnAdapter {
     pub implementation: FunctionId,
     pub direct: FunctionId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct VirtualMethodFamily {
     pub declaration: Span,
     pub owner: ClassId,
@@ -1629,7 +1639,7 @@ pub struct VirtualMethodFamily {
     pub checked_transport: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct VirtualMethodSlot {
     pub family: VirtualMethodFamily,
     /// The selected declaration's contract survives inactive body admission.
@@ -1649,7 +1659,7 @@ impl ReceiverMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReturnBorrow {
     pub source: BorrowSource,
     pub writable: bool,
@@ -1657,19 +1667,19 @@ pub struct ReturnBorrow {
     pub lifetime: RetainedLifetime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BorrowSource {
     Receiver,
     Parameter(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReturnType {
     Value(Type),
     Void,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarType {
     Integer(IntegerType),
     Float(FloatType),
@@ -1679,7 +1689,7 @@ pub enum ScalarType {
     Inline(crate::inline_value::InlineValueType),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarValue {
     Integer(IntegerValue),
     Float(FloatValue),
@@ -1727,7 +1737,7 @@ impl ScalarValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct Local {
     pub id: LocalId,
     pub name: String,
@@ -1743,7 +1753,7 @@ pub struct Local {
     pub binding: Option<BindingId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     Scalar(ScalarType),
     String,
@@ -1789,7 +1799,7 @@ pub enum Type {
 
 /// What a region views and the access it grants (Decision 0110's byte
 /// regions, generalized to typed array regions by Decision 0148 section 8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegionType {
     pub access: ByteRegionKind,
     /// The `T[]` whose elements a typed array region views; `None` for a
@@ -1822,7 +1832,7 @@ impl RegionType {
 /// is sized without a lookup. `?Name` stores the value in the shared
 /// nullable inline layout (`crate::enums::nullable_inline_layout`): a
 /// presence byte at offset 0 and the C layout at `nullable_payload_offset`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForeignAggregateType {
     pub id: ForeignAggregateId,
     pub size: u32,
@@ -1841,13 +1851,15 @@ impl ForeignAggregateType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct ForeignAggregateId(pub usize);
 
 /// A foreign struct or union of the program: its canonical name and its C
 /// layout on the native target, which field accesses, the C ABI
 /// classification and MIR validation read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ForeignAggregateDefinition {
     pub id: ForeignAggregateId,
     pub name: String,
@@ -1878,7 +1890,7 @@ impl ForeignAggregateDefinition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PayloadEnumType {
     pub id: EnumId,
     pub capabilities: EnumCapabilities,
@@ -1905,7 +1917,7 @@ impl PayloadEnumType {
 /// builds the value's nullable form from `value_size`, `nullable_size` and
 /// `nullable_payload_offset`. Only a payload enum's elements have drop
 /// glue; a foreign aggregate is bytes (Decision 0148 section 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct InlineElementStorage {
     pub size: u32,
     pub align: u32,
@@ -1966,7 +1978,7 @@ impl InlineElementStorage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SharedPayload {
     Class(ClassId),
     Collection(CollectionTypeId),
@@ -1992,7 +2004,7 @@ impl SharedPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct SharedAccessType {
     pub payload: SharedPayload,
     pub writable: bool,
@@ -2198,14 +2210,14 @@ impl From<ScalarType> for Type {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct BasicBlock {
     pub id: BlockId,
     pub statements: Vec<Statement>,
     pub terminator: Terminator,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum Operand {
     RegionLength(LocalId),
     RegionIndex {
@@ -2252,7 +2264,7 @@ pub enum Operand {
     StringIntrinsic(Box<StringIntrinsicCall>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StringIntrinsicKind {
     /// Compiler-private unboxed Hashable operation over exact UTF-8 bytes.
     Hash,
@@ -2371,7 +2383,7 @@ impl StringIntrinsicKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct StringIntrinsicCall {
     pub kind: StringIntrinsicKind,
     pub args: Vec<Rvalue>,
@@ -2380,14 +2392,14 @@ pub struct StringIntrinsicCall {
     pub argument_spans: Vec<Span>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ClosureCaptureOperand {
     BorrowLocal { local: LocalId, writable: bool },
     CopyValue(Rvalue),
     MoveValue(Rvalue),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum FunctionExpression {
     Create {
         function_type: FunctionTypeId,
@@ -2445,7 +2457,7 @@ impl FunctionExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableFunctionExpression {
     Null {
         function_type: FunctionTypeId,
@@ -2499,7 +2511,7 @@ impl NullableFunctionExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum Rvalue {
     Value(ValueExpression),
     String(StringExpression),
@@ -2535,7 +2547,7 @@ pub enum Rvalue {
 
 /// A foreign struct or union value (Decision 0148 section 6). Each form
 /// produces the value's bytes; storing one copies them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ForeignAggregateExpression {
     /// `new Name(...)`: every byte zero, then each field stored at its
     /// offset in order. A union stores at most one member.
@@ -2621,7 +2633,7 @@ impl ForeignAggregateExpression {
 /// A `?Name` value of a foreign struct or union (Decision 0148 section 6).
 /// Each form produces the value's bytes in the nullable inline layout of
 /// its type; storing one copies them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableForeignAggregateExpression {
     Null(ForeignAggregateType),
     Present(ForeignAggregateExpression),
@@ -2690,7 +2702,7 @@ impl NullableForeignAggregateExpression {
 /// A foreign field access finds its aggregate here, so a write through a
 /// property changes the object or the static, and `Pointer::to` addresses
 /// the same storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InlinePlace {
     Local(LocalId),
     /// The value of the `?Name` or `?T` local `local`, which checking has
@@ -2916,7 +2928,7 @@ impl fmt::Display for InlinePlace {
 
 /// One field a construction stores: `value`, of the field's type, at
 /// `offset` bytes from the start of the aggregate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ForeignFieldValue {
     pub offset: u64,
     pub value: Rvalue,
@@ -2927,7 +2939,7 @@ pub struct ForeignFieldValue {
     pub copied_elements: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum OwnedSharedTemporary {
     Strong,
     Weak,
@@ -4140,19 +4152,19 @@ pub(crate) fn nullable_function_expression_is_borrowed(value: &NullableFunctionE
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct InterfaceExpression {
     pub interface: InterfaceTypeId,
     pub value: InterfaceValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct NullableInterfaceExpression {
     pub interface: InterfaceTypeId,
     pub value: NullableInterfaceValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum InterfaceValue {
     SharedPayload {
         local: LocalId,
@@ -4210,7 +4222,7 @@ pub enum InterfaceValue {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableInterfaceValue {
     SharedPayload {
         local: LocalId,
@@ -4351,7 +4363,7 @@ impl NullableInterfaceValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadEnumUseMode {
     Borrow,
     Copy,
@@ -4360,7 +4372,7 @@ pub enum PayloadEnumUseMode {
     TransferOwnedCopy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum PayloadEnumPlace {
     Local(LocalId),
     NullableLocalAssumeNonNull(LocalId),
@@ -4381,7 +4393,7 @@ pub enum PayloadEnumPlace {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum PayloadEnumExpression {
     Construct {
         ty: PayloadEnumType,
@@ -4443,7 +4455,7 @@ impl PayloadEnumExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullablePayloadEnumExpression {
     Null(PayloadEnumType),
     Value(PayloadEnumExpression),
@@ -4506,7 +4518,7 @@ impl NullablePayloadEnumExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum SharedReferenceExpression {
     New {
         payload: SharedPayload,
@@ -4611,7 +4623,7 @@ impl SharedReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum WeakReferenceExpression {
     Local {
         payload: SharedPayload,
@@ -4711,7 +4723,7 @@ impl WeakReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableSharedReferenceExpression {
     Null(SharedPayload),
     Shared(SharedReferenceExpression),
@@ -4839,7 +4851,7 @@ impl NullableSharedReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableWeakReferenceExpression {
     Null(SharedPayload),
     Weak(WeakReferenceExpression),
@@ -4954,7 +4966,7 @@ impl NullableWeakReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum WritableSharedReferenceExpression {
     New {
         payload: SharedPayload,
@@ -5036,7 +5048,7 @@ impl WritableSharedReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum WritableWeakReferenceExpression {
     Local {
         payload: SharedPayload,
@@ -5113,7 +5125,7 @@ impl WritableWeakReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableWritableSharedReferenceExpression {
     Null(SharedPayload),
     Strong(WritableSharedReferenceExpression),
@@ -5198,7 +5210,7 @@ impl NullableWritableSharedReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableWritableWeakReferenceExpression {
     Null(SharedPayload),
     Weak(WritableWeakReferenceExpression),
@@ -5271,7 +5283,7 @@ impl NullableWritableWeakReferenceExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum SharedReferenceAccessExpression {
     Local {
         payload: SharedPayload,
@@ -5317,7 +5329,7 @@ pub enum SharedReferenceAccessExpression {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableSharedReferenceAccessExpression {
     Null {
         payload: SharedPayload,
@@ -5474,7 +5486,7 @@ impl SharedReferenceAccessExpression {
 }
 
 /// A region owns only its inline descriptor, never its source byte storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum RegionExpression {
     CollectionIndex {
         kind: RegionType,
@@ -5552,7 +5564,7 @@ impl RegionExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableRegionExpression {
     CollectionIndex {
         kind: RegionType,
@@ -5612,7 +5624,7 @@ impl NullableRegionExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum CollectionExpression {
     InterfaceReceiver {
         collection: CollectionTypeId,
@@ -5716,7 +5728,7 @@ pub enum CollectionExpression {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableCollectionExpression {
     Null(CollectionTypeId),
     /// `CString::tryFrom($text)` and `Utf16String::tryFrom($text)`: as
@@ -5825,14 +5837,14 @@ impl NullableCollectionExpression {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum SetAlgebraOp {
     Union,
     Intersect,
     Difference,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum NullableCollectionAccess {
     Get,
     Index,
@@ -5942,13 +5954,13 @@ impl CollectionExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CollectionEntry {
     pub key: Option<Rvalue>,
     pub value: Rvalue,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MixedTag {
     Bool,
     Integer(IntegerType),
@@ -6012,7 +6024,7 @@ impl MixedTag {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum MixedOwnership {
     None,
     ShellOnly,
@@ -6025,7 +6037,7 @@ impl MixedOwnership {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum MixedExpression {
     Null,
     Local {
@@ -6127,7 +6139,7 @@ impl MixedExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableMixedExpression {
     Null,
     Mixed(MixedExpression),
@@ -6211,7 +6223,7 @@ impl NullableMixedExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableScalarExpression {
     Null(ScalarType),
     InlineClaim {
@@ -6354,7 +6366,7 @@ impl NullableScalarExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ClassExpression {
     /// Retain the checked receiver domain while converting to a base ABI.
     Upcast {
@@ -6577,20 +6589,20 @@ impl ClassExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PropertyValue {
     pub property: PropertyId,
     pub source: PropertyValueSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum PropertyValueSource {
     Expression(Rvalue),
     ConstructorArgument(usize),
     ConstructorBody,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ValueExpression {
     Integer(IntegerExpression),
     Float(FloatExpression),
@@ -6611,7 +6623,7 @@ impl ValueExpression {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum InlineValueUseMode {
     Borrow,
     Copy,
@@ -6624,7 +6636,7 @@ impl InlineValueUseMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum InlineValueExpression {
     /// Builds a one-word inline value from its bits: a `Duration` from its
     /// nanoseconds, a Term value from its packed fields.
@@ -6692,7 +6704,7 @@ impl InlineValueExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum EnumExpression {
     Use {
         enum_id: EnumId,
@@ -6723,13 +6735,13 @@ impl EnumExpression {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum IntegerUnaryOp {
     Negate,
     BitwiseNot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum IntegerBinaryOp {
     Add,
     Subtract,
@@ -6743,7 +6755,7 @@ pub enum IntegerBinaryOp {
     BitwiseOr,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub enum IntegerExpression {
     /// The bits of a one-word inline value, as `int64`.
     InlineWord(Box<InlineValueExpression>),
@@ -6818,7 +6830,7 @@ pub enum IntegerExpression {
 
 /// The two terminal primitives (Decision 0140). Their operands are the
 /// parameters of the intrinsic function that makes the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalCall {
     /// `int` operation selector and arguments, and the `string` text.
     Operate {
@@ -6991,7 +7003,7 @@ impl IntegerExpression {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum FloatBinaryOp {
     Add,
     Subtract,
@@ -6999,7 +7011,7 @@ pub enum FloatBinaryOp {
     Divide,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum FloatExpression {
     Use {
         ty: FloatType,
@@ -7051,7 +7063,7 @@ impl FloatExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum StringExpression {
     Literal(String),
     /// A read of a named string constant. `value` is the constant's value,
@@ -7115,7 +7127,7 @@ impl StringExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableStringExpression {
     Null,
     String(StringExpression),
@@ -7168,7 +7180,7 @@ pub enum NullableStringExpression {
     Intrinsic(Box<StringIntrinsicCall>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableClassExpression {
     Null(ClassId),
     Class(ClassExpression),
@@ -7365,20 +7377,20 @@ impl NullableClassExpression {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum FormatArgument {
     Value(ValueExpression),
     String(StringExpression),
     ClassDisplay(StringExpression),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct FormatExpression {
     pub pieces: Vec<FormatPiece>,
     pub arguments: Vec<FormatArgument>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum BoolExpression {
     CancellationRequested {
         source: LocalId,
@@ -7480,7 +7492,7 @@ pub enum BoolExpression {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionMembershipOp {
     Contains,
     ContainsValue,
@@ -7488,7 +7500,7 @@ pub enum CollectionMembershipOp {
     Remove,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CompareOp {
     Equal,
     NotEqual,
@@ -7498,14 +7510,14 @@ pub enum CompareOp {
     GreaterEqual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum BoolBinaryOp {
     And,
     Or,
     Xor,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum Statement {
     /// Restores the authored statement site after nested expression evaluation.
     SetDiagnosticSite {
@@ -7788,7 +7800,7 @@ pub enum Statement {
 
 /// What a `Statement::ForeignField` does. The field's type is the type of
 /// `target` or of `value`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ForeignFieldAccess {
     /// Copies the field into `target`.
     Read { target: LocalId },
@@ -7809,7 +7821,7 @@ pub enum ForeignFieldAccess {
 
 /// A C function as a foreign call reaches it: how the call finds it and
 /// its C signature over MIR types.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct ForeignFunction {
     pub callee: ForeignCallee,
     /// `#[CaptureSystemCode(source)]` (section 16): the code read
@@ -7823,7 +7835,7 @@ pub struct ForeignFunction {
 }
 
 /// Where a foreign call finds its C function.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub enum ForeignCallee {
     /// The symbol an extern declaration binds, in the `#[Library]` logical
     /// library `library`; `None` is the platform C runtime (section 15).
@@ -7893,7 +7905,7 @@ pub fn foreign_c_type(
 /// value of the local it names; `ty` is what the C layout reads or writes:
 /// a scalar, aligned to its size, or a foreign struct or union, aligned as
 /// its layout is (`native_abi::pointee_layout`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum PointerOperation {
     /// `read` and `readUnaligned`: the value of type `ty` at the address.
     Read {
@@ -7998,7 +8010,7 @@ impl PointerOperation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyWriteKind {
     Initialize,
     /// A declaration initializer replaces the parent phase's shared backing
@@ -8008,7 +8020,7 @@ pub enum PropertyWriteKind {
     InitializeOrReplace,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum FileControlOperation {
     SynchronizeData,
     SynchronizeMetadata,
@@ -8108,7 +8120,7 @@ impl FileControlOperation {
 
 /// Canonical non-owning devices. This is private compiler transport, independent
 /// of the deferred source-level declarations used to obtain standard views.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum StandardIoStream {
     Input,
     Output,
@@ -8129,7 +8141,7 @@ impl StandardIoStream {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum CheckedIoOperation {
     /// Observes one result without consuming the owner or releasing its loans.
     ObserveTransferGroup {
@@ -8284,33 +8296,33 @@ pub enum CheckedIoOperation {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum IoContents {
     String(StringExpression),
     Format(FormatExpression),
     Bytes(LocalId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum MatchOwnershipMode {
     Borrowed,
     Consumed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum MatchBindingMode {
     GuardView,
     BorrowedArm,
     ConsumedArm,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct MatchArmPlan {
     pub guard: Option<BlockId>,
     pub binding: BlockId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum ControlFlowPlan {
     RetainedSources(RetainedSourcesPlan),
     CoreValue(CoreValueCallPlan),
@@ -8327,7 +8339,7 @@ pub enum ControlFlowPlan {
 }
 
 /// Checked lifetime contract, including inputs that need a native borrow home.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct RetainedSourcesPlan {
     pub returns: Vec<RetainedSource>,
     pub constructs: Vec<RetainedSource>,
@@ -8439,7 +8451,7 @@ impl RetainedSourcesPlan {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct RetainedReturnedStorage {
     pub inputs: Vec<LocalId>,
     pub direct: Vec<RetainedSource>,
@@ -8447,14 +8459,14 @@ pub struct RetainedReturnedStorage {
     pub selections: Vec<RetainedStorageSelection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct RetainedStorageSelection {
     pub destination: LocalId,
     pub path: Vec<PropertyId>,
     pub selectors: Vec<RetainedStorageSelector>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct RetainedReturnedMember {
     pub identity: RetainedStorageIdentity,
     pub path: Vec<PropertyId>,
@@ -8462,7 +8474,9 @@ pub struct RetainedReturnedMember {
     pub repeated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum RetainedStorageSelector {
     Member(RetainedStorageIdentity),
     Input(LocalId),
@@ -8470,7 +8484,9 @@ pub enum RetainedStorageSelector {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct RetainedStorageIdentity {
     pub origin: Span,
     pub callers: Vec<Span>,
@@ -8487,7 +8503,7 @@ impl RetainedStorageIdentity {
 }
 
 /// An input owner receives these loans on the corresponding call outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct RetainedStore {
     pub destination: LocalId,
     pub path: Vec<PropertyId>,
@@ -8495,7 +8511,7 @@ pub struct RetainedStore {
     pub sources: Vec<RetainedSource>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct RetainedSource {
     pub local: LocalId,
     pub inherited: bool,
@@ -8506,7 +8522,7 @@ pub struct RetainedSource {
 
 /// Selection evidence for an implicit core-contract call. Execution still uses
 /// the ordinary direct/indirect call and checked-outcome instructions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CoreValueCallPlan {
     pub operation: crate::compiler_known_contracts::CoreValueOperation,
     pub receiver: LocalId,
@@ -8519,7 +8535,7 @@ pub struct CoreValueCallPlan {
     pub source_span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CoreValueCallTarget {
     Direct {
         function: FunctionId,
@@ -8528,7 +8544,7 @@ pub enum CoreValueCallTarget {
     Erased,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ElementDuplicationPlan {
     pub source: LocalId,
     pub result: LocalId,
@@ -8538,7 +8554,7 @@ pub struct ElementDuplicationPlan {
     pub exit: BlockId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CollectionBuildPlan {
     pub kind: CollectionBuildKind,
     pub output: LocalId,
@@ -8552,20 +8568,20 @@ pub struct CollectionBuildPlan {
     pub exit: BlockId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionBuildKind {
     Fill,
     PreservingFrom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum ForeachIterationKind {
     ValueOnly,
     SequenceIndex,
     DictionaryKey,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum ForeachProjection {
     Main,
     Keys,
@@ -8574,7 +8590,7 @@ pub enum ForeachProjection {
 
 /// Validation identity for a source foreach loop. Execution uses the ordinary
 /// CFG and collection operands named here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ForeachPlan {
     pub collection: LocalId,
     pub collection_type: CollectionTypeId,
@@ -8594,7 +8610,7 @@ pub struct ForeachPlan {
 }
 
 /// Checked protocol calls and loop regions share one cursor and source loan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PublicForeachPlan {
     pub source: LocalId,
     pub cursor: LocalId,
@@ -8608,7 +8624,7 @@ pub struct PublicForeachPlan {
     pub source_span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct IterationCallPlan {
     pub operation: crate::compiler_known_contracts::IterationOperation,
     pub receiver: LocalId,
@@ -8623,7 +8639,7 @@ pub struct IterationCallPlan {
 /// Validation identity for one compiler-known terminal expectation. Execution
 /// uses the ordinary CFG and checked-Error path referenced here; no expectation
 /// object or backend-specific assertion instruction exists at runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct AssertionPlan {
     pub matcher: crate::assertions::AssertionMatcher,
     pub negated: bool,
@@ -8640,13 +8656,15 @@ pub struct AssertionPlan {
     pub source_span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum AssertionOperandPlan {
     Local { local: LocalId, ty: Type },
     Null,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub enum ListAlgorithmKind {
     Map,
     Filter,
@@ -8655,7 +8673,7 @@ pub enum ListAlgorithmKind {
 
 /// Validation identity for one fully specialized List algorithm. Execution
 /// uses the ordinary CFG and indirect-call terminators referenced here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct ListAlgorithmPlan {
     pub kind: ListAlgorithmKind,
     pub source: LocalId,
@@ -8689,7 +8707,7 @@ pub struct ListAlgorithmPlan {
     pub source_span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum FinalizerAttachment {
     If,
     When,
@@ -8698,7 +8716,7 @@ pub enum FinalizerAttachment {
     Try,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum StructuredExitKind {
     Normal,
     WhenYield { result: LocalId },
@@ -8708,7 +8726,7 @@ pub enum StructuredExitKind {
     CheckedError { error: LocalId },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct FinalizerExitPlan {
     pub kind: StructuredExitKind,
     pub source: BlockId,
@@ -8718,7 +8736,7 @@ pub struct FinalizerExitPlan {
     pub superseded_payload: Option<LocalId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct FinalizerReplacementCasePlan {
     pub pending_exit: usize,
     pub entry: BlockId,
@@ -8728,7 +8746,7 @@ pub struct FinalizerReplacementCasePlan {
 /// One checked failure path originating in a source finalizer. The replacement
 /// Error is acquired before dispatching on the pending exit, then each case
 /// destroys that exit's owned payload and forwards the replacement outward.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct FinalizerReplacementPlan {
     pub source: BlockId,
     pub replacement_error: LocalId,
@@ -8737,7 +8755,7 @@ pub struct FinalizerReplacementPlan {
 
 /// Validation identity for one source `finally`. Execution uses the ordinary
 /// CFG described here; backends never receive a runtime finalizer object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct FinalizerRegionPlan {
     pub id: FinalizerRegionId,
     pub parent: Option<FinalizerRegionId>,
@@ -8751,14 +8769,14 @@ pub struct FinalizerRegionPlan {
     pub replacements: Vec<FinalizerReplacementPlan>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum GivenAttachment {
     If,
     When,
     While,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct GivenControlFlowPlan {
     pub attachment: GivenAttachment,
     pub setup_entry: BlockId,
@@ -8770,19 +8788,19 @@ pub struct GivenControlFlowPlan {
     pub continue_sources: Vec<BlockId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct GivenPredicatePlan {
     pub block: BlockId,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum WhenResultOwnership {
     Borrowed,
     Owned,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct WhenResultPlan {
     pub result: LocalId,
     pub ownership: WhenResultOwnership,
@@ -8792,13 +8810,13 @@ pub struct WhenResultPlan {
 }
 
 /// An enclosing checked-error destination, outside a conditional value region.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct ConditionalErrorExit {
     pub error: LocalId,
     pub destination: BlockId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct DoWhilePlan {
     pub entry: BlockId,
     pub body: BlockId,
@@ -8808,7 +8826,7 @@ pub struct DoWhilePlan {
     pub continue_sources: Vec<BlockId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionMutationOp {
     Initialize,
     Add,
@@ -8819,7 +8837,7 @@ pub enum CollectionMutationOp {
     PushBack,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum IndirectCallee {
     Closure(FunctionExpression),
     /// The receiver is also argument zero of the private entry signature.
@@ -8853,7 +8871,7 @@ impl fmt::Display for IndirectCallee {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum Terminator {
     Return(Rvalue),
     ReturnVoid,
@@ -9039,7 +9057,7 @@ impl Terminator {
 /// its blocks inline. For the interpreter and PHP output the native
 /// companion library runs them as one function, and the host resumes at
 /// `continuation` or at the exit the region took.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct UnsafeRegion {
     /// SHA-256 over package identity, source identity, span and type
     /// arguments, in lowercase hexadecimal. Every lowering of one
@@ -9083,7 +9101,7 @@ impl UnsafeRegion {
 
 /// The native companion library's plan (Decision 0148 sections 22 and 23,
 /// entry ABI version 1), built by `companion::plan`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct Companion {
     /// One entry per region identity, in identity order.
     pub regions: Vec<CompanionRegion>,
@@ -9106,7 +9124,7 @@ pub struct Companion {
 /// void *arguments, void *results)`: it checks the thread, runs at the
 /// caller's frame, loads the parameters from `arguments`, calls the
 /// function and stores its return value in `results`, and returns 0.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CompanionBinding {
     /// The binding's position, which its exported name carries.
     pub index: usize,
@@ -9115,6 +9133,16 @@ pub struct CompanionBinding {
     pub results: SlotRecord,
     /// The generated entry. Its id follows every callback's forwarder.
     pub entry: Function,
+}
+
+impl Companion {
+    /// Whether the program has no native companion library: no unsafe
+    /// regions and no C-callable functions. A C-callable function's name is
+    /// the address of its callback's C entry, so a program with one has a
+    /// companion even without regions.
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty() && self.callbacks.is_empty()
+    }
 }
 
 impl CompanionBinding {
@@ -9129,7 +9157,7 @@ impl CompanionBinding {
 /// `operation`, whose arguments are the function's parameters and whose
 /// results are its return value. The body runs on the host, which holds
 /// the function's C function pointer value as that entry's address.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CompanionCallback {
     pub operation: u32,
     pub function: FunctionId,
@@ -9175,7 +9203,7 @@ pub const ACCEPT_OUTPUT_OPERATION: u32 = 0;
 
 /// One region identity and its C-ABI entry
 /// `int32 doria_region_v1_<id>(DrRegionHostV1 *, const void *, void *, void *)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct CompanionRegion {
     pub id: String,
     /// Every lowering of the region, ordinary and direct, in function
@@ -9204,7 +9232,7 @@ impl CompanionRegion {
 /// ABI version 1): a region's inputs or outputs, or a host operation's
 /// arguments or results. The host allocates every record zero-filled; a
 /// slot nobody writes holds no value.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct SlotRecord {
     pub slots: Vec<CompanionSlot>,
     /// The offset of the trailing `int32` index: the exit a region took, or
@@ -9215,14 +9243,14 @@ pub struct SlotRecord {
 }
 
 /// One value of a slot record, `offset` bytes into it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionSlot {
     pub value: UnsafeRegionValue,
     pub offset: u64,
 }
 
 /// How a `Statement::RegionSlot` moves a value between a slot and its local.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum SlotAccess {
     /// Assigns the slot's value to the local, releasing the value it
     /// replaces. Content (a string, a buffer, a foreign string) is copied
@@ -9236,7 +9264,7 @@ pub enum SlotAccess {
 }
 
 /// A region of one lowered function: `functions[function].unsafe_regions[region]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct RegionLowering {
     pub function: FunctionId,
     pub region: usize,
@@ -9245,7 +9273,7 @@ pub struct RegionLowering {
 /// One statement or terminator of a region that runs on the host, inside
 /// the host frame suspended at the region entry, through
 /// `host->call(host, id, arguments, results)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct HostOperation {
     pub id: u32,
     /// The index of its region in `Companion::regions`; the site is in that
@@ -9264,14 +9292,14 @@ pub struct HostOperation {
     pub successors: Vec<BlockId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum HostOperationSite {
     Statement(usize),
     Terminator,
 }
 
 /// One local crossing an unsafe region's edge (Decision 0148 section 23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct UnsafeRegionValue {
     pub local: LocalId,
     pub kind: UnsafeRegionValueKind,
@@ -9304,7 +9332,7 @@ impl UnsafeRegionValue {
 
 /// How a value crosses between the host and the companion library, by
 /// section 23's marshalling table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum UnsafeRegionValueKind {
     /// By value in its native layout: integers, floats, `bool`, enums,
     /// boundary types, pointers, C function pointers, handles, foreign
@@ -9371,7 +9399,7 @@ impl UnsafeRegionValueKind {
     }
 }
 /// One edge out of an unsafe region.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct UnsafeRegionExit {
     /// The region block whose terminator leaves.
     pub source: BlockId,
@@ -9383,7 +9411,7 @@ pub struct UnsafeRegionExit {
     pub target: Option<BlockId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum UnsafeRegionExitKind {
     Return,
     Break,

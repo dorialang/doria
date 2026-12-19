@@ -6,7 +6,7 @@ use crate::class_layout::ClassId;
 /// The `Doria\Std\Term` values (Decision 0140). Each is one word whose
 /// bits the Term module packs and unpacks in Doria; see
 /// `doria_terminal::wire` for the layouts shared with the runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TerminalValue {
     Size,
     Position,
@@ -134,7 +134,7 @@ impl InlineValueKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InlineValueType {
     Duration,
     Deadline,
@@ -287,7 +287,7 @@ impl InlineValueType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InlineValue {
     pub ty: InlineValueType,
     pub bits: u128,

@@ -5,6 +5,9 @@
 #[path = "common/execution_directory.rs"]
 mod execution_directory;
 
+#[path = "common/interpreter_host.rs"]
+mod interpreter_host;
+
 #[path = "common/native_execution_runner.rs"]
 mod native_execution;
 
@@ -15,7 +18,10 @@ use doriac::backend::NativeProfile;
 use doriac::mir_interpreter::interpret;
 use native_execution::execute_native;
 
+/// The program `source` builds, ready for the interpreter, which runs it in
+/// its host process when it has unsafe code.
 fn program(source: &str) -> doriac::mir::Program {
+    interpreter_host::register();
     doriac::lower_source_to_mir("stage40.doria", source.to_string())
         .unwrap_or_else(|diagnostics| panic!("the program should build: {diagnostics:#?}"))
 }
@@ -254,52 +260,25 @@ fn php_output_reports_each_boundary_value_once_in_source_order() {
     );
 }
 
-/// Runs `source` in the interpreter in a child process, `doriac compile
-/// --target debug`: a panic inside an unsafe region ends the process that
-/// hosts the companion (Decision 0148 section 23), which writes the
-/// program's output and the report to its own streams and exits 101.
-fn interpret_in_child(source: &str) -> std::process::Output {
-    let directory = execution_directory::ExecutionDirectory::new();
-    let path = directory.path().join("stage40.doria");
-    std::fs::write(&path, source).unwrap();
-    std::process::Command::new(env!("CARGO_BIN_EXE_doriac"))
-        .arg("compile")
-        .arg(&path)
-        .args(["--target", "debug", "--out"])
-        .arg(directory.path().join("program.debug"))
-        .output()
-        .expect("doriac runs")
-}
-
 /// The program panics with `code` and `title` in the interpreter and on
 /// every native profile.
 fn assert_panics_with_title(source: &str, code: &str, title: &str) {
     let mir = program(source);
-    if mir.companion.regions.is_empty() {
-        // Without unsafe regions the interpreter runs in this process.
-        let interpreted = interpret(&mir).expect("the interpreter should run the program");
-        assert_eq!(interpreted.exit_status, 101, "interpreter");
-        let diagnostic = interpreted
-            .runtime_diagnostic
-            .as_ref()
-            .expect("the interpreter reports the panic");
-        assert!(
-            diagnostic.code == code && diagnostic.title == title,
-            "interpreter: {diagnostic:?}"
-        );
-    } else {
-        let interpreted = interpret_in_child(source);
-        let stderr = String::from_utf8_lossy(&interpreted.stderr);
-        assert_eq!(
-            interpreted.status.code(),
-            Some(101),
-            "interpreter: {stderr}"
-        );
-        assert!(
-            stderr.contains(code) && stderr.contains(title),
-            "interpreter: {stderr}"
-        );
-    }
+    let interpreted = interpret(&mir).expect("the interpreter should run the program");
+    assert_eq!(interpreted.exit_status, 101, "interpreter");
+    let diagnostic = interpreted
+        .runtime_diagnostic
+        .as_ref()
+        .expect("the interpreter reports the panic");
+    assert!(
+        diagnostic.code == code && diagnostic.title == title,
+        "interpreter: {diagnostic:?}"
+    );
+    let stderr = String::from_utf8_lossy(&interpreted.stderr);
+    assert!(
+        stderr.contains(code) && stderr.contains(title),
+        "interpreter: {stderr}"
+    );
     for profile in NativeProfile::AVAILABLE {
         let run = execute_native(&mir, *profile);
         assert_eq!(run.status.code(), Some(101), "{profile:?}: {run:?}");
@@ -562,6 +541,7 @@ fn the_interpreter_and_php_output_run_pointer_operations_with_host_operations() 
     let source = format!(
         "{POINTER}function main(): void {{ unsafe {{ ?Pointer<int32> $pointer = Pointer::fromAddress(4096); echo $pointer == null; }} }}"
     );
+    interpreter_host::register();
     let debug = doriac::compile_source(
         "stage40.doria",
         source.clone(),
@@ -2907,6 +2887,17 @@ function main(): void
 }
 ";
     let mir = program(source);
+    // The interpreter runs the program in its host process, whose output
+    // C writes to as well.
+    let interpreted = interpret(&mir).expect("the interpreter runs the program");
+    assert_eq!(
+        (
+            interpreted.exit_status,
+            String::from_utf8_lossy(&interpreted.stdout).into_owned()
+        ),
+        (0, "aBcD\n".to_string()),
+        "interpreter: {interpreted:?}"
+    );
     for profile in NativeProfile::AVAILABLE {
         let run = execute_native(&mir, *profile);
         assert_eq!(
@@ -2926,6 +2917,284 @@ function main(): void
             ),
             (Some(0), "aBcD\n".to_string()),
             "PHP: {php:?}"
+        );
+    }
+}
+
+/// A program that writes "a", then "B" from C, then "c", then "D" from C,
+/// flushing what C buffered each time.
+const FLUSHED_C_OUTPUT: &str = "use Doria\\Std\\Ffi\\{Opaque, WritablePointer};
+
+extern \"C\"
+{
+    /** @safety Writes one byte to standard output. */
+    function putchar(int32 $character): int32;
+
+    /** @safety `$stream` is null or an open stream. */
+    function fflush(?WritablePointer<Opaque> $stream): int32;
+}
+
+function main(): void
+{
+    echo \"a\";
+    unsafe {
+        putchar(66);
+        fflush(null);
+    }
+    echo \"c\";
+    unsafe {
+        putchar(68);
+        fflush(null);
+    }
+}
+";
+
+#[test]
+fn what_c_buffers_leaves_when_the_program_ends() {
+    // Decision 0148, amendment of 2026-12-19 ("Own host process"): C's
+    // buffered output reaches the stream when the process exits, after
+    // everything Doria wrote, in the interpreter as natively.
+    let source = "extern \"C\"
+{
+    /** @safety Writes one byte to standard output. */
+    function putchar(int32 $character): int32;
+}
+
+function main(): void
+{
+    echo \"a\";
+    unsafe {
+        putchar(66);
+    }
+    echo \"c\";
+    unsafe {
+        putchar(68);
+    }
+    echo \"\\n\";
+}
+";
+    let mir = program(source);
+    let interpreted = interpret(&mir).expect("the interpreter runs the program");
+    assert_eq!(
+        (
+            interpreted.exit_status,
+            String::from_utf8_lossy(&interpreted.stdout).into_owned()
+        ),
+        (0, "ac\nBD".to_string()),
+        "interpreter: {interpreted:?}"
+    );
+    for profile in NativeProfile::AVAILABLE {
+        let run = execute_native(&mir, *profile);
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).into_owned()
+            ),
+            (Some(0), "ac\nBD".to_string()),
+            "{profile:?}: {run:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn raw_c_writes_land_in_order_on_both_streams() {
+    // C's unbuffered writes to descriptors 1 and 2 land between what Doria
+    // writes to the same streams, in the interpreter as natively.
+    let source = "use Doria\\Std\\Ffi\\{CChar, CPointerDifference, CSize, CString, Pointer};
+
+extern \"C\"
+{
+    /** @safety `$buffer` holds `$count` bytes. */
+    function write(int32 $descriptor, Pointer<CChar> $buffer, CSize $count): CPointerDifference;
+}
+
+function main(): void
+{
+    let $output = CString::from(\"B\");
+    let $error = CString::from(\"Y\");
+    echo \"a\";
+    write_stderr(\"x\");
+    unsafe {
+        write(1, $output->pointer, CSize::from(1));
+        write(2, $error->pointer, CSize::from(1));
+    }
+    echo \"c\";
+    write_stderr(\"z\");
+}
+";
+    let mir = program(source);
+    let interpreted = interpret(&mir).expect("the interpreter runs the program");
+    assert_eq!(
+        (
+            interpreted.exit_status,
+            String::from_utf8_lossy(&interpreted.stdout).into_owned(),
+            String::from_utf8_lossy(&interpreted.stderr).into_owned()
+        ),
+        (0, "aBc".to_string(), "xYz".to_string()),
+        "interpreter: {interpreted:?}"
+    );
+    for profile in NativeProfile::AVAILABLE {
+        let run = execute_native(&mir, *profile);
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).into_owned(),
+                String::from_utf8_lossy(&run.stderr).into_owned()
+            ),
+            (Some(0), "aBc".to_string(), "xYz".to_string()),
+            "{profile:?}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn a_panic_in_a_region_ends_the_program_as_native_code_does() {
+    // The panic ends the process at once: what C buffered is never
+    // written, and the report follows what Doria wrote.
+    let source = format!(
+        "{POINTER}
+extern \"C\"
+{{
+    /** @safety Writes one byte to standard output. */
+    function putchar(int32 $character): int32;
+}}
+
+function main(): void
+{{
+    echo \"a\";
+    unsafe {{
+        putchar(66);
+        ?Pointer<int32> $pointer = Pointer::fromAddress(4098);
+        if ($pointer != null) {{
+            echo $pointer->read();
+        }}
+    }}
+}}
+"
+    );
+    let mir = program(&source);
+    let interpreted = interpret(&mir).expect("the interpreter runs the program");
+    assert_eq!(
+        (
+            interpreted.exit_status,
+            String::from_utf8_lossy(&interpreted.stdout).into_owned(),
+            interpreted
+                .runtime_diagnostic
+                .as_ref()
+                .map(|diagnostic| diagnostic.code)
+        ),
+        (101, "a".to_string(), Some("P1702")),
+        "interpreter: {interpreted:?}"
+    );
+    let stderr = String::from_utf8_lossy(&interpreted.stderr);
+    assert!(
+        stderr.contains("P1702") && stderr.contains("Pointer Access Is Misaligned"),
+        "interpreter: {stderr}"
+    );
+    for profile in NativeProfile::AVAILABLE {
+        let run = execute_native(&mir, *profile);
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).into_owned()
+            ),
+            (Some(101), "a".to_string()),
+            "{profile:?}: {run:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("P1702"),
+            "{profile:?}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn programs_with_unsafe_code_run_in_the_interpreter_at_the_same_time() {
+    // Each run has a host process of its own, so runs on several threads
+    // neither wait for each other nor share streams.
+    let mir = program(FLUSHED_C_OUTPUT);
+    std::thread::scope(|scope| {
+        let runs = (0..4)
+            .map(|_| scope.spawn(|| interpret(&mir).expect("the interpreter runs the program")))
+            .collect::<Vec<_>>();
+        for run in runs {
+            let interpreted = run.join().expect("the run finishes");
+            assert_eq!(
+                (
+                    interpreted.exit_status,
+                    String::from_utf8_lossy(&interpreted.stdout).into_owned()
+                ),
+                (0, "aBcD".to_string()),
+                "interpreter: {interpreted:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_debug_artifact_holds_what_c_writes() {
+    interpreter_host::register();
+    let debug = doriac::compile_source(
+        "stage40.doria",
+        FLUSHED_C_OUTPUT,
+        doriac::backend::BackendTarget::Debug,
+    )
+    .expect("the interpreter runs the program");
+    assert!(
+        matches!(&debug, doriac::backend::BackendOutput::Text { contents, .. }
+            if contents == "exit_status: 0\nstdout: aBcD\n"),
+        "{debug:?}"
+    );
+}
+
+#[test]
+fn a_program_with_unsafe_code_reads_its_input_as_it_runs() {
+    // The host reads standard input as the program asks for it, so Doria
+    // and C share one input stream as natively: Doria's first line read
+    // takes everything the pipe holds, C's `getchar` finds the end of
+    // input, and Doria's next line read takes the line it read already.
+    let source = "extern \"C\"
+{
+    /** @safety Reads one byte of standard input. */
+    function getchar(): int32;
+}
+
+function main(): void
+{
+    echo (read_line() ?? \"end\") . \" \";
+    echo unsafe(getchar()) . \" \";
+    echo read_line() ?? \"end\";
+}
+";
+    let input = b"one\ntwo\n";
+    let mir = program(source);
+    let interpreted = doriac::mir_interpreter::interpret_with_io(
+        &mir,
+        doriac::mir_interpreter::MirIo {
+            stdin: input.to_vec(),
+            ..doriac::mir_interpreter::MirIo::default()
+        },
+    )
+    .expect("the interpreter runs the program")
+    .output;
+    assert_eq!(
+        (
+            interpreted.exit_status,
+            String::from_utf8_lossy(&interpreted.stdout).into_owned()
+        ),
+        (0, "one -1 two".to_string()),
+        "interpreter: {interpreted:?}"
+    );
+    for profile in NativeProfile::AVAILABLE {
+        let run = native_execution::execute_native_with_input(&mir, *profile, Some(input));
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).into_owned()
+            ),
+            (Some(0), "one -1 two".to_string()),
+            "{profile:?}: {run:?}"
         );
     }
 }
@@ -3249,19 +3518,15 @@ function main(): void
 }}
 "
     );
-    let interpreted = interpret_in_child(&source);
+    let mir = program(&source);
+    let interpreted = interpret(&mir).expect("the interpreter should run the program");
     let stderr = String::from_utf8_lossy(&interpreted.stderr);
-    assert_eq!(
-        interpreted.status.code(),
-        Some(101),
-        "interpreter: {stderr}"
-    );
+    assert_eq!(interpreted.exit_status, 101, "interpreter: {stderr}");
     assert_eq!(
         call_path_frames(&stderr),
         ["refuse", "[foreign call]", "sort", "main"],
         "interpreter: {stderr}"
     );
-    let mir = program(&source);
     for profile in NativeProfile::AVAILABLE {
         let run = execute_native(&mir, *profile);
         assert_eq!(run.status.code(), Some(101), "{profile:?}: {run:?}");

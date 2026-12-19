@@ -1,9 +1,13 @@
 use crate::numeric::IntegerValue;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct EnumId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct EnumCaseId {
     pub enum_id: EnumId,
     pub index: usize,
@@ -16,19 +20,19 @@ pub struct EnumCaseSource {
     pub index: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnumBackingType {
     Int,
     String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EnumBackingValue {
     Int(IntegerValue),
     String(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumValue {
     pub enum_id: EnumId,
     pub case_id: EnumCaseId,
@@ -45,7 +49,7 @@ pub struct EnumType<T = crate::types::ResolvedType> {
 /// Physical facts shared by every compiler consumer of an inline enum.
 ///
 /// These are private compiler/runtime ABI facts, not Doria reflection data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumCapabilities {
     pub copy: bool,
     pub trivial_copy: bool,
@@ -59,7 +63,7 @@ pub struct LayoutShape {
     pub align: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnumLayout {
     pub enum_id: EnumId,
     pub tag_width: u32,
@@ -81,13 +85,13 @@ pub struct NullableInlineLayout {
     pub align: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnumCaseLayout {
     pub case_id: EnumCaseId,
     pub fields: Vec<EnumPayloadFieldLayout>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumPayloadFieldLayout {
     pub index: usize,
     /// Absolute byte offset from the beginning of the enum value.

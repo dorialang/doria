@@ -1,6 +1,9 @@
 //! Stage 40 checking (Decision 0148): unsafe contexts, foreign declarations,
 //! C-callable functions, C function pointer types and their diagnostics.
 
+#[path = "common/interpreter_host.rs"]
+mod interpreter_host;
+
 use doriac::diagnostics::{Diagnostic, DiagnosticSeverity, FixApplicability};
 
 /// Every finding of checking `source`: its errors, or its warnings when it
@@ -500,6 +503,7 @@ function main(): void {}
 fn foreign_calls_build_natively_and_report_what_cannot_be_built_yet() {
     let source = format!("{ABS}function main(): void {{ echo unsafe(abs(-3)); }}");
     assert!(codes(&source).is_empty(), "{:#?}", findings(&source));
+    interpreter_host::register();
     doriac::compile_source(
         "ffi.doria",
         source.clone(),
@@ -1198,6 +1202,7 @@ fn pointer_operations_report_that_they_cannot_be_built_yet() {
     // Every target builds boundary conversions and pointer operations,
     // including a pointer to a local; the interpreter runs those through
     // the native companion.
+    interpreter_host::register();
     doriac::compile_source(
         "ffi.doria",
         source.to_string(),
@@ -1372,6 +1377,7 @@ extern \"C\" function visit(Pointer<Opaque> $item, int32 $depth): bool
     assert!(!codes(&mismatched).is_empty(), "the signatures differ");
     // The native targets build the C entry; the interpreter takes its
     // address through the native companion library.
+    interpreter_host::register();
     doriac::compile_source("ffi.doria", matching, doriac::backend::BackendTarget::Debug)
         .expect("the interpreter forms C entry addresses through the companion");
 }
@@ -1954,6 +1960,7 @@ fn platform_constants_emit_only_the_target_branch() {
             " x64"
         }
     );
+    interpreter_host::register();
     let output = doriac::mir_interpreter::interpret(&mir).expect("the interpreter runs it");
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     // PHP output emits neither the Windows branch nor its binding.

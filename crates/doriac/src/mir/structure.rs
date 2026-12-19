@@ -25,7 +25,7 @@ use crate::source::Span;
 pub struct StructureId(pub usize);
 
 /// Every construct and structured exit of one function.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StructurePlan {
     pub constructs: Vec<StructureConstruct>,
     pub exits: Vec<StructureExit>,
@@ -46,6 +46,7 @@ pub struct StructurePlan {
     /// (Decision 0148, Amendment: Readable Facts In MIR). Each one's
     /// initialization in the phase writes the expression's value and runs
     /// nothing else; output that declares the default leaves it out.
+    #[serde(with = "crate::map_entries")]
     pub property_defaults: BTreeMap<PropertyId, ConstantExpression>,
 }
 
@@ -63,7 +64,7 @@ impl StructurePlan {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct StructureConstruct {
     pub origin: StructureOrigin,
     /// The source expression or statement the construct carries out.
@@ -72,7 +73,7 @@ pub struct StructureConstruct {
 }
 
 /// How a construct arranges its blocks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StructureShape {
     /// A two-way choice. `condition` decides; control continues at
     /// `then_entry` when it holds and at `else_entry` otherwise. Both arms
@@ -152,7 +153,7 @@ pub enum StructureShape {
 }
 
 /// The decision of a conditional, as the source spells it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StructureCondition {
     /// One test. Its evaluation starts in `entry` and continues through
     /// straight-line blocks to `decision`, whose `Branch` (or, for a constant
@@ -200,7 +201,7 @@ impl StructureCondition {
 }
 
 /// One structured exit: the block `source` leaves the constructs around it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StructureExit {
     pub source: BlockId,
     pub kind: StructuredExitKind,
@@ -210,7 +211,7 @@ pub struct StructureExit {
 }
 
 /// The source construct or compiler operation a construct carries out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StructureOrigin {
     /// One `if` or `else if` test.
     If,
@@ -245,7 +246,7 @@ pub enum StructureOrigin {
 }
 
 /// Compiler operations that lower to their own control flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StructureOperation {
     /// Building a collection from a source (`fill`, `from`).
     CollectionBuild,

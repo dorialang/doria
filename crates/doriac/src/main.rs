@@ -182,6 +182,12 @@ fn main() -> ExitCode {
         )),
     );
 
+    // The interpreter runs a program with unsafe code in a host process of
+    // its own, started from this executable.
+    if let Ok(executable) = env::current_exe() {
+        doriac::mir_interpreter::set_host_executable(executable);
+    }
+
     match run() {
         Ok(exit_code) => exit_code,
         Err(error) => {
@@ -213,6 +219,9 @@ fn run() -> Result<ExitCode, CliError> {
     }
     if command == "run" {
         return run_command(&args[1..]);
+    }
+    if command == doriac::mir_interpreter::HOST_COMMAND {
+        doriac::mir_interpreter::serve_host(&args[1..]);
     }
 
     let args = utf8_cli_arguments(&args)?;

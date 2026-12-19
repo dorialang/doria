@@ -41,7 +41,9 @@ pub const INTERIOR_NUL_PANIC_CODE: &str = "P1705";
 /// The text encoding of an owned foreign string (section 9): `CString`
 /// holds UTF-8 bytes and `Utf16String` UTF-16 code units, each in one
 /// NUL-terminated buffer the value owns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum ForeignStringEncoding {
     Utf8,
     Utf16,
@@ -127,7 +129,9 @@ impl PointerAccess {
 
 /// The C types whose width or signedness differs across tier-1 targets
 /// (section 5). Each is an inline Copy value with the target's layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum CBoundaryType {
     Char,
     Long,
@@ -186,7 +190,7 @@ impl CBoundaryType {
 
 /// Where `#[CaptureSystemCode]` reads the code a foreign call leaves
 /// (section 16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemCodeSource {
     Errno,
     WindowsLastError,
@@ -221,7 +225,9 @@ pub struct ForeignBinding {
 }
 
 /// How an unsafe context is written (section 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum UnsafeContextForm {
     /// `unsafe { }`.
     Block,

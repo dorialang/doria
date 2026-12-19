@@ -10,17 +10,65 @@ use super::*;
 
 /// The terminal a program is run against. Without one, standard input and
 /// output are redirected streams, as for a program run through a pipe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct MirTerminal {
     pub columns: u32,
     pub rows: u32,
+    #[serde(with = "color_support_code")]
     pub color_support: ColorSupport,
     /// What the event waits observe, in order. A script that has run out is
     /// a terminal that has gone away: the next wait observes `Closed`.
+    #[serde(with = "observation_payloads")]
     pub events: Vec<Observation>,
     /// The terminal's answer to a cursor-position query, as a zero-based
     /// column and row. A terminal with no answer does not support the query.
     pub cursor: Option<(u32, u32)>,
+}
+
+/// A terminal script crosses to an interpreter host process in the wire
+/// encodings the runtime uses: a color support level as its code.
+mod color_support_code {
+    use doria_terminal::wire::ColorSupport;
+
+    pub fn serialize<S: serde::Serializer>(
+        support: &ColorSupport,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*support as u8)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ColorSupport, D::Error> {
+        Ok(ColorSupport::from_code(serde::Deserialize::deserialize(
+            deserializer,
+        )?))
+    }
+}
+
+/// Each observation as its wire payload.
+mod observation_payloads {
+    use doria_terminal::wire::Observation;
+
+    pub fn serialize<S: serde::Serializer>(
+        events: &[Observation],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(events.iter().map(|event| event.to_payload()))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Observation>, D::Error> {
+        <Vec<u64> as serde::Deserialize>::deserialize(deserializer)?
+            .into_iter()
+            .map(|payload| {
+                Observation::from_payload(payload).ok_or_else(|| {
+                    serde::de::Error::custom(format!("{payload} is not a terminal observation"))
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -57,7 +105,7 @@ impl State {
 
 struct Scripted<'a> {
     state: &'a mut State,
-    stdout: &'a mut Vec<u8>,
+    stdout: &'a mut super::host::OutputSink,
 }
 
 impl Host for Scripted<'_> {

@@ -6,7 +6,7 @@ use crate::source::{SourceFile, SourceId};
 pub const SOURCE_ID: SourceId = SourceId(0x7fff_fffd);
 pub const SOURCE_NAME: &str = "<compiler-known:contracts>";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CoreValueOperation {
     Equal,
     Hash,
@@ -14,7 +14,7 @@ pub enum CoreValueOperation {
     Clone,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IterationOperation {
     Acquire,
     HasCurrent,

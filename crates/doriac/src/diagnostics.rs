@@ -30,7 +30,7 @@ pub fn has_errors(diagnostics: &[Diagnostic]) -> bool {
         .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
     Error,
     Warning,
@@ -55,7 +55,7 @@ impl DiagnosticSeverity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticKind {
     Language,
     CompilerInput,
@@ -93,7 +93,7 @@ impl DiagnosticKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminationBehavior {
     AbortWithoutCleanup,
     PropagateWithCleanup,
@@ -108,21 +108,21 @@ impl TerminationBehavior {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeOutcomeOrigin {
     pub source: DiagnosticSource,
     pub span: Span,
     pub function: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeOutcomeFrame {
     pub function: String,
     pub source: DiagnosticSource,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeFactValue {
     Signed(i64),
     Unsigned(u64),
@@ -130,13 +130,13 @@ pub enum RuntimeFactValue {
     StaticString(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeFact {
     pub name: String,
     pub value: RuntimeFactValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeOutcomeDetails {
     pub process_status: i32,
     pub termination_behavior: TerminationBehavior,
@@ -146,7 +146,7 @@ pub struct RuntimeOutcomeDetails {
     pub error_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelRole {
     Primary,
     Secondary,
@@ -161,14 +161,14 @@ impl LabelRole {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiagnosticSource {
     Current,
     Path(String),
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLabel {
     pub source: DiagnosticSource,
     pub span: Span,
@@ -176,7 +176,7 @@ pub struct DiagnosticLabel {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixApplicability {
     MachineApplicable,
     RequiresReview,
@@ -201,14 +201,14 @@ impl FixApplicability {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct FixEdit {
     pub source: DiagnosticSource,
     pub span: Span,
     pub replacement: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticFix {
     pub title: String,
     pub applicability: FixApplicability,
@@ -216,35 +216,36 @@ pub struct DiagnosticFix {
 }
 
 // Kept as a compatibility view while call sites migrate to `DiagnosticFix`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct FixIt {
     pub span: Span,
     pub replacement: String,
 }
 
 // Kept as a compatibility view while call sites migrate to `DiagnosticLabel`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RelatedSpan {
     pub span: Span,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticDocumentation {
     pub slug: String,
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
-    pub code: &'static str,
+    #[serde(deserialize_with = "deserialize_catalogued_code")]
+    pub code: CatalogueCode,
     pub severity: DiagnosticSeverity,
     pub kind: DiagnosticKind,
     pub span: Span,
     details: Box<DiagnosticDetails>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticDetails {
     /// Original semantic detail retained for compatibility and developer tooling.
     pub message: String,
@@ -268,6 +269,47 @@ pub struct DiagnosticDetails {
     pub help: Option<String>,
     pub fix: Option<Box<FixIt>>,
     pub related: Vec<RelatedSpan>,
+}
+
+/// A code from the diagnostic catalogue. A field of this type reads its
+/// code back through [`deserialize_catalogued_code`]; serde would otherwise
+/// borrow a `&'static str` field from its input, which only a `'static`
+/// input can lend.
+pub type CatalogueCode = &'static str;
+
+/// A diagnostic code read back from its serialized form, such as the report
+/// an interpreter host process sends its parent: every code a diagnostic
+/// carries is a catalogued one, so the catalogue's own spelling is used.
+pub(crate) fn deserialize_catalogued_code<'de, D>(deserializer: D) -> Result<&'static str, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let code = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+    catalogued_code(&code)
+        .ok_or_else(|| serde::de::Error::custom(format!("`{code}` is not a catalogued code")))
+}
+
+/// [`deserialize_catalogued_code`] for a code that may be absent.
+pub(crate) fn deserialize_optional_catalogued_code<'de, D>(
+    deserializer: D,
+) -> Result<Option<&'static str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Option<std::borrow::Cow<'de, str>> as serde::Deserialize>::deserialize(deserializer)?
+        .map(|code| {
+            catalogued_code(&code).ok_or_else(|| {
+                serde::de::Error::custom(format!("`{code}` is not a catalogued code"))
+            })
+        })
+        .transpose()
+}
+
+fn catalogued_code(code: &str) -> Option<&'static str> {
+    doria_diagnostic_catalogue::DIAGNOSTIC_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
 }
 
 impl Deref for Diagnostic {

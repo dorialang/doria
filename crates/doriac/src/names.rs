@@ -8,7 +8,7 @@ use crate::types::{SharedHandleKind, TypeArgumentRef, TypeRef};
 
 pub const NAMESPACE_NAMING_CODE: &str = "E0675";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edition {
     Doria2026,
 }
@@ -33,7 +33,7 @@ impl Edition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PackageIdentity {
     Standalone,
     Named(String),
@@ -76,10 +76,10 @@ impl PackageIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceIdentity(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CompilationContext {
     pub edition: Edition,
     pub package: PackageIdentity,
@@ -111,7 +111,7 @@ pub fn source_name_is(name: &str, expected: &str) -> bool {
     name.rsplit('\\').next() == Some(expected)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CompilerSymbolIdentity {
     Prelude(String),
     Intrinsic(String),
@@ -136,19 +136,19 @@ pub(crate) fn standard_type_identity(canonical: &str) -> Option<CompilerSymbolId
         .map(|family| (family.identity)(canonical.to_string()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GlobalSymbolOwner {
     Package(PackageIdentity),
     CompilerKnown(CompilerSymbolIdentity),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GlobalSymbolId {
     pub owner: GlobalSymbolOwner,
     pub qualified_name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GlobalSymbolKind {
     Class,
     Enum,
@@ -164,7 +164,9 @@ pub enum GlobalSymbolKind {
     CompilerKnownTestDeclaration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub enum GlobalReferenceRole {
     Type,
     Value,
@@ -186,7 +188,7 @@ pub enum GlobalReferenceRole {
     TestDeclaration,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct GlobalSymbolDeclaration {
     pub id: GlobalSymbolId,
     pub kind: GlobalSymbolKind,
@@ -198,7 +200,7 @@ pub struct GlobalSymbolDeclaration {
     pub access: MemberAccess,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct GlobalSymbolReference {
     pub symbol_id: GlobalSymbolId,
     pub source_identity: SourceIdentity,
@@ -208,7 +210,7 @@ pub struct GlobalSymbolReference {
     pub import_alias: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ImportFact {
     pub source_identity: SourceIdentity,
     pub alias: String,
@@ -217,7 +219,7 @@ pub struct ImportFact {
     pub target_span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceFact {
     pub source_identity: SourceIdentity,
     pub name: QualifiedNameRef,
@@ -226,7 +228,7 @@ pub struct NamespaceFact {
     pub declaration_span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompilerKnownProvenance {
     EditionPrelude(Edition),
     Intrinsic,
@@ -239,7 +241,7 @@ pub enum CompilerKnownProvenance {
     Attribute,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CompilerKnownSymbolFact {
     pub id: GlobalSymbolId,
     pub kind: GlobalSymbolKind,
@@ -247,7 +249,7 @@ pub struct CompilerKnownSymbolFact {
     pub provenance: CompilerKnownProvenance,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalSymbolFacts {
     /// Every source-local namespace declaration in a graph. `namespace` and
     /// `namespace_declaration` remain compatibility views for standalone
@@ -262,7 +264,7 @@ pub struct GlobalSymbolFacts {
     pub unresolved: Vec<UnresolvedGlobalReference>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedGlobalReference {
     pub source_identity: SourceIdentity,
     pub source_span: Span,

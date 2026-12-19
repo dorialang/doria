@@ -57,6 +57,7 @@ pub mod incremental;
 pub mod inline_value;
 pub mod lexer;
 pub mod lowering;
+mod map_entries;
 pub mod mir;
 pub mod mir_interpreter;
 pub mod mir_lowering;

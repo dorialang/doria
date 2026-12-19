@@ -1794,6 +1794,7 @@ function main(): void throws IoError, ClockError {
                 InterpreterLimits::default(),
                 MirIo::default(),
                 clock,
+                super::host::Streams::Captured,
             )
             .unwrap();
             interpreter
@@ -1815,8 +1816,8 @@ function main(): void throws IoError, ClockError {
                     _ => panic!("clock failure was not caught"),
                 }
             }
-            assert_eq!(interpreter.stdout, b"clock failure first\n");
-            assert!(interpreter.stderr.is_empty());
+            assert_eq!(interpreter.stdout.captured(), b"clock failure first\n");
+            assert!(interpreter.stderr.captured().is_empty());
             assert!(interpreter.heap.is_empty());
             assert!(interpreter.cancellation_states.is_empty());
             assert!(interpreter.transfer_groups.is_empty());

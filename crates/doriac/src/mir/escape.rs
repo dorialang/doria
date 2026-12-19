@@ -57,7 +57,7 @@ use crate::compiler_known_stream::StreamOperation;
 
 /// The analysis' result, by function, function type and interface method.
 /// Empty until `analyze` runs: then every descriptor escapes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct EscapeFacts {
     /// By `FunctionId`.
     pub functions: Vec<FunctionEscape>,
@@ -66,10 +66,11 @@ pub struct EscapeFacts {
     pub function_types: Vec<Boundary>,
     /// How a call of each interface method passes its arguments, the
     /// receiver first, and receives its result.
+    #[serde(with = "crate::map_entries")]
     pub interface_methods: HashMap<(InterfaceTypeId, usize), Boundary>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionEscape {
     /// By `LocalId`: the local holds a descriptor whose value never escapes.
     pub contained: Vec<bool>,
@@ -77,7 +78,7 @@ pub struct FunctionEscape {
     pub boundary: Boundary,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Boundary {
     /// By parameter position: the argument is passed in parts.
     pub parameters: Vec<bool>,

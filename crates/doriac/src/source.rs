@@ -1,4 +1,16 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+)]
 pub struct SourceId(pub u32);
 
 impl SourceId {
@@ -12,10 +24,34 @@ impl SourceId {
 
 /// A compiler-owned expansion of authored syntax. Zero denotes source syntax.
 /// Locations remain real byte ranges; this identity separates semantic facts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+)]
 pub struct ExpansionId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+)]
 pub struct Span {
     pub source: SourceId,
     pub start: usize,
@@ -23,7 +59,7 @@ pub struct Span {
     pub expansion: ExpansionId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NameSegmentRef {
     pub text: String,
     pub span: Span,
@@ -32,7 +68,7 @@ pub struct NameSegmentRef {
 /// A source-preserving Doria name. Separators are retained independently so
 /// diagnostics and editor tooling never need to reconstruct authored syntax
 /// from a flattened semantic name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QualifiedNameRef {
     pub segments: Vec<NameSegmentRef>,
     pub separator_spans: Vec<Span>,
@@ -119,7 +155,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub id: SourceId,
     pub path: String,

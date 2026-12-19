@@ -13,6 +13,8 @@ use doriac::native_link::NativeLinking;
 mod execution_directory;
 #[path = "common/fixture_linking.rs"]
 mod fixture_linking;
+#[path = "common/interpreter_host.rs"]
+mod interpreter_host;
 use execution_directory::ExecutionDirectory;
 use fixture_linking::read_linking;
 
@@ -907,6 +909,8 @@ impl IoFixture {
         mir: &doriac::mir::Program,
         relative_path: &str,
     ) -> doriac::mir_interpreter::InterpreterIoOutput {
+        // A fixture with unsafe code runs in the interpreter's host process.
+        interpreter_host::register();
         doriac::mir_interpreter::interpret_with_io(
             mir,
             doriac::mir_interpreter::MirIo {
