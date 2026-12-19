@@ -1039,7 +1039,11 @@ impl Walk<'_, '_> {
     /// intrinsics.
     fn unicode_operation(&mut self, call: &mir::StringIntrinsicCall) -> Emit<Option<String>> {
         use mir::StringIntrinsicKind as Kind;
-        let unicode = |method: &str, arguments: &[String]| {
+        let unicode = |method: &str, arguments: &[&dyn std::fmt::Display]| {
+            let arguments = arguments
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
             format!("__DoriaUnicode::{method}({})", arguments.join(", "))
         };
         if matches!(
@@ -1077,14 +1081,12 @@ impl Walk<'_, '_> {
             ))
         };
         let text = match (call.kind, args.as_slice()) {
-            (Kind::GraphemeLength, [text]) => unicode("count", &[text.clone()]),
-            (Kind::DisplayWidth, [text]) => unicode("displayWidth", &[text.clone()]),
+            (Kind::GraphemeLength, [text]) => unicode("count", &[text]),
+            (Kind::DisplayWidth, [text]) => unicode("displayWidth", &[text]),
             (Kind::GraphemeBoundaryAfter, [text, offset]) => {
-                unicode("boundaryAfter", &[text.clone(), offset.clone()])
+                unicode("boundaryAfter", &[text, offset])
             }
-            (Kind::TextBetween, [text, start, end]) => {
-                unicode("between", &[text.clone(), start.clone(), end.clone()])
-            }
+            (Kind::TextBetween, [text, start, end]) => unicode("between", &[text, start, end]),
             (Kind::ByteLength, [text]) => format!("strlen({text})"),
             (Kind::IsEmpty, [text]) => format!("({text} === \"\")"),
             (Kind::ToBytes, [text]) => format!(
@@ -1097,11 +1099,11 @@ impl Walk<'_, '_> {
                     Kind::TrimStart => "1",
                     _ => "2",
                 };
-                unicode("trim", &[text.clone(), mode.into()])
+                unicode("trim", &[text, &mode])
             }
             (Kind::Lower | Kind::Upper, [text]) => {
                 let mapping = if call.kind == Kind::Lower { "0" } else { "1" };
-                unicode("mapCase", &[text.clone(), mapping.into()])
+                unicode("mapCase", &[text, &mapping])
             }
             (Kind::LowerFirst | Kind::UpperFirst, [text]) => {
                 let mapping = if call.kind == Kind::LowerFirst {
@@ -1109,29 +1111,22 @@ impl Walk<'_, '_> {
                 } else {
                     "1"
                 };
-                unicode("mapFirstCase", &[text.clone(), mapping.into()])
+                unicode("mapFirstCase", &[text, &mapping])
             }
-            (Kind::Contains, [text, needle]) => {
-                unicode("contains", &[text.clone(), needle.clone()])
+            (Kind::Contains, [text, needle]) => unicode("contains", &[text, needle]),
+            (Kind::StartsWith, [text, needle]) => unicode("startsWith", &[text, needle]),
+            (Kind::EndsWith, [text, needle]) => unicode("endsWith", &[text, needle]),
+            (Kind::ContainsIgnoreCase, [text, needle]) => {
+                format!("({} !== [])", unicode("foldedMatches", &[text, needle]))
             }
-            (Kind::StartsWith, [text, needle]) => {
-                unicode("startsWith", &[text.clone(), needle.clone()])
-            }
-            (Kind::EndsWith, [text, needle]) => {
-                unicode("endsWith", &[text.clone(), needle.clone()])
-            }
-            (Kind::ContainsIgnoreCase, [text, needle]) => format!(
-                "({} !== [])",
-                unicode("foldedMatches", &[text.clone(), needle.clone()])
-            ),
             (Kind::StartsWithIgnoreCase, [text, needle]) => {
-                unicode("startsWithIgnoringCase", &[text.clone(), needle.clone()])
+                unicode("startsWithIgnoringCase", &[text, needle])
             }
             (Kind::EndsWithIgnoreCase, [text, needle]) => {
-                unicode("endsWithIgnoringCase", &[text.clone(), needle.clone()])
+                unicode("endsWithIgnoringCase", &[text, needle])
             }
             (Kind::EqualsIgnoreCase, [left, right]) => {
-                unicode("equalsIgnoringCase", &[left.clone(), right.clone()])
+                unicode("equalsIgnoringCase", &[left, right])
             }
             (Kind::IndexOf | Kind::LastIndexOf, [text, needle]) => {
                 let last = if call.kind == Kind::LastIndexOf {
@@ -1139,7 +1134,7 @@ impl Walk<'_, '_> {
                 } else {
                     "false"
                 };
-                unicode("indexOf", &[text.clone(), needle.clone(), last.into()])
+                unicode("indexOf", &[text, needle, &last])
             }
             (Kind::IndexOfIgnoreCase | Kind::LastIndexOfIgnoreCase, [text, needle]) => {
                 let last = if call.kind == Kind::LastIndexOfIgnoreCase {
@@ -1147,21 +1142,15 @@ impl Walk<'_, '_> {
                 } else {
                     "false"
                 };
-                unicode(
-                    "indexOfIgnoringCase",
-                    &[text.clone(), needle.clone(), last.into()],
-                )
+                unicode("indexOfIgnoringCase", &[text, needle, &last])
             }
             (Kind::CountOccurrences, [text, needle]) => {
-                unicode("countOccurrences", &[text.clone(), needle.clone()])
+                unicode("countOccurrences", &[text, needle])
             }
-            (Kind::Replace, [text, search, replacement]) => unicode(
-                "replace",
-                &[text.clone(), search.clone(), replacement.clone()],
-            ),
-            (Kind::Split, [text, separator]) => {
-                unicode("split", &[text.clone(), separator.clone()])
+            (Kind::Replace, [text, search, replacement]) => {
+                unicode("replace", &[text, search, replacement])
             }
+            (Kind::Split, [text, separator]) => unicode("split", &[text, separator]),
             (Kind::Join, [separator, values]) => format!("implode({separator}, {values})"),
             (Kind::Slice, [text, start, length]) => format!(
                 "__doria_string_slice({text}, {start}, {length}, {operation}, {}, {})",
