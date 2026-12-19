@@ -2819,12 +2819,10 @@ fn lower_program_impl(
     let holds_native_storage = native_storage::holds_native_storage(program);
     let operates_standard_device = native_storage::operates_standard_device(program);
     let foreign_values = native_storage::foreign_values(program);
-    let enum_keyed_collections = native_storage::enum_keyed_collections(program);
     let mut program = mir::Program {
         holds_native_storage,
         operates_standard_device,
         foreign_values,
-        enum_keyed_collections,
         interface_types,
         interface_vtables,
         sources: program

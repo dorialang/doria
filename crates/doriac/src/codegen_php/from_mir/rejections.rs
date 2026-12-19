@@ -1,29 +1,12 @@
-//! The valid Doria programs PHP output refuses, because PHP cannot keep
-//! their behavior. Each refusal names the construct, points at its source
-//! and sends the reader to the `native` or `debug` target.
+//! The valid Doria programs PHP output does not build yet: C values
+//! outside unsafe code, which PHP output takes only through the native
+//! companion library (E0784, Decision 0148). Each refusal names the
+//! construct and points at its source.
 
 use super::{Emit, Gap};
 use crate::diagnostics::Diagnostic;
 use crate::mir;
 use crate::source::Span;
-
-/// Collection and ownership shapes PHP's arrays and references cannot keep.
-const COLLECTION: &str = "B2301";
-/// Class constants PHP reserves the name of.
-const CONSTANT: &str = "B2001";
-/// Collections keyed by enum values that PHP output does not keep.
-const ENUM_CORE: &str = "B4601";
-const ENUM_CORE_TITLE: &str = "PHP Target Cannot Order Or Hash Enum Values Yet";
-
-fn refuse<T>(code: &'static str, feature: String, span: Span) -> Emit<T> {
-    Err(Gap::Unsupported(vec![Diagnostic::new(
-        code,
-        format!(
-            "PHP compatibility backend cannot preserve {feature} exactly; use the `native` or `debug` target for this valid Doria program"
-        ),
-        span,
-    )]))
-}
 
 /// The C values the program's own code holds outside unsafe code. PHP
 /// output takes the C data model only through the native companion
@@ -93,90 +76,4 @@ pub(super) fn foreign_code<T>(span: Span) -> Emit<T> {
         "Foreign Values Cannot Be Built For PHP Output Yet",
         "C values are part of Doria; PHP output does not build them outside unsafe code yet",
     )]))
-}
-
-/// A typed array region (Decision 0148 section 8). PHP output builds byte
-/// regions only.
-pub(super) fn array_region<T>(span: Span) -> Emit<T> {
-    refuse(
-        COLLECTION,
-        "typed array regions (`ArrayRegion<T>` and `WritableArrayRegion<T>`)".into(),
-        span,
-    )
-}
-
-/// A collection whose keys are values of `enumeration`.
-pub(super) fn enum_keyed_collection<T>(collection: &str, enumeration: &str, span: Span) -> Emit<T> {
-    Err(Gap::Unsupported(vec![
-        Diagnostic::new(
-            ENUM_CORE,
-            format!(
-                "PHP compatibility backend does not generate a `{collection}` keyed by the enum `{enumeration}` yet; use the `native` or `debug` target for this valid Doria program"
-            ),
-            span,
-        )
-        .with_title(ENUM_CORE_TITLE),
-    ]))
-}
-
-/// Refuses a program PHP cannot keep the behavior of as a whole: a class
-/// constant named `class`, or code that keeps a `Set` or `Dictionary` keyed
-/// by enum values in a PHP array, whose keys take no enum objects, or a
-/// `SortedDictionary` keyed by enum values. `SortedSet` and `PriorityQueue`
-/// order enum values through the enum's `compare`.
-pub(super) fn check(context: &super::Context<'_>) -> Emit<()> {
-    use mir::{CollectionKind, ScalarType, Type};
-    let program = context.program;
-    // PHP reads `Name::class` as the class's name, so no class constant
-    // may be called `class`, in any letter case.
-    if let Some(constant) = program
-        .constants
-        .iter()
-        .find(|constant| constant.class.is_some() && constant.name.eq_ignore_ascii_case("class"))
-    {
-        return refuse(
-            CONSTANT,
-            format!(
-                "class constant `{}` because PHP reserves `class` for class-name fetching",
-                constant.name
-            ),
-            constant.source_span,
-        );
-    }
-    for function in &program.functions {
-        if context.skipped.contains(&function.id) && function.closure.is_none() {
-            continue;
-        }
-        for local in &function.locals {
-            let (Type::Collection(id) | Type::NullableCollection(id)) = local.ty else {
-                continue;
-            };
-            let collection = context.collection_type(id)?;
-            let name = match collection.kind {
-                CollectionKind::Set if !collection.uses_core_operations() => "Set",
-                CollectionKind::Dictionary if !collection.uses_core_operations() => "Dictionary",
-                CollectionKind::SortedDictionary => "SortedDictionary",
-                _ => continue,
-            };
-            let enumeration = match collection.key.unwrap_or(collection.value) {
-                Type::Scalar(ScalarType::Enum(id)) => id,
-                Type::PayloadEnum(ty) => ty.id,
-                _ => continue,
-            };
-            let enumeration = program
-                .enums
-                .iter()
-                .find(|definition| definition.id == enumeration)
-                .map_or("<enum>", |definition| definition.name.as_str());
-            // The first expression of the function that has such a value.
-            let span = program
-                .enum_keyed_collections
-                .iter()
-                .copied()
-                .find(|site| function.source_span.contains(*site))
-                .unwrap_or(function.source_span);
-            return enum_keyed_collection(name, enumeration, span);
-        }
-    }
-    Ok(())
 }

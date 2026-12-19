@@ -1,0 +1,44 @@
+// Sets, dictionaries and sorted dictionary keyed by enum cases.
+enum Focus { case Search; case List; case Detail; }
+enum Code: string { case Alpha = "a"; case Beta = "b"; }
+function letter(Focus $focus): string
+{
+    return match ($focus) { Focus::Search => "S", Focus::List => "L", Focus::Detail => "D" };
+}
+function count<K implements Hashable>(Dictionary<K, int> $values): int { return $values->count; }
+function main(): void
+{
+    writable Dictionary<Focus, int> $counts = [Focus::List => 1, Focus::Detail => 2];
+    $counts[Focus::Search] = 3;
+    $counts[Focus::List] += 10;
+    foreach ($counts->keys as Focus $focus) { echo letter($focus); }
+    foreach ($counts->values as int $value) { echo " " . $value; }
+    echo " " . count($counts);
+    SortedDictionary<Focus, int> $sorted = SortedDictionary::from($counts);
+    foreach ($sorted as Focus $focus => int $value) { echo " " . letter($focus) . $value; }
+    writable Dictionary<Focus, int> $taken = [];
+    foreach ($sorted as Focus $focus => int $value) { $taken[$focus] = $value; }
+    foreach ($taken as Focus $focus => int $value) { echo " " . letter($focus) . $value; }
+    echo " " . ($taken->remove(Focus::Detail) ?? -1) . " " . ($taken->remove(Focus::Detail) ?? -1);
+    echo " " . ($taken->containsKey(Focus::Detail) ? "y" : "n") . ($taken->containsKey(Focus::Search) ? "y" : "n");
+    echo "\n";
+    writable Set<Focus> $left = Set::from([Focus::Search, Focus::List]);
+    Set<Focus> $right = Set::from([Focus::List, Focus::Detail]);
+    foreach ($left->union($right) as Focus $focus) { echo letter($focus); }
+    echo " ";
+    foreach ($left->intersect($right) as Focus $focus) { echo letter($focus); }
+    echo " ";
+    foreach ($left->difference($right) as Focus $focus) { echo letter($focus); }
+    $left->remove(Focus::Search);
+    echo " " . $left->count;
+    SortedSet<Focus> $ordered = SortedSet::from([Focus::Detail, Focus::Search]);
+    foreach ($ordered as Focus $focus) { echo " " . letter($focus); }
+    writable Dictionary<Code, List<int>> $lists = [];
+    $lists[Code::Beta] = [1, 2];
+    $lists[Code::Alpha] = [3];
+    $lists[Code::Beta]->add(4);
+    foreach ($lists as Code $code => List<int> $values) { echo " " . $code->value . $values->count; }
+    ?Dictionary<Focus, int> $maybe = $counts;
+    if ($maybe != null) { echo " " . $maybe[Focus::Detail]; }
+    echo "\n";
+}

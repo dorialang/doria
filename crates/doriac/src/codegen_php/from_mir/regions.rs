@@ -1,10 +1,13 @@
-//! Byte storage and byte regions written as PHP.
+//! Byte storage, byte regions and typed array regions written as PHP.
 //!
 //! `Bytes` is an object of the shared runtime's `__DoriaBytes` class, fixed
 //! length storage that checks every index. A byte region is an object of
 //! `__DoriaByteRegion`: its source storage, held weakly as MIR's borrow
-//! holds it, its offset and length, and its access. A region owns only its
-//! view, so copying or dropping one leaves the storage alone.
+//! holds it, its offset and length, and its access. A typed array region
+//! (Decision 0148 section 8) is an object of `__DoriaArrayRegion` over a
+//! `T[]`, a PHP list. Both classes answer the same calls, so a region's
+//! operations are written once. A region owns only its view, so copying or
+//! dropping one leaves the storage alone.
 
 use super::body::Walk;
 use super::{malformed, Emit};
@@ -31,13 +34,25 @@ impl Walk<'_, '_> {
                 length,
                 span,
             } => {
-                if kind.array.is_some() {
-                    return super::rejections::array_region(*span);
-                }
                 let source_type = source.ty();
                 let source = self.rvalue(source)?;
                 let offset = self.rvalue(offset)?;
                 let length = self.rvalue(length)?;
+                if kind.array.is_some() && matches!(source_type, Type::Collection(_)) {
+                    // A writable region binds a PHP reference to the
+                    // array's place; a readonly one holds the array, which
+                    // nothing changes while it is borrowed.
+                    self.context.uses_array_regions.set(true);
+                    let method = if kind.is_writable() {
+                        "ofWritable"
+                    } else {
+                        "of"
+                    };
+                    return Ok(format!(
+                        "__DoriaArrayRegion::{method}({source}, {offset}, {length}, {})",
+                        self.region_site(*span)
+                    ));
+                }
                 if matches!(source_type, Type::String | Type::NullableString) {
                     // Text is readonly: checking gives it no writable region.
                     if kind.is_writable() {
@@ -204,3 +219,97 @@ impl Walk<'_, '_> {
         ))
     }
 }
+
+/// The shared runtime's typed array region (Decision 0148 section 8): a
+/// view of `length` elements of a `T[]` from `offset`. Formation out of
+/// bounds panics with P1305 and an index out of bounds with P1310, as the
+/// native runtime does. A writable region binds a PHP reference to the
+/// array's place, so its writes reach the array; a readonly region holds
+/// the array as a value, which nothing changes while the region lives.
+pub(in crate::codegen_php) const ARRAY_REGION_RUNTIME: &str = r#"
+final class __DoriaArrayRegion implements Countable
+{
+    private array $values;
+
+    private function __construct(private readonly int $offset, private readonly int $length,
+        private readonly bool $writable) {}
+
+    private static function checkRegion(int $sourceLength, int $offset, int $length,
+        int $start, int $end, string $callable): void
+    {
+        if ($offset < 0 || $length < 0 || $offset > $sourceLength || $length > $sourceLength - $offset) {
+            __doria_panic("P1305", $start, $end, null, $callable,
+                ["offset" => [1, $offset], "requestedLength" => [1, $length], "length" => [2, $sourceLength]]);
+        }
+    }
+
+    public static function of(array $values, int $offset, int $length,
+        int $start, int $end, string $callable): self
+    {
+        self::checkRegion(count($values), $offset, $length, $start, $end, $callable);
+        $region = new self($offset, $length, false);
+        $region->values = $values;
+        return $region;
+    }
+
+    public static function ofWritable(array &$values, int $offset, int $length,
+        int $start, int $end, string $callable): self
+    {
+        self::checkRegion(count($values), $offset, $length, $start, $end, $callable);
+        $region = new self($offset, $length, true);
+        $region->values = &$values;
+        return $region;
+    }
+
+    public function count(): int { return $this->length; }
+
+    public function getRegion(int $offset, int $length, int $start, int $end, string $callable): self
+    {
+        self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
+        $region = new self($this->offset + $offset, $length, false);
+        $region->values = $this->values;
+        return $region;
+    }
+
+    public function getWritableRegion(int $offset, int $length, int $start, int $end, string $callable): self
+    {
+        if (!$this->writable) { throw new LogicException("MIR region upgraded readonly access"); }
+        self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
+        $region = new self($this->offset + $offset, $length, true);
+        $region->values = &$this->values;
+        return $region;
+    }
+
+    /** Copies the leading elements of `source`; the count copied. */
+    public function copyFrom(self $source, int $start, int $end, string $callable): int
+    {
+        if (!$this->writable) { throw new LogicException("MIR region copy wrote through readonly access"); }
+        $count = min($this->length, $source->length);
+        $elements = array_slice($source->values, $source->offset, $count);
+        foreach ($elements as $index => $value) { $this->values[$this->offset + $index] = $value; }
+        return $count;
+    }
+
+    private function checkIndex(int $index, int $start, int $end, string $callable): void
+    {
+        if ($index < 0 || $index >= $this->length) {
+            __doria_panic("P1310", $start, $end, null, $callable,
+                ["index" => [1, $index], "length" => [2, $this->length]]);
+        }
+    }
+
+    public function get(int $index, int $start, int $end, string $callable): mixed
+    {
+        $this->checkIndex($index, $start, $end, $callable);
+        return $this->values[$this->offset + $index];
+    }
+
+    public function set(int $index, mixed $value, int $start, int $end, string $callable): void
+    {
+        if (!$this->writable) { throw new LogicException("MIR region wrote through readonly access"); }
+        $this->checkIndex($index, $start, $end, $callable);
+        $this->values[$this->offset + $index] = $value;
+    }
+}
+
+"#;

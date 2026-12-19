@@ -379,7 +379,12 @@ function __doria_primitive_set_from(array $source): array
     $seen = [];
     $result = [];
     foreach ($source as $value) {
-        $key = is_string($value) ? "s:" . $value : (is_bool($value) ? "b:" . (int) $value : "i:" . $value);
+        $key = match (true) {
+            is_string($value) => "s:" . $value,
+            is_bool($value) => "b:" . (int) $value,
+            $value instanceof UnitEnum => "e:" . $value->name,
+            default => "i:" . $value,
+        };
         if (!isset($seen[$key])) { $seen[$key] = true; $result[] = $value; }
     }
     return $result;
@@ -1046,6 +1051,9 @@ pub fn generate_artifact(
     }
     standard_io::emit_runtime(&mut output, runtime.is_some());
     bytes::emit_runtime(&mut output, runtime.is_some());
+    if text.uses_array_regions {
+        output.push_str(from_mir::regions::ARRAY_REGION_RUNTIME);
+    }
     output.push_str(integers::RUNTIME);
     output.push_str(numeric_place::RUNTIME);
     output.push_str(float_text::RUNTIME);

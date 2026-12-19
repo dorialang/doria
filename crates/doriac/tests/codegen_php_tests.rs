@@ -708,7 +708,7 @@ function main(): void {
 }
 
 #[test]
-fn php_compares_orders_and_hashes_enum_values_and_refuses_enum_keys() {
+fn php_compares_orders_hashes_and_keys_collections_by_enum_values() {
     let enums = "enum Focus { case Search; case List; } enum Cell { case Empty; case Glyph(string $text, int $width); }";
     let source = format!(
         r#"{enums}
@@ -763,31 +763,39 @@ function main(): void {{
         assert_eq!(output.stdout, expected.stdout, "{body}: {output:?}");
     }
 
-    // PHP's array keys take no enum objects.
-    for (body, site) in [
+    // A set, dictionary or sorted dictionary keyed by enum cases runs as
+    // native output does. PHP's array keys take no enum objects, so a
+    // dictionary's PHP array is keyed by case name.
+    for (body, stdout) in [
         (
-            "function main(): void { writable Set<Focus> $seen = Set::from([]); $seen->add(Focus::List); }",
-            "$seen",
+            "function main(): void { writable Set<Focus> $seen = Set::from([Focus::List]); $seen->add(Focus::List); $seen->add(Focus::Search); echo $seen->count; echo $seen->contains(Focus::Search) ? \"y\" : \"n\"; }",
+            "2y",
         ),
         (
-            "function main(): void { writable Dictionary<Focus, int> $counts = []; $counts[Focus::List] = 1; }",
-            "$counts",
+            "function main(): void { writable Dictionary<Focus, int> $counts = []; $counts[Focus::List] = 1; $counts[Focus::Search] = 2; $counts[Focus::List] += 5; foreach ($counts as Focus $focus => int $count) { echo $focus == Focus::Search ? \"s\" : \"l\"; echo $count; } }",
+            "l6s2",
+        ),
+        (
+            "function main(): void { writable SortedDictionary<Focus, int> $sorted = SortedDictionary::from([]); $sorted[Focus::List] = 1; $sorted[Focus::Search] = 2; foreach ($sorted as Focus $focus => int $count) { echo $count; } }",
+            "21",
         ),
     ] {
         let source = format!("{enums} {body}");
-        doriac::check_source("enum-core.doria", &source)
-            .expect("PHP compatibility limitations must not affect Doria checking");
-        let diagnostics = doriac::compile_source_to_php("enum-core.doria", &source)
-            .expect_err("PHP output must refuse a collection keyed by enum values");
-        assert_eq!(diagnostics[0].code, "B4601", "{body}: {diagnostics:?}");
-        // The diagnostic points at the first expression that has such a
-        // collection as its value.
-        let span = diagnostics[0].span;
-        assert_eq!(&source[span.start..span.end], site, "{body}");
-        assert_eq!(
-            diagnostics[0].title,
-            "PHP Target Cannot Order Or Hash Enum Values Yet"
+        let program = doriac::lower_source_to_mir("enum-core.doria", &source).unwrap();
+        let expected = doriac::mir_interpreter::interpret(&program).unwrap();
+        assert_eq!(String::from_utf8_lossy(&expected.stdout), stdout, "{body}");
+        let php = doriac::compile_source_to_php("enum-core.doria", &source)
+            .unwrap_or_else(|diagnostics| panic!("{body}: {diagnostics:?}"));
+        let script = format!(
+            "{}\n{}();",
+            php.strip_prefix("<?php").unwrap(),
+            php_function_name("main")
         );
+        let output = php_execution::Script::new(&script)
+            .command(&[])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, expected.stdout, "{body}: {output:?}");
     }
 }
 
@@ -4955,14 +4963,20 @@ function main(): void throws Doria\Std\Io\IoError
 }
 
 #[test]
-fn php_backend_rejects_class_constant_named_class_case_insensitively() {
-    let diagnostics =
-        doriac::compile_source_to_php("class-constant.doria", "class Counter { const CLASS = 1; }")
-            .expect_err("PHP reserves the CLASS class-constant name");
-    assert!(diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "B2001"
-            && diagnostic.message.contains("reserves `class`")));
+fn php_backend_renames_class_constants_php_reserves() {
+    // PHP reserves `class`, in any letter case, for the class name, so a
+    // class constant or enum case Doria names `CLASS` takes a prefix.
+    let php = doriac::compile_source_to_php(
+        "class-constant.doria",
+        "class Counter { const CLASS = 1; const OTHER = 2; } enum Kind { case CLASS; case Plain; } function main(): void { echo Counter::CLASS + Counter::OTHER; echo Kind::CLASS == Kind::Plain ? \" same\" : \" different\"; }",
+    )
+    .expect("PHP output builds a class constant named CLASS");
+    assert!(
+        php.contains("public const __doriaConstant_CLASS = 1;"),
+        "{php}"
+    );
+    assert!(php.contains("case __doriaConstant_CLASS;"), "{php}");
+    assert_php_main_execution(&php, b"3 different", 0);
 }
 
 #[test]

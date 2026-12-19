@@ -22,7 +22,7 @@ mod inline;
 pub(super) mod mixed;
 mod names;
 mod places;
-mod regions;
+pub(super) mod regions;
 mod rejections;
 mod runtime;
 mod shared;
@@ -70,6 +70,9 @@ pub(super) struct ProgramText {
     /// Whether the program runs a Unicode `String` operation
     /// (`codegen_php::unicode`).
     pub(super) uses_unicode: bool,
+    /// Whether the program forms a typed array region
+    /// (`regions::ARRAY_REGION_RUNTIME`).
+    pub(super) uses_array_regions: bool,
 }
 
 /// Program-wide facts every function body reads.
@@ -104,6 +107,9 @@ pub(super) struct Context<'a> {
     /// Whether code runs a Unicode `String` operation, whose tables and
     /// operations the runtime then carries.
     pub(super) uses_unicode: Cell<bool>,
+    /// Whether code forms a typed array region, whose class the runtime
+    /// then carries.
+    pub(super) uses_array_regions: Cell<bool>,
 }
 
 impl<'a> Context<'a> {
@@ -222,7 +228,11 @@ impl<'a> Context<'a> {
             ));
         }
         Ok(match constant.class {
-            Some(class) => format!("{}::{}", self.names.class_symbol(class)?, constant.name),
+            Some(class) => format!(
+                "{}::{}",
+                self.names.class_symbol(class)?,
+                names::class_constant_name(&constant.name)
+            ),
             None => super::php_top_level_constant_name(&constant.name),
         })
     }
@@ -532,9 +542,9 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         native_standard_io: Cell::new(false),
         supplies_property_values: Cell::new(false),
         uses_unicode: Cell::new(false),
+        uses_array_regions: Cell::new(false),
     };
     let mut declarations = String::new();
-    rejections::check(&context)?;
     emit_interfaces(&context, &mut declarations)?;
     for definition in &program.enums {
         emit_enum(&context, definition, &mut declarations)?;
@@ -625,6 +635,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         native_standard_io: context.native_standard_io.get(),
         callbacks,
         uses_unicode: context.uses_unicode.get(),
+        uses_array_regions: context.uses_array_regions.get(),
     })
 }
 
@@ -724,7 +735,7 @@ fn emit_enum(
     };
     output.push_str(&format!("enum {symbol}{backing}\n{{\n"));
     for case in &definition.cases {
-        let name = names::case_name(&case.name);
+        let name = names::class_constant_name(&case.name);
         match &case.backing_value {
             None => output.push_str(&format!("    case {name};\n")),
             Some(crate::enums::EnumBackingValue::Int(value)) => output.push_str(&format!(
@@ -856,7 +867,7 @@ fn emit_class(context: &Context<'_>, class: &mir::Class, output: &mut String) ->
         output.push_str(&format!(
             "    {} const {} = {};\n",
             super::emit_member_access(&constant.access, class.source_span.source),
-            constant.name,
+            names::class_constant_name(&constant.name),
             static_value(context, &constant.value)?
         ));
     }

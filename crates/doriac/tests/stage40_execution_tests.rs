@@ -2042,6 +2042,7 @@ fn foreach_walks_typed_array_regions_in_index_order() {
 }
 ";
     assert_runs_everywhere(source, "123 0:3 1:4 2:5 1,20,3,40,5,");
+    assert_php_prints(source, "123 0:3 1:4 2:5 1,20,3,40,5,");
 }
 
 #[test]
@@ -2082,6 +2083,7 @@ function main(): void
 }
 ";
     assert_runs_everywhere(source, "1 7,102,103,4,5,");
+    assert_php_prints(source, "1 7,102,103,4,5,");
 }
 
 #[test]
@@ -2180,6 +2182,7 @@ function main(): void
 "
     );
     assert_runs_everywhere(&source, "9 8 7 3 4 2 2 1 9 10 3 65535 0");
+    assert_php_prints(&source, "9 8 7 3 4 2 2 1 9 10 3 65535 0");
 }
 
 #[test]
@@ -2254,6 +2257,7 @@ function main(): void
 }
 ";
     assert_runs_everywhere(source, "2.5 2.5 5.5 1.25 ttf hs 1 9.5");
+    assert_php_prints(source, "2.5 2.5 5.5 1.25 ttf hs 1 9.5");
 }
 
 #[test]
@@ -2419,7 +2423,7 @@ function main(): void
 }
 
 #[test]
-fn array_regions_report_what_cannot_be_built_yet() {
+fn array_regions_report_the_element_types_they_cannot_build_yet() {
     let strings = "function main(): void { string[] $names = [\"Ada\"]; let $region = $names->getRegion(0, 1); echo $region->length; }";
     let diagnostics = doriac::lower_source_to_mir("stage40.doria", strings.to_string())
         .expect_err("array regions of strings are not built yet");
@@ -2430,16 +2434,10 @@ fn array_regions_report_what_cannot_be_built_yet() {
                 && diagnostic.title == "Array Regions Of This Element Type Cannot Be Built Yet"),
         "{diagnostics:#?}"
     );
+    // PHP output builds typed array regions of the element types the
+    // other targets build.
     let source = format!("{ARRAY_REGIONS}function main(): void {{ int32[] $numbers = [1]; echo total($numbers->getRegion(0, 1)); }}");
-    let diagnostics =
-        doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-            .expect_err("PHP output does not build typed array regions yet");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "B2301"),
-        "{diagnostics:#?}"
-    );
+    assert_php_prints(&source, "1");
 }
 
 #[test]

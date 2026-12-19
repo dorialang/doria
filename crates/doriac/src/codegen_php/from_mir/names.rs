@@ -133,7 +133,7 @@ impl<'a> Names<'a> {
         Ok(format!(
             "{}::{}",
             self.enum_symbol(value.enum_id)?,
-            case_name(&case.name)
+            class_constant_name(&case.name)
         ))
     }
 
@@ -617,6 +617,8 @@ impl<'a> Names<'a> {
             Type::NullableFunction(_) => Some("?__DoriaFunctionValue".into()),
             Type::Region(kind) if kind.array.is_none() => Some("__DoriaByteRegion".into()),
             Type::NullableRegion(kind) if kind.array.is_none() => Some("?__DoriaByteRegion".into()),
+            Type::Region(_) => Some("__DoriaArrayRegion".into()),
+            Type::NullableRegion(_) => Some("?__DoriaArrayRegion".into()),
             Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),
             Type::NullableSharedReference(_)
             | Type::NullableWeakReference(_)
@@ -649,10 +651,12 @@ impl<'a> Names<'a> {
     }
 }
 
-/// An enum case's PHP name. PHP reserves `class` as a constant name.
-pub(super) fn case_name(name: &str) -> String {
+/// The PHP name of a class constant: a class's own constant or an enum
+/// case. PHP reserves `class`, in any letter case, for the class name, so
+/// a constant Doria names `class` takes a prefix no Doria name starts with.
+pub(super) fn class_constant_name(name: &str) -> String {
     if name.eq_ignore_ascii_case("class") {
-        format!("__doriaCase_{name}")
+        format!("__doriaConstant_{name}")
     } else {
         name.to_string()
     }

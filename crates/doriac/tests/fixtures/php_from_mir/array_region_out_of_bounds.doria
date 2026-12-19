@@ -1,0 +1,8 @@
+// A region formed past the end of its source panics with P1305.
+function main(): void
+{
+    int32[] $numbers = [1, 2, 3];
+    let $region = $numbers->getRegion(1, 2);
+    echo $region[1];
+    echo $region->getRegion(1, 2)->length;
+}

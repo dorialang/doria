@@ -1026,11 +1026,27 @@ impl Walk<'_, '_> {
                     }
                     _ => return malformed("a string intrinsic has another number of arguments"),
                 };
-                let args = args
+                let mut written = args
                     .iter()
                     .map(|arg| self.rvalue(arg))
                     .collect::<Emit<Vec<_>>>()?;
-                Ok(format!("{function}({})", args.join(", ")))
+                // PHP presents a collection from its value and Doria type
+                // (the other arguments describe it to the native
+                // runtime). A dictionary keyed by enum cases keys its PHP
+                // array by case name; the presentation reads each case
+                // back.
+                if kind == mir::StringIntrinsicKind::AssertionCollectionPresentation {
+                    written.truncate(2);
+                    if let Some(mir::Type::Collection(id) | mir::Type::NullableCollection(id)) =
+                        args.first().map(Rvalue::ty)
+                    {
+                        let collection = self.context.collection_type(id)?;
+                        if let Some(enumeration) = self.key_enum(collection)? {
+                            written.push(format!("{enumeration}::class"));
+                        }
+                    }
+                }
+                Ok(format!("{function}({})", written.join(", ")))
             }
         }
     }
@@ -1327,9 +1343,12 @@ impl Walk<'_, '_> {
                 self.local(*group)?,
                 super::runtime::transfer_kind(*key)?
             )),
-            NullableScalarExpression::RegionIndex { index_span, .. } => {
-                super::rejections::array_region(*index_span)
-            }
+            NullableScalarExpression::RegionIndex {
+                region,
+                index,
+                index_span,
+                ..
+            } => self.region_index(*region, index, *index_span),
             NullableScalarExpression::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }

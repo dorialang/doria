@@ -1,0 +1,14 @@
+// PHP reserves `class` for the class name; Doria constants and cases may
+// take the name.
+class Counter
+{
+    const CLASS = 1;
+    const OTHER = 3;
+    function total(): int { return Counter::CLASS + Counter::OTHER; }
+}
+enum Kind { case CLASS; case Plain; }
+function name(Kind $k): string { return match ($k) { Kind::CLASS => "class", Kind::Plain => "plain" }; }
+function main(): void
+{
+    echo Counter::CLASS . " " . Counter::OTHER . " " . name(Kind::CLASS) . " " . (new Counter())->total() . "\n";
+}

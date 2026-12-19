@@ -1853,6 +1853,24 @@ it("nullable enum preview", function (): void {
         &["CollectionEmpty", "List<?State>(count: 1) [State::Ready]"],
     );
 
+    let enum_keys = r#"
+use Doria\Std\Test\{expect, it};
+internal enum State { case Ready; case Done; }
+it("enum key preview", function (): void {
+    writable Dictionary<State, int> $values = [];
+    $values[State::Done] = 2;
+    $values[State::Ready] = 1;
+    expect($values)->toBeEmpty();
+});
+"#;
+    assert_behavioral_failure_on_every_enabled_backend(
+        enum_keys,
+        &[
+            "CollectionEmpty",
+            "Dictionary<State, int>(count: 2) {State::Done => 2, State::Ready => 1}",
+        ],
+    );
+
     let opaque = r#"
 use Doria\Std\Test\{expect, it};
 internal class Product {}

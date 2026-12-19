@@ -1,0 +1,122 @@
+// Typed array regions (Decision 0148 section 8): views over `T[]` that
+// read, write, copy and iterate elements in place.
+function total(ArrayRegion<int32> $values): int64
+{
+    writable int64 $sum = 0;
+    for (writable int $index = 0; $index < $values->length; $index++) {
+        $sum += Int64::from($values[$index]);
+    }
+    return $sum;
+}
+
+function fill(writable WritableArrayRegion<int32> $values, int32 $value): void
+{
+    for (writable int $index = 0; $index < $values->length; $index++) {
+        $values[$index] = $value;
+    }
+}
+function integers(): void
+{
+    writable int32[] $numbers = [1, 2, 3, 4, 5, 6];
+    echo total($numbers->getRegion(1, 3));
+    {
+        writable WritableArrayRegion<int32> $tail = $numbers->getWritableRegion(4, 2);
+        fill($tail, 7);
+        $tail[0] += 1;
+    }
+    echo " " . $numbers[4] . " " . $numbers[5];
+    let $part = $numbers->getRegion(0, 6)->getRegion(2, 2);
+    echo " " . $part[0] . " " . $part[1] . " " . $part->length;
+    int32[] $other = [9, 10];
+    {
+        writable WritableArrayRegion<int32> $front = $numbers->getWritableRegion(0, 3);
+        echo " " . $front->copyFrom($other->getRegion(0, 2));
+        let $inner = $front->getWritableRegion(2, 1);
+        echo " " . $inner->length;
+    }
+    echo " " . $numbers[0] . " " . $numbers[1] . " " . $numbers[2];
+    foreach ($numbers->getRegion(2, 3) as int $index => int32 $value) {
+        echo " " . $index . ":" . $value;
+    }
+    {
+        let writable $t = $numbers->getWritableRegion(1, 3);
+        foreach ($t as writable int32 $value) {
+            $value *= 10;
+        }
+    }
+    echo "\n";
+    foreach ($numbers as int32 $value) { echo $value . ","; }
+}
+
+enum Suit { case Hearts; case Spades; }
+class Point { function __construct(int $x) {} }
+function letter(Suit $suit): string { return $suit == Suit::Hearts ? "h" : "s"; }
+function sum(ArrayRegion<float> $values): float
+{
+    writable float $total = 0.0;
+    foreach ($values as float $value) { $total += $value; }
+    return $total;
+}
+function bumpUntil(writable WritableArrayRegion<int32> $values, int32 $limit): int
+{
+    foreach ($values as int $index => writable int32 $value) {
+        $value += 100;
+        if ($value > $limit) { return $index; }
+    }
+    return -1;
+}
+class Holder
+{
+    function __construct(take writable int64[] $items) {}
+    writable function bump(): void { writable WritableArrayRegion<int64> $all = $this->items->getWritableRegion(0, 3); $all[2] += 10; }
+    function head(): ArrayRegion<int64> { return $this->items->getRegion(0, 2); }
+}
+function elements(): void
+{
+    writable float[] $wide = [0.5, 1.5, 2.5];
+    {
+        writable WritableArrayRegion<float> $tail = $wide->getWritableRegion(1, 2);
+        $tail[0] += 1.0;
+        echo "{$tail[1]}";
+    }
+    echo " {$wide[1]} {sum($wide->getRegion(0, 3))}";
+    float32[] $narrow = [0.25, 1.25];
+    float32 $narrowValue = $narrow->getRegion(1, 1)[0];
+    echo " {$narrowValue}";
+    writable bool[] $flags = [true, false, false];
+    {
+        writable WritableArrayRegion<bool> $middle = $flags->getWritableRegion(1, 2);
+        $middle[0] = true;
+    }
+    echo " " . ($flags[1] ? "t" : "f");
+    writable Suit[] $suits = [Suit::Hearts, Suit::Hearts];
+    {
+        writable WritableArrayRegion<Suit> $all = $suits->getWritableRegion(0, 2);
+        $all[1] = Suit::Spades;
+    }
+    echo " " . letter($suits->getRegion(0, 2)[1]);
+    writable int32[] $numbers = [1, 2, 3, 4, 5];
+    {
+        let writable $rest = $numbers->getWritableRegion(1, 4);
+        echo " " . bumpUntil($rest, 102);
+    }
+    foreach ($numbers as int32 $value) { echo " " . $value; }
+    {
+        writable WritableArrayRegion<int32> $all = $numbers->getWritableRegion(0, 5);
+        int32[] $source = [40, 50];
+        echo " " . $all->copyFrom($source->getRegion(0, 2));
+    }
+    foreach ($numbers as int32 $value) { echo " " . $value; }
+    writable Holder $holder = new Holder([7, 8, 9]);
+    $holder->bump();
+    echo " " . $holder->items[2];
+    echo " " . $holder->head()[1] . " " . $holder->head()->length;
+    echo "\n";
+}
+
+function main(): void
+{
+    integers();
+    echo "\n";
+    elements();
+}

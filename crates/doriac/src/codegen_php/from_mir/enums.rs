@@ -7,20 +7,20 @@
 //! and a consuming match takes each owned field out of it first.
 
 use super::body::Walk;
-use super::{malformed, names, Context, Emit};
+use super::{malformed, Context, Emit};
 use crate::mir::{
     self, BoolExpression, CompareOp, MatchBindingMode, NullablePayloadEnumExpression,
     PayloadEnumExpression, PayloadEnumPlace, PayloadEnumUseMode,
 };
 
 /// The static method that builds `case`: a case with fields is named as the
-/// source names it, and a case without fields gets a name no Doria case can
-/// take.
+/// source names it (PHP accepts `class` as a method name), and a case
+/// without fields gets a name no Doria case can take.
 pub(super) fn case_method(case: &mir::EnumCaseDefinition) -> String {
     if case.payload.is_empty() {
         format!("__doriaCase{}", case.name)
     } else {
-        names::case_name(&case.name)
+        case.name.clone()
     }
 }
 

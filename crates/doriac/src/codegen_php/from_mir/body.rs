@@ -2218,8 +2218,8 @@ impl<'c, 'a> Walk<'c, 'a> {
             (None, _) => None,
         };
         if let Some(key) = read_key {
-            if let Some(cast) = self.key_cast(plan.collection)? {
-                self.line(&format!("{key} = {cast}{key};"));
+            if let Some(read) = self.key_out(plan.collection, &key)? {
+                self.line(&format!("{key} = {read};"));
             }
         }
         let advance = if self.elided.contains(&plan.index) {

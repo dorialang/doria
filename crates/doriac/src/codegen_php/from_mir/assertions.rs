@@ -160,15 +160,16 @@ function __doria_assertion_item_presentation(mixed $value, string $type): string
     // written with a prefix PHP accepts.
     if ($value instanceof \UnitEnum) {
         $name = $value->name;
-        if (str_starts_with($name, '__doriaCase_')) { $name = substr($name, 12); }
+        if (str_starts_with($name, '__doriaConstant_')) { $name = substr($name, 16); }
         return $type . '::' . $name;
     }
     return '<' . $type . '>';
 }
 
 // At most eight items, then a truncation marker. `$type` is the collection's
-// Doria type as the source writes it.
-function __doria_assertion_collection_presentation(mixed $value, string $type): string
+// Doria type as the source writes it. `$keyEnum` is the PHP enum of a
+// dictionary whose PHP array is keyed by its cases' names.
+function __doria_assertion_collection_presentation(mixed $value, string $type, ?string $keyEnum = null): string
 {
     $count = is_array($value) || $value instanceof Countable ? count($value) : $value->count;
     if ($type === 'Bytes') {
@@ -193,6 +194,7 @@ function __doria_assertion_collection_presentation(mixed $value, string $type): 
     foreach ($value as $key => $item) {
         if ($shown === 8) { break; }
         if ($shown !== 0) { $presentation .= ', '; }
+        if ($keyEnum !== null) { $key = $keyEnum::{$key}; }
         if ($dictionary) { $presentation .= __doria_assertion_item_presentation($key, $keyType) . ' => '; }
         $presentation .= __doria_assertion_item_presentation($item, $valueType);
         ++$shown;

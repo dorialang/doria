@@ -174,10 +174,6 @@ pub struct Program {
     /// takes the C data model only through the native companion library,
     /// which runs unsafe code, and refuses each with E0784.
     pub foreign_values: Vec<ForeignValueSite>,
-    /// Where the program's own code has a value of a `Set`, `Dictionary`
-    /// or `SortedDictionary` keyed by enum values, in source order. PHP
-    /// output keeps none of them and refuses the first with B4601.
-    pub enum_keyed_collections: Vec<crate::source::Span>,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,

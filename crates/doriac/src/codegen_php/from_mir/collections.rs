@@ -3,8 +3,11 @@
 //! Each collection type has one PHP storage, chosen from its kind and
 //! whether its elements compare through core value operations:
 //!
-//! - a list, a typed array or a set of primitives is a PHP list;
-//! - a dictionary with primitive keys is a PHP array from key to value;
+//! - a list, a typed array or a set of primitives or enum cases is a PHP
+//!   list;
+//! - a dictionary with primitive keys is a PHP array from key to value, and
+//!   one keyed by enum cases is a PHP array from each case's name to value,
+//!   since PHP's array keys take no enum objects;
 //! - a deque, a sorted dictionary, a sorted set and a priority queue are
 //!   objects of the shared runtime's classes of those names;
 //! - a collection whose elements compare through Doria code (Decision
@@ -25,7 +28,8 @@ use crate::source::Span;
 /// The PHP storage of a collection type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Storage {
-    /// A PHP list: a list, a typed array or a set of primitives.
+    /// A PHP list: a list, a typed array or a set of primitives or enum
+    /// cases.
     List,
     /// A PHP array from key to value.
     Map,
@@ -318,7 +322,7 @@ impl<'a> Walk<'_, 'a> {
                 Some(key) => {
                     let key = self.rvalue(key)?;
                     match storage {
-                        Storage::Map => format!("{key} => {value}"),
+                        Storage::Map => format!("{} => {value}", self.key_in(collection, key)?),
                         _ => format!("[{key}, {value}]"),
                     }
                 }
@@ -421,7 +425,10 @@ impl<'a> Walk<'_, 'a> {
     ) -> Emit<String> {
         let (storage, definition) = self.storage_of(collection)?;
         let keyed = definition.key.is_some() && !positional;
-        let index = self.rvalue(index)?;
+        let mut index = self.rvalue(index)?;
+        if keyed {
+            index = self.key_in(definition, index)?;
+        }
         let values = self.local(collection)?;
         let site = self.site_arguments(span);
         Ok(match (storage, remove) {
@@ -461,7 +468,10 @@ impl<'a> Walk<'_, 'a> {
     ) -> Emit<String> {
         let (storage, definition) = self.storage_of(collection)?;
         let keyed = definition.key.is_some() && !positional;
-        let index = self.rvalue(index)?;
+        let mut index = self.rvalue(index)?;
+        if keyed {
+            index = self.key_in(definition, index)?;
+        }
         let values = self.local(collection)?;
         let site = self.site_arguments(span);
         Ok(match storage {
@@ -511,7 +521,10 @@ impl<'a> Walk<'_, 'a> {
             A::PopFront => format!("{values}->popFront()"),
             A::PopBack => format!("{values}->popBack()"),
             A::Get | A::Index | A::Remove | A::RemoveAt | A::At => {
-                let key = self.rvalue(key)?;
+                let mut key = self.rvalue(key)?;
+                if definition.access_key_type(access) == definition.key {
+                    key = self.key_in(definition, key)?;
+                }
                 match (access, storage) {
                     (A::Get, Storage::List | Storage::Map) => format!("({values}[{key}] ?? null)"),
                     (A::Get, Storage::SortedDictionary) => format!("{values}->get({key})"),
@@ -538,23 +551,64 @@ impl<'a> Walk<'_, 'a> {
 
     /// The key at `offset` in a keyed collection's order.
     pub(super) fn key_at(&mut self, collection: LocalId, offset: &Rvalue) -> Emit<String> {
-        let (storage, definition) = self.storage_of(collection)?;
+        let (storage, _) = self.storage_of(collection)?;
         let offset = self.rvalue(offset)?;
         let values = self.local(collection)?;
         let key = match storage {
             Storage::Map => format!("__doria_collection_key_at({values}, {offset})"),
             _ => format!("{values}->keyAt({offset})"),
         };
-        Ok(match key_cast(storage, definition.key) {
-            Some(cast) => format!("{cast}{key}"),
-            None => key,
+        Ok(self.key_out(collection, &key)?.unwrap_or(key))
+    }
+
+    /// A key of `collection` as its PHP array stores it: the case's name
+    /// for an enum case, else the key itself.
+    fn key_in(&self, collection: &mir::CollectionType, key: String) -> Emit<String> {
+        if Storage::of(collection) != Storage::Map
+            || !matches!(collection.key, Some(Type::Scalar(ScalarType::Enum(_))))
+        {
+            return Ok(key);
+        }
+        // PHP reads `->name` of any variable, constant or member access;
+        // another expression is parenthesized first.
+        let plain = key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_$\\:->".contains(c));
+        Ok(if plain {
+            format!("{key}->name")
+        } else {
+            format!("({key})->name")
         })
     }
 
-    /// The cast that restores the type of a key PHP read from `collection`.
-    pub(super) fn key_cast(&self, collection: LocalId) -> Emit<Option<&'static str>> {
+    /// The key PHP read as `key` from `collection`'s storage, as Doria
+    /// holds it, when the storage holds it otherwise: a PHP array stores an
+    /// integer-like string key and a bool key as an integer, and an enum
+    /// case as its name.
+    pub(super) fn key_out(&self, collection: LocalId, key: &str) -> Emit<Option<String>> {
         let (storage, definition) = self.storage_of(collection)?;
-        Ok(key_cast(storage, definition.key))
+        if storage != Storage::Map {
+            return Ok(None);
+        }
+        Ok(match definition.key {
+            Some(Type::String) => Some(format!("(string) {key}")),
+            Some(Type::Scalar(ScalarType::Bool)) => Some(format!("(bool) {key}")),
+            Some(Type::Scalar(ScalarType::Enum(id))) => Some(format!(
+                "{}::{{{key}}}",
+                self.context.names.enum_symbol(id)?
+            )),
+            _ => None,
+        })
+    }
+
+    /// The PHP enum whose case names key `collection`'s PHP array, if any.
+    pub(super) fn key_enum(&self, collection: &mir::CollectionType) -> Emit<Option<String>> {
+        match (Storage::of(collection), collection.key) {
+            (Storage::Map, Some(Type::Scalar(ScalarType::Enum(id)))) => {
+                Ok(Some(self.context.names.enum_symbol(id)?))
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn collection_length(&self, collection: LocalId) -> Emit<String> {
@@ -573,7 +627,10 @@ impl<'a> Walk<'_, 'a> {
         let values = self.local(collection)?;
         Ok(match (op, storage) {
             (CollectionMembershipOp::Contains, Storage::Map) if definition.key.is_some() => {
-                format!("array_key_exists({needle}, {values})")
+                format!(
+                    "array_key_exists({}, {values})",
+                    self.key_in(definition, needle)?
+                )
             }
             (CollectionMembershipOp::Contains, Storage::SortedDictionary) => {
                 format!("{values}->containsKey({needle})")
@@ -627,7 +684,9 @@ impl<'a> Walk<'_, 'a> {
                 let line = match (op, storage) {
                     (CollectionMutationOp::Initialize, Storage::List | Storage::Map) => match index
                     {
-                        Some(key) => format!("{values}[{key}] = {value};"),
+                        Some(key) => {
+                            format!("{values}[{}] = {value};", self.key_in(definition, key)?)
+                        }
                         None => format!("{values}[] = {value};"),
                     },
                     (CollectionMutationOp::Initialize, _) => format!(
@@ -688,7 +747,7 @@ impl<'a> Walk<'_, 'a> {
                 key,
                 value,
             } => {
-                let (storage, _) = self.storage_of(*collection)?;
+                let (storage, definition) = self.storage_of(*collection)?;
                 // MIR validation assigns keys of dictionaries other than
                 // core collections.
                 if !matches!(storage, Storage::Map | Storage::SortedDictionary) {
@@ -696,6 +755,7 @@ impl<'a> Walk<'_, 'a> {
                 }
                 let values = self.local(*collection)?;
                 let key = self.rvalue(key)?;
+                let key = self.key_in(definition, key)?;
                 let value = self.rvalue(value)?;
                 self.line(&format!(
                     "__doria_collection_set({values}, {key}, {value}, true, {});",
@@ -712,7 +772,10 @@ impl<'a> Walk<'_, 'a> {
                 let (storage, definition) = self.storage_of(*collection)?;
                 let keyed = definition.key.is_some() && !positional;
                 let values = self.local(*collection)?;
-                let index = self.rvalue(index)?;
+                let mut index = self.rvalue(index)?;
+                if keyed {
+                    index = self.key_in(definition, index)?;
+                }
                 let value = self.rvalue(value)?;
                 let site = self.site_arguments(*index_span);
                 self.line(&match storage {
@@ -867,16 +930,6 @@ impl<'a> Walk<'_, 'a> {
             }
         }
         Ok(())
-    }
-}
-
-/// A PHP array stores an integer-like string key and a bool key as an
-/// integer; such a key regains its type through this cast when read.
-fn key_cast(storage: Storage, key: Option<Type>) -> Option<&'static str> {
-    match (storage, key) {
-        (Storage::Map, Some(Type::String)) => Some("(string) "),
-        (Storage::Map, Some(Type::Scalar(ScalarType::Bool))) => Some("(bool) "),
-        _ => None,
     }
 }
 

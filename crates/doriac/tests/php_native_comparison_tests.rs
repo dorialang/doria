@@ -26,10 +26,10 @@ use std::time::{Duration, Instant};
 use doriac::backend::{self, BackendOutput, BackendTarget};
 use execution_directory::ExecutionDirectory;
 
-/// Diagnostics PHP output reports for programs PHP cannot run: the PHP-only
-/// rejections and E0784, the unsafe code the native companion library does
-/// not run for PHP output yet.
-const PHP_REJECTIONS: &[&str] = &["B1301", "B2001", "B2301", "B4601", "E0784"];
+/// Diagnostics PHP output reports for programs PHP cannot run: E0784, the
+/// C values and unsafe code the native companion library does not run for
+/// PHP output yet.
+const PHP_REJECTIONS: &[&str] = &["E0784"];
 
 /// Programs whose PHP and native runs differ, and why.
 const DIFFERENCES: &[(&str, &str)] = &[];
@@ -45,7 +45,7 @@ enum Outcome {
     /// The compiler rejects the program, or native output cannot build it;
     /// the text says which.
     Skipped(String),
-    /// PHP output rejects the program with a PHP-only diagnostic.
+    /// PHP output rejects the program with a diagnostic `PHP_REJECTIONS` lists.
     RejectedByPhp(String),
     Failed(String),
     Same,

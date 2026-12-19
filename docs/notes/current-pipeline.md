@@ -53,25 +53,27 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `php_closure`, the specialization plan, property hooks, value
   arguments, assignment places, concurrency and enum-core emitters, the
   HIR expression visitor and the per-site effect record of
-  `executable_effects`. The PHP-only rejections live in
-  `codegen_php::from_mir::rejections` and read MIR: B2301 for typed
-  array regions, B2001 for
-  a class constant named `class`, and B4601 for a `Set`, `Dictionary` or
-  `SortedDictionary` keyed by an enum, and E0784 for foreign values
+  `executable_effects`. `codegen_php::from_mir::rejections` reads MIR
+  and reports E0784 for foreign values
   outside unsafe code: C boundary values, pointers, foreign strings,
   foreign aggregates and the size and alignment constants of foreign
   structs and unions, which MIR lowering records from the checking
   tables (`mir::Program::foreign_values`; the checker records each
   folded layout constant in `SemanticInfo::foreign_layout_constants`).
-  B1301 has no case left: PHP
-  output writes every integer operation MIR checks. Rejections the syntax-tree
-  emitter needed and MIR output does not are gone: shared ownership,
-  writable element iteration, the collection methods and constructors
-  it did not write, and an enum's `hash` and `compare`, each now held
-  to native output by `php_native_comparison_tests`. B4601 points at
-  the first expression of the function that has such a collection as
-  its value (`mir::Program::enum_keyed_collections`), and E0784 reports
-  every foreign value outside unsafe code, once each, in source order.
+  E0784 reports every foreign value outside unsafe code, once each, in
+  source order. PHP output gates no other language feature (Decision
+  0148, "Lower them all"), and B1301, B2001, B2301, B2501 and B4601 are
+  retired: PHP output writes every integer operation MIR checks; a
+  class constant or enum case Doria names `class` takes the PHP name
+  `__doriaConstant_class`; a typed array region is a
+  `__DoriaArrayRegion`, which binds a PHP reference to a writable
+  region's array; a `Set` keyed by enum cases holds the cases, and a
+  `Dictionary` keyed by enum cases keys its PHP array by case name and
+  reads each key back as its case; a `SortedDictionary` keyed by enum
+  cases is a core collection. Shared ownership, writable element
+  iteration, every collection method and constructor, and an enum's
+  `hash` and `compare` are held to native output by
+  `php_native_comparison_tests`.
   The emitter writes every MIR shape: a shape MIR validation rules out
   is malformed MIR (displaying or ordering an enum case or inline value,
   a loop body that repeats a loop past its latch, a dispatcher that
@@ -162,8 +164,8 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `CollectionComparator::for_element`. Implementation boundaries, both
   planned: E0783 for an enum with payload cases as a hashed or ordered
   collection key or element (the core-comparator collections move a key as
-  one word), and B4601 for PHP output of an enum's `hash`, `compare` and
-  collection keys (equality is generated).
+  one word). PHP output of an enum's `hash`, `compare` and collection
+  keys was B4601 until Stage 40c lowered it.
 - Term value constructors, 2026-11-16 (Decision 0140 amendment): `new Size`,
   `new Position`, `new KeyModifiers` and `KeyModifiers::none`. `new` on a
   compiler-known inline value is checked against its public constructor and
