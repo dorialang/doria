@@ -2535,40 +2535,6 @@ pub unsafe extern "C" fn dr_v1_write_stderr(bytes: *const u8, byte_length: usize
 
 /// # Safety
 ///
-/// `value` must point to a live byte buffer and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_write_stdout_bytes(
-    current_frame: *const DrStackFrameV2,
-    value: *const DrBytesV1,
-) {
-    write_byte_stream(
-        current_frame,
-        StandardStream::Stdout,
-        bytes::data(value),
-        bytes::length(value),
-        b"failed to write stdout",
-    )
-}
-
-/// # Safety
-///
-/// `value` must point to a live byte buffer and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_write_stderr_bytes(
-    current_frame: *const DrStackFrameV2,
-    value: *const DrBytesV1,
-) {
-    write_byte_stream(
-        current_frame,
-        StandardStream::Stderr,
-        bytes::data(value),
-        bytes::length(value),
-        b"failed to write stderr",
-    )
-}
-
-/// # Safety
-///
 /// `current_frame` must be null or a valid generated frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_read_stdin_bytes(
@@ -2724,69 +2690,6 @@ pub unsafe extern "C" fn dr_v2_read_stdin_line_prompted(
     dr_v2_read_stdin_line(current_frame)
 }
 
-/// Reads a complete UTF-8 text file into an owned runtime string.
-///
-/// # Safety
-/// `path` must identify a live runtime string and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_read_file(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-) -> *mut DrStringV1 {
-    let path = core::slice::from_raw_parts(string_bytes(path), (*path).byte_length);
-    match file_io::read_file(path) {
-        Ok(contents) => {
-            let bytes = core::slice::from_raw_parts(contents.bytes, contents.length);
-            if core::str::from_utf8(bytes).is_err() {
-                panic_catalogued(current_frame, b"P1406");
-            }
-            dr_v1_string_from_utf8(bytes.as_ptr(), bytes.len())
-        }
-        Err(file_io::FileError::PathNul) => panic_catalogued(current_frame, b"P1405"),
-        Err(file_io::FileError::Allocation) => panic_catalogued(current_frame, b"P1206"),
-        Err(_) => panic_catalogued(current_frame, b"P1401"),
-    }
-}
-
-/// Creates or truncates a text file and writes exact runtime-string bytes.
-///
-/// # Safety
-/// Both strings must be live and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_write_file(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-    contents: *const DrStringV1,
-) {
-    let path = core::slice::from_raw_parts(string_bytes(path), (*path).byte_length);
-    let contents = core::slice::from_raw_parts(string_bytes(contents), (*contents).byte_length);
-    match file_io::write_file(path, contents) {
-        Ok(()) => {}
-        Err(file_io::FileError::PathNul) => panic_catalogued(current_frame, b"P1405"),
-        Err(file_io::FileError::Allocation) => panic_catalogued(current_frame, b"P1206"),
-        Err(_) => panic_catalogued(current_frame, b"P1402"),
-    }
-}
-
-/// # Safety
-///
-/// `path` and `contents` must point to live runtime strings and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_append_file(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-    contents: *const DrStringV1,
-) {
-    write_file_contents(
-        current_frame,
-        path,
-        string_bytes(contents),
-        (*contents).byte_length,
-        true,
-        b"P1206",
-    )
-}
-
 /// # Safety
 ///
 /// `path` must point to a live runtime string and `current_frame` must be null or valid.
@@ -2804,73 +2707,6 @@ pub unsafe extern "C" fn dr_v2_read_file_bytes(
         Err(file_io::FileError::PathNul) => panic_catalogued(current_frame, b"P1405"),
         Err(file_io::FileError::Allocation) => panic_catalogued(current_frame, b"P1302"),
         Err(_) => panic_catalogued(current_frame, b"P1401"),
-    }
-}
-
-/// # Safety
-///
-/// `path` and `contents` must point to live values and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_write_file_bytes(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-    contents: *const DrBytesV1,
-) {
-    write_file_contents(
-        current_frame,
-        path,
-        bytes::data(contents),
-        bytes::length(contents),
-        false,
-        b"P1302",
-    )
-}
-
-/// # Safety
-///
-/// `path` and `contents` must point to live values and `current_frame` must be null or valid.
-#[no_mangle]
-pub unsafe extern "C" fn dr_v2_append_file_bytes(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-    contents: *const DrBytesV1,
-) {
-    write_file_contents(
-        current_frame,
-        path,
-        bytes::data(contents),
-        bytes::length(contents),
-        true,
-        b"P1302",
-    )
-}
-
-unsafe fn write_file_contents(
-    current_frame: *const DrStackFrameV2,
-    path: *const DrStringV1,
-    contents: *const u8,
-    length: usize,
-    append: bool,
-    allocation_failure_code: &'static [u8],
-) {
-    let path = core::slice::from_raw_parts(string_bytes(path), (*path).byte_length);
-    let contents = if length == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(contents, length)
-    };
-    let result = if append {
-        file_io::append_file(path, contents)
-    } else {
-        file_io::write_file(path, contents)
-    };
-    match result {
-        Ok(()) => {}
-        Err(file_io::FileError::PathNul) => panic_catalogued(current_frame, b"P1405"),
-        Err(file_io::FileError::Allocation) => {
-            panic_catalogued(current_frame, allocation_failure_code)
-        }
-        Err(_) => panic_catalogued(current_frame, b"P1402"),
     }
 }
 
@@ -4675,23 +4511,6 @@ unsafe fn write_standard_stream(
     byte_length: usize,
 ) -> WriteOutcome {
     device_io::write(stream, bytes, byte_length)
-}
-
-unsafe fn write_byte_stream(
-    current_frame: *const DrStackFrameV2,
-    stream: StandardStream,
-    data: *const u8,
-    length: usize,
-    failure: &'static [u8],
-) {
-    match device_io::write_bytes(stream, data, length) {
-        WriteOutcome::Success => {}
-        WriteOutcome::BrokenPipe => exit_process(0),
-        WriteOutcome::OtherFailure(_) => {
-            let _ = failure;
-            panic_catalogued(current_frame, b"P1407")
-        }
-    }
 }
 
 unsafe fn exit_process(status: i32) -> ! {

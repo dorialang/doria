@@ -518,13 +518,7 @@ mod tests {
         use std::io::Read;
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::process::{Command, Stdio};
-        for case in [
-            "legacy_text",
-            "legacy_bytes",
-            "primitive",
-            "normal101",
-            "panic",
-        ] {
+        for case in ["legacy_text", "primitive", "normal101", "panic"] {
             let mut descriptors = [-1; 2];
             assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
             let reader = unsafe { OwnedFd::from_raw_fd(descriptors[0]) };
@@ -652,12 +646,6 @@ mod tests {
             }
             match case.as_str() {
                 "legacy_text" => crate::dr_v2_write_stdout(ptr::null(), b"x".as_ptr(), 1),
-                "legacy_bytes" => {
-                    let data = crate::allocate(1);
-                    data.write(b'x');
-                    let bytes = crate::bytes::from_owned(data, 1);
-                    crate::dr_v2_write_stdout_bytes(ptr::null(), bytes);
-                }
                 "primitive" => {
                     let output = standard_device(StandardStream::Stdout).borrow();
                     let mut writer = crate::device_io::helper::Helper::new();
