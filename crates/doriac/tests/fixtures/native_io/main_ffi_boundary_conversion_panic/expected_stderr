@@ -1,0 +1,16 @@
+Panic[P1701]: C Boundary Conversion Is Out Of Range
+
+Where
+examples/native/main_ffi_boundary_conversion_panic.doria · line 15 · main
+
+ 15          let $size = CSize::from(requested());
+                                     ^^^^^^^^^^^
+                                     Value Does Not Fit Here
+
+Why
+The value does not fit in the C type's width and signedness on this target.
+
+Call Path
+main · examples/native/main_ffi_boundary_conversion_panic.doria:15
+
+Process Exited With Status 101

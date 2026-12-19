@@ -24,105 +24,26 @@ pub(super) struct Sites {
 }
 
 impl Sites {
-    /// The plan of a program whose MIR has a companion; `None` without one.
-    pub(super) fn build(program: &mir::Program) -> Result<Option<Self>, BackendError> {
-        if program.companion.regions.is_empty() {
-            return Ok(None);
-        }
-        let sites = Self {
+    /// The plan of a program whose MIR has a companion, one with unsafe
+    /// regions or C-callable functions; `None` without one.
+    pub(super) fn build(program: &mir::Program) -> Option<Self> {
+        let companion = &program.companion;
+        (!companion.regions.is_empty() || !companion.callbacks.is_empty()).then(|| Self {
             program: program.clone(),
-        };
-        sites.check_supported()?;
-        Ok(Some(sites))
+        })
     }
 
     pub(super) fn program(&self) -> &mir::Program {
         &self.program
     }
-
-    /// The values a companion of this program would pass that PHP output
-    /// does not carry yet: foreign strings, and foreign structs and unions,
-    /// crossing a region's edge, a host operation's or a C-callable
-    /// function's.
-    fn check_supported(&self) -> Result<(), BackendError> {
-        let companion = &self.program.companion;
-        let mut diagnostics = Vec::new();
-        for (index, region) in companion.regions.iter().enumerate() {
-            let (function, unsafe_region) = self.lowering(region);
-            let operations = companion
-                .host_operations
-                .iter()
-                .filter(|operation| operation.region == index)
-                .flat_map(|operation| {
-                    operation
-                        .arguments
-                        .slots
-                        .iter()
-                        .chain(&operation.results.slots)
-                });
-            let refused = region
-                .inputs
-                .slots
-                .iter()
-                .chain(&region.outputs.slots)
-                .chain(operations)
-                .find(|slot| {
-                    !super::from_mir::host::carries(
-                        slot.value,
-                        function.locals[slot.value.local.0].ty,
-                    )
-                });
-            if let Some(slot) = refused {
-                diagnostics.push(crate::unsafe_code::companion_form(
-                    unsafe_region.keyword,
-                    "These Values Cannot Cross Into Unsafe Code In PHP Output Yet",
-                    format!(
-                        "`${}` crossing into unsafe code is part of Doria; PHP output does not pass foreign strings, or foreign structs and unions, to unsafe code yet",
-                        function.locals[slot.value.local.0].name.trim_start_matches('$')
-                    ),
-                ));
-            }
-        }
-        for callback in &companion.callbacks {
-            let carried = callback
-                .arguments
-                .slots
-                .iter()
-                .chain(&callback.results.slots)
-                .all(|slot| {
-                    slot.value.kind == mir::UnsafeRegionValueKind::Native
-                        && super::from_mir::host::carries(
-                            slot.value,
-                            callback.forwarder.locals[slot.value.local.0].ty,
-                        )
-                });
-            if !carried {
-                let span = self.program.functions[callback.function.0].source_span;
-                diagnostics.push(crate::unsafe_code::companion_form(
-                    span,
-                    "C-Callable Functions Cannot Be Built For PHP Output Yet",
-                    "a C-callable function that takes or returns foreign structs or unions is part of Doria; PHP output does not build it yet",
-                ));
-            }
-        }
-        if diagnostics.is_empty() {
-            Ok(())
-        } else {
-            Err(BackendError::from_diagnostics(diagnostics))
-        }
-    }
-
-    fn lowering(&self, region: &mir::CompanionRegion) -> (&mir::Function, &mir::UnsafeRegion) {
-        let lowering = region.lowerings[0];
-        let function = &self.program.functions[lowering.function.0];
-        (function, &function.unsafe_regions[lowering.region])
-    }
 }
 
 /// The companion's declarations for `FFI::cdef`: the host record and the
 /// native frame and fact records its panic sink reads, then every region
-/// entry. The records cross as `void *`, so the library's declarations
-/// and the runtime's never need to name one type.
+/// and binding entry. The records cross as `void *`, so the library's
+/// declarations and the runtime's never need to name one type. The host
+/// takes only the address of a callback entry, so each is declared with
+/// no parameters.
 fn declarations(program: &mir::Program) -> String {
     let mut declarations = String::from(
         "typedef struct DrStackFrameV2 {\n    const struct DrStackFrameV2 *parent;\n    const uint8_t *function_name; size_t function_name_length;\n    const uint8_t *source_path; size_t source_path_length;\n    const uint8_t *source_text; size_t source_text_length;\n    size_t function_span_start; size_t function_span_end;\n    size_t active_span_start; size_t active_span_end;\n} DrStackFrameV2;\ntypedef struct DrRuntimeFactV2 {\n    const uint8_t *name; size_t name_length; size_t kind; uint64_t value; size_t value_length;\n} DrRuntimeFactV2;\ntypedef struct DrRegionHostV1 {\n    int32_t (*call)(void *host, uint32_t operation, void *arguments, void *results);\n    void (*panic)(void *host, const DrStackFrameV2 *frame, const uint8_t *code, size_t code_length,\n        const uint8_t *message, size_t message_length, const DrRuntimeFactV2 *facts, size_t fact_count);\n} DrRegionHostV1;\n",
@@ -143,6 +64,9 @@ fn declarations(program: &mir::Program) -> String {
         declarations.push_str(&format!(
             "int32_t {entry}(void *host, const void *caller_frame, void *inputs, void *outputs);\n"
         ));
+    }
+    for callback in &program.companion.callbacks {
+        declarations.push_str(&format!("void {}(void);\n", callback.entry_symbol()));
     }
     declarations
 }
@@ -257,6 +181,15 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         return self::$library = $library;
     }
 
+    /**
+     * The address of callback entry `$symbol`, the C entry of a C-callable
+     * function: the value of its C function pointer.
+     */
+    public static function callbackAddress(string $symbol): int
+    {
+        return FFI::cast("uintptr_t", self::get()->$symbol)->cdata;
+    }
+
     /** Whether a region call is in progress, so nothing may leave through PHP. */
     public static function active(): bool
     {
@@ -304,7 +237,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         global $__doria_companion_bindings;
         $library = self::get();
         if (!isset($__doria_companion_bindings[$index])) {
-            self::end("binding " . $index . " passes values PHP output does not hold");
+            self::end("binding " . $index . " has no entry");
         }
         [$symbol, $parameters, $results, $inputSize, $outputSize] = $__doria_companion_bindings[$index];
         $frame = [];
@@ -413,6 +346,12 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         global $__doria_sources;
         $text = static fn ($data, int $length): string =>
             ($data === null || FFI::isNull($data) || $length === 0) ? "" : FFI::string($data, $length);
+        $location = static function (string $path, int $offset) use ($__doria_sources): int {
+            foreach ($__doria_sources as $id => [$sourcePath]) {
+                if ($sourcePath === $path) { return $id * 4294967296 + $offset; }
+            }
+            return 0;
+        };
         $frames = [];
         $site = null;
         while ($frame !== null && !FFI::isNull($frame)) {
@@ -424,16 +363,10 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
             $line = substr_count(substr($source, 0, $start), "\n") + 1;
             $frames[] = [$text($record->function_name, $record->function_name_length), $path, $start, $end, $line];
             if ($site === null) {
-                $site = [$path, $start, $end];
+                $site = self::site($record, $location($path, $start), $location($path, $end), $line);
             }
             $frame = $record->parent;
         }
-        $location = static function (string $path, int $offset) use ($__doria_sources): int {
-            foreach ($__doria_sources as $id => [$sourcePath]) {
-                if ($sourcePath === $path) { return $id * 4294967296 + $offset; }
-            }
-            return 0;
-        };
         $values = [];
         for ($index = 0; $index < $factCount; $index++) {
             $fact = $facts[$index];
@@ -448,14 +381,41 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         $note = ($message === null || FFI::isNull($message)) ? null : $text($message, $messageLength);
         __doria_panic(
             $text($code, $codeLength),
-            $site === null ? 0 : $location($site[0], $site[1]),
-            $site === null ? 0 : $location($site[0], $site[2]),
+            $site["start"] ?? 0,
+            $site["end"] ?? 0,
             $note,
             $frames[0][0] ?? null,
             $values,
             null,
             $frames,
+            $site,
         );
+    }
+
+    /**
+     * The diagnostic site of the active span of the native frame `$record`
+     * at the source locations `$start` and `$end`: the excerpt the shared
+     * runtime measures, the lines a native report shows.
+     */
+    private static function site($record, int $start, int $end, int $line): array
+    {
+        $runtime = __DoriaNativeIo::get();
+        $excerpt = static fn ($out, int $capacity): int => $runtime->dr_v1_source_excerpt(
+            $record->source_text, $record->source_text_length,
+            $record->active_span_start, $record->active_span_end, $out, $capacity);
+        $length = $excerpt(null, 0);
+        $buffer = $runtime->new("uint8_t[" . max($length, 1) . "]");
+        $excerpt($buffer, $length);
+        $bytes = FFI::string($buffer, $length);
+        $gutter = unpack("Q", $bytes)[1];
+        $lines = [];
+        for ($at = 8; $at < $length;) {
+            [, $number, $offset, $width, $size] = unpack("Q4", $bytes, $at);
+            $lines[] = [$number, substr($bytes, $at + 32, $size), $offset, $width];
+            $at += 32 + $size;
+        }
+        return ["start" => $start, "end" => $end, "line" => $line, "gutter" => $gutter,
+            "known" => $record->source_text_length !== 0, "lines" => $lines];
     }
 
     /** Ends the process from inside a region call, where PHP cannot unwind. */
@@ -523,13 +483,13 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
      * Writes `$value` into the slot at `$at`: a native value in its C
      * layout, and content as its address and length. The host lends a
      * string and the elements of an array as native copies for the rest of
-     * the call, and byte storage in place.
+     * the call, and byte storage and a foreign string's buffer in place.
      */
     private static function store(FFI $library, int $top, array $slot, int $at, mixed $value, bool $input): void
     {
         [$local, , $kind, $codec] = $slot;
         if ($kind === "n") {
-            self::write($library, $at, self::encode($codec, $value));
+            self::write($library, $at, __DoriaCLayout::encode($codec, $value));
             return;
         }
         if ($value === null) {
@@ -538,9 +498,11 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         }
         [$data, $length] = match ($kind) {
             "t" => [self::lend($library, $top, $value), strlen($value)],
+            // The companion copies a foreign string's code units in place.
+            "s" => [self::address($library, $value->__doriaData()), $value->__doriaUnits()],
             "b" => $value instanceof __DoriaBytes
                 ? [self::bytesAddress($library, $top, $value), count($value)]
-                : [self::lend($library, $top, self::pack($codec[1], $value)), count($value)],
+                : [self::lend($library, $top, __DoriaCLayout::pack($codec[1], $value)), count($value)],
             "r" => self::lendRegion($library, $top, $codec, $value),
         };
         self::write($library, $at, pack("QQ", $data, $length));
@@ -570,7 +532,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         $data = $region->__doriaForeignAddress();
         if ($data !== null) { return [$data, $length]; }
         [, $element, $writable] = $codec;
-        $data = self::lend($library, $top, self::pack($element, $region->__doriaElements()));
+        $data = self::lend($library, $top, __DoriaCLayout::pack($element, $region->__doriaElements()));
         self::$calls[$top]["views"][] = [$data, $length, $element[2], ["region", $region], null];
         self::$calls[$top]["copies"][] = [$data, $element, $region, $writable];
         return [$data, $length];
@@ -581,7 +543,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
     {
         [, , $kind, $codec] = $slot;
         if ($kind === "n") {
-            return self::decode($codec, FFI::string(self::pointer($library, $at), $codec[2]));
+            return __DoriaCLayout::decode($codec, FFI::string(self::pointer($library, $at), $codec[2]));
         }
         if ($exit && $kind !== "r") {
             $token = unpack("Q", FFI::string(self::pointer($library, $at), 8))[1];
@@ -593,11 +555,14 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         if ($kind === "t") {
             return $length === 0 ? "" : FFI::string(self::pointer($library, $data), $length);
         }
+        if ($kind === "s") {
+            return __DoriaForeignString::__doriaFromUnits(self::pointer($library, $data), $length, $codec);
+        }
         if ($kind === "r") { return self::region($library, $top, $codec, $data, $length, $exit); }
         [$array, $element] = $codec;
         $bytes = $length === 0 ? "" : FFI::string(self::pointer($library, $data), $length * $element[2]);
         if (!$array) { return __DoriaBytes::__doriaFromText($bytes, 0, 0, ""); }
-        return self::unpackElements($element, $bytes, $length);
+        return __DoriaCLayout::unpack($element, $bytes, $length);
     }
 
     /**
@@ -645,7 +610,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
             $count = count($region);
             if (!$writable || $count === 0) { continue; }
             $bytes = FFI::string(self::pointer($library, $data), $count * $element[2]);
-            $region->__doriaReplace(self::unpackElements($element, $bytes, $count));
+            $region->__doriaReplace(__DoriaCLayout::unpack($element, $bytes, $count));
         }
     }
 
@@ -660,7 +625,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
     {
         foreach (self::$calls as $call) {
             foreach ($call["copies"] as [$data, $element, $region]) {
-                $bytes = self::pack($element, $region->__doriaElements());
+                $bytes = __DoriaCLayout::pack($element, $region->__doriaElements());
                 if ($bytes !== "") { self::write($library, $data, $bytes); }
             }
         }
@@ -681,13 +646,13 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
     public static function element(array $codec, int $address): mixed
     {
         $library = self::get();
-        return self::decode($codec, FFI::string(self::pointer($library, $address), $codec[2]));
+        return __DoriaCLayout::decode($codec, FFI::string(self::pointer($library, $address), $codec[2]));
     }
 
     /** Writes `$value` as the element of a foreign array region at `$address`. */
     public static function setElement(array $codec, int $address, mixed $value): void
     {
-        self::write(self::get(), $address, self::encode($codec, $value));
+        self::write(self::get(), $address, __DoriaCLayout::encode($codec, $value));
     }
 
     /**
@@ -734,7 +699,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         $top = count(self::$calls) - 1;
         if (isset(self::$calls[$top]["pins"][$key])) { return self::$calls[$top]["pins"][$key]; }
         $pinned = new __DoriaPinnedPlace($place);
-        $data = self::lend(self::get(), $top, self::encode($codec, $place));
+        $data = self::lend(self::get(), $top, __DoriaCLayout::encode($codec, $place));
         self::$calls[$top]["copies"][] = [$data, $codec, $pinned, true];
         return self::$calls[$top]["pins"][$key] = $data;
     }
@@ -802,66 +767,6 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         if ($base !== null) { return self::address($library, $base); }
         if (count($bytes) === 0) { return self::lend($library, $top, ""); }
         self::end("byte storage has no native memory");
-    }
-
-    private static function pack(array $codec, array $values): string
-    {
-        $bytes = "";
-        foreach ($values as $value) { $bytes .= self::encode($codec, $value); }
-        return $bytes;
-    }
-
-    private static function unpackElements(array $codec, string $bytes, int $count): array
-    {
-        $values = [];
-        for ($index = 0; $index < $count; $index++) {
-            $values[] = self::decode($codec, substr($bytes, $index * $codec[2], $codec[2]));
-        }
-        return $values;
-    }
-
-    /**
-     * A native value in its C layout. `$codec` is `[format, size, slotSize,
-     * nullForm, payloadOffset, form, class]`: `form` is 0 for a number, 1
-     * for a `bool`, 2 for an enum case (`class` lists the cases by index)
-     * and 3 for an inline value (`class` names its class); `nullForm` is 0
-     * for a value with no presence, 1 for a presence word then the value at
-     * `payloadOffset`, and 2 for a value whose all-zero form is null.
-     */
-    private static function encode(array $codec, mixed $value): string
-    {
-        [$format, $size, $slotSize, $nullForm, $payload, $form, $class] = $codec;
-        if ($value === null) { return str_repeat("\0", $slotSize); }
-        $bytes = match ($form) {
-            1 => pack("C", $value ? 1 : 0),
-            2 => pack("l", array_search($value, $class, true)),
-            3 => $size === 16
-                ? pack("qq", $value->__doriaLowWord(), $value->__doriaHighWord())
-                : pack("q", $value->__doriaLowWord()),
-            default => pack($format, $value),
-        };
-        if ($nullForm === 1) { $bytes = pack("Q", 1) . str_repeat("\0", $payload - 8) . $bytes; }
-        return str_pad($bytes, $slotSize, "\0");
-    }
-
-    private static function decode(array $codec, string $bytes): mixed
-    {
-        [$format, $size, $slotSize, $nullForm, $payload, $form, $class] = $codec;
-        if ($nullForm === 1) {
-            if (trim(substr($bytes, 0, 8), "\0") === "") { return null; }
-            $bytes = substr($bytes, $payload);
-        } elseif ($nullForm === 2 && trim(substr($bytes, 0, 8), "\0") === "") {
-            return null;
-        }
-        $bytes = substr($bytes, 0, $size);
-        return match ($form) {
-            1 => unpack("C", $bytes)[1] !== 0,
-            2 => $class[unpack("l", $bytes)[1]],
-            3 => $size === 16
-                ? $class::__doriaFromBits(unpack("q", $bytes)[1], unpack("q", $bytes, 8)[1])
-                : $class::__doriaFromBits(unpack("q", $bytes)[1]),
-            default => unpack($format, $bytes)[1],
-        };
     }
 
     private static function write(FFI $library, int $address, string $bytes): void

@@ -175,18 +175,16 @@ fn terminator(walk: &mut Walk<'_, '_>, terminator: &Terminator, block: mir::Bloc
 }
 
 impl Walk<'_, '_> {
-    /// A pointer operation the host runs itself, inside a host operation
-    /// of unsafe code: address arithmetic, and the address of a place on
-    /// the host. A pointer is a PHP `int` holding the address (Decision
-    /// 0148, amendment of 2026-12-18). Every operation that reads or writes
-    /// memory runs in the companion. PHP output does not build the address
-    /// of a C-callable function, handles, or pointers to foreign structs
-    /// and unions yet.
+    /// A pointer operation the host runs itself: address arithmetic, the
+    /// address of a place on the host inside a host operation of unsafe
+    /// code, the address of a C-callable function, and handles. A pointer
+    /// is a PHP `int` holding the address (Decision 0148, amendment of
+    /// 2026-12-18). Every operation that reads or writes memory runs in the
+    /// companion.
     pub(super) fn host_pointer(
         &mut self,
         target: Option<LocalId>,
         operation: &mir::PointerOperation,
-        span: crate::source::Span,
     ) -> Emit<()> {
         let value = match operation {
             mir::PointerOperation::Address { pointer } => self.local(*pointer)?,
@@ -206,33 +204,42 @@ impl Walk<'_, '_> {
                 format!("__DoriaCompanion::offset({pointer}, {count}, {scale})")
             }
             mir::PointerOperation::AddressOf { place, offset } => {
-                let Some(address) = self.pinned_place(place)? else {
-                    return super::rejections::host_pointer(
-                        span,
-                        "Pointers To Foreign Values Cannot Be Built For PHP Output Yet",
-                        "pointers to foreign structs and unions",
-                    );
-                };
+                let address = self.pinned_place(place)?;
                 if *offset == 0 {
                     address
                 } else {
                     format!("{address} + {offset}")
                 }
             }
-            mir::PointerOperation::CEntryAddress { .. } => {
-                return super::rejections::host_pointer(
-                    span,
-                    "Function Addresses Cannot Be Built For PHP Output Yet",
-                    "the addresses of C-callable functions",
+            // The address of the function's callback entry in the native
+            // companion library, which forwards to it.
+            mir::PointerOperation::CEntryAddress { function } => {
+                let Some(callback) = self
+                    .context
+                    .program
+                    .companion
+                    .callbacks
+                    .iter()
+                    .find(|callback| callback.function == *function)
+                else {
+                    return malformed("a C-callable function has no callback entry");
+                };
+                format!(
+                    "__DoriaCompanion::callbackAddress({})",
+                    super::emit_php_string_literal(&callback.entry_symbol())
                 )
             }
-            mir::PointerOperation::CreateHandle { .. }
-            | mir::PointerOperation::FromHandle { .. } => {
-                return super::rejections::host_pointer(
-                    span,
-                    "Handles Cannot Be Built For PHP Output Yet",
-                    "handles",
-                )
+            mir::PointerOperation::CreateHandle { value } => {
+                self.context.uses_handles.set(true);
+                let value = self.rvalue(value)?;
+                format!("__DoriaHandles::create({value})")
+            }
+            mir::PointerOperation::FromHandle {
+                handle, reclaim, ..
+            } => {
+                self.context.uses_handles.set(true);
+                let handle = self.local(*handle)?;
+                format!("__DoriaHandles::value({handle}, {reclaim})")
             }
             mir::PointerOperation::Read { .. }
             | mir::PointerOperation::Write { .. }
@@ -261,9 +268,7 @@ impl Walk<'_, '_> {
     /// distance; a region over foreign memory is addressed in place. A
     /// present `?T` is addressed at its payload, as native output lays it
     /// out.
-    /// `None` when the place holds a foreign struct or union, which PHP
-    /// output does not pin yet.
-    fn pinned_place(&mut self, place: &mir::InlinePlace) -> Emit<Option<String>> {
+    fn pinned_place(&mut self, place: &mir::InlinePlace) -> Emit<String> {
         use mir::InlinePlace;
         let nullable_payload = |ty: mir::Type, present: bool| -> Emit<u32> {
             if !present {
@@ -345,9 +350,6 @@ impl Walk<'_, '_> {
                 if storage != super::collections::Storage::List {
                     return malformed("a pinned element lies in a collection that is not a list");
                 }
-                if native_form(element).is_none() {
-                    return Ok(None);
-                }
                 let codec = native_codec(
                     self.context,
                     mir::UnsafeRegionValue::of(
@@ -359,10 +361,10 @@ impl Walk<'_, '_> {
                 )?;
                 self.context.uses_array_regions.set(true);
                 let payload = nullable_payload(element, present)?;
-                return Ok(Some(format!(
+                return Ok(format!(
                     "__DoriaCompanion::pinElement(\"c{}\", {codec}, {values}, {position}, {site}) + {payload}",
                     collection.0
-                )));
+                ));
             }
             InlinePlace::RegionElement {
                 region,
@@ -378,58 +380,42 @@ impl Walk<'_, '_> {
                     mir::Type::Region(kind) | mir::Type::NullableRegion(kind) if kind.is_writable()
                 );
                 // Checking addresses elements of typed array regions only.
-                let (element, true) = element_type(self.context, ty)? else {
+                let (_, true) = element_type(self.context, ty)? else {
                     return malformed("a pinned region element lies in a byte region");
                 };
-                if native_form(element).is_none() {
-                    return Ok(None);
-                }
                 self.context.uses_array_regions.set(true);
                 let codec = element_codec(self.context, ty)?;
                 let site = self.site_arguments(index_span);
                 let region = self.local(region)?;
                 let index = self.local(index)?;
-                return Ok(Some(format!(
+                return Ok(format!(
                     "__DoriaCompanion::regionElement({region}, {index}, [true, {codec}, {writable}], {site})"
-                )));
+                ));
             }
         };
-        if native_form(ty).is_none() {
-            return Ok(None);
-        }
         let codec = native_codec(
             self.context,
             mir::UnsafeRegionValue::of(LocalId(0), ty, &self.context.program.collection_types),
             ty,
         )?;
         let payload = nullable_payload(ty, present)?;
-        Ok(Some(format!(
+        Ok(format!(
             "__DoriaCompanion::pin({key}, {codec}, {place}) + {payload}"
-        )))
-    }
-}
-
-/// Whether PHP output carries a value of type `ty` crossing as `value`
-/// does: every crossing but a foreign string, a foreign struct or union,
-/// and a native value with no C layout. A host token stays in the frame.
-pub(in crate::codegen_php) fn carries(value: mir::UnsafeRegionValue, ty: mir::Type) -> bool {
-    match value.kind {
-        mir::UnsafeRegionValueKind::Native => native_form(ty).is_some(),
-        mir::UnsafeRegionValueKind::Text
-        | mir::UnsafeRegionValueKind::Buffer
-        | mir::UnsafeRegionValueKind::Region
-        | mir::UnsafeRegionValueKind::HostToken => true,
-        mir::UnsafeRegionValueKind::ForeignString => false,
+        ))
     }
 }
 
 /// How PHP holds a native value: its pack format and size, and its form:
 /// 0 a number, 1 a `bool`, 2 a case of a PHP enum (its case index), 3 an
-/// inline value object (its storage words).
+/// inline value object (its storage words), 4 a foreign struct or union
+/// (a PHP string of its bytes in the target's C layout).
 fn native_form(ty: mir::Type) -> Option<(&'static str, u64, u8)> {
     use crate::numeric::{FloatType, IntegerType};
     let scalar = match ty {
         mir::Type::Scalar(scalar) | mir::Type::NullableScalar(scalar) => scalar,
+        mir::Type::ForeignAggregate(aggregate) | mir::Type::NullableForeignAggregate(aggregate) => {
+            return Some(("a", u64::from(aggregate.size), 4))
+        }
         _ => return None,
     };
     Some(match scalar {
@@ -463,9 +449,11 @@ fn native_form(ty: mir::Type) -> Option<(&'static str, u64, u8)> {
 /// The PHP codec of a native value of type `ty` crossing as `value`:
 /// `[format, size, slotSize, nullForm, payloadOffset, form, class]`.
 /// `nullForm` is 0 for a value with no presence, 1 for a presence word
-/// then the value at `payloadOffset`, and 2 for a value whose all-zero
-/// form is null; `class` names the enum or inline value class.
-fn native_codec(
+/// then the value at `payloadOffset`, 2 for a value whose all-zero form is
+/// null, and 3 for a presence byte then the value at `payloadOffset` (the
+/// nullable layout of a foreign struct or union); `class` names the enum or
+/// inline value class.
+pub(super) fn native_codec(
     context: &Context<'_>,
     value: mir::UnsafeRegionValue,
     ty: mir::Type,
@@ -484,6 +472,9 @@ fn native_codec(
                 }
                 crate::native_closure_abi::NullableScalarForm::ZeroIsNull => (2, 0),
             }
+        }
+        mir::Type::NullableForeignAggregate(aggregate) if value.nullable => {
+            (3, aggregate.nullable_payload_offset)
         }
         _ => (0, 0),
     };
@@ -547,6 +538,16 @@ fn element_type(context: &Context<'_>, ty: mir::Type) -> Emit<(mir::Type, bool)>
     }
 }
 
+/// The codec of a value of type `ty` stored in C layout: a field of a
+/// foreign struct or union, or an element (`native_codec`).
+pub(super) fn c_codec(context: &Context<'_>, ty: mir::Type) -> Emit<String> {
+    native_codec(
+        context,
+        mir::UnsafeRegionValue::of(LocalId(0), ty, &context.program.collection_types),
+        ty,
+    )
+}
+
 /// The codec of an element of `ty`, a `T[]` or region type
 /// (`native_codec`).
 pub(super) fn element_codec(context: &Context<'_>, ty: mir::Type) -> Emit<String> {
@@ -560,7 +561,8 @@ pub(super) fn element_codec(context: &Context<'_>, ty: mir::Type) -> Emit<String
 
 /// One slot as PHP, `[local, offset, kind, codec]`: a native value's codec
 /// (`native_codec`); for a buffer `[array, element]`, whether it is a `T[]`
-/// and its element's codec; for a region `[array, element, writable]`.
+/// and its element's codec; for a region `[array, element, writable]`; for
+/// a foreign string the size of its code unit.
 fn slot(
     context: &Context<'_>,
     function: &mir::Function,
@@ -600,8 +602,25 @@ fn slot(
             );
             ("r", format!("[{array}, {codec}, {writable}]"))
         }
-        mir::UnsafeRegionValueKind::ForeignString | mir::UnsafeRegionValueKind::HostToken => {
-            return malformed("a slot record holds a value PHP output does not carry")
+        // A foreign string crosses as its code units and their count; the
+        // codec is the size of one code unit.
+        mir::UnsafeRegionValueKind::ForeignString => {
+            let mir::Type::Collection(collection) = local.ty else {
+                return malformed("a foreign string slot holds another value");
+            };
+            let Some(mir::CollectionKind::ForeignString(encoding)) = context
+                .program
+                .collection_types
+                .get(collection.0)
+                .map(|definition| definition.kind)
+            else {
+                return malformed("a foreign string slot holds another collection");
+            };
+            context.uses_foreign_strings.set(true);
+            ("s", encoding.unit_bytes().to_string())
+        }
+        mir::UnsafeRegionValueKind::HostToken => {
+            return malformed("a slot record holds a host token, which stays in the frame")
         }
     };
     Ok(format!(
@@ -632,7 +651,7 @@ fn record(
 pub(super) fn tables(context: &Context<'_>, callbacks: &[String]) -> Emit<String> {
     let program = context.program;
     let companion = &program.companion;
-    if companion.regions.is_empty() {
+    if companion.regions.is_empty() && companion.callbacks.is_empty() {
         return Ok(String::new());
     }
     let index = |offset: Option<u64>| offset.map_or_else(|| "null".to_string(), |o| o.to_string());
@@ -665,23 +684,6 @@ pub(super) fn tables(context: &Context<'_>, callbacks: &[String]) -> Emit<String
     }
     output.push_str("];\n$__doria_companion_bindings = [\n");
     for binding in &companion.bindings {
-        // A binding whose values PHP does not hold is never called: the
-        // code that would call it is refused first.
-        let held = binding
-            .arguments
-            .slots
-            .iter()
-            .chain(&binding.results.slots)
-            .all(|slot| {
-                binding
-                    .entry
-                    .locals
-                    .get(slot.value.local.0)
-                    .is_some_and(|local| carries(slot.value, local.ty))
-            });
-        if !held {
-            continue;
-        }
         output.push_str(&format!(
             "    {} => [{}, {}, {}, {}, {}],\n",
             binding.index,

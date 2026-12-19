@@ -1,0 +1,22 @@
+// A fixed-length array field copies a region of exactly its length: a
+// region of another length panics with P1704 where the field is supplied.
+
+extern "C" struct Tip
+{
+    uint16[3] $text;
+    int32 $length = 7;
+}
+
+function supply(ArrayRegion<uint16> $source): Tip
+{
+    return new Tip(text: $source);
+}
+
+function main(): void
+{
+    uint16[] $exact = [1, 2, 3];
+    echo supply($exact->getRegion(0, 3))->length;
+    echo "\n";
+    uint16[] $short = [1, 2];
+    echo supply($short->getRegion(0, 2))->length;
+}

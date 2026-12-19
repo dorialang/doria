@@ -19,13 +19,13 @@ pub(super) mod collections;
 mod defaults;
 mod enums;
 mod fields;
+pub(super) mod foreign;
 pub(super) mod host;
 mod inline;
 pub(super) mod mixed;
 mod names;
 mod places;
 pub(super) mod regions;
-mod rejections;
 mod runtime;
 mod shared;
 mod values;
@@ -42,20 +42,15 @@ use crate::source::Span;
 
 pub(super) use names::Names;
 
-/// Why a program has no PHP output from MIR yet.
+/// MIR without the shape validation guarantees, which has no PHP output:
+/// what the emitter found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Gap {
-    /// The program uses constructs PHP output cannot keep the behavior of.
-    /// Each diagnostic names one construct and its source span.
-    Unsupported(Vec<crate::diagnostics::Diagnostic>),
-    /// The MIR does not have the shape validation guarantees.
-    Malformed(String),
-}
+pub struct Malformed(pub String);
 
-pub(super) type Emit<T> = Result<T, Gap>;
+pub(super) type Emit<T> = Result<T, Malformed>;
 
 pub(super) fn malformed<T>(message: impl Into<String>) -> Emit<T> {
-    Err(Gap::Malformed(message.into()))
+    Err(Malformed(message.into()))
 }
 
 /// The program's own PHP: its declarations and the statement that runs its
@@ -77,6 +72,15 @@ pub(super) struct ProgramText {
     /// Whether the program forms a typed array region
     /// (`regions::ARRAY_REGION_RUNTIME`).
     pub(super) uses_array_regions: bool,
+    /// Whether the program holds a foreign struct or union
+    /// (`c_layout::RUNTIME`).
+    pub(super) uses_c_layout: bool,
+    /// Whether the program builds a `CString` or `Utf16String`
+    /// (`foreign::FOREIGN_STRING_RUNTIME`), which the shared runtime owns.
+    pub(super) uses_foreign_strings: bool,
+    /// Whether the program hands a value to C as a handle
+    /// (`foreign::HANDLE_RUNTIME`).
+    pub(super) uses_handles: bool,
 }
 
 /// Program-wide facts every function body reads.
@@ -114,6 +118,13 @@ pub(super) struct Context<'a> {
     /// Whether code forms a typed array region, whose class the runtime
     /// then carries.
     pub(super) uses_array_regions: Cell<bool>,
+    /// Whether code holds a foreign struct or union, whose C layout codec
+    /// the runtime then carries.
+    pub(super) uses_c_layout: Cell<bool>,
+    /// Whether code builds a foreign string.
+    pub(super) uses_foreign_strings: Cell<bool>,
+    /// Whether code creates or reads a handle.
+    pub(super) uses_handles: Cell<bool>,
     /// Which descriptor values PHP holds in their fields (`fields`), when
     /// MIR's facts describe this program.
     escape: Option<&'a mir::escape::EscapeFacts>,
@@ -497,7 +508,6 @@ function __doria_constructed(mixed $constructorResult, object $object): object
 
 /// Writes the program's declarations and entry from validated MIR.
 pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
-    rejections::foreign_values(program)?;
     let names = Names::new(program)?;
     let mut skipped = HashSet::new();
     let mut direct_targets = HashMap::new();
@@ -594,6 +604,9 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         supplies_property_values: Cell::new(false),
         uses_unicode: Cell::new(false),
         uses_array_regions: Cell::new(false),
+        uses_c_layout: Cell::new(false),
+        uses_foreign_strings: Cell::new(false),
+        uses_handles: Cell::new(false),
         escape: fields::facts(program),
     };
     let mut declarations = String::new();
@@ -691,6 +704,9 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         companion,
         uses_unicode: context.uses_unicode.get(),
         uses_array_regions: context.uses_array_regions.get(),
+        uses_c_layout: context.uses_c_layout.get(),
+        uses_foreign_strings: context.uses_foreign_strings.get(),
+        uses_handles: context.uses_handles.get(),
     })
 }
 
@@ -753,7 +769,9 @@ fn class_order<'p>(program: &'p mir::Program, names: &Names<'p>) -> Emit<Vec<&'p
                         results.push(class)
                     }
                     mir::Type::Scalar(mir::ScalarType::Inline(inline))
-                    | mir::Type::NullableScalar(mir::ScalarType::Inline(inline)) => {
+                    | mir::Type::NullableScalar(mir::ScalarType::Inline(inline))
+                        if inline != crate::inline_value::InlineValueType::Pointer =>
+                    {
                         results.push(self.names.inline_class(inline)?)
                     }
                     _ => {}
@@ -988,9 +1006,7 @@ pub(super) fn static_value(context: &Context<'_>, value: &mir::StaticValue) -> E
             inline::constant(context, *value)?
         }
         mir::StaticValue::PayloadEnum(value) => enums::constant(context, value)?,
-        mir::StaticValue::ForeignAggregate(_) => {
-            return rejections::foreign_code(crate::source::Span::default())
-        }
+        mir::StaticValue::ForeignAggregate(value) => foreign::constant(context, value),
     })
 }
 

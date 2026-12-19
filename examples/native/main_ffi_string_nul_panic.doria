@@ -1,0 +1,14 @@
+// C text ends at its first NUL, so `CString::from` panics with P1705 on
+// text that contains one; `CString::tryFrom` gives null instead.
+
+use Doria\Std\Ffi\CString;
+
+function main(): void
+{
+    let $withNul = String::fromBytes(Bytes::allocate(2)) ?? "";
+    ?CString $absent = CString::tryFrom($withNul);
+    echo $absent == null;
+    echo "\n";
+    let $text = CString::from($withNul);
+    echo "unreachable";
+}

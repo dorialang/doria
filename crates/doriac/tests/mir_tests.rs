@@ -250,7 +250,6 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
         escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
-        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -988,7 +987,6 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
         escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
-        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -1697,7 +1695,6 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
         escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
-        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),
@@ -3325,7 +3322,6 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
         escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
-        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

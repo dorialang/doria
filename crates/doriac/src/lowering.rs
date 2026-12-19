@@ -28,10 +28,6 @@ pub fn lower_program_with_semantics(
     program: &ast::Program,
     semantic_info: crate::semantics::SemanticInfo,
 ) -> DiagnosticResult<hir::Program> {
-    let unexecutable = crate::unsafe_code::unexecutable_forms(program);
-    if !unexecutable.is_empty() {
-        return Err(unexecutable);
-    }
     let declarations = crate::semantics::conditional_capabilities::check_declarations(program);
     if !declarations.diagnostics.is_empty() {
         return Err(declarations.diagnostics);

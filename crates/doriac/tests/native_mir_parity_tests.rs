@@ -202,15 +202,10 @@ fn interpreter_cranelift_and_enabled_llvm_match_for_the_durable_native_manifest(
     }
 }
 
-/// The help every E0784 for PHP output carries.
-const NATIVE_TARGETS_HELP: &str =
-    "build the program with `--target native`, or run it with `--target debug`; both build this form";
-
 /// PHP output of every fixture whose `php_output` file states it (Decision
 /// 0148, amendment of 2026-11-27): `runs` builds the program for PHP and
-/// matches the interpreter's stdout, stderr, status and file effects;
-/// a diagnostic code reports that code and no other, and an E0784 names
-/// the targets that build the program.
+/// matches the interpreter's stdout, stderr, status and file effects; a
+/// diagnostic code reports that code and no other.
 #[test]
 fn php_output_runs_or_reports_the_fixtures_that_state_it() {
     let workspace = workspace_root();
@@ -238,8 +233,7 @@ fn php_output_runs_or_reports_the_fixtures_that_state_it() {
                 };
                 assert!(
                     !diagnostics.is_empty()
-                        && diagnostics.iter().all(|diagnostic| diagnostic.code == code
-                            && (code != "E0784" || diagnostic.helps == [NATIVE_TARGETS_HELP])),
+                        && diagnostics.iter().all(|diagnostic| diagnostic.code == code),
                     "{relative_path}: {diagnostics:#?}"
                 );
             }
@@ -713,7 +707,7 @@ fn read_php_output(path: &Path) -> Option<PhpOutput> {
             PhpOutput::Reports(code.to_string())
         }
         _ => panic!(
-            "{} should contain `runs` or a diagnostic code such as `E0784`",
+            "{} should contain `runs` or a diagnostic code",
             path.display()
         ),
     })
@@ -866,7 +860,7 @@ struct IoFixture {
 enum PhpOutput {
     /// `runs`: it builds and runs as the interpreter does.
     Runs,
-    /// A diagnostic code, such as `E0784`: building for PHP reports that
+    /// A diagnostic code: building for PHP reports that
     /// code and no other.
     Reports(String),
 }

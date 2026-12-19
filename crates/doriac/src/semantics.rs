@@ -366,9 +366,6 @@ pub struct SemanticInfo {
     /// Each name of a C-callable function used as a value, the address of its C
     /// entry, by span, with the function's canonical name (section 12).
     pub c_abi_function_values: HashMap<Span, String>,
-    /// Each read of a foreign aggregate's `SIZE` or `ALIGNMENT`: a value of
-    /// the target's C data model (Decision 0148 section 6), by span.
-    pub foreign_layout_constants: HashSet<Span>,
     /// The instance property defaults written as constant expressions and
     /// the value of each of their nodes.
     pub constant_property_defaults: constant_defaults::ConstantPropertyDefaults,
@@ -1643,7 +1640,6 @@ fn finish_checked_analysis(
             foreign_bindings: std::mem::take(&mut checker.foreign.bindings),
             c_abi_functions: std::mem::take(&mut checker.foreign.c_abi_functions),
             c_abi_function_values: std::mem::take(&mut checker.foreign.c_abi_function_values),
-            foreign_layout_constants: std::mem::take(&mut checker.foreign.layout_constants),
             // Filled once checking has given every expression its type.
             constant_property_defaults: Default::default(),
             unsafe_contexts: std::mem::take(&mut checker.foreign.unsafe_contexts),

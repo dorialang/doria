@@ -170,11 +170,6 @@ pub struct Program {
     /// transfer methods are always reachable, so PHP output reads this to
     /// select the shared runtime's standard I/O.
     pub operates_standard_device: bool,
-    /// Where the program's own code outside unsafe code holds a C value,
-    /// in source order. Native output builds these in place; PHP output
-    /// takes the C data model only through the native companion library,
-    /// which runs unsafe code, and refuses each with E0784.
-    pub foreign_values: Vec<ForeignValueSite>,
     /// Which byte regions and payload enum values never escape, and how
     /// calls pass them (`escape`). Computed once the program is lowered.
     pub escape: escape::EscapeFacts,
@@ -1193,29 +1188,6 @@ pub struct ErrorDescriptor {
     pub message_property: PropertyId,
     pub assertion: Option<AssertionErrorDescriptor>,
     pub io_transferred_byte_count_property: Option<PropertyId>,
-}
-
-/// An expression of the program's own code, outside unsafe code, whose
-/// value is a C value (Decision 0148 sections 3 to 9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ForeignValueSite {
-    pub span: Span,
-    pub kind: ForeignValueKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForeignValueKind {
-    /// A C boundary integer or float, such as `CSize` or `CInt`.
-    BoundaryValue,
-    /// A `Pointer<T>`, `WritablePointer<T>` or C function pointer.
-    Pointer,
-    /// A `CString` or `Utf16String`.
-    ForeignString,
-    /// A foreign struct or union value.
-    Aggregate,
-    /// A foreign struct or union's `SIZE` or `ALIGNMENT`, which the
-    /// target's C data model sets.
-    Layout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

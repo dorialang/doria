@@ -162,22 +162,38 @@ function __doria_integer_operation(string $op, int $left, int $right, int $bits,
     return $word0 | ($word1 << 16) | ($word2 << 32) | (($column & 0xffff) << 48);
 }
 
-// `Target::from(value)` for a conversion that can fail: the value must be one
-// the target type holds. The panic points at the value, inside the conversion.
-function __doria_integer_convert(int $value, int $sourceBits, bool $sourceSigned,
-    int $targetBits, bool $targetSigned, int $start, int $end,
-    int $valueStart, int $valueEnd, string $callable): int
+// Whether the target integer type holds `value`.
+function __doria_integer_fits(int $value, int $sourceBits, bool $sourceSigned,
+    int $targetBits, bool $targetSigned): bool
 {
-    $fits = match (true) {
+    return match (true) {
         // A UInt64 carrier with its top bit set is 2^63 or more.
         !$sourceSigned && $sourceBits === 64 && $value < 0 => !$targetSigned && $targetBits === 64,
         $targetBits === 64 => $targetSigned || $value >= 0,
         $targetSigned => $value >= -(1 << ($targetBits - 1)) && $value < (1 << ($targetBits - 1)),
         default => $value >= 0 && $value < (1 << $targetBits),
     };
-    if (!$fits) {
-        __doria_panic("P1109", $valueStart, $valueEnd, null, $callable,
+}
+
+// `Target::from(value)` for a conversion that can fail: the value must be one
+// the target type holds. The panic points at the value, inside the conversion:
+// P1109, or P1701 for a C boundary type (Decision 0148 section 5).
+function __doria_integer_convert(int $value, int $sourceBits, bool $sourceSigned,
+    int $targetBits, bool $targetSigned, int $start, int $end,
+    int $valueStart, int $valueEnd, string $callable, string $code = "P1109"): int
+{
+    if (!__doria_integer_fits($value, $sourceBits, $sourceSigned, $targetBits, $targetSigned)) {
+        __doria_panic($code, $valueStart, $valueEnd, null, $callable,
             [], __doria_diagnostic_site($start, $end));
     }
     return $value;
+}
+
+// `CLong::tryFrom(value)` and the other boundary types' `tryFrom`: the value,
+// or null when the target integer type does not hold it.
+function __doria_integer_try_convert(int $value, int $sourceBits, bool $sourceSigned,
+    int $targetBits, bool $targetSigned): ?int
+{
+    return __doria_integer_fits($value, $sourceBits, $sourceSigned, $targetBits, $targetSigned)
+        ? $value : null;
 }

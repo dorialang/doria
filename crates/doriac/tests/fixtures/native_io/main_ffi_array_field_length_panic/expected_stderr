@@ -1,0 +1,17 @@
+Panic[P1704]: Array Region Length Does Not Match The Field
+
+Where
+examples/native/main_ffi_array_field_length_panic.doria · line 12 · supply
+
+ 12          return new Tip(text: $source);
+                    ^^^^^^^^^^^^^^^^^^^^^^
+                    Region Of Another Length Here
+
+Why
+A fixed-length array field is copied from a region with exactly as many elements as the field holds.
+
+Call Path
+supply · examples/native/main_ffi_array_field_length_panic.doria:12
+main · examples/native/main_ffi_array_field_length_panic.doria:21
+
+Process Exited With Status 101

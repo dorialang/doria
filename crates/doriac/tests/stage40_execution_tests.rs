@@ -21,31 +21,13 @@ fn program(source: &str) -> doriac::mir::Program {
 }
 
 /// PHP output of `source` published with its runtime and companion library
-/// and run, or `None` when PHP output reports E0784 for a form it does not
-/// build yet, or PHP with FFI is unavailable outside CI.
+/// and run, or `None` when PHP with FFI is unavailable outside CI.
 fn run_php(source: &str) -> Option<std::process::Output> {
-    let output = match doriac::compile_source(
-        "stage40.doria",
-        source,
-        doriac::backend::BackendTarget::Php,
-    ) {
-        Ok(output) => output,
-        Err(diagnostics)
-            if diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.code == "E0784") =>
-        {
-            eprintln!(
-                "PHP output does not build this program yet: {:?}",
-                diagnostics
-                    .iter()
-                    .map(|diagnostic| &diagnostic.title)
-                    .collect::<Vec<_>>()
-            );
-            return None;
-        }
-        Err(diagnostics) => panic!("PHP output should build the program: {diagnostics:#?}"),
-    };
+    let output =
+        doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
+            .unwrap_or_else(|diagnostics| {
+                panic!("PHP output should build the program: {diagnostics:#?}")
+            });
     let available = std::process::Command::new("php")
         .args(["-r", "exit(class_exists('FFI') ? 0 : 1);"])
         .status()
@@ -99,7 +81,7 @@ fn assert_runs_everywhere(source: &str, stdout: &str) {
 }
 
 /// The program panics with `code` after printing `stdout`, in the
-/// interpreter and on every native profile.
+/// interpreter, on every native profile and under PHP output.
 fn assert_panics_everywhere(source: &str, stdout: &str, code: &str) {
     let mir = program(source);
     let interpreted = interpret(&mir).expect("the interpreter should run the program");
@@ -119,6 +101,24 @@ fn assert_panics_everywhere(source: &str, stdout: &str, code: &str) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(stderr.contains(code), "{profile:?}: {stderr}");
     }
+    assert_php_panics(source, Some(stdout), code, None);
+}
+
+/// PHP output of `source` exits 101 after printing `stdout`, when given,
+/// with the report of the panic `code`, titled `title` when given.
+fn assert_php_panics(source: &str, stdout: Option<&str>, code: &str, title: Option<&str>) {
+    let Some(run) = run_php(source) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(101), "PHP output: {stderr}");
+    if let Some(stdout) = stdout {
+        assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "PHP output");
+    }
+    assert!(
+        stderr.contains(&format!("[{code}]")) && title.is_none_or(|title| stderr.contains(title)),
+        "PHP output: {stderr}"
+    );
 }
 
 const BOUNDARY: &str =
@@ -214,44 +214,19 @@ function main(): void
 }
 
 #[test]
-fn php_output_reports_that_it_does_not_build_boundary_values_yet() {
-    let source = format!("{BOUNDARY}function main(): void {{ let $size = CSize::from(1); }}");
-    let diagnostics =
-        doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-            .expect_err("PHP output does not build boundary values yet");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "E0784"
-                && diagnostic.title == "C Boundary Values Cannot Be Built For PHP Output Yet"),
-        "{diagnostics:#?}"
+fn php_output_builds_boundary_values() {
+    let source = format!(
+        "{BOUNDARY}function main(): void {{ let $size = CSize::from(1); echo Int64::from($size); }}"
     );
+    assert_runs_everywhere(&source, "1");
 }
 
 #[test]
-fn php_output_reports_each_boundary_value_once_in_source_order() {
-    // Each C value outside unsafe code is reported where it is, as the
-    // checker reports its findings; a value inside a reported one is part
-    // of that one.
+fn php_output_compares_boundary_values() {
     let source = format!(
-        "{BOUNDARY}function main(): void {{ let $size = CSize::from(1); let $other = CSize::from(2) == $size; }}"
+        "{BOUNDARY}function main(): void {{ let $size = CSize::from(1); let $other = CSize::from(2) == $size; echo $other; }}"
     );
-    let diagnostics = doriac::compile_source(
-        "stage40.doria",
-        &source,
-        doriac::backend::BackendTarget::Php,
-    )
-    .expect_err("PHP output does not build boundary values yet");
-    let sites = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.code == "E0784")
-        .map(|diagnostic| &source[diagnostic.span.start..diagnostic.span.end])
-        .collect::<Vec<_>>();
-    assert_eq!(
-        sites,
-        ["CSize::from(1)", "CSize::from(2)", "$size"],
-        "{diagnostics:#?}"
-    );
+    assert_runs_everywhere(&source, "false");
 }
 
 /// Runs `source` in the interpreter in a child process, `doriac compile
@@ -271,8 +246,8 @@ fn interpret_in_child(source: &str) -> std::process::Output {
         .expect("doriac runs")
 }
 
-/// The program panics with `code` and `title` in the interpreter and on
-/// every native profile.
+/// The program panics with `code` and `title` in the interpreter, on every
+/// native profile and under PHP output.
 fn assert_panics_with_title(source: &str, code: &str, title: &str) {
     let mir = program(source);
     if mir.companion.regions.is_empty() {
@@ -309,6 +284,7 @@ fn assert_panics_with_title(source: &str, code: &str, title: &str) {
             "{profile:?}: {stderr}"
         );
     }
+    assert_php_panics(source, None, code, Some(title));
 }
 
 const POINTER: &str = "use Doria\\Std\\Ffi\\{Pointer, WritablePointer};\n";
@@ -1240,32 +1216,66 @@ function main(): void
     assert_runs_everywhere(source, "4 2 1 3 -1 -1 0 3,2,1,2");
 }
 
+/// A foreign struct or union is a type argument of a generic class,
+/// function or interface, by value and as `?Name`, as any other Copy value
+/// is (Decision 0148 section 6).
 #[test]
-fn foreign_aggregates_report_where_they_cannot_be_built_yet() {
-    for (body, position) in [
-        (
-            "class Box<T> { function __construct(take T $value) {} } function keep(Box<Color> $box): void {}",
-            "a type argument",
-        ),
-        (
-            "class Box<T> { function __construct(take T $value) {} } function keep(Box<?Color> $box): void {}",
-            "a type argument",
-        ),
-    ] {
-        let source = format!("{AGGREGATES}{body}");
-        let diagnostics = doriac::compile_source(
-            "stage40.doria",
-            source,
-            doriac::backend::BackendTarget::Native,
-        )
-        .expect_err("the form cannot be built yet");
-        assert!(
-            diagnostics.iter().any(|diagnostic| diagnostic.code == "E0784"
-                && diagnostic.title == "Foreign Aggregates Cannot Be Built Here Yet"
-                && diagnostic.message.contains(position)),
-            "{body}: {diagnostics:#?}"
-        );
-    }
+fn foreign_aggregates_are_type_arguments_of_generic_code() {
+    let source = format!(
+        r#"{AGGREGATES}
+class Box<T>
+{{
+    function __construct(internal take T $item) {{}}
+
+    function get(): T
+    {{
+        return $this->item;
+    }}
+}}
+
+interface Source<T>
+{{
+    function next(): T;
+}}
+
+class Fixed implements Source<Color>
+{{
+    function next(): Color
+    {{
+        return new Color(red: 7, green: 8, blue: 9);
+    }}
+}}
+
+function identity<T>(T $value): T
+{{
+    return $value;
+}}
+
+function wrap<T>(take T $value): Box<T>
+{{
+    return new Box<T>($value);
+}}
+
+function draw(Source<Color> $source): Color
+{{
+    return $source->next();
+}}
+
+function main(): void
+{{
+    let $box = new Box<Color>(new Color(red: 1, green: 2, blue: 3));
+    echo $box->get()->green . " ";
+    echo identity<Color>($box->get())->blue . " ";
+    echo wrap(new Color(red: 4, green: 5, blue: 6))->get()->red . " ";
+    List<Box<Color>> $boxes = [new Box<Color>(new Color(red: 10, green: 11, blue: 12))];
+    echo $boxes[0]->get()->alpha . " ";
+    echo draw(new Fixed())->blue . " ";
+    let $absent = new Box<?Color>(null);
+    echo $absent->get() == null;
+}}
+"#
+    );
+    assert_runs_everywhere(&source, "2 3 4 255 9 true");
 }
 
 /// Closures and function types carry foreign structs and unions as their
@@ -1332,12 +1342,6 @@ function main(): void
 "#
     );
     assert_runs_everywhere(&source, "2 3 4\n11 22 33\n0 3\n4 2\n3\n10/30\n");
-    let php = doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-        .expect_err("PHP output takes the C data model through the companion");
-    assert!(
-        php.iter().any(|diagnostic| diagnostic.code == "E0784"),
-        "{php:#?}"
-    );
 }
 
 /// A generic helper reads and copies through `Pointer<T>` and
@@ -1617,28 +1621,24 @@ function main(): void
 }
 
 #[test]
-fn php_output_reports_foreign_aggregates() {
-    let sources = [
-        format!(
-            "{AGGREGATES}function main(): void {{ let $color = new Color(red: 1, green: 2, blue: 3); echo $color->red; }}"
+fn php_output_builds_foreign_aggregates() {
+    for (body, stdout) in [
+        (
+            "function main(): void { let $color = new Color(red: 1, green: 2, blue: 3); echo $color->red; }",
+            "1",
         ),
         // A value boxed as `mixed` is one too, and so is the box's test.
-        format!(
-            "{AGGREGATES}function main(): void {{ mixed $value = new Color(red: 1, green: 2, blue: 3); echo $value is Color; }}"
+        (
+            "function main(): void { mixed $value = new Color(red: 1, green: 2, blue: 3); echo $value is Color; }",
+            "true",
         ),
-        format!(
-            "{AGGREGATES}class Palette {{ static Color $primary = new Color(red: 1, green: 2, blue: 3); }} function main(): void {{ echo Palette::primary->red; }}"
+        (
+            "class Palette { static Color $primary = new Color(red: 1, green: 2, blue: 3); } function main(): void { echo Palette::primary->red; }",
+            "1",
         ),
-        format!("{AGGREGATES}function main(): void {{ echo Color::SIZE; }}"),
-    ];
-    for source in sources {
-        let php =
-            doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-                .expect_err("PHP output takes the C data model through the companion");
-        assert!(
-            php.iter().any(|diagnostic| diagnostic.code == "E0784"),
-            "{php:#?}"
-        );
+        ("function main(): void { echo Color::SIZE; }", "4"),
+    ] {
+        assert_runs_everywhere(&format!("{AGGREGATES}{body}"), stdout);
     }
 }
 
@@ -2725,19 +2725,11 @@ function main(): void
 }
 
 #[test]
-fn php_output_reports_that_it_does_not_build_foreign_strings_yet() {
-    let source =
-        format!("{FOREIGN_STRINGS}function main(): void {{ let $name = CString::from(\"x\"); }}");
-    let diagnostics =
-        doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-            .expect_err("PHP output does not build foreign strings yet");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "E0784"
-                && diagnostic.title == "Foreign Strings Cannot Be Built For PHP Output Yet"),
-        "{diagnostics:#?}"
+fn php_output_builds_foreign_strings() {
+    let source = format!(
+        "{FOREIGN_STRINGS}function main(): void {{ let $name = CString::from(\"x\"); let $wide = Utf16String::tryFrom(String::fromBytes(Bytes::allocate(1)) ?? \"\"); echo $wide == null; }}"
     );
+    assert_runs_everywhere(&source, "true");
 }
 
 const SORTING: &str = "use Doria\\Std\\Ffi\\{CSize, Opaque, Pointer, WritablePointer};

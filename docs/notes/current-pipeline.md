@@ -53,17 +53,17 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `php_closure`, the specialization plan, property hooks, value
   arguments, assignment places, concurrency and enum-core emitters, the
   HIR expression visitor and the per-site effect record of
-  `executable_effects`. `codegen_php::from_mir::rejections` reads MIR
-  and reports E0784 for foreign values
-  outside unsafe code: C boundary values, pointers, foreign strings,
-  foreign aggregates and the size and alignment constants of foreign
-  structs and unions, which MIR lowering records from the checking
-  tables (`mir::Program::foreign_values`; the checker records each
-  folded layout constant in `SemanticInfo::foreign_layout_constants`).
-  E0784 reports every foreign value outside unsafe code, once each, in
-  source order. PHP output gates no other language feature (Decision
-  0148, "Lower them all"), and B1301, B2001, B2301, B2501 and B4601 are
-  retired: PHP output writes every integer operation MIR checks; a
+  `executable_effects`. PHP output builds every C value outside unsafe
+  code (Decision 0148, amendment of 2026-12-18): a C boundary value is a
+  PHP `int` whose conversion checks the target's range (P1701), a
+  pointer or C function pointer is a PHP `int` holding the address, a
+  handle is a token of the host handle table, a `CString` or
+  `Utf16String` is a `__DoriaForeignString` owning one buffer the shared
+  runtime allocates, and a foreign struct or union is a PHP string of
+  its C-layout bytes (`codegen_php::c_layout`), whose fields read and
+  write those bytes in place. PHP output gates no language feature
+  (Decision 0148, "Lower them all"), and B1301, B2001, B2301, B2501 and
+  B4601 are retired: PHP output writes every integer operation MIR checks; a
   class constant or enum case Doria names `class` takes the PHP name
   `__doriaConstant_class`; a typed array region is a
   `__DoriaArrayRegion`, which binds a PHP reference to a writable
@@ -110,10 +110,13 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   leave through the region's exits. PHP output flushes its standard
   streams before each region entry, each binding entry and each return
   from a host operation or callback to the companion (Decision 0148,
-  amendment of 2026-12-18). E0784 still reports foreign strings and
-  foreign structs and unions crossing into unsafe code, a pointer to a
-  foreign struct or union, and the address of a C-callable function and
-  handles in a host operation. The interpreter's host gives a region in
+  amendment of 2026-12-18). Foreign strings cross as their code units,
+  foreign structs and unions as their bytes, the name of a C-callable
+  function is the address of its callback entry in the companion, and a
+  pointer to a foreign struct or union pins the place as any other. A
+  panic the companion reports at a site of its own carries the excerpt
+  the shared runtime measures (`dr_v1_source_excerpt`), so PHP output
+  writes the native report. The interpreter's host gives a region in
   the companion's copy of a buffer input that crosses to a host operation
   as a view of the companion's memory until the region's exit, as PHP
   output does. Every `String` operation runs in PHP output with the native

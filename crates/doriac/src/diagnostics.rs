@@ -923,6 +923,12 @@ fn render_human(
                     explanation,
                     doria_diagnostic_catalogue::RuntimeTextPresentation::Human,
                 ));
+            } else if diagnostic.kind == DiagnosticKind::RuntimePanic {
+                // A panic report reads the same from every target: the
+                // shared runtime and PHP output write the explanation as
+                // the catalogue gives it, unwrapped.
+                block.push_str("\n\nWhy\n");
+                block.push_str(explanation);
             } else {
                 push_prose_section(&mut block, "Why", explanation, options.terminal_width, true);
             }

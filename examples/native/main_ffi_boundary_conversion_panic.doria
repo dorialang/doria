@@ -1,0 +1,17 @@
+// A C boundary value converts only from a value its C type holds on the
+// target: `CSize` holds no negative count, so the conversion panics with
+// P1701 where it is written.
+
+use Doria\Std\Ffi\CSize;
+
+function requested(): int
+{
+    return -1;
+}
+
+function main(): void
+{
+    echo "before\n";
+    let $size = CSize::from(requested());
+    echo Int64::from($size);
+}

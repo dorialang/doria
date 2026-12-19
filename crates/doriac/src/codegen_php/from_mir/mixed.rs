@@ -36,9 +36,15 @@ impl Walk<'_, '_> {
                 let class = names.inline_class(ty)?;
                 format!("class:{}", self.context.class(class)?.name)
             }
-            MixedTag::Pointer(_) | MixedTag::ForeignAggregate(_) | MixedTag::Boundary(_) => {
-                return super::rejections::foreign_code(self.function.source_span);
-            }
+            // A pointer's tag names its access and pointee, or a C
+            // function pointer's signature, as checking spells the type.
+            MixedTag::Pointer(id) => match self.context.program.pointer_types.get(id.0) {
+                Some(pointer) if pointer.id == id => format!("pointer:{}", pointer.name),
+                _ => return malformed(format!("MIR names missing pointer type#{}", id.0)),
+            },
+            MixedTag::ForeignAggregate(ty) => names.aggregate_identity(ty.id)?,
+            // A C boundary value is distinct from the integer of its width.
+            MixedTag::Boundary(boundary) => format!("boundary:{}", boundary.short_name()),
         };
         Ok(emit_php_string_literal(&text))
     }
@@ -77,8 +83,10 @@ impl Walk<'_, '_> {
                 let value = self.value(value)?;
                 Ok(self.mixed_box(&tag, value, false))
             }
-            MixedExpression::BoxForeignAggregate(_) => {
-                super::rejections::foreign_code(self.function.source_span)
+            MixedExpression::BoxForeignAggregate(value) => {
+                let tag = self.mixed_tag(MixedTag::ForeignAggregate(value.ty()))?;
+                let value = self.foreign_aggregate(value)?;
+                Ok(self.mixed_box(&tag, value, false))
             }
             MixedExpression::BoxString { value, .. } => {
                 let value = self.string(value)?;

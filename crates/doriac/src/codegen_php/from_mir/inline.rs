@@ -6,7 +6,9 @@
 //! words; a value is immutable, so a copy or a borrow shares the object.
 //! A cancellation token instead keeps a claim on the runtime's shared
 //! cancellation state: each owned copy is its own object holding its own
-//! claim, and dropping the copy releases the claim once.
+//! claim, and dropping the copy releases the claim once. A pointer or C
+//! function pointer is a PHP `int` holding the address (Decision 0148,
+//! amendment of 2026-12-18).
 
 use super::body::Walk;
 use super::{malformed, Context, Emit};
@@ -209,6 +211,11 @@ pub(super) fn constant(context: &Context<'_>, value: InlineValue) -> Emit<String
     if has_cleanup(value.ty) {
         return malformed("an inline value with runtime state is spelled as constant bits");
     }
+    // A pointer is a PHP `int` holding the address (Decision 0148,
+    // amendment of 2026-12-18).
+    if value.ty == InlineValueType::Pointer {
+        return Ok(word_literal(value.bits as u64));
+    }
     let symbol = context.names.inline_symbol(value.ty)?;
     let low = word_literal(value.bits as u64);
     Ok(if value.ty.storage_bytes() > 8 {
@@ -222,6 +229,10 @@ pub(super) fn constant(context: &Context<'_>, value: InlineValue) -> Emit<String
 impl Walk<'_, '_> {
     pub(super) fn inline_value(&mut self, value: &InlineValueExpression) -> Emit<String> {
         match value {
+            InlineValueExpression::FromWord {
+                ty: InlineValueType::Pointer,
+                word,
+            } => self.integer(word),
             InlineValueExpression::FromWord { ty, word } => {
                 let symbol = self.context.names.inline_symbol(*ty)?;
                 let word = self.integer(word)?;
@@ -282,8 +293,13 @@ impl Walk<'_, '_> {
 
     /// The word of a one-word inline value.
     pub(super) fn inline_word(&mut self, value: &InlineValueExpression) -> Emit<String> {
+        let pointer = value.ty() == InlineValueType::Pointer;
         let value = self.inline_value(value)?;
-        Ok(format!("{value}->__doriaLowWord()"))
+        Ok(if pointer {
+            value
+        } else {
+            format!("{value}->__doriaLowWord()")
+        })
     }
 
     pub(super) fn drop_inline_value(

@@ -75,7 +75,7 @@ impl Storage {
             Self::PriorityQueue => "PriorityQueue",
             Self::Core => "__DoriaCoreCollection",
             Self::Bytes => "__DoriaBytes",
-            Self::ForeignString => "mixed",
+            Self::ForeignString => "__DoriaForeignString",
         }
     }
 
@@ -128,7 +128,8 @@ impl<'a> Walk<'_, 'a> {
     pub(super) fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
         let collection = self.collection_local_type(local)?;
         match Storage::of(collection) {
-            Storage::ForeignString => super::rejections::foreign_code(self.function.source_span),
+            // Doria code reads no element of a foreign string.
+            Storage::ForeignString => malformed("code reads an element of a foreign string"),
             storage => Ok((storage, collection)),
         }
     }
@@ -157,9 +158,7 @@ impl<'a> Walk<'_, 'a> {
                 Storage::core_mode(collection.kind)
             ),
             Storage::Bytes => format!("__DoriaBytes::allocate(0, 0, 0, {})", self.callable),
-            Storage::ForeignString => {
-                return super::rejections::foreign_code(self.function.source_span)
-            }
+            Storage::ForeignString => return malformed("a foreign string is built empty"),
         })
     }
 
@@ -260,7 +259,11 @@ impl<'a> Walk<'_, 'a> {
             E::ReadFileBytes { .. } | E::ReadStdinBytes { .. } => {
                 malformed("MIR reads bytes through checked I/O")
             }
-            E::ForeignString { .. } => super::rejections::foreign_code(self.function.source_span),
+            E::ForeignString {
+                collection,
+                text,
+                span,
+            } => self.foreign_string(*collection, text, Some(*span)),
             E::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
@@ -305,8 +308,8 @@ impl<'a> Walk<'_, 'a> {
                 access,
                 ..
             } => self.optional_element(*source, key, *access, *index_span),
-            E::TryForeignString { .. } => {
-                super::rejections::foreign_code(self.function.source_span)
+            E::TryForeignString { collection, text } => {
+                self.foreign_string(*collection, text, None)
             }
         }
     }
@@ -349,9 +352,7 @@ impl<'a> Walk<'_, 'a> {
             Storage::Core if entries.is_empty() => self.empty_collection(id)?,
             Storage::Core => return malformed("a core collection literal has entries"),
             Storage::Bytes => format!("__DoriaBytes::fromArray({list}, 0, 0, {})", self.callable),
-            Storage::ForeignString => {
-                return super::rejections::foreign_code(self.function.source_span)
-            }
+            Storage::ForeignString => return malformed("a foreign string is a literal"),
         })
     }
 
@@ -466,9 +467,21 @@ impl<'a> Walk<'_, 'a> {
         positional: bool,
         span: Span,
     ) -> Emit<String> {
+        let index = self.rvalue(index)?;
+        self.element_place_at(collection, index, positional, span)
+    }
+
+    /// `element_place` at the position or key the PHP expression `index`
+    /// gives.
+    pub(super) fn element_place_at(
+        &mut self,
+        collection: LocalId,
+        mut index: String,
+        positional: bool,
+        span: Span,
+    ) -> Emit<String> {
         let (storage, definition) = self.storage_of(collection)?;
         let keyed = definition.key.is_some() && !positional;
-        let mut index = self.rvalue(index)?;
         if keyed {
             index = self.key_in(definition, index)?;
         }

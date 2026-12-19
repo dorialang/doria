@@ -1,0 +1,16 @@
+Panic[P1705]: Text For C Contains NUL
+
+Where
+examples/native/main_ffi_string_nul_panic.doria · line 12 · main
+
+ 12          let $text = CString::from($withNul);
+                         ^^^^^^^^^^^^^^^^^^^^^^^
+                         Text With NUL Converted Here
+
+Why
+A C string ends at its first NUL, so text that contains NUL cannot become a `CString` or `Utf16String`.
+
+Call Path
+main · examples/native/main_ffi_string_nul_panic.doria:12
+
+Process Exited With Status 101

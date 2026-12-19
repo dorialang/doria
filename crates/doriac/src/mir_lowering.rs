@@ -2818,11 +2818,9 @@ fn lower_program_impl(
     let checked = &program.semantic_info;
     let holds_native_storage = native_storage::holds_native_storage(program);
     let operates_standard_device = native_storage::operates_standard_device(program);
-    let foreign_values = native_storage::foreign_values(program);
     let mut program = mir::Program {
         holds_native_storage,
         operates_standard_device,
-        foreign_values,
         escape: mir::escape::EscapeFacts::default(),
         interface_types,
         interface_vtables,

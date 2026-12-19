@@ -27,16 +27,19 @@ use crate::mir::{self, FunctionId, InterfaceTypeId, ReturnType, Type};
 /// Whether PHP represents values of `left` and `right` the same way: an
 /// object, or null, stays the object whatever class or interface types it.
 pub(super) fn same_representation(left: Type, right: Type) -> bool {
-    let object = |ty: Type| {
-        matches!(
+    // A pointer is a PHP `int`; every other inline value is an object.
+    let object = |ty: Type| match ty {
+        Type::Scalar(mir::ScalarType::Inline(inline))
+        | Type::NullableScalar(mir::ScalarType::Inline(inline)) => {
+            inline != crate::inline_value::InlineValueType::Pointer
+        }
+        ty => matches!(
             ty,
             Type::Class(_)
                 | Type::NullableClass(_)
                 | Type::Interface(_)
                 | Type::NullableInterface(_)
-                | Type::Scalar(mir::ScalarType::Inline(_))
-                | Type::NullableScalar(mir::ScalarType::Inline(_))
-        )
+        ),
     };
     left == right
         || object(left) && object(right)

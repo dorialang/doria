@@ -12,6 +12,7 @@ use super::super::{hex_bytes, interface, php_function_name, php_type_symbol};
 use super::{malformed, views, Emit};
 use crate::class_layout::ClassId;
 use crate::enums::EnumId;
+use crate::inline_value::InlineValueType;
 use crate::mir::{self, FunctionId, InterfaceTypeId, ScalarType, Type};
 use crate::numeric::FloatType;
 use std::collections::HashSet;
@@ -88,7 +89,7 @@ impl<'a> Names<'a> {
     /// carries every inline value as an object of that class.
     pub(super) fn inline_class(&self, ty: crate::inline_value::InlineValueType) -> Emit<ClassId> {
         if ty == crate::inline_value::InlineValueType::Pointer {
-            return super::rejections::foreign_code(crate::source::Span::default());
+            return malformed("a pointer is a PHP int and has no class");
         }
         if let Some(class) = ty.nominal_class() {
             return Ok(class);
@@ -223,6 +224,7 @@ impl<'a> Names<'a> {
             Ok(format!("{kind}[{}]", self.resolved_identity(&payload)?))
         };
         Ok(match ty {
+            Type::Scalar(ScalarType::Inline(InlineValueType::Pointer)) => "pointer".into(),
             Type::Scalar(ScalarType::Inline(inline)) => {
                 self.resolved_identity(&Type::Class(self.inline_class(*inline)?))?
             }
@@ -286,8 +288,9 @@ impl<'a> Names<'a> {
             Type::NullableInterface(id) => self.nullable_identity(Type::Interface(*id))?,
             Type::Region(region) => self.region_identity(*region)?,
             Type::NullableRegion(region) => self.nullable_identity(Type::Region(*region))?,
-            Type::ForeignAggregate(_) | Type::NullableForeignAggregate(_) => {
-                return super::rejections::foreign_code(crate::source::Span::default())
+            Type::ForeignAggregate(aggregate) => self.aggregate_identity(aggregate.id)?,
+            Type::NullableForeignAggregate(aggregate) => {
+                self.nullable_identity(Type::ForeignAggregate(*aggregate))?
             }
             // A closure environment is no value a program names.
             Type::ClosureEnvironment(_) => {
@@ -324,9 +327,7 @@ impl<'a> Names<'a> {
         };
         Ok(match collection.kind {
             mir::CollectionKind::Bytes => "Bytes".into(),
-            mir::CollectionKind::ForeignString(_) => {
-                return super::rejections::foreign_code(crate::source::Span::default())
-            }
+            mir::CollectionKind::ForeignString(encoding) => encoding.source_name().into(),
             mir::CollectionKind::TypedArray => format!("array[{value}]"),
             mir::CollectionKind::List => format!("List[{value}]"),
             mir::CollectionKind::Dictionary => format!("Dictionary[{}][{value}]", key()?),
@@ -563,14 +564,21 @@ impl<'a> Names<'a> {
             | Type::NullableReadonlySharedReferenceAccess(_)
             | Type::NullableWritableSharedReferenceAccess(_)
             | Type::Region(_)
-            | Type::NullableRegion(_) => self.resolved_identity(ty)?,
-            Type::ForeignAggregate(_) | Type::NullableForeignAggregate(_) => {
-                return super::rejections::foreign_code(crate::source::Span::default())
-            }
+            | Type::NullableRegion(_)
+            | Type::ForeignAggregate(_)
+            | Type::NullableForeignAggregate(_) => self.resolved_identity(ty)?,
             Type::ClosureEnvironment(_) => {
                 return malformed("a closure environment is a type argument")
             }
         })
+    }
+
+    /// A foreign struct or union's identity: its declaration name.
+    pub(super) fn aggregate_identity(&self, id: mir::ForeignAggregateId) -> Emit<String> {
+        match self.program.foreign_aggregates.get(id.0) {
+            Some(definition) if definition.id == id => Ok(format!("foreign:{}", definition.name)),
+            _ => malformed(format!("MIR names missing foreign aggregate#{}", id.0)),
+        }
     }
 
     fn interface_identity(&self, id: InterfaceTypeId) -> Emit<String> {
@@ -590,6 +598,7 @@ impl<'a> Names<'a> {
                 Some(definition) => definition.name.clone(),
                 None => return malformed(format!("MIR names missing enum#{}", id.0)),
             },
+            ScalarType::Inline(InlineValueType::Pointer) => "pointer".into(),
             ScalarType::Inline(inline) => self.class_identity(self.inline_class(inline)?)?,
         })
     }
@@ -620,6 +629,10 @@ impl<'a> Names<'a> {
             Type::Region(_) => Some("__DoriaArrayRegion".into()),
             Type::NullableRegion(_) => Some("?__DoriaArrayRegion".into()),
             Type::NullablePayloadEnum(ty) => nullable(self.enum_symbol(ty.id).ok()),
+            // A foreign struct or union is its bytes in the target's C
+            // layout (Decision 0148 section 23).
+            Type::ForeignAggregate(_) => Some("string".into()),
+            Type::NullableForeignAggregate(_) => Some("?string".into()),
             Type::NullableSharedReference(_)
             | Type::NullableWeakReference(_)
             | Type::NullableWritableSharedReference(_)
@@ -646,6 +659,9 @@ impl<'a> Names<'a> {
             ScalarType::Float(_) => Some("float".into()),
             ScalarType::Bool => Some("bool".into()),
             ScalarType::Enum(id) => self.enum_symbol(id).ok(),
+            // A pointer is a PHP `int` holding the address (Decision 0148,
+            // amendment of 2026-12-18).
+            ScalarType::Inline(InlineValueType::Pointer) => Some("int".into()),
             ScalarType::Inline(inline) => self.inline_symbol(inline).ok(),
         }
     }

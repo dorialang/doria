@@ -317,6 +317,14 @@ final class __DoriaArrayRegion implements Countable
      * (`__DoriaCompanion`). Each read and write goes to that memory.
      */
     private ?array $foreign = null;
+    /**
+     * For a region over a fixed-length array field of a foreign struct or
+     * union: `[byteOffset, codec, outer, outerIndex]`. The field lies
+     * `byteOffset` bytes into the C-layout bytes `$bytes` names in place,
+     * or, when `outer` is a region, into element `outerIndex` of `outer`.
+     */
+    private ?array $field = null;
+    private mixed $bytes = null;
 
     private function __construct(private readonly int $offset, private readonly int $length,
         private readonly bool $writable) {}
@@ -357,7 +365,52 @@ final class __DoriaArrayRegion implements Countable
         return $region;
     }
 
+    /**
+     * The region over the `$length` elements of the array field `$offset`
+     * bytes into the foreign struct or union whose bytes `$bytes` holds in
+     * place.
+     */
+    public static function ofField(string &$bytes, int $offset, array $codec, int $length,
+        bool $writable): self
+    {
+        $region = new self(0, $length, $writable);
+        $region->values = [];
+        $region->bytes = &$bytes;
+        $region->field = [$offset, $codec, null, 0];
+        return $region;
+    }
+
+    /**
+     * As `ofField`, for the foreign struct or union element `$index` of the
+     * typed array region `$outer`. An index out of bounds panics with
+     * P1310.
+     */
+    public static function ofElementField(self $outer, int $index, int $offset, array $codec,
+        int $length, bool $writable, int $start, int $end, string $callable): self
+    {
+        $outer->checkIndex($index, $start, $end, $callable);
+        $region = new self(0, $length, $writable);
+        $region->values = [];
+        $region->field = [$offset, $codec, $outer, $index];
+        return $region;
+    }
+
     public function count(): int { return $this->length; }
+
+    /** A region over this one's storage: `$offset` elements in, `$length` long. */
+    private function within(int $offset, int $length, bool $writable): self
+    {
+        $region = new self($this->offset + $offset, $length, $writable);
+        if ($writable || $this->field !== null) {
+            $region->values = &$this->values;
+        } else {
+            $region->values = $this->values;
+        }
+        $region->foreign = $this->foreign;
+        $region->field = $this->field;
+        $region->bytes = &$this->bytes;
+        return $region;
+    }
 
     /**
      * The region of `$length` elements from `$offset` in this one's storage
@@ -365,9 +418,8 @@ final class __DoriaArrayRegion implements Countable
      */
     public function __doriaView(int $offset, int $length, bool $writable): self
     {
-        $region = new self($this->offset + $offset, $length, $writable);
+        $region = $this->within($offset, $length, $writable);
         $region->values = &$this->values;
-        $region->foreign = $this->foreign;
         return $region;
     }
 
@@ -380,7 +432,7 @@ final class __DoriaArrayRegion implements Countable
     /** The region's elements, in order. */
     public function __doriaElements(): array
     {
-        if ($this->foreign !== null) {
+        if ($this->foreign !== null || $this->field !== null) {
             $elements = [];
             for ($index = 0; $index < $this->length; $index++) { $elements[] = $this->read($index); }
             return $elements;
@@ -396,6 +448,11 @@ final class __DoriaArrayRegion implements Countable
 
     private function read(int $index): mixed
     {
+        if ($this->field !== null) {
+            [$offset, $codec, $outer, $outerIndex] = $this->field;
+            $bytes = $outer === null ? $this->bytes : $outer->read($outerIndex);
+            return __DoriaCLayout::field($bytes, $offset + ($this->offset + $index) * $codec[2], $codec);
+        }
         if ($this->foreign === null) { return $this->values[$this->offset + $index]; }
         [$address, $codec] = $this->foreign;
         return __DoriaCompanion::element($codec, $address + ($this->offset + $index) * $codec[2]);
@@ -403,6 +460,18 @@ final class __DoriaArrayRegion implements Countable
 
     private function write(int $index, mixed $value): void
     {
+        if ($this->field !== null) {
+            [$offset, $codec, $outer, $outerIndex] = $this->field;
+            $at = $offset + ($this->offset + $index) * $codec[2];
+            if ($outer === null) {
+                __DoriaCLayout::setField($this->bytes, $at, $codec, $value);
+                return;
+            }
+            $bytes = $outer->read($outerIndex);
+            __DoriaCLayout::setField($bytes, $at, $codec, $value);
+            $outer->write($outerIndex, $bytes);
+            return;
+        }
         if ($this->foreign === null) {
             $this->values[$this->offset + $index] = $value;
             return;
@@ -414,20 +483,14 @@ final class __DoriaArrayRegion implements Countable
     public function getRegion(int $offset, int $length, int $start, int $end, string $callable): self
     {
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
-        $region = new self($this->offset + $offset, $length, false);
-        $region->values = $this->values;
-        $region->foreign = $this->foreign;
-        return $region;
+        return $this->within($offset, $length, false);
     }
 
     public function getWritableRegion(int $offset, int $length, int $start, int $end, string $callable): self
     {
         if (!$this->writable) { throw new LogicException("MIR region upgraded readonly access"); }
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
-        $region = new self($this->offset + $offset, $length, true);
-        $region->values = &$this->values;
-        $region->foreign = $this->foreign;
-        return $region;
+        return $this->within($offset, $length, true);
     }
 
     /** Copies the leading elements of `source`; the count copied. */

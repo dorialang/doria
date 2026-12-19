@@ -4,9 +4,9 @@
 //! Each program the compiler accepts compiles to PHP and to a native
 //! executable. Both run and must print the same output, write the same
 //! errors and exit with the same status, unless the difference is listed in
-//! `DIFFERENCES` with its reason. A program PHP output rejects must be
-//! rejected with one of the diagnostics `PHP_REJECTIONS` lists; a program
-//! native output cannot build is skipped and counted.
+//! `DIFFERENCES` with its reason. PHP output builds every program native
+//! output builds; a program native output cannot build is skipped and
+//! counted.
 //!
 //! `DORIA_PHP_NATIVE_ONLY=<text>` compares only the programs whose path
 //! contains the text, `DORIA_PHP_NATIVE_REPORT=1` lists every program by
@@ -26,11 +26,6 @@ use std::time::{Duration, Instant};
 use doriac::backend::{self, BackendOutput, BackendTarget};
 use execution_directory::ExecutionDirectory;
 
-/// Diagnostics PHP output reports for programs PHP cannot run: E0784, the
-/// C values PHP output does not build yet, outside unsafe code and crossing
-/// into it.
-const PHP_REJECTIONS: &[&str] = &["E0784"];
-
 /// Programs whose PHP and native runs differ, and why.
 const DIFFERENCES: &[(&str, &str)] = &[];
 
@@ -45,8 +40,6 @@ enum Outcome {
     /// The compiler rejects the program, or native output cannot build it;
     /// the text says which.
     Skipped(String),
-    /// PHP output rejects the program with a diagnostic `PHP_REJECTIONS` lists.
-    RejectedByPhp(String),
     Failed(String),
     Same,
     Different(String),
@@ -169,21 +162,7 @@ fn compare(path: &Path) -> Outcome {
     };
     let php = match backend::emit(&hir, BackendTarget::Php) {
         Ok(output) => output,
-        Err(error) => {
-            let codes = error
-                .diagnostics
-                .iter()
-                .flatten()
-                .map(|diagnostic| diagnostic.code.to_string())
-                .collect::<Vec<_>>();
-            return if !codes.is_empty()
-                && codes.iter().all(|code| PHP_REJECTIONS.contains(&&**code))
-            {
-                Outcome::RejectedByPhp(codes.join(", "))
-            } else {
-                Outcome::Failed(error.message)
-            };
-        }
+        Err(error) => return Outcome::Failed(format!("PHP output: {}", error.message)),
     };
     let expected = match run_native(native) {
         Ok(run) => run,
@@ -213,7 +192,6 @@ fn php_output_runs_every_program_as_native_output_does() {
     let only = std::env::var("DORIA_PHP_NATIVE_ONLY").ok();
     let mut same = Vec::new();
     let mut skipped = Vec::new();
-    let mut rejected = Vec::new();
     let mut documented = Vec::new();
     let mut failures = Vec::new();
     let programs = programs()
@@ -258,7 +236,6 @@ fn php_output_runs_every_program_as_native_output_does() {
     for (display, outcome) in outcomes {
         match outcome {
             Outcome::Skipped(reason) => skipped.push(format!("{display}: {reason}")),
-            Outcome::RejectedByPhp(codes) => rejected.push(format!("{display}: {codes}")),
             Outcome::Same => same.push(display),
             Outcome::Different(detail) => {
                 match DIFFERENCES.iter().find(|(program, _)| *program == display) {
@@ -270,10 +247,9 @@ fn php_output_runs_every_program_as_native_output_does() {
         }
     }
     let mut report = format!(
-        "same behavior: {}\ndocumented differences: {}\nrejected by PHP output: {}\nskipped (rejected by the compiler or native output): {}\nfailing: {}\n",
+        "same behavior: {}\ndocumented differences: {}\nskipped (rejected by the compiler or native output): {}\nfailing: {}\n",
         same.len(),
         documented.len(),
-        rejected.len(),
         skipped.len(),
         failures.len(),
     );
@@ -284,9 +260,6 @@ fn php_output_runs_every_program_as_native_output_does() {
     if std::env::var_os("DORIA_PHP_NATIVE_REPORT").is_some() {
         for program in &same {
             eprintln!("same: {program}");
-        }
-        for program in &rejected {
-            eprintln!("rejected by PHP output: {program}");
         }
         for program in &skipped {
             eprintln!("skipped: {program}");

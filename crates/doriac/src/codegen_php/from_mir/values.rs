@@ -341,16 +341,22 @@ impl Walk<'_, '_> {
             Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
             Statement::DropInlineValue { local, ty, .. } => self.drop_inline_value(*local, *ty)?,
             Statement::Pointer {
-                target,
-                operation,
+                target, operation, ..
+            } => self.host_pointer(*target, operation)?,
+            Statement::ForeignField {
+                aggregate,
+                offset,
+                access,
                 span,
-            } => self.host_pointer(*target, operation, *span)?,
+            } => self.foreign_field(aggregate, *offset, access, *span)?,
+            // A foreign call runs only in unsafe code, which the native
+            // companion library runs, and only companion entries exchange
+            // slot records with the host.
             Statement::ForeignCall { .. }
-            | Statement::ForeignField { .. }
             | Statement::HostRecord { .. }
             | Statement::RegionSlot { .. }
             | Statement::CallHost { .. } => {
-                return super::rejections::foreign_code(self.function.source_span)
+                return malformed("code PHP runs calls C or exchanges slot records")
             }
             Statement::DropError { local } => {
                 let local = self.local(*local)?;
@@ -433,9 +439,8 @@ impl Walk<'_, '_> {
             Rvalue::NullablePayloadEnum(value) => self.nullable_payload_enum(value),
             Rvalue::Function(value) => self.function_value(value),
             Rvalue::NullableFunction(value) => self.nullable_function(value),
-            Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
-                super::rejections::foreign_code(self.function.source_span)
-            }
+            Rvalue::ForeignAggregate(value) => self.foreign_aggregate(value),
+            Rvalue::NullableForeignAggregate(value) => self.nullable_foreign_aggregate(value),
             Rvalue::SharedReference(value) => self.shared_reference(value),
             Rvalue::WeakReference(value) => self.weak_reference(value),
             Rvalue::NullableSharedReference(value) => self.nullable_shared_reference(value),
@@ -575,9 +580,6 @@ impl Walk<'_, '_> {
                 value_span,
                 boundary,
             } => {
-                if boundary.is_some() {
-                    return super::rejections::foreign_code(self.function.source_span);
-                }
                 let source = value.ty();
                 let value = self.integer(value)?;
                 // A PHP integer already holds every value of a narrower type
@@ -590,8 +592,18 @@ impl Walk<'_, '_> {
                 if widens {
                     return Ok(value);
                 }
+                // A conversion to a C boundary type that does not fit this
+                // target panics with P1701 (Decision 0148 section 5).
+                let code = if boundary.is_some() {
+                    format!(
+                        ", {}",
+                        emit_php_string_literal(crate::foreign::BOUNDARY_CONVERSION_PANIC_CODE)
+                    )
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "__doria_integer_convert({value}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    "__doria_integer_convert({value}, {}, {}, {}, {}, {}, {}, {}, {}, {}{code})",
                     source.bit_width(),
                     source.is_signed(),
                     ty.bit_width(),
@@ -783,6 +795,11 @@ impl Walk<'_, '_> {
                     ScalarType::Enum(_) if !ordering => {
                         Ok(format!("{left} {} {right}", comparison(*op)))
                     }
+                    ScalarType::Inline(crate::inline_value::InlineValueType::Pointer)
+                        if !ordering =>
+                    {
+                        Ok(format!("{left} {} {right}", comparison(*op)))
+                    }
                     ScalarType::Inline(_) if !ordering => {
                         let negate = if *op == CompareOp::NotEqual { "!" } else { "" };
                         Ok(format!("{negate}__doria_equal({left}, {right})"))
@@ -939,8 +956,9 @@ impl Walk<'_, '_> {
             | BoolExpression::PayloadEnumIsCase { .. }
             | BoolExpression::NullablePayloadEnumCompare { .. }
             | BoolExpression::NullablePayloadEnumIsPresent(_) => self.payload_enum_bool(value),
-            BoolExpression::NullableForeignAggregateIsPresent(_) => {
-                super::rejections::foreign_code(self.function.source_span)
+            BoolExpression::NullableForeignAggregateIsPresent(value) => {
+                let value = self.nullable_foreign_aggregate(value)?;
+                Ok(format!("{value} !== null"))
             }
             BoolExpression::NullableFunctionIsPresent(value) => {
                 let value = self.nullable_function(value)?;
@@ -1353,8 +1371,16 @@ impl Walk<'_, '_> {
                     _ => malformed("only int and float parse"),
                 }
             }
-            NullableScalarExpression::TryConvert { .. } => {
-                super::rejections::foreign_code(self.function.source_span)
+            NullableScalarExpression::TryConvert { ty, value, .. } => {
+                let source = value.ty();
+                let value = self.integer(value)?;
+                Ok(format!(
+                    "__doria_integer_try_convert({value}, {}, {}, {}, {})",
+                    source.bit_width(),
+                    source.is_signed(),
+                    ty.bit_width(),
+                    ty.is_signed(),
+                ))
             }
             NullableScalarExpression::TransferGroupKey { group, key } => Ok(format!(
                 "{}->__doriaHostedGroup()->observed({})",

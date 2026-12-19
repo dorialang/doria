@@ -54,8 +54,6 @@ pub(super) struct ForeignState {
     /// Each name of a C-callable function used as a value, by its span, with the
     /// function's canonical name (section 12).
     pub(super) c_abi_function_values: HashMap<Span, String>,
-    /// Each read of a foreign aggregate's `SIZE` or `ALIGNMENT`, by span.
-    pub(super) layout_constants: HashSet<Span>,
     /// Each unsafe context outside every other one, by the span MIR
     /// lowering sees (sections 22 and 23).
     pub(super) unsafe_contexts: HashMap<Span, UnsafeContextFact>,

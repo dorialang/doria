@@ -624,7 +624,6 @@ fn void_program() -> Program {
         escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
-        foreign_values: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

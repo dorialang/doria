@@ -144,6 +144,12 @@ DrStringV1 *dr_v1_string_from_utf8(const char *bytes, size_t length);
 const uint8_t *dr_v1_string_data(const DrStringV1 *string);
 size_t dr_v1_string_length(const DrStringV1 *string);
 void dr_v1_string_release(DrStringV1 *string);
+uint8_t *dr_v2_c_string_try_from(const void *frame, const DrStringV1 *value);
+uint8_t *dr_v2_utf16_string_try_from(const void *frame, const DrStringV1 *value);
+void dr_v1_foreign_string_free(uint8_t *buffer);
+DrStringV1 *dr_v2_string_from_utf16(const void *frame, const uint16_t *data);
+size_t dr_v1_source_excerpt(const uint8_t *text, size_t text_length, size_t start, size_t end,
+    uint8_t *out, size_t capacity);
 size_t dr_v1_bytes_length(const DrBytesV1 *bytes);
 const uint8_t *dr_v1_bytes_data(const DrBytesV1 *bytes);
 void dr_v1_bytes_free(DrBytesV1 *bytes);
