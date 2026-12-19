@@ -1239,22 +1239,10 @@ function main(): void {
     for &profile in doriac::backend::NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&program, profile, expected);
     }
-    let diagnostics = doriac::compile_source(
-        "nullable-string-destinations.doria",
-        source,
-        doriac::backend::BackendTarget::Php,
-    )
-    .expect_err("Unicode String intrinsics retain their explicit PHP backend boundary");
-    assert!(diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "B2501"));
-    let php_source = source.replace(
-        "String::trim(\" trimmed \")",
-        "sprintf(\"%s\", \"trimmed\")",
-    );
+    // PHP output trims over the native runtime's Unicode tables.
     let artifact = doriac::compile_source(
         "nullable-string-destinations.doria",
-        &php_source,
+        source,
         doriac::backend::BackendTarget::Php,
     )
     .unwrap();

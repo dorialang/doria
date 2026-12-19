@@ -7,8 +7,6 @@ use crate::diagnostics::Diagnostic;
 use crate::mir;
 use crate::source::Span;
 
-/// Unicode text operations PHP keeps exactly only with optional extensions.
-const STRING_RUNTIME: &str = "B2501";
 /// Collection and ownership shapes PHP's arrays and references cannot keep.
 const COLLECTION: &str = "B2301";
 /// Class constants PHP reserves the name of.
@@ -17,30 +15,14 @@ const CONSTANT: &str = "B2001";
 const ENUM_CORE: &str = "B4601";
 const ENUM_CORE_TITLE: &str = "PHP Target Cannot Order Or Hash Enum Values Yet";
 
-fn refuse<T>(code: &'static str, feature: String, extensions: bool, span: Span) -> Emit<T> {
+fn refuse<T>(code: &'static str, feature: String, span: Span) -> Emit<T> {
     Err(Gap::Unsupported(vec![Diagnostic::new(
         code,
         format!(
-            "PHP compatibility backend cannot preserve {feature} exactly{}; use the `native` or `debug` target for this valid Doria program",
-            if extensions { " without optional extensions" } else { "" }
+            "PHP compatibility backend cannot preserve {feature} exactly; use the `native` or `debug` target for this valid Doria program"
         ),
         span,
     )]))
-}
-
-/// A `String` operation other than hashing and `String::fromBytes`.
-pub(super) fn string_operation<T>(call: &mir::StringIntrinsicCall) -> Emit<T> {
-    use mir::StringIntrinsicKind as Kind;
-    let feature = match call.kind {
-        Kind::GraphemeBoundaryAfter | Kind::TextBetween => {
-            "String intrinsic property `graphemes`".to_string()
-        }
-        kind if kind.is_property() => {
-            format!("String intrinsic property `{}`", kind.source_name())
-        }
-        kind => format!("Unicode String operation `String::{}`", kind.source_name()),
-    };
-    refuse(STRING_RUNTIME, feature, true, call.span)
 }
 
 /// The C values the program's own code holds outside unsafe code. PHP
@@ -119,7 +101,6 @@ pub(super) fn array_region<T>(span: Span) -> Emit<T> {
     refuse(
         COLLECTION,
         "typed array regions (`ArrayRegion<T>` and `WritableArrayRegion<T>`)".into(),
-        false,
         span,
     )
 }
@@ -159,7 +140,6 @@ pub(super) fn check(context: &super::Context<'_>) -> Emit<()> {
                 "class constant `{}` because PHP reserves `class` for class-name fetching",
                 constant.name
             ),
-            false,
             constant.source_span,
         );
     }

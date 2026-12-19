@@ -64,10 +64,9 @@ function main(): int
 }
 
 #[test]
-fn accepts_programs_the_php_backend_rejects() {
-    let php_diagnostics = doriac::compile_source_to_php("test.doria", STRING_LENGTH_SOURCE)
-        .expect_err("string measurement remains unsupported by the PHP backend");
-    assert_eq!(php_diagnostics[0].code, "B2501");
+fn runs_string_measurements_as_the_php_backend_does() {
+    doriac::compile_source_to_php("test.doria", STRING_LENGTH_SOURCE)
+        .expect("PHP output measures strings by grapheme clusters too");
 
     let debug = doriac::compile_source_to_debug("test.doria", STRING_LENGTH_SOURCE)
         .expect("the measurement is valid Doria and must run on the debug target");

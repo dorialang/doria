@@ -1604,8 +1604,10 @@ fn standard_transfer_lowering_calls_the_shared_runtime_without_whole_buffer_intr
         );
         for forbidden in [
             doriac::native_abi::READ_STDIN_BYTES,
-            doriac::native_abi::WRITE_STDOUT_BYTES,
-            doriac::native_abi::WRITE_STDERR_BYTES,
+            // The shared runtime's whole-buffer writes, which no compiler
+            // output names any more.
+            "dr_v2_write_stdout_bytes",
+            "dr_v2_write_stderr_bytes",
             doriac::native_abi::BYTES_COPY,
             doriac::native_abi::BYTES_ALLOCATE,
         ] {

@@ -2514,13 +2514,10 @@ function measure(string $text): int
     doriac::check_source("test.doria", source)
         .expect("PHP compatibility limitations must not affect Doria checking");
 
-    let diagnostics = doriac::compile_source_to_php("test.doria", source)
-        .expect_err("PHP generation must reject a string measurement it cannot preserve");
-    assert_eq!(diagnostics[0].code, "B2501");
-    assert!(diagnostics[0]
-        .message
-        .contains("PHP compatibility backend cannot preserve"));
-    assert!(diagnostics[0].message.contains("String intrinsic property"));
+    let php = doriac::compile_source_to_php("test.doria", source)
+        .expect("PHP output measures strings over the native runtime's Unicode tables");
+    assert!(php.contains("__DoriaUnicode::count("), "{php}");
+    assert!(php.contains("final class __DoriaUnicodeTables"));
 }
 
 #[test]

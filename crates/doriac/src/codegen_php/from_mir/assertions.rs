@@ -54,10 +54,8 @@ function __doria_assertion_quote(string $value): string
 
 function __doria_assertion_difference(string $actual, string $expected, int $mode): string
 {
-    preg_match_all('/\X/u', $actual, $actualMatches);
-    preg_match_all('/\X/u', $expected, $expectedMatches);
-    $actualGraphemes = $actualMatches[0];
-    $expectedGraphemes = $expectedMatches[0];
+    $actualGraphemes = __DoriaUnicode::split($actual, "");
+    $expectedGraphemes = __DoriaUnicode::split($expected, "");
     $common = min(count($actualGraphemes), count($expectedGraphemes));
     $actualSkip = $mode === 2 ? count($actualGraphemes) - $common : 0;
     $expectedSkip = $mode === 2 ? count($expectedGraphemes) - $common : 0;

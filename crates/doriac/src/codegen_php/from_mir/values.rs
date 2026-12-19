@@ -985,12 +985,20 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A compiler-known string operation. PHP keeps the Unicode text
-    /// operations exactly only with optional extensions, so it refuses them
-    /// (B2501); the hash a Hashable contract reads is FNV-1a over the UTF-8
-    /// bytes, as native output computes it, and `String::fromBytes`
-    /// validates through the byte runtime.
+    /// A compiler-known string operation. The Unicode operations run over
+    /// the tables generated from the native runtime's Unicode data
+    /// (`codegen_php::unicode`); the hash a Hashable contract reads is
+    /// FNV-1a over the UTF-8 bytes, as native output computes it, and
+    /// `String::fromBytes` validates through the byte runtime.
     pub(super) fn string_intrinsic(&mut self, call: &mir::StringIntrinsicCall) -> Emit<String> {
+        use mir::StringIntrinsicKind as Kind;
+        if let Some(text) = self.unicode_operation(call)? {
+            self.context.uses_unicode.set(true);
+            return Ok(text);
+        }
+        if call.kind == Kind::AssertionDifference {
+            self.context.uses_unicode.set(true);
+        }
         match (call.kind, call.args.as_slice()) {
             (mir::StringIntrinsicKind::Hash, [text]) => {
                 Ok(format!("__doria_string_hash({})", self.rvalue(text)?))
@@ -1016,7 +1024,7 @@ impl Walk<'_, '_> {
                     mir::StringIntrinsicKind::AssertionCollectionPresentation => {
                         "__doria_assertion_collection_presentation"
                     }
-                    _ => return super::rejections::string_operation(call),
+                    _ => return malformed("a string intrinsic has another number of arguments"),
                 };
                 let args = args
                     .iter()
@@ -1025,6 +1033,156 @@ impl Walk<'_, '_> {
                 Ok(format!("{function}({})", args.join(", ")))
             }
         }
+    }
+
+    /// A Unicode `String` operation as PHP, `None` for the other string
+    /// intrinsics.
+    fn unicode_operation(&mut self, call: &mir::StringIntrinsicCall) -> Emit<Option<String>> {
+        use mir::StringIntrinsicKind as Kind;
+        let unicode = |method: &str, arguments: &[String]| {
+            format!("__DoriaUnicode::{method}({})", arguments.join(", "))
+        };
+        if matches!(
+            call.kind,
+            Kind::Hash
+                | Kind::FromBytes
+                | Kind::AssertionQuote
+                | Kind::AssertionDifference
+                | Kind::AssertionBytesDifference
+                | Kind::AssertionCountDifference
+                | Kind::AssertionErrorPresentation
+                | Kind::AssertionCollectionPresentation
+        ) {
+            return Ok(None);
+        }
+        let args = call
+            .args
+            .iter()
+            .map(|arg| self.rvalue(arg))
+            .collect::<Emit<Vec<_>>>()?;
+        let span = call.span;
+        let operation = format!(
+            "{}, {}",
+            self.location(span, span.start),
+            self.location(span, span.end)
+        );
+        // A panic points at the argument it is about, as native output's
+        // does, or at the operation when MIR records no argument span.
+        let argument = |walk: &Self, index: usize| -> Emit<String> {
+            let argument = call.argument_spans.get(index).copied().unwrap_or(span);
+            Ok(format!(
+                "{}, {}",
+                walk.location(argument, argument.start),
+                walk.location(argument, argument.end)
+            ))
+        };
+        let text = match (call.kind, args.as_slice()) {
+            (Kind::GraphemeLength, [text]) => unicode("count", &[text.clone()]),
+            (Kind::DisplayWidth, [text]) => unicode("displayWidth", &[text.clone()]),
+            (Kind::GraphemeBoundaryAfter, [text, offset]) => {
+                unicode("boundaryAfter", &[text.clone(), offset.clone()])
+            }
+            (Kind::TextBetween, [text, start, end]) => {
+                unicode("between", &[text.clone(), start.clone(), end.clone()])
+            }
+            (Kind::ByteLength, [text]) => format!("strlen({text})"),
+            (Kind::IsEmpty, [text]) => format!("({text} === \"\")"),
+            (Kind::ToBytes, [text]) => format!(
+                "__DoriaBytes::__doriaFromText({text}, {operation}, {})",
+                self.callable
+            ),
+            (Kind::Trim | Kind::TrimStart | Kind::TrimEnd, [text]) => {
+                let mode = match call.kind {
+                    Kind::Trim => "0",
+                    Kind::TrimStart => "1",
+                    _ => "2",
+                };
+                unicode("trim", &[text.clone(), mode.into()])
+            }
+            (Kind::Lower | Kind::Upper, [text]) => {
+                let mapping = if call.kind == Kind::Lower { "0" } else { "1" };
+                unicode("mapCase", &[text.clone(), mapping.into()])
+            }
+            (Kind::LowerFirst | Kind::UpperFirst, [text]) => {
+                let mapping = if call.kind == Kind::LowerFirst {
+                    "0"
+                } else {
+                    "1"
+                };
+                unicode("mapFirstCase", &[text.clone(), mapping.into()])
+            }
+            (Kind::Contains, [text, needle]) => {
+                unicode("contains", &[text.clone(), needle.clone()])
+            }
+            (Kind::StartsWith, [text, needle]) => {
+                unicode("startsWith", &[text.clone(), needle.clone()])
+            }
+            (Kind::EndsWith, [text, needle]) => {
+                unicode("endsWith", &[text.clone(), needle.clone()])
+            }
+            (Kind::ContainsIgnoreCase, [text, needle]) => format!(
+                "({} !== [])",
+                unicode("foldedMatches", &[text.clone(), needle.clone()])
+            ),
+            (Kind::StartsWithIgnoreCase, [text, needle]) => {
+                unicode("startsWithIgnoringCase", &[text.clone(), needle.clone()])
+            }
+            (Kind::EndsWithIgnoreCase, [text, needle]) => {
+                unicode("endsWithIgnoringCase", &[text.clone(), needle.clone()])
+            }
+            (Kind::EqualsIgnoreCase, [left, right]) => {
+                unicode("equalsIgnoringCase", &[left.clone(), right.clone()])
+            }
+            (Kind::IndexOf | Kind::LastIndexOf, [text, needle]) => {
+                let last = if call.kind == Kind::LastIndexOf {
+                    "true"
+                } else {
+                    "false"
+                };
+                unicode("indexOf", &[text.clone(), needle.clone(), last.into()])
+            }
+            (Kind::IndexOfIgnoreCase | Kind::LastIndexOfIgnoreCase, [text, needle]) => {
+                let last = if call.kind == Kind::LastIndexOfIgnoreCase {
+                    "true"
+                } else {
+                    "false"
+                };
+                unicode(
+                    "indexOfIgnoringCase",
+                    &[text.clone(), needle.clone(), last.into()],
+                )
+            }
+            (Kind::CountOccurrences, [text, needle]) => {
+                unicode("countOccurrences", &[text.clone(), needle.clone()])
+            }
+            (Kind::Replace, [text, search, replacement]) => unicode(
+                "replace",
+                &[text.clone(), search.clone(), replacement.clone()],
+            ),
+            (Kind::Split, [text, separator]) => {
+                unicode("split", &[text.clone(), separator.clone()])
+            }
+            (Kind::Join, [separator, values]) => format!("implode({separator}, {values})"),
+            (Kind::Slice, [text, start, length]) => format!(
+                "__doria_string_slice({text}, {start}, {length}, {operation}, {}, {})",
+                argument(self, 2)?,
+                self.callable
+            ),
+            (Kind::Repeat, [text, count]) => format!(
+                "__doria_string_repeat({text}, {count}, {operation}, {}, {})",
+                argument(self, 1)?,
+                self.callable
+            ),
+            (Kind::PadStart | Kind::PadEnd, [text, length, padding]) => format!(
+                "__doria_string_pad({text}, {length}, {padding}, {}, {operation}, {}, {}, {})",
+                call.kind == Kind::PadStart,
+                argument(self, 1)?,
+                argument(self, 2)?,
+                self.callable
+            ),
+            _ => return malformed("a string operation has another number of arguments"),
+        };
+        Ok(Some(text))
     }
 
     /// A format string and its arguments as PHP's sprintf reads them. A

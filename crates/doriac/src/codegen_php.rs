@@ -26,6 +26,7 @@ mod shared;
 mod standard_io;
 mod streams;
 mod term;
+mod unicode;
 
 const PHP_ERROR_CONTRACT: &str = r#"
 interface __DoriaErrorValue
@@ -974,6 +975,15 @@ function __doria_collection_set(array|SortedDictionary &$values, int|string $key
 
 "#;
 
+/// The PHP runtime of Doria's Unicode `String` operations and the tables it
+/// reads, which PHP output carries when a program runs one. Its tables come
+/// from `doria_unicode::tables`, the data the native runtime reads.
+pub fn unicode_runtime() -> String {
+    let mut output = String::new();
+    unicode::emit_runtime(&mut output);
+    output
+}
+
 /// The PHP text of a program, for inspection. Deployable PHP output that
 /// needs the shared runtime or a native companion library comes from
 /// [`generate_artifact`] and is published with `backend::publish_output`.
@@ -1023,6 +1033,9 @@ pub fn generate_artifact(
     output.push_str(core_collection::RUNTIME);
     output.push_str(from_mir::RUNTIME);
     output.push_str(from_mir::assertions::RUNTIME);
+    if text.uses_unicode {
+        unicode::emit_runtime(&mut output);
+    }
     output.push_str(from_mir::collections::RUNTIME);
     output.push_str(from_mir::mixed::RUNTIME);
     if let Some(runtime) = &runtime {
@@ -1121,6 +1134,11 @@ function __doria_panic(
     }
     [$title, $label, $why] = $__doria_catalogue[$code];
     if ($code === "P1501") { $why = $facts["conflictReason"][1]; }
+    if ($code === "P1203") {
+        $why = "`" . $facts["operation"][1] . "` was asked to extend `\"" . $facts["value"][1] . "\"` from "
+            . $facts["currentGraphemeLength"][1] . " to " . $facts["requestedGraphemeLength"][1]
+            . " graphemes,\nbut an empty padding string cannot add any graphemes.";
+    }
     [$sourcePath, $sourceText, $sourceStart] = __doria_source_location($start);
     [, , $sourceEnd] = __doria_source_location($end);
     $site = __doria_diagnostic_site($start, $end);

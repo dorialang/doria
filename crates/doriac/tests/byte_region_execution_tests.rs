@@ -1121,13 +1121,11 @@ function main(): void {
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&mir, profile, expected);
     }
-    // PHP has no string intrinsic properties yet, exactly as for `bytes`.
-    let errors = doriac::compile_source_to_php(PATH, &source)
-        .expect_err("PHP output rejects string intrinsic properties");
-    assert!(
-        errors.iter().any(|error| error.code == "B2501"),
-        "{errors:#?}"
-    );
+    // PHP output views the string's UTF-8 bytes the same way.
+    if let Some(output) = php(&source) {
+        assert_eq!(output.status.code(), Some(0), "{source}\n{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{source}");
+    }
 }
 
 #[test]

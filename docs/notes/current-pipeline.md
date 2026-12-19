@@ -54,8 +54,8 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   arguments, assignment places, concurrency and enum-core emitters, the
   HIR expression visitor and the per-site effect record of
   `executable_effects`. The PHP-only rejections live in
-  `codegen_php::from_mir::rejections` and read MIR: B2501 for the
-  Unicode `String` operations, B2301 for typed array regions, B2001 for
+  `codegen_php::from_mir::rejections` and read MIR: B2301 for typed
+  array regions, B2001 for
   a class constant named `class`, and B4601 for a `Set`, `Dictionary` or
   `SortedDictionary` keyed by an enum, and E0784 for foreign values
   outside unsafe code: C boundary values, pointers, foreign strings,
@@ -90,7 +90,20 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   a PHP `int` holding its address), calls an extern declaration's
   function through its binding entry, and continues a `return` that
   leaves unsafe code. Host operations inside unsafe code still report
-  E0784.
+  E0784. Every `String` operation runs in PHP output with the native
+  runtime's results (Andrew, 2026-12-18: generated grapheme tables):
+  `codegen_php::unicode` carries tables generated at compile time from
+  `doria_unicode::tables`, the Unicode 17.0.0 data the native runtime
+  reads (grapheme break, Indic conjunct break, Extended_Pictographic,
+  widths, white space, cased and case-ignorable sets, and full
+  lowercase, uppercase and folding), and implements UAX #29
+  segmentation, display width, trimming, case mapping with final sigma,
+  grapheme-aligned search, splitting, slicing, padding and repetition
+  over them, with the native panics (P1201 to P1205). B2501 is retired.
+  `php_unicode_tests` fails when the PHP tables carry another Unicode
+  version, when a code point's case mapping differs from the native
+  runtime's, or when segmentation, width or case mapping of a 40,000-text
+  corpus differs.
   The static `__DoriaValueResult` channel, the field-argument entries and
   the `__DoriaCell` slot carriers are gone from the PHP runtime: a stream
   read or write returns its outcome value, a readiness set's pending

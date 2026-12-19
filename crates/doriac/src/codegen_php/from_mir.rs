@@ -67,6 +67,9 @@ pub(super) struct ProgramText {
     /// The PHP function of each companion callback, in plan order: the
     /// C-callable function C calls through it.
     pub(super) callbacks: Vec<String>,
+    /// Whether the program runs a Unicode `String` operation
+    /// (`codegen_php::unicode`).
+    pub(super) uses_unicode: bool,
 }
 
 /// Program-wide facts every function body reads.
@@ -98,6 +101,9 @@ pub(super) struct Context<'a> {
     /// Whether a construction supplies property values, whose helpers the
     /// declarations then carry.
     pub(super) supplies_property_values: Cell<bool>,
+    /// Whether code runs a Unicode `String` operation, whose tables and
+    /// operations the runtime then carries.
+    pub(super) uses_unicode: Cell<bool>,
 }
 
 impl<'a> Context<'a> {
@@ -525,6 +531,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         }),
         native_standard_io: Cell::new(false),
         supplies_property_values: Cell::new(false),
+        uses_unicode: Cell::new(false),
     };
     let mut declarations = String::new();
     rejections::check(&context)?;
@@ -617,6 +624,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         entry,
         native_standard_io: context.native_standard_io.get(),
         callbacks,
+        uses_unicode: context.uses_unicode.get(),
     })
 }
 

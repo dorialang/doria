@@ -29,7 +29,7 @@ use execution_directory::ExecutionDirectory;
 /// Diagnostics PHP output reports for programs PHP cannot run: the PHP-only
 /// rejections and E0784, the unsafe code the native companion library does
 /// not run for PHP output yet.
-const PHP_REJECTIONS: &[&str] = &["B1301", "B2001", "B2301", "B2501", "B4601", "E0784"];
+const PHP_REJECTIONS: &[&str] = &["B1301", "B2001", "B2301", "B4601", "E0784"];
 
 /// Programs whose PHP and native runs differ, and why.
 const DIFFERENCES: &[(&str, &str)] = &[];

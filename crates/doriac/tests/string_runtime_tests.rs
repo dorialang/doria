@@ -1,4 +1,4 @@
-use doriac::backend::{BackendTarget, CompileOptions};
+use doriac::backend::{BackendOutput, BackendTarget, CompileOptions};
 use doriac::diagnostics::{Diagnostic, DiagnosticKind, FixApplicability};
 
 fn diagnostics(source: &str) -> Vec<Diagnostic> {
@@ -144,17 +144,17 @@ function main(): void
 }
 
 #[test]
-fn php_backend_refuses_string_intrinsics_instead_of_changing_semantics() {
-    let error = doriac::compile_source_with_options(
+fn php_backend_runs_string_intrinsics_with_the_native_unicode_semantics() {
+    let output = doriac::compile_source_with_options(
         "string-runtime.doria",
         r#"function main(): void throws Doria\Std\Io\IoError { echo String::upper("Straße"); }"#,
         CompileOptions::new(BackendTarget::Php),
     )
-    .expect_err("PHP must refuse Unicode String intrinsics it cannot preserve");
-
-    assert!(error.iter().any(|diagnostic| {
-        diagnostic.code == "B2501" && diagnostic.kind == DiagnosticKind::Backend
-    }));
+    .expect("PHP output maps case over the native runtime's Unicode tables");
+    let BackendOutput::Text { contents, .. } = output else {
+        panic!("a program without native storage is plain PHP text: {output:?}");
+    };
+    assert!(contents.contains("__DoriaUnicode::mapCase("), "{contents}");
 }
 
 #[test]

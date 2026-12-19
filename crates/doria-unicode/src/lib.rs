@@ -20,6 +20,8 @@ use icu_properties::{
 use icu_segmenter::GraphemeClusterSegmenter;
 use writeable::Writeable;
 
+pub mod tables;
+
 pub const UNICODE_VERSION: &str = "17.0.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
