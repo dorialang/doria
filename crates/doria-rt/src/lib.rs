@@ -3572,18 +3572,71 @@ unsafe fn render_runtime_where(frame: *const DrStackFrameV2, primary_label: &[u8
         return;
     }
     let source = core::slice::from_raw_parts((*frame).source_text, (*frame).source_text_length);
+    let gutter = excerpt_gutter(source, (*frame).active_span_end);
+    excerpt_lines(
+        source,
+        (*frame).active_span_start,
+        (*frame).active_span_end,
+        |line_number, marker_offset, marker_width, visible| {
+            let digits = decimal_digits(line_number);
+            if line_number == line {
+                write_panic_fragment(b"\n\n");
+            } else {
+                write_panic_fragment(b"\n");
+            }
+            for _ in digits..gutter {
+                write_panic_fragment(b" ");
+            }
+            write_usize(line_number);
+            if let Some(visible) = visible {
+                write_panic_fragment(source_excerpt::GUTTER_GAP.as_bytes());
+                visible(&mut |bytes| write_panic_fragment(bytes));
+            }
+            write_panic_fragment(b"\n");
+            for _ in 0..(gutter + source_excerpt::GUTTER_GAP.len() + marker_offset) {
+                write_panic_fragment(b" ");
+            }
+            for _ in 0..marker_width {
+                write_panic_fragment(b"^");
+            }
+            if line_number == line {
+                write_panic_fragment(b"\n");
+                for _ in 0..(gutter + source_excerpt::GUTTER_GAP.len() + marker_offset) {
+                    write_panic_fragment(b" ");
+                }
+                write_panic_fragment(primary_label);
+            }
+        },
+    );
+}
+
+/// The gutter width of an excerpt of `source` whose span ends at `end`.
+fn excerpt_gutter(source: &[u8], end: usize) -> usize {
+    let final_line = unsafe { source_line(source.as_ptr(), source.len(), end) };
+    decimal_digits(final_line).max(source_excerpt::MINIMUM_GUTTER_WIDTH)
+}
+
+/// Each line of the excerpt of `source` that marks `start..end`, as a panic
+/// report's `Where` shows it: the line's number, the marker's offset and
+/// width, and the writer of its visible text, `None` when it shows none.
+/// Nothing when `source` is not UTF-8.
+fn excerpt_lines(
+    source: &[u8],
+    start: usize,
+    end: usize,
+    mut each: impl FnMut(usize, usize, usize, Option<&dyn Fn(&mut dyn FnMut(&[u8]))>),
+) {
     let Ok(text) = core::str::from_utf8(source) else {
         return;
     };
-    let start = (*frame).active_span_start.min(source.len());
-    let end = (*frame).active_span_end.max(start).min(source.len());
-    let mut line_number = line;
+    let start = start.min(source.len());
+    let end = end.max(start).min(source.len());
+    let mut line_number = unsafe { source_line(source.as_ptr(), source.len(), start) };
     let mut line_start = source[..start]
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |index| index + 1);
-    let final_line = source_line(source.as_ptr(), source.len(), end);
-    let gutter = decimal_digits(final_line).max(source_excerpt::MINIMUM_GUTTER_WIDTH);
+    let final_line = unsafe { source_line(source.as_ptr(), source.len(), end) };
     while line_number <= final_line && line_start <= source.len() {
         let untrimmed_end = source[line_start..]
             .iter()
@@ -3600,34 +3653,13 @@ unsafe fn render_runtime_where(frame: *const DrStackFrameV2, primary_label: &[u8
             doria_unicode::grapheme_boundaries,
             UnicodeWidthStr::width,
         );
-        let digits = decimal_digits(line_number);
-        if line_number == line {
-            write_panic_fragment(b"\n\n");
-        } else {
-            write_panic_fragment(b"\n");
-        }
-        for _ in digits..gutter {
-            write_panic_fragment(b" ");
-        }
-        write_usize(line_number);
-        if !excerpt.is_empty() {
-            write_panic_fragment(source_excerpt::GUTTER_GAP.as_bytes());
-            excerpt.write(|bytes| write_panic_fragment(bytes));
-        }
-        write_panic_fragment(b"\n");
-        for _ in 0..(gutter + source_excerpt::GUTTER_GAP.len() + excerpt.marker_offset) {
-            write_panic_fragment(b" ");
-        }
-        for _ in 0..excerpt.marker_width {
-            write_panic_fragment(b"^");
-        }
-        if line_number == line {
-            write_panic_fragment(b"\n");
-            for _ in 0..(gutter + source_excerpt::GUTTER_GAP.len() + excerpt.marker_offset) {
-                write_panic_fragment(b" ");
-            }
-            write_panic_fragment(primary_label);
-        }
+        let visible = |write: &mut dyn FnMut(&[u8])| excerpt.write(|bytes| write(bytes));
+        each(
+            line_number,
+            excerpt.marker_offset,
+            excerpt.marker_width,
+            (!excerpt.is_empty()).then_some(&visible as &dyn Fn(&mut dyn FnMut(&[u8]))),
+        );
         let next_line_start = source[line_start..]
             .iter()
             .position(|byte| *byte == b'\n')
@@ -3638,6 +3670,56 @@ unsafe fn render_runtime_where(frame: *const DrStackFrameV2, primary_label: &[u8
         line_start = next_line_start;
         line_number += 1;
     }
+}
+
+/// The excerpt of the `text_length` bytes at `text` that marks
+/// `start..end`, for a host that renders a panic the native companion
+/// library reports at a site of its own (Decision 0148 section 23): the
+/// lines the native report shows under `Where`. Written to `out` as native
+/// 64-bit words: the gutter width, then per line its number, the marker's
+/// offset and width, and the length of its visible text followed by that
+/// text. Writes what fits in `capacity` bytes and returns the full length.
+///
+/// # Safety
+/// `text` addresses `text_length` readable bytes, and `out` is null or
+/// addresses `capacity` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_source_excerpt(
+    text: *const u8,
+    text_length: usize,
+    start: usize,
+    end: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let source = if text.is_null() || text_length == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(text, text_length)
+    };
+    // Every byte counts toward the length; those that fit are written.
+    let mut length = 0;
+    let mut put = |bytes: &[u8]| {
+        if !out.is_null() && length < capacity {
+            let fits = bytes.len().min(capacity - length);
+            ptr::copy_nonoverlapping(bytes.as_ptr(), out.add(length), fits);
+        }
+        length += bytes.len();
+    };
+    put(&(excerpt_gutter(source, end) as u64).to_ne_bytes());
+    excerpt_lines(source, start, end, |line, offset, width, visible| {
+        let mut text_length = 0;
+        if let Some(visible) = visible {
+            visible(&mut |bytes| text_length += bytes.len());
+        }
+        for word in [line, offset, width, text_length] {
+            put(&(word as u64).to_ne_bytes());
+        }
+        if let Some(visible) = visible {
+            visible(&mut |bytes| put(bytes));
+        }
+    });
+    length
 }
 
 unsafe fn source_line(source: *const u8, source_length: usize, offset: usize) -> usize {

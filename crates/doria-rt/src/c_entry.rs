@@ -58,6 +58,12 @@ fn current_thread() -> usize {
     }
 }
 
+/// Whether the calling thread is the thread running Doria code.
+pub(crate) fn on_doria_thread() -> bool {
+    let thread = DORIA_THREAD.load(Ordering::Relaxed);
+    thread != 0 && thread == current_thread()
+}
+
 /// Records the calling thread as the thread running Doria code. The process
 /// entry of a program with C-callable functions calls it before any Doria code.
 #[no_mangle]

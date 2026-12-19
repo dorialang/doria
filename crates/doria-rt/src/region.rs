@@ -74,7 +74,10 @@ pub extern "C" fn dr_v1_region_host() -> *mut DrRegionHostV1 {
 }
 
 /// Hands a validated panic to the attached host, which never returns.
-/// Returns when no host is attached.
+/// Returns when no host is attached, or when the panic happens on a thread
+/// other than the one the host attached on: the host runs only on its own
+/// thread, so the runtime reports such a panic itself, as native output
+/// does.
 pub(crate) unsafe fn report_to_host(
     frame: *const DrStackFrameV2,
     code: &[u8],
@@ -84,7 +87,7 @@ pub(crate) unsafe fn report_to_host(
     fact_count: usize,
 ) {
     let host = dr_v1_region_host();
-    if !host.is_null() {
+    if !host.is_null() && crate::c_entry::on_doria_thread() {
         ((*host).panic)(
             host,
             frame,
