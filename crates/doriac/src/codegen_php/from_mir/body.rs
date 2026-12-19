@@ -136,6 +136,11 @@ pub(super) struct Walk<'c, 'a> {
     pub(super) return_outputs: Vec<String>,
     /// Every variable name fields and parameters declare.
     declared: HashSet<String>,
+    /// Set while writing one host operation of an unsafe region (see
+    /// `host`): the targets of its terminator, in `Terminator::targets`
+    /// order. Each edge returns the index of its target, which the
+    /// companion continues at.
+    pub(super) host_targets: Option<Vec<BlockId>>,
 }
 
 /// The walk state a tentative expression changes, restored when the
@@ -941,7 +946,7 @@ fn local_names(function: &mir::Function) -> Vec<String> {
     // PHP's own variables, and the ones generated code declares itself.
     const RESERVED: &[&str] = &[
         "this", "GLOBALS", "_SERVER", "_GET", "_POST", "_FILES", "_COOKIE", "_SESSION", "_REQUEST",
-        "_ENV", RECEIVER, UNHANDLED,
+        "_ENV", RECEIVER, UNHANDLED, FRAME,
     ];
     let source = |index: usize, local: &mir::Local| {
         let receiver = index == 0 && function.receiver_mode.is_some();
@@ -1009,6 +1014,10 @@ fn unused(used: &mut HashSet<String>, base: String, index: usize) -> String {
 
 /// The variable an entry's handler binds an Error it does not handle to.
 const UNHANDLED: &str = "__doria_unhandled";
+
+/// The parameter of a host operation that holds its region frame (see
+/// `host`).
+pub(super) const FRAME: &str = "__doriaFrame";
 
 /// A consuming method moves its receiver, and the receiver's drop must then
 /// find nothing. PHP cannot empty `$this`, so such a method holds its
@@ -1342,7 +1351,29 @@ impl<'c, 'a> Walk<'c, 'a> {
             parameter_fields: layout.parameters,
             return_outputs: layout.returns,
             declared: layout.declared,
+            host_targets: None,
         })
+    }
+
+    /// A walk that writes one host operation of `function`'s unsafe
+    /// region: every local is a variable of its own, bound to the region
+    /// frame, so no expression part is held for a reader, and the receiver
+    /// is a variable, since the operation runs outside the object. A
+    /// terminator's edges return the index of their target in `targets`.
+    pub(super) fn host(
+        context: &'c Context<'a>,
+        function: &'a mir::Function,
+        targets: Vec<BlockId>,
+    ) -> Emit<Self> {
+        let mut walk = Self::new(context, function)?;
+        walk.inline_parts.clear();
+        walk.construct_operands.clear();
+        walk.construct_results.clear();
+        if function.receiver_mode.is_some() {
+            walk.locals[0] = RECEIVER.into();
+        }
+        walk.host_targets = Some(targets);
+        Ok(walk)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1594,7 +1625,7 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     /// The PHP of `block`'s terminator, and the block control continues at.
-    fn terminate(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
+    pub(super) fn terminate(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
         match self.terminator(block) {
             Terminator::Return(value) if self.context.returns_fields(self.function.id) => {
                 self.return_fields(value)?;
@@ -1831,10 +1862,11 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     /// An unsafe region, which runs as one call into the native companion
-    /// library (Decision 0148 sections 22 and 23). The call takes the
-    /// region's inputs that hold source bindings: a temporary input gets
-    /// its value inside the region. It gives back every output, then
-    /// continues as the region's exit, or its fallthrough, does.
+    /// library (Decision 0148 sections 22 and 23). The region frame takes
+    /// each local the region reads or writes from its surroundings by
+    /// reference, so what the region and its host operations write is the
+    /// local's value when the call returns. The code then continues as the
+    /// region's exit, or its fallthrough, does.
     fn unsafe_region(&mut self, region: &'a mir::UnsafeRegion) -> Emit<Option<BlockId>> {
         let Some(index) = self
             .context
@@ -1848,22 +1880,18 @@ impl<'c, 'a> Walk<'c, 'a> {
         };
         let mut seeds = Vec::new();
         for input in &region.inputs {
-            let Some(local) = self.function.locals.get(input.local.0) else {
-                return malformed("an unsafe region names a missing local");
-            };
-            if local.binding.is_some() {
-                seeds.push(format!("{} => {}", input.local.0, self.local(input.local)?));
-            }
+            self.materialize(input.local)?;
+            seeds.push(format!(
+                "{} => &{}",
+                input.local.0,
+                self.local(input.local)?
+            ));
         }
         let frame = format!("${}", self.temporary("region"));
         self.line(&format!(
             "{frame} = __DoriaCompanion::run({index}, [{}]);",
             seeds.join(", ")
         ));
-        for output in &region.outputs {
-            let local = self.local(output.local)?;
-            self.line(&format!("{local} = {frame}[{}];", output.local.0));
-        }
         for (position, exit) in region.exits.iter().enumerate() {
             self.open(&format!("if ({frame}[-1] === {position}) {{"));
             match exit.target {
@@ -1998,6 +2026,19 @@ impl<'c, 'a> Walk<'c, 'a> {
         failure: BlockId,
         own_origin: Option<crate::source::Span>,
     ) -> Emit<()> {
+        if let Some(index) = self.host_target(failure)? {
+            // A host operation's Error crosses into the companion as the
+            // failure edge the operation took.
+            let caught = self.temporary("caught");
+            self.open("try {");
+            self.line(operation);
+            self.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
+            let local = self.local(error)?;
+            self.line(&format!("{local} = __doria_take_error(${caught});"));
+            self.line(&format!("return {index};"));
+            self.close("}");
+            return Ok(());
+        }
         if self.propagates(error, failure, own_origin) {
             for line in operation.lines() {
                 self.line(line);
@@ -2076,6 +2117,10 @@ impl<'c, 'a> Walk<'c, 'a> {
     }
 
     fn target(&mut self, source: Option<BlockId>, target: BlockId) -> Emit<Option<BlockId>> {
+        if let Some(index) = self.host_target(target)? {
+            self.line(&format!("return {index};"));
+            return Ok(None);
+        }
         if let Some(exit) = source.and_then(|source| self.exits.get(&source).copied()) {
             self.exit(exit, target)?;
             return Ok(None);
@@ -2128,6 +2173,21 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
         }
         Ok(Some(target))
+    }
+
+    /// The index of `target` among the targets of the host operation being
+    /// written; `None` outside one.
+    pub(super) fn host_target(&self, target: BlockId) -> Emit<Option<usize>> {
+        match &self.host_targets {
+            None => Ok(None),
+            Some(targets) => match targets.iter().position(|candidate| *candidate == target) {
+                Some(index) => Ok(Some(index)),
+                None => malformed(format!(
+                    "a host operation continues at block{}, which is none of its targets",
+                    target.0
+                )),
+            },
+        }
     }
 
     /// Runs the innermost loop's latch and repeats it.

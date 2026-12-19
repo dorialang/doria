@@ -91,8 +91,32 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   (numbers, `bool` values and pointers cross as PHP values; a pointer is
   a PHP `int` holding its address), calls an extern declaration's
   function through its binding entry, and continues a `return` that
-  leaves unsafe code. Host operations inside unsafe code still report
-  E0784. Every `String` operation runs in PHP output with the native
+  leaves unsafe code. Host operations run as generated PHP over the
+  region's frame (`codegen_php::from_mir::host`): each one is a closure
+  that binds the region's locals by reference, runs the MIR statements
+  the companion cannot run (Doria calls, `echo`, object members, pointer
+  arithmetic, `Pointer::fromAddress` and `Pointer::to`), and gives the
+  companion the successor its terminator takes. Every slot kind crosses:
+  a native value in its C layout (an enum case as its case index, an
+  inline value as its storage words), text, an object or other host value
+  as a token, `Bytes` in place and `T[]` as a native copy, a byte region
+  in place and a typed array region as a native copy that every control
+  transfer keeps in step with its array, and a region in memory C owns as
+  a view of that memory (`__DoriaByteRegion::__doriaForeign`,
+  `__DoriaArrayRegion::__doriaForeign`). `Pointer::to` pins a native copy
+  of the place for the rest of the region call, the whole list for an
+  element of `T[]` or `List<T>`. A checked error a host operation raises
+  takes the region's failure exit, and `return`, `break` and `continue`
+  leave through the region's exits. PHP output flushes its standard
+  streams before each region entry, each binding entry and each return
+  from a host operation or callback to the companion (Decision 0148,
+  amendment of 2026-12-18). E0784 still reports foreign strings and
+  foreign structs and unions crossing into unsafe code, a pointer to a
+  foreign struct or union, and the address of a C-callable function and
+  handles in a host operation. The interpreter's host gives a region in
+  the companion's copy of a buffer input that crosses to a host operation
+  as a view of the companion's memory until the region's exit, as PHP
+  output does. Every `String` operation runs in PHP output with the native
   runtime's results (Andrew, 2026-12-18: generated grapheme tables):
   `codegen_php::unicode` carries tables generated at compile time from
   `doria_unicode::tables`, the Unicode 17.0.0 data the native runtime
@@ -134,7 +158,11 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   the compiler-owned interface methods the runtime calls by its own
   convention take objects; a stream's `read` and `write` and its pending
   `prepareRead`, `completeRead`, `prepareWrite` and `completeWrite`
-  callbacks follow their boundary. PHP output
+  callbacks follow their boundary. An unsafe region's edge takes objects:
+  every descriptor among a region's inputs, outputs and result, and every
+  one a host operation touches, escapes in each lowering, since the
+  companion exchanges whole values through slot records and a host runs
+  host operations in a frame keyed by local. PHP output
   (`codegen_php::from_mir::fields`) holds each contained value in plain
   variables (a region's storage, start and length; an enum value's case
   and the fields of its cases, nested descriptors flattened) and passes

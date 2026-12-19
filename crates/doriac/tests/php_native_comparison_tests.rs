@@ -27,8 +27,8 @@ use doriac::backend::{self, BackendOutput, BackendTarget};
 use execution_directory::ExecutionDirectory;
 
 /// Diagnostics PHP output reports for programs PHP cannot run: E0784, the
-/// C values and unsafe code the native companion library does not run for
-/// PHP output yet.
+/// C values PHP output does not build yet, outside unsafe code and crossing
+/// into it.
 const PHP_REJECTIONS: &[&str] = &["E0784"];
 
 /// Programs whose PHP and native runs differ, and why.

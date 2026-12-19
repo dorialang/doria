@@ -340,8 +340,12 @@ impl Walk<'_, '_> {
             | Statement::DropSharedReferenceAccess { local, .. } => self.drop_handle(*local)?,
             Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
             Statement::DropInlineValue { local, ty, .. } => self.drop_inline_value(*local, *ty)?,
-            Statement::Pointer { .. }
-            | Statement::ForeignCall { .. }
+            Statement::Pointer {
+                target,
+                operation,
+                span,
+            } => self.host_pointer(*target, operation, *span)?,
+            Statement::ForeignCall { .. }
             | Statement::ForeignField { .. }
             | Statement::HostRecord { .. }
             | Statement::RegionSlot { .. }

@@ -30,6 +30,15 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
         return new self($length === 0 ? [] : $runtime->cast('uint8_t *', $runtime->dr_v1_bytes_data($owner)), $length, $owner);
     }
 
+    /**
+     * `$length` bytes of memory a foreign library owns at `$data`, read and
+     * written in place. Nothing frees them: their owner does.
+     */
+    public static function __doriaFromForeign(FFI\CData $data, int $length): self
+    {
+        return new self($length === 0 ? [] : $data, $length);
+    }
+
     public function __destruct()
     {
         if ($this->nativeOwner !== null) {
@@ -188,10 +197,10 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
 final class __DoriaByteRegion implements Countable
 {
     /**
-     * The bytes a region over text reads: text has no owner that outlives
-     * the region, and the bytes never change.
+     * The bytes a region holds itself because no other owner keeps them:
+     * a text's bytes, which never change, or a view of foreign memory.
      */
-    private ?__DoriaBytes $text = null;
+    private ?__DoriaBytes $held = null;
 
     private function __construct(private readonly WeakReference $storage,
         private readonly int $offset, private readonly int $length,
@@ -320,7 +329,29 @@ final class __DoriaByteRegion implements Countable
         self::checkRegion(strlen($text), $offset, $length, $start, $end, $callable);
         $bytes = __DoriaBytes::__doriaFromText($text, $start, $end, $callable);
         $region = new self(WeakReference::create($bytes), $offset, $length, false);
-        $region->text = $bytes;
+        $region->held = $bytes;
+        return $region;
+    }
+
+    /**
+     * A region over `$bytes`, which view memory a foreign library owns:
+     * unsafe code returned it, and the region holds the view itself.
+     */
+    public static function __doriaForeign(__DoriaBytes $bytes, bool $writable): self
+    {
+        $region = new self(WeakReference::create($bytes), 0, count($bytes), $writable);
+        $region->held = $bytes;
+        return $region;
+    }
+
+    /**
+     * The region of `$length` bytes from `$offset` in this one's storage
+     * that unsafe code returned, with the access the code gave it.
+     */
+    public function __doriaView(int $offset, int $length, bool $writable): self
+    {
+        $region = new self($this->storage, $this->offset + $offset, $length, $writable);
+        $region->held = $this->held;
         return $region;
     }
 
@@ -344,7 +375,7 @@ final class __DoriaByteRegion implements Countable
     {
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
         $region = new self($this->storage, $this->offset + $offset, $length, false);
-        $region->text = $this->text;
+        $region->held = $this->held;
         return $region;
     }
 
@@ -370,7 +401,9 @@ final class __DoriaByteRegion implements Countable
     {
         if (!$this->writable) { throw new LogicException("MIR region upgraded readonly access"); }
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
-        return new self($this->storage, $this->offset + $offset, $length, true);
+        $region = new self($this->storage, $this->offset + $offset, $length, true);
+        $region->held = $this->held;
+        return $region;
     }
 
     private function checkIndex(int $index, int $start, int $end, string $callable): void

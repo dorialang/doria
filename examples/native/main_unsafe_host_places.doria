@@ -1,0 +1,136 @@
+// Pointers to Doria places and to memory C owns. `Pointer::to` addresses
+// a local, a list element, a typed array region element, a property, a
+// static property and a narrowed nullable local; a write through the
+// pointer reaches the place. A class keeps the address of memory `malloc`
+// returned and lends it out as byte and typed array regions.
+
+use Doria\Std\Ffi\{CSize, Opaque, Pointer, WritablePointer};
+use Doria\Std\Io\WritableByteRegion;
+
+extern "C"
+{
+    /** @safety The memory is released with `free`. */
+    function malloc(CSize $size): ?WritablePointer<Opaque>;
+
+    /** @safety `$memory` came from `malloc` and is released once. */
+    function free(WritablePointer<Opaque> $memory): void;
+}
+
+class Counter
+{
+    writable int32 $count = 3;
+    static writable int64 $total = 10;
+}
+
+class Block
+{
+    function __construct(internal uint64 $address, internal int $length) {}
+
+    writable function getBytes(): WritableByteRegion
+    {
+        unsafe {
+            ?Pointer<uint8> $pointer = Pointer::fromAddress($this->address);
+            if ($pointer == null) {
+                panic("the block has no memory");
+            }
+            WritablePointer<uint8> $writable = WritablePointer::cast($pointer);
+            return WritableByteRegion::fromPointer($this, $writable, $this->length);
+        }
+    }
+
+    function getNumbers(): ArrayRegion<int32>
+    {
+        unsafe {
+            ?Pointer<int32> $pointer = Pointer::fromAddress($this->address);
+            if ($pointer == null) {
+                panic("the block has no memory");
+            }
+            return ArrayRegion::fromPointer($this, $pointer, $this->length / 4);
+        }
+    }
+
+    function __destruct()
+    {
+        unsafe {
+            ?Pointer<Opaque> $pointer = Pointer::fromAddress($this->address);
+            if ($pointer != null) {
+                free(WritablePointer::cast($pointer));
+            }
+        }
+    }
+}
+
+function allocate(int $length): Block
+{
+    unsafe {
+        ?WritablePointer<Opaque> $memory = malloc(CSize::from($length));
+        if ($memory == null) {
+            panic("no memory");
+        }
+        return new Block($memory->address, $length);
+    }
+}
+
+function main(): void
+{
+    writable int32 $value = 41;
+    writable List<int32> $numbers = [7, 8, 9];
+    writable int64[] $wide = [1, 2, 3];
+    writable int32[] $small = [1, 2, 3, 4];
+    let writable $counter = new Counter();
+    writable ?int32 $maybe = 5;
+    unsafe {
+        WritablePointer::to($value)->write(42);
+    }
+    unsafe {
+        WritablePointer<int32> $second = WritablePointer::to($numbers[1]);
+        $second->write(80);
+        $second->offset(1)->write(90);
+        echo $second->offset(-1)->read() . " ";
+    }
+    {
+        let writable $region = $wide->getWritableRegion(1, 2);
+        unsafe {
+            WritablePointer::to($region[1])->write(33);
+            echo Pointer::to($region[0])->read() . " ";
+        }
+    }
+    {
+        let writable $part = $small->getWritableRegion(1, 3);
+        unsafe {
+            WritablePointer<int32> $first = WritablePointer::to($part[0]);
+            $first->offset(1)->write(70);
+            echo $first->offset(2)->read() . " ";
+        }
+    }
+    unsafe {
+        WritablePointer::to($counter->count)->write(30);
+        WritablePointer::to(Counter::total)->write(100);
+    }
+    unsafe {
+        if ($maybe is int32) {
+            WritablePointer::to($maybe)->write(50);
+        }
+    }
+    unsafe {
+        Pointer<int32> $first = Pointer::to($value);
+        Pointer<int32> $again = Pointer::to($value);
+        echo ($first == $again) . " ";
+        ?Pointer<int32> $back = Pointer::fromAddress($first->address);
+        echo (($back?->address ?? 0) == $first->address) . " ";
+        echo (Pointer::fromAddress<uint8>(0) == null) . " ";
+        echo ($first->byteOffset(-8)->byteOffset(8) == $first) . "\n";
+    }
+    echo $value . " " . $numbers[1] . " " . $numbers[2] . " " . $wide[2] . " " . $small[2] . " ";
+    echo $counter->count . " " . Counter::total . " " . ($maybe ?? 0) . "\n";
+
+    writable Block $block = allocate(8);
+    {
+        let writable $bytes = $block->getBytes();
+        for (writable int $index = 0; $index < $bytes->length; $index++) {
+            $bytes[$index] = UInt8::from($index);
+        }
+    }
+    let $words = $block->getNumbers();
+    echo $words->length . " " . $words[0] . " " . $words[1] . "\n";
+}

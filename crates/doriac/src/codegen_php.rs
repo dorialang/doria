@@ -1047,7 +1047,7 @@ pub fn generate_artifact(
         native_runtime::emit(&mut output, program, runtime);
     }
     if let Some(sites) = &companion {
-        companion::emit_runtime(&mut output, sites, &text.callbacks)?;
+        companion::emit_runtime(&mut output, sites)?;
     }
     standard_io::emit_runtime(&mut output, runtime.is_some());
     bytes::emit_runtime(&mut output, runtime.is_some());
@@ -1694,6 +1694,7 @@ function __doria_printf(
 "#,
     );
     output.push_str(&text.declarations);
+    output.push_str(&text.companion);
     output.push_str(&text.entry);
     Ok(match (runtime, companion) {
         (Some(runtime), Some(sites)) => BackendOutput::TextWithCompanion {

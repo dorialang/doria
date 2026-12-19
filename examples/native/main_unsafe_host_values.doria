@@ -1,0 +1,138 @@
+// Values that cross into unsafe code and back: enum cases, a nullable
+// enum, an inline value, a string, an object, `Bytes` and `T[]` buffers,
+// and byte and typed array regions. The unsafe code calls C and Doria
+// code alike, and every write it makes reaches the caller.
+
+use Doria\Std\Io\{ByteRegion, WritableByteRegion};
+use Doria\Std\Time\Duration;
+
+extern "C"
+{
+    /** @safety Any value but the least `int32`. */
+    function abs(int32 $value): int32;
+}
+
+enum Shade
+{
+    case Light;
+    case Dark;
+}
+
+enum Priority: int
+{
+    case Low = 1;
+    case High = 10;
+}
+
+class Counter
+{
+    writable int32 $count = 0;
+
+    writable function bump(): int32
+    {
+        $this->count += 1;
+        return $this->count;
+    }
+}
+
+function darker(Shade $shade): Shade
+{
+    if ($shade == Shade::Light) {
+        return Shade::Dark;
+    }
+    return Shade::Light;
+}
+
+function label(Shade $shade): string
+{
+    if ($shade == Shade::Light) {
+        return "light";
+    }
+    return "dark";
+}
+
+function show(ByteRegion $region): string
+{
+    writable string $text = "";
+    for (writable int $index = 0; $index < $region->length; $index++) {
+        $text = $text . $region[$index] . ",";
+    }
+    return $text;
+}
+
+function sum(int32[] $values): int32
+{
+    writable int32 $total = 0;
+    foreach ($values as int32 $value) {
+        $total += $value;
+    }
+    return $total;
+}
+
+function main(): void
+{
+    writable Shade $shade = Shade::Light;
+    writable Priority $priority = Priority::Low;
+    writable Duration $wait = Duration::fromNanoseconds(5);
+    writable ?Shade $maybe = null;
+    unsafe {
+        $shade = darker($shade);
+        if ($priority == Priority::Low) {
+            $priority = Priority::High;
+        }
+        $wait = Duration::fromNanoseconds($wait->nanoseconds + Int64::from(abs(-2)));
+        if ($maybe == null) {
+            $maybe = Shade::Light;
+        }
+    }
+    echo label($shade) . " " . $priority->value . " " . $wait->nanoseconds . " " . label($maybe ?? Shade::Dark) . "\n";
+
+    writable string $text = "abc";
+    unsafe {
+        $text = $text . "def" . abs(-1);
+        echo $text . "\n";
+    }
+    echo $text . "\n";
+
+    writable Counter $counter = new Counter();
+    unsafe {
+        echo $counter->bump() + abs(-10);
+        echo "\n";
+    }
+    echo $counter->count . "\n";
+
+    writable Bytes $bytes = Bytes::allocate(4);
+    unsafe {
+        writable WritableByteRegion $region = $bytes->getWritableRegion(1, 2);
+        $region[0] = 7;
+        $region[1] = UInt8::from(abs(-3));
+        echo show($region->getRegion(0, 2)) . "\n";
+        $region->writablePointer->offset(1)->write(9);
+    }
+    echo show($bytes->getRegion(0, 4)) . "\n";
+    ByteRegion $view = unsafe($bytes->getRegion(Int64::from(abs(-1)), 2));
+    echo show($view) . "\n";
+
+    writable int32[] $numbers = [1, 2, 3];
+    unsafe {
+        $numbers[1] = abs(-20);
+        echo sum($numbers) . "\n";
+        $numbers[2] = abs(-30);
+    }
+    echo sum($numbers) . " " . $numbers[2] . "\n";
+    unsafe {
+        writable WritableArrayRegion<int32> $part = $numbers->getWritableRegion(1, 2);
+        $part[0] = abs(-21);
+        $part->writablePointer->offset(1)->write(31);
+        echo $part[0] + $part[1];
+        echo " ";
+    }
+    echo $numbers[1] . " " . $numbers[2] . "\n";
+
+    writable Bytes $copy = Bytes::allocate(2);
+    unsafe {
+        $copy[0] = UInt8::from(abs(-5));
+        $copy[1] = $bytes[2];
+    }
+    echo $copy[0] . " " . $copy[1] . "\n";
+}

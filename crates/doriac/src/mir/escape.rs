@@ -34,6 +34,14 @@
 //! `prepareRead`, `completeRead`, `prepareWrite` and `completeWrite` the
 //! way their boundary takes and returns values.
 //!
+//! An unsafe region's edge is such a boundary too. The native companion
+//! library takes each value that crosses into or out of a region, and each
+//! value a host operation touches, through a slot record, and a host
+//! exchanges whole values with those records and runs each host operation
+//! in a frame keyed by local. Every descriptor local of a region's inputs,
+//! outputs and result, and every one a host operation touches, escapes, in
+//! every lowering of the region.
+//!
 //! The facts are an optimisation a backend may ignore: a backend that holds
 //! every descriptor in one object is correct, and one that holds contained
 //! values in parts converts at each boundary that disagrees.
@@ -41,7 +49,8 @@
 use std::collections::HashMap;
 
 use super::local_access::{
-    statement_uses, terminator_uses, DescriptorSink, DescriptorUse, DescriptorValue, IndirectTarget,
+    statement_locals, statement_uses, terminator_locals, terminator_uses, DescriptorSink,
+    DescriptorUse, DescriptorValue, IndirectTarget,
 };
 use super::*;
 use crate::compiler_known_stream::StreamOperation;
@@ -135,6 +144,7 @@ pub fn analyze(program: &Program) -> EscapeFacts {
     for function in &program.functions {
         graph.function(&groups, function);
     }
+    graph.companion();
     let escaped = graph.solve();
     let functions = program
         .functions
@@ -736,6 +746,69 @@ impl<'p> Graph<'p> {
         for local in unaccounted {
             let node = self.local(function.id, local);
             self.seeds.push(node);
+        }
+    }
+
+    /// Every descriptor local that crosses an unsafe region's edge escapes:
+    /// the region's inputs, outputs and result, and the locals its host
+    /// operations touch, in each lowering. Every lowering numbers those
+    /// locals as the first does, where the operations' sites are.
+    fn companion(&mut self) {
+        let program = self.program;
+        let mut crossing: Vec<(FunctionId, LocalId)> = Vec::new();
+        for function in &program.functions {
+            for region in &function.unsafe_regions {
+                let values = region.inputs.iter().chain(&region.outputs);
+                crossing.extend(values.map(|value| (function.id, value.local)));
+                crossing.extend(region.result.map(|local| (function.id, local)));
+            }
+        }
+        let modes = |callee: FunctionId, position: usize| {
+            program
+                .functions
+                .get(callee.0)
+                .and_then(|callee| callee.parameter_modes.get(position).copied())
+        };
+        for operation in &program.companion.host_operations {
+            let Some(region) = program.companion.regions.get(operation.region) else {
+                continue;
+            };
+            let Some(first) = region.lowerings.first() else {
+                continue;
+            };
+            let Some(block) = program
+                .functions
+                .get(first.function.0)
+                .and_then(|function| function.blocks.get(operation.block.0))
+            else {
+                continue;
+            };
+            let mut touched = Vec::new();
+            let mut note = |local: LocalId, _| touched.push(local);
+            match operation.site {
+                HostOperationSite::Statement(position) => {
+                    if let Some(statement) = block.statements.get(position) {
+                        statement_locals(statement, &modes, &mut note);
+                    }
+                }
+                HostOperationSite::Terminator => {
+                    terminator_locals(&block.terminator, &modes, &mut note)
+                }
+            }
+            for lowering in &region.lowerings {
+                crossing.extend(touched.iter().map(|local| (lowering.function, *local)));
+            }
+        }
+        for (function, local) in crossing {
+            let descriptor = program
+                .functions
+                .get(function.0)
+                .and_then(|function| function.locals.get(local.0))
+                .is_some_and(|local| is_descriptor(program, local.ty));
+            if descriptor {
+                let node = self.local(function, local);
+                self.seeds.push(node);
+            }
         }
     }
 
