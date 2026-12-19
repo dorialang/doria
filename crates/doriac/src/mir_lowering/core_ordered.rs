@@ -66,8 +66,16 @@ fn element(
     span: Span,
     context: &mut LoweringContext<'_>,
 ) -> DiagnosticResult<Value> {
+    // The source of a conversion is an ordinary collection; the output is a
+    // core one. The key read follows the collection it reads.
     let value = if let Some(key) = definition.key {
-        core_collection::key_at(collection, position, key, context)
+        collection_key_at_rvalue(
+            collection,
+            collection_offset_rvalue(position),
+            key,
+            span,
+            context,
+        )?
     } else {
         core_collection::value_at(collection, position, definition.value, span, context)?
     };

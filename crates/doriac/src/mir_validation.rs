@@ -6671,9 +6671,14 @@ fn validate_enum_operand(
         mir::Operand::RegionIndex { region, index, .. } => {
             byte_regions::validate_element_read(program, function, *region, index, expected)
         }
+        // A key of a collection keyed by enum values, as `foreach` binds it.
+        mir::Operand::CollectionKeyAt {
+            index_span: _,
+            collection,
+            offset,
+        } => validate_collection_key_at(program, function, *collection, expected, offset),
         mir::Operand::CollectionLength(_)
         | mir::Operand::RegionLength(_)
-        | mir::Operand::CollectionKeyAt { .. }
         | mir::Operand::StringIntrinsic(_) => Err(malformed_mir(
             "enum expression uses an incompatible operand",
         )),

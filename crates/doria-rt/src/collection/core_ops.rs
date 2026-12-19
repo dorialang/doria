@@ -55,6 +55,11 @@ fn process_entropy() -> u64 {
     seed
 }
 
+/// `key_size` is the layout size of a key, 0 for a collection without keys.
+/// Keys move as bytes: an enum case's four bytes, a pointer, an interface
+/// value's two words, a payload enum's layout. A key's alignment divides its
+/// size and is at most 16, which every allocation meets.
+///
 /// # Safety
 /// Layouts and kind come from a validated concrete collection specialization.
 #[unsafe(no_mangle)]
@@ -67,8 +72,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_new(
     kind: u8,
     hashed: u8,
 ) -> *mut DrCollectionV1 {
-    if !matches!(key_size, 0 | 8 | 16)
-        || value_size == 0
+    if value_size == 0
         || value_alignment == 0
         || !value_alignment.is_power_of_two()
         || value_alignment > mem::align_of::<u128>()

@@ -1089,3 +1089,64 @@ fn writable_bindings_hold_the_collection_exclusively_for_the_body() {
     );
     assert!(readonly.is_empty(), "{readonly:#?}");
 }
+
+/// Runs `source` in the interpreter and on every native profile and checks
+/// both print `expected`.
+fn assert_runs_natively(source: &str, expected: &str) {
+    let mir = doriac::lower_source_to_mir("indexed-foreach.doria", source)
+        .unwrap_or_else(|diagnostics| panic!("the program should lower: {diagnostics:#?}"));
+    let output = doriac::mir_interpreter::interpret(&mir).expect("the program should run");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(output.exit_status, 0);
+    for &profile in NativeProfile::AVAILABLE {
+        native_execution::assert_native_execution(&mir, profile, expected);
+    }
+}
+
+#[test]
+fn foreach_binds_the_enum_keys_of_a_dictionary() {
+    // The key binding reads an enum case from its dictionary key slot.
+    assert_runs_natively(
+        r#"
+enum Level { case Low; case Mid; case High; }
+function main(): void
+{
+    writable Dictionary<Level, int> $scores = [];
+    $scores[Level::High] = 3;
+    $scores[Level::Low] = 1;
+    foreach ($scores as Level $level => int $score) {
+        echo ($level == Level::Low ? "low" : "high") . "=" . $score . " ";
+    }
+    echo "\n";
+}
+"#,
+        "high=3 low=1 \n",
+    );
+}
+
+#[test]
+fn sorted_dictionaries_keyed_by_enum_cases_start_empty_or_from_entries() {
+    // An enum case is four bytes; the core collection keeps each key at
+    // its own layout. A conversion reads its source's keys as the source
+    // stores them.
+    assert_runs_natively(
+        r#"
+enum Level { case Low; case Mid; case High; }
+function main(): void
+{
+    writable SortedDictionary<Level, int> $empty = SortedDictionary::from([]);
+    echo $empty->count . " ";
+    $empty[Level::High] = 3;
+    $empty[Level::Low] = 1;
+    foreach ($empty as Level $level => int $score) { echo $score . " "; }
+    Dictionary<Level, int> $source = [Level::High => 30, Level::Low => 10, Level::Mid => 20];
+    let $converted = SortedDictionary::from($source);
+    foreach ($converted as Level $level => int $score) { echo $score . " "; }
+    let $literal = SortedDictionary::from([Level::Mid => 2, Level::Low => 9]);
+    foreach ($literal as Level $level => int $score) { echo $score . " "; }
+    echo "\n";
+}
+"#,
+        "0 1 3 10 20 30 9 2 \n",
+    );
+}
