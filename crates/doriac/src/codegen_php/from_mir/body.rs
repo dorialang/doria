@@ -126,6 +126,16 @@ pub(super) struct Walk<'c, 'a> {
     /// The call written with `?->` on that operand.
     pub(super) null_safe_call: Option<String>,
     temporaries: usize,
+    /// The variables, without `$`, of each local held in its fields.
+    pub(super) fields: HashMap<LocalId, Vec<String>>,
+    /// The parameters whose callers pass them in fields: the variables of
+    /// each, without `$`, where the local itself is not held in fields.
+    parameter_fields: HashMap<LocalId, Vec<String>>,
+    /// When the function returns its result in fields: the reference
+    /// parameters, without `$`, its fields after the first go to.
+    pub(super) return_outputs: Vec<String>,
+    /// Every variable name fields and parameters declare.
+    declared: HashSet<String>,
 }
 
 /// The walk state a tentative expression changes, restored when the
@@ -183,6 +193,7 @@ fn inline_parts(
     context: &Context<'_>,
     function: &mir::Function,
     references: &HashSet<LocalId>,
+    held: &HashMap<LocalId, Vec<String>>,
 ) -> Inlining {
     use crate::mir::local_access::{statement_locals, terminator_locals, LocalAccess};
     // PHP moves a value out only through a variable: a part read that way,
@@ -199,6 +210,8 @@ fn inline_parts(
                 .is_some_and(|local| local.writable)
         })
         .collect();
+    // A value held in fields stays in its variables.
+    pinned.extend(held.keys().copied());
     let modes = |callee: mir::FunctionId, position: usize| {
         context
             .function(callee)
@@ -710,6 +723,8 @@ pub(super) fn emit_function(
     let receiver = usize::from(function.receiver_mode.is_some());
     let defaults = parameter_defaults(context, function)?;
     let mut parameters = Vec::new();
+    // Conversions between a parameter's object and its fields.
+    let mut prologue = Vec::new();
     for (index, local) in function.params.iter().enumerate().skip(receiver) {
         let Some(definition) = function.locals.get(local.0) else {
             return malformed("parameter names a missing local");
@@ -717,21 +732,60 @@ pub(super) fn emit_function(
         let writable = function.parameter_modes.get(index)
             == Some(&mir::FunctionParameterMode::Writable)
             && function.is_writable_borrowed_place(*local);
+        let reference = if writable { "&" } else { "" };
+        let default = defaults.get(index - receiver).and_then(Option::as_ref);
+        let passed = walk
+            .fields
+            .get(local)
+            .or_else(|| walk.parameter_fields.get(local))
+            .filter(|_| context.passes_fields(function.id, index))
+            .cloned();
+        if let Some(variables) = passed {
+            // One parameter per field. A default only keeps an override's
+            // declaration compatible, so every field defaults to null.
+            let layout = super::fields::fields(context, definition.ty)?;
+            for (variable, field) in variables.iter().zip(&layout) {
+                let hint = field
+                    .hint
+                    .as_deref()
+                    .map(|hint| super::fields::optional(hint, default.is_some()))
+                    .map(|hint| format!("{hint} "))
+                    .unwrap_or_default();
+                let default = if default.is_some() { " = null" } else { "" };
+                parameters.push(format!("{hint}{reference}${variable}{default}"));
+            }
+            if !walk.fields.contains_key(local) {
+                let fields: Vec<String> = variables.iter().map(|name| format!("${name}")).collect();
+                prologue.push(format!(
+                    "${} = {};",
+                    walk.locals[local.0],
+                    super::fields::boxed(context, definition.ty, &fields)?
+                ));
+            }
+            continue;
+        }
+        if let Some(targets) = walk.field_variables(*local) {
+            let object = format!("${}", walk.locals[local.0]);
+            let fields = walk.unbox(definition.ty, &object, Some(&targets))?;
+            prologue.extend(walk.assignments(&targets, fields));
+        }
         let hint = context
             .names
             .type_hint(&definition.ty)
             .map(|hint| format!("{hint} "))
             .unwrap_or_default();
-        let reference = if writable { "&" } else { "" };
-        let default = defaults
-            .get(index - receiver)
-            .and_then(Option::as_ref)
+        let default = default
             .map(|default| format!(" = {default}"))
             .unwrap_or_default();
         parameters.push(format!(
             "{hint}{reference}${}{default}",
             walk.locals[local.0]
         ));
+    }
+    // A result in fields: its fields after the first go to references the
+    // caller passes.
+    for output in &walk.return_outputs {
+        parameters.push(format!("&${output} = null"));
     }
     let lifecycle = function
         .method
@@ -740,6 +794,13 @@ pub(super) fn emit_function(
     let return_hint = match function.return_type {
         _ if lifecycle => String::new(),
         mir::ReturnType::Void => ": void".into(),
+        mir::ReturnType::Value(ty) if context.returns_fields(function.id) => {
+            super::fields::fields(context, ty)?[0]
+                .hint
+                .as_ref()
+                .map(|hint| format!(": {hint}"))
+                .unwrap_or_default()
+        }
         mir::ReturnType::Value(ty) => context
             .names
             .type_hint(&ty)
@@ -747,6 +808,9 @@ pub(super) fn emit_function(
             .unwrap_or_default(),
     };
     let reference = if Context::returns_place(function.return_borrow, function.return_type) {
+        if context.returns_fields(function.id) {
+            return malformed("a function returns a place in fields");
+        }
         "&"
     } else {
         ""
@@ -800,6 +864,9 @@ pub(super) fn emit_function(
     walk.indent = indent + 1;
     if walk.locals.first().map(String::as_str) == Some(RECEIVER) {
         walk.line(&format!("${RECEIVER} = $this;"));
+    }
+    for line in prologue {
+        walk.line(&line);
     }
     let entry = context.program.selected_entry == Some(function.id);
     if walk.owns_frame {
@@ -968,6 +1035,177 @@ fn receiver_named(
 /// variable's that starts `__doria` gains a suffix.
 const RECEIVER: &str = "__doriaReceiver";
 
+/// What the borrows that bind PHP references bind.
+#[derive(Default)]
+struct BorrowBindings {
+    /// The locals each borrow binds.
+    bound: HashMap<LocalId, Vec<LocalId>>,
+    /// The borrows that bind something else: a place other than a local
+    /// of the same fields, a value of their own, or a call's result.
+    opaque: HashSet<LocalId>,
+}
+
+/// What each borrow in `references` binds.
+fn bound_locals(
+    context: &Context<'_>,
+    function: &mir::Function,
+    references: &HashSet<LocalId>,
+) -> Emit<BorrowBindings> {
+    let mut bound: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    let mut opaque = HashSet::new();
+    let shape = |local: LocalId| -> Emit<Option<Vec<String>>> {
+        let Some(definition) = function.locals.get(local.0) else {
+            return malformed(format!("MIR names missing local{}", local.0));
+        };
+        if !crate::mir::escape::is_descriptor(context.program, definition.ty) {
+            return Ok(None);
+        }
+        Ok(Some(
+            super::fields::fields(context, definition.ty)?
+                .into_iter()
+                .map(|field| field.suffix)
+                .collect(),
+        ))
+    };
+    for block in &function.blocks {
+        for statement in &block.statements {
+            let mir::Statement::AssignLocal { target, value } = statement else {
+                continue;
+            };
+            if !references.contains(target) {
+                continue;
+            }
+            match super::places::place_of(value) {
+                Some(super::places::Place::Local(source))
+                    if shape(*target)?.is_some() && shape(*target)? == shape(source)? =>
+                {
+                    bound.entry(*target).or_default().push(source);
+                }
+                _ => {
+                    opaque.insert(*target);
+                }
+            }
+        }
+        match &block.terminator {
+            Terminator::CheckedCall { result, .. }
+            | Terminator::IndirectCall { result, .. }
+            | Terminator::CheckedIndirectCall { result, .. }
+            | Terminator::CheckedIo { result, .. } => {
+                opaque.extend(result.filter(|result| references.contains(result)));
+            }
+            _ => {}
+        }
+    }
+    Ok(BorrowBindings { bound, opaque })
+}
+
+/// Which locals a function holds in their fields, and the variables of
+/// its parameters and result in fields.
+#[derive(Default)]
+struct FieldLayout {
+    fields: HashMap<LocalId, Vec<String>>,
+    parameters: HashMap<LocalId, Vec<String>>,
+    returns: Vec<String>,
+    declared: HashSet<String>,
+}
+
+/// The locals MIR's facts keep contained are held in their fields, except
+/// where PHP binds an object itself: a foreach element binding, and a
+/// borrow that binds a PHP reference to a place it cannot reach in fields.
+/// A borrow that only ever binds held locals is held too, and binds a
+/// reference to each of their fields; any other borrow binds an object,
+/// so every local it binds is one. A writable parameter callers pass as
+/// one object stays that object, which they see written.
+fn held_fields(
+    context: &Context<'_>,
+    function: &mir::Function,
+    names: &[String],
+    references: &HashSet<LocalId>,
+    traversals: &HashMap<BlockId, &mir::ForeachPlan>,
+) -> Emit<FieldLayout> {
+    let mut layout = FieldLayout::default();
+    let mut used: HashSet<String> = names.iter().cloned().collect();
+    let mut objects: HashSet<LocalId> = HashSet::new();
+    for plan in traversals.values() {
+        objects.insert(plan.value_binding);
+        objects.extend(plan.first_binding);
+    }
+    for (position, local) in function.params.iter().enumerate() {
+        let writable =
+            function.parameter_modes.get(position) == Some(&mir::FunctionParameterMode::Writable);
+        if writable && !context.passes_fields(function.id, position) {
+            objects.insert(*local);
+        }
+    }
+    let BorrowBindings { bound, opaque } = bound_locals(context, function, references)?;
+    let contained = |local: LocalId| context.contained(function.id, local);
+    loop {
+        let before = objects.len();
+        for borrow in references {
+            let sources = bound.get(borrow).map(Vec::as_slice).unwrap_or(&[]);
+            if opaque.contains(borrow)
+                || !contained(*borrow)
+                || sources
+                    .iter()
+                    .any(|source| objects.contains(source) || !contained(*source))
+            {
+                objects.insert(*borrow);
+                objects.extend(sources.iter().copied());
+            }
+        }
+        if objects.len() == before {
+            break;
+        }
+    }
+    for (position, local) in function.params.iter().enumerate() {
+        let writable =
+            function.parameter_modes.get(position) == Some(&mir::FunctionParameterMode::Writable);
+        if writable && context.passes_fields(function.id, position) && objects.contains(local) {
+            return malformed("a writable parameter passed in fields binds an object");
+        }
+    }
+    let named = |local: LocalId, ty: mir::Type, used: &mut HashSet<String>| {
+        let base = &names[local.0];
+        super::fields::fields(context, ty).map(|fields| {
+            fields
+                .iter()
+                .map(|field| unused(used, format!("{base}{}", field.suffix), local.0))
+                .collect::<Vec<_>>()
+        })
+    };
+    for (index, definition) in function.locals.iter().enumerate() {
+        let local = LocalId(index);
+        if context.contained(function.id, local) && !objects.contains(&local) {
+            let variables = named(local, definition.ty, &mut used)?;
+            layout.fields.insert(local, variables);
+        }
+    }
+    for (position, local) in function.params.iter().enumerate() {
+        if context.passes_fields(function.id, position) && !layout.fields.contains_key(local) {
+            let Some(definition) = function.locals.get(local.0) else {
+                return malformed("parameter names a missing local");
+            };
+            let variables = named(*local, definition.ty, &mut used)?;
+            layout.parameters.insert(*local, variables);
+        }
+    }
+    if context.returns_fields(function.id) {
+        let mir::ReturnType::Value(ty) = function.return_type else {
+            return malformed("a function without a result returns it in fields");
+        };
+        let fields = super::fields::fields(context, ty)?;
+        layout.returns = fields[1..]
+            .iter()
+            .map(|field| unused(&mut used, format!("return{}", field.suffix), names.len()))
+            .collect();
+    }
+    for name in names {
+        used.remove(name);
+    }
+    layout.declared = used;
+    Ok(layout)
+}
+
 impl<'c, 'a> Walk<'c, 'a> {
     fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
         let plan = &function.structure;
@@ -1049,7 +1287,9 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
         }
         let reference_locals = reference_locals(context, function)?;
-        let inlining = inline_parts(context, function, &reference_locals);
+        let locals = receiver_named(context, function, local_names(function));
+        let layout = held_fields(context, function, &locals, &reference_locals, &traversals)?;
+        let inlining = inline_parts(context, function, &reference_locals, &layout.fields);
         let callable = emit_php_string_literal(&match function.diagnostic_frame {
             mir::DiagnosticFrame::Forwarded(owner) => {
                 context.callable_name(context.function(owner)?)?
@@ -1079,7 +1319,7 @@ impl<'c, 'a> Walk<'c, 'a> {
             exits,
             output: String::new(),
             indent: 0,
-            locals: receiver_named(context, function, local_names(function)),
+            locals,
             callable,
             owns_frame: function.owns_diagnostic_frame(),
             pending_site: None,
@@ -1098,6 +1338,10 @@ impl<'c, 'a> Walk<'c, 'a> {
             null_safe_operand: None,
             null_safe_call: None,
             temporaries: 0,
+            fields: layout.fields,
+            parameter_fields: layout.parameters,
+            return_outputs: layout.returns,
+            declared: layout.declared,
         })
     }
 
@@ -1226,7 +1470,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         loop {
             self.temporaries += 1;
             let name = format!("__doria_{purpose}{}", self.temporaries);
-            if !self.locals.contains(&name) {
+            if !self.locals.contains(&name) && !self.declared.contains(&name) {
                 return name;
             }
         }
@@ -1246,6 +1490,12 @@ impl<'c, 'a> Walk<'c, 'a> {
             } else {
                 format!("({part})")
             });
+        }
+        if self.fields.contains_key(&local) {
+            return malformed(format!(
+                "local{} is held in its fields and has no variable of its own",
+                local.0
+            ));
         }
         match self.locals.get(local.0) {
             Some(name) => Ok(format!("${name}")),
@@ -1346,6 +1596,10 @@ impl<'c, 'a> Walk<'c, 'a> {
     /// The PHP of `block`'s terminator, and the block control continues at.
     fn terminate(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
         match self.terminator(block) {
+            Terminator::Return(value) if self.context.returns_fields(self.function.id) => {
+                self.return_fields(value)?;
+                Ok(None)
+            }
             Terminator::Return(value) => {
                 if Context::returns_place(self.function.return_borrow, self.function.return_type) {
                     // A returned writable borrow returns its place.
@@ -1378,9 +1632,8 @@ impl<'c, 'a> Walk<'c, 'a> {
                 Ok(None)
             }
             Terminator::Unreachable => {
-                self.line(
-                    "throw new LogicException(\"compiler invariant violated: unreachable code ran\");",
-                );
+                // A call, so the arm builds nothing where it is written.
+                self.line("__doria_unreachable();");
                 Ok(None)
             }
             Terminator::PropagateError { error } => {
@@ -1401,6 +1654,19 @@ impl<'c, 'a> Walk<'c, 'a> {
             } => {
                 let place = self.indirect_returns_place(callee)?;
                 self.with_loans(|walk| {
+                    if let Some(targets) = result.and_then(|result| walk.field_variables(result)) {
+                        let fields =
+                            walk.indirect_call_fields(callee, args, *span, Some(&targets))?;
+                        for line in walk.assignments(&targets, fields) {
+                            walk.line(&line);
+                        }
+                        return Ok(());
+                    }
+                    if result.is_none() {
+                        let call = walk.discarded_indirect_call(callee, args, *span)?;
+                        walk.line(&format!("{call};"));
+                        return Ok(());
+                    }
                     let call = walk
                         .binding_reference(place, |walk| walk.indirect_call(callee, args, *span))?;
                     let line = walk.assign_call_result(*result, call, place)?;
@@ -1421,6 +1687,16 @@ impl<'c, 'a> Walk<'c, 'a> {
             } => {
                 let place = self.indirect_returns_place(callee)?;
                 self.with_loans(|walk| {
+                    if let Some(targets) = result.and_then(|result| walk.field_variables(result)) {
+                        let fields =
+                            walk.indirect_call_fields(callee, args, *span, Some(&targets))?;
+                        let lines = walk.assignments(&targets, fields);
+                        return walk.checked(&lines.join("\n"), *error, *failure, None);
+                    }
+                    if result.is_none() {
+                        let call = walk.discarded_indirect_call(callee, args, *span)?;
+                        return walk.checked(&format!("{call};"), *error, *failure, None);
+                    }
                     let call = walk
                         .binding_reference(place, |walk| walk.indirect_call(callee, args, *span))?;
                     let line = walk.assign_call_result(*result, call, place)?;
@@ -1440,6 +1716,15 @@ impl<'c, 'a> Walk<'c, 'a> {
                 let callee = self.context.function(*function)?;
                 let place = Context::returns_place(callee.return_borrow, callee.return_type);
                 self.with_loans(|walk| {
+                    if let Some(targets) = result.and_then(|result| walk.field_variables(result)) {
+                        let fields = walk.call_fields(*function, args, *span, Some(&targets))?;
+                        let lines = walk.assignments(&targets, fields);
+                        return walk.checked(&lines.join("\n"), *error, *failure, None);
+                    }
+                    if result.is_none() {
+                        let call = walk.discarded_call(*function, args, *span)?;
+                        return walk.checked(&format!("{call};"), *error, *failure, None);
+                    }
                     let mark = walk.output.len();
                     let call =
                         walk.binding_reference(place, |walk| walk.call(*function, args, *span))?;
@@ -1486,6 +1771,16 @@ impl<'c, 'a> Walk<'c, 'a> {
                 failure,
                 span,
             } => {
+                if let Some((result, targets)) = result.and_then(|result| {
+                    self.field_variables(result)
+                        .map(|targets| (result, targets))
+                }) {
+                    let ty = self.local_type(result)?;
+                    let fields = self.io_fields(operation, ty, Some(&targets))?;
+                    let lines = self.assignments(&targets, fields);
+                    self.checked(&lines.join("\n"), *error, *failure, Some(*span))?;
+                    return self.target(None, *success);
+                }
                 let operation = self.io(operation, *span)?;
                 let line = self.assign_result(*result, operation)?;
                 self.checked(&line, *error, *failure, Some(*span))?;
@@ -1704,12 +1999,16 @@ impl<'c, 'a> Walk<'c, 'a> {
         own_origin: Option<crate::source::Span>,
     ) -> Emit<()> {
         if self.propagates(error, failure, own_origin) {
-            self.line(operation);
+            for line in operation.lines() {
+                self.line(line);
+            }
             return Ok(());
         }
         let caught = self.temporary("caught");
         self.open("try {");
-        self.line(operation);
+        for line in operation.lines() {
+            self.line(line);
+        }
         self.close_open(&format!("}} catch (__DoriaCheckedError ${caught}) {{"));
         let local = self.local(error)?;
         self.line(&format!("{local} = __doria_take_error(${caught});"));

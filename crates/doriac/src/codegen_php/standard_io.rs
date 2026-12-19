@@ -88,18 +88,7 @@ final class __DoriaNativeStandardIo
     public function transfer(int $stream, bool $reading, __DoriaByteRegion $region): mixed
     {
         $source = $region->__doriaNativeStorage($reading);
-        $offset = $region->__doriaRegionOffset();
-        $length = count($region);
-        $s = &$this->slots;
-        $code = $this->runtime->dr_v1_host_standard_stream_io(null, $stream, $reading ? 1 : 2,
-            $source->__doriaNativeBase(), count($source), $offset, $length, $s['tag'], $s['count'],
-            $s['message'], $s['path'], $s['system'], $s['transferred'], $s['meta']);
-        try {
-            if ($code === 1) { $this->failure(0, 0, ''); }
-            if ($code !== 0) { __DoriaNativeIo::fail('protocol'); }
-            $tag = $s['tag'][0];
-            $count = $s['count'][0];
-        } finally { $this->releaseErrors(); }
+        $tag = $this->exchange($stream, $reading, $source, $region->__doriaRegionOffset(), count($region), $count);
         if ($reading) {
             return match ($tag) {
                 0 => __DORIA_READ_DATA_RESULT__($count),
@@ -113,6 +102,44 @@ final class __DoriaNativeStandardIo
             1 => __DORIA_WRITE_BLOCK_RESULT__(),
             default => __DoriaNativeIo::fail('protocol'),
         };
+    }
+
+    /** `transfer` with the region and the outcome in their fields: the outcome's case, and its count in `$byteCount`. */
+    public function transferFields(int $stream, bool $reading, __DoriaBytes $source, int $offset, int $length,
+        mixed &$byteCount = null): int
+    {
+        $tag = $this->exchange($stream, $reading, $source, $offset, $length, $count);
+        $byteCount = $tag === 0 ? $count : null;
+        if ($reading) {
+            return match ($tag) {
+                0 => __DORIA_READ_DATA_TAG__,
+                1 => __DORIA_READ_BLOCK_TAG__,
+                2 => __DORIA_READ_EOF_TAG__,
+                default => __DoriaNativeIo::fail('protocol'),
+            };
+        }
+        return match ($tag) {
+            0 => __DORIA_WRITE_DATA_TAG__,
+            1 => __DORIA_WRITE_BLOCK_TAG__,
+            default => __DoriaNativeIo::fail('protocol'),
+        };
+    }
+
+    /** One transfer: the runtime's outcome tag, and its count in `$count`. */
+    private function exchange(int $stream, bool $reading, __DoriaBytes $source, int $offset, int $length,
+        mixed &$count): int
+    {
+        $s = &$this->slots;
+        $code = $this->runtime->dr_v1_host_standard_stream_io(null, $stream, $reading ? 1 : 2,
+            $source->__doriaNativeBase(), count($source), $offset, $length, $s['tag'], $s['count'],
+            $s['message'], $s['path'], $s['system'], $s['transferred'], $s['meta']);
+        try {
+            if ($code === 1) { $this->failure(0, 0, ''); }
+            if ($code !== 0) { __DoriaNativeIo::fail('protocol'); }
+            $tag = $s['tag'][0];
+            $count = $s['count'][0];
+        } finally { $this->releaseErrors(); }
+        return $tag;
     }
 
     public function intrinsic(int $operation, ?string $path, string|__DoriaBytes|null $contents,

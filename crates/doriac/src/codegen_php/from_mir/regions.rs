@@ -16,7 +16,7 @@ use crate::source::Span;
 
 impl Walk<'_, '_> {
     /// The source location arguments the byte runtime reports a panic at.
-    fn region_site(&self, span: Span) -> String {
+    pub(super) fn region_site(&self, span: Span) -> String {
         format!(
             "{}, {}, {}",
             self.location(span, span.start),
@@ -140,6 +140,14 @@ impl Walk<'_, '_> {
         index: &Rvalue,
         span: Span,
     ) -> Emit<String> {
+        if let Some(fields) = self.field_variables(region) {
+            let index = self.rvalue(index)?;
+            return Ok(format!(
+                "__DoriaByteRegion::__doriaGet({}, {index}, {})",
+                fields.join(", "),
+                self.region_site(span)
+            ));
+        }
         let region = self.local(region)?;
         let index = self.rvalue(index)?;
         Ok(format!(
@@ -149,7 +157,25 @@ impl Walk<'_, '_> {
     }
 
     pub(super) fn region_length(&self, region: mir::LocalId) -> Emit<String> {
+        if let Some(fields) = self.field_variables(region) {
+            return Ok(fields[2].clone());
+        }
         Ok(format!("count({})", self.local(region)?))
+    }
+
+    /// `WritableByteRegion::copyFrom` between regions either held in their
+    /// fields or read as fields.
+    pub(super) fn copy_region_fields(
+        &mut self,
+        destination: &Rvalue,
+        source: &Rvalue,
+    ) -> Emit<String> {
+        let mut fields = self.rvalue_fields(destination, None)?;
+        fields.extend(self.rvalue_fields(source, None)?);
+        Ok(format!(
+            "__DoriaByteRegion::__doriaCopyBetween({})",
+            fields.join(", ")
+        ))
     }
 
     /// `WritableByteRegion::copyFrom`: the count of bytes copied.
@@ -169,6 +195,40 @@ impl Walk<'_, '_> {
 
     pub(super) fn region_statement(&mut self, statement: &mir::Statement) -> Emit<()> {
         match statement {
+            mir::Statement::AssignRegionIndex {
+                region,
+                index,
+                value,
+                index_span,
+            } if self.fields.contains_key(region) => {
+                let fields = self.field_variables(*region).unwrap_or_default();
+                let index = self.rvalue(index)?;
+                let value = self.rvalue(value)?;
+                let line = format!(
+                    "__DoriaByteRegion::__doriaSet({}, {index}, {value}, {});",
+                    fields.join(", "),
+                    self.region_site(*index_span)
+                );
+                self.line(&line);
+            }
+            mir::Statement::CopyWithinByteRegion {
+                region,
+                offset,
+                length,
+                destination,
+                span,
+            } if self.fields.contains_key(region) => {
+                let fields = self.field_variables(*region).unwrap_or_default();
+                let offset = self.rvalue(offset)?;
+                let length = self.rvalue(length)?;
+                let destination = self.rvalue(destination)?;
+                let line = format!(
+                    "__DoriaByteRegion::__doriaCopyWithin({}, {offset}, {length}, {destination}, {});",
+                    fields.join(", "),
+                    self.region_site(*span)
+                );
+                self.line(&line);
+            }
             mir::Statement::AssignRegionIndex {
                 region,
                 index,

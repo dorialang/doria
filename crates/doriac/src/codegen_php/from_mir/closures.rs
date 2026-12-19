@@ -183,38 +183,57 @@ fn emit_carrier(
         )),
         None => output.push_str("    public function __construct()\n    {\n    }\n\n"),
     }
-    let parameters = function_type
+    let boundary = context
+        .function_type_boundary(descriptor.function_type)
+        .cloned()
+        .unwrap_or_default();
+    let in_fields = match function_type.return_type {
+        mir::ReturnType::Value(ty) if boundary.returns => Some(ty),
+        _ => None,
+    };
+    let forwarded: Vec<super::fields::Forwarded> = function_type
         .parameters
         .iter()
         .enumerate()
-        .map(|(index, parameter)| {
-            let hint = context
-                .names
-                .type_hint(&parameter.ty)
-                .map(|hint| format!("{hint} "))
-                .unwrap_or_default();
-            let reference = if parameter.mode == mir::FunctionParameterMode::Writable {
-                "&"
-            } else {
-                ""
-            };
-            format!("{hint}{reference}$argument{index}")
+        .map(|(index, parameter)| super::fields::Forwarded {
+            index,
+            ty: parameter.ty,
+            reference: parameter.mode == mir::FunctionParameterMode::Writable,
+            fields: boundary.parameter(index),
         })
-        .collect::<Vec<_>>();
-    let returns = match function_type.return_type {
-        mir::ReturnType::Void => Some(": void".to_string()),
-        mir::ReturnType::Value(ty) => context.names.type_hint(&ty).map(|hint| format!(": {hint}")),
-    }
-    .unwrap_or_default();
+        .collect();
+    // A function type whose closures take or give values in fields has an
+    // entry for compiled calls in fields, and `__invoke` converts objects
+    // for the runtime's calls.
+    let fields_abi = in_fields.is_some() || forwarded.iter().any(|parameter| parameter.fields);
+    let (parameters, forwarded_arguments) =
+        super::fields::forwarded(context, &forwarded, in_fields)?;
+    let returns = match (function_type.return_type, in_fields) {
+        (_, Some(ty)) => super::fields::returned_hint(context, ty)?,
+        (mir::ReturnType::Void, _) => ": void".to_string(),
+        (mir::ReturnType::Value(ty), _) => context
+            .names
+            .type_hint(&ty)
+            .map(|hint| format!(": {hint}"))
+            .unwrap_or_default(),
+    };
     // A returned writable borrow of a collection is a PHP reference.
     let reference =
         if Context::returns_place(function_type.return_borrow, function_type.return_type) {
+            if in_fields.is_some() {
+                return malformed("a closure returns a place in fields");
+            }
             "&"
         } else {
             ""
         };
+    let method = if fields_abi {
+        super::fields::INVOKE_FIELDS
+    } else {
+        "__invoke"
+    };
     output.push_str(&format!(
-        "    public function {reference}__invoke({}){returns}\n    {{\n",
+        "    public function {reference}{method}({}){returns}\n    {{\n",
         parameters.join(", ")
     ));
     output.push_str("        if (!$this->__doriaLive) { throw new LogicException(\"compiler invariant violated: consumed Doria closure was invoked\"); }\n");
@@ -233,7 +252,7 @@ fn emit_carrier(
     } else {
         "null".to_string()
     }];
-    arguments.extend((0..function_type.parameters.len()).map(|index| format!("$argument{index}")));
+    arguments.extend(forwarded_arguments);
     let call = format!("{entry}({})", arguments.join(", "));
     if once && environment.is_some() {
         // A consuming call owns the environment: the body takes what it
@@ -256,6 +275,15 @@ fn emit_carrier(
         output.push_str(&format!("        return {call};\n"));
     } else {
         output.push_str(&format!("        {call};\n"));
+    }
+    if fields_abi {
+        output.push_str("    }\n\n");
+        output.push_str(&super::fields::object_invoke(
+            context,
+            &forwarded,
+            function_type.return_type,
+            in_fields,
+        )?);
     }
     output.push_str("    }\n\n    public function __doriaDrop(): void\n    {\n        if (!$this->__doriaLive) { return; }\n        $this->__doriaLive = false;\n");
     if environment.is_some() {

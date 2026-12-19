@@ -247,6 +247,7 @@ fn conditional_program(condition: Condition, then_status: i64, else_status: i64)
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
@@ -984,6 +985,7 @@ fn interpreter_reports_arithmetic_overflow_as_runtime_panic() {
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
@@ -1692,6 +1694,7 @@ fn explicitly_limited_interpreter_stops_repeated_mir_state_cycles() {
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
@@ -3319,6 +3322,7 @@ fn explicitly_limited_interpreter_can_bound_call_frames() {
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
@@ -4560,4 +4564,53 @@ function main(): void { echo LIMIT + Box::SIZE; }
         error.message.contains("constant `LIMIT` holds a value"),
         "{error:?}"
     );
+}
+
+#[test]
+fn escape_facts_keep_contained_descriptors_in_parts_across_calls() {
+    let program = lower(
+        r#"
+enum Shape {
+    case Point;
+    case Line(int $length);
+}
+function make(int $length): Shape { return Shape::Line($length); }
+function measure(Shape $shape): int {
+    return match ($shape) {
+        Shape::Point => 0,
+        Shape::Line($length) => $length,
+    };
+}
+function keep(Shape $shape): mixed { return $shape; }
+function main(): void {
+    let $made = make(3);
+    let $kept = make(4);
+    let $total = measure($made);
+    let $erased = keep($kept);
+}
+"#,
+    );
+    let facts = &program.escape;
+    let make = function_named(&program, "make");
+    let measure = function_named(&program, "measure");
+    let keep = function_named(&program, "keep");
+    let main = function_named(&program, "main");
+    // A result made in parts comes back in parts; a parameter only read
+    // where it is passes in parts.
+    assert!(facts
+        .boundary(make.id)
+        .is_some_and(|boundary| boundary.returns));
+    assert!(facts
+        .boundary(measure.id)
+        .is_some_and(|boundary| boundary.parameter(0)));
+    // A value a callee keeps as `mixed` is an object from where it is made.
+    assert!(facts
+        .boundary(keep.id)
+        .is_some_and(|boundary| !boundary.parameter(0)));
+    let (made, _) = local_named(main, "made");
+    let (kept, _) = local_named(main, "kept");
+    assert!(facts.contained(main.id, made));
+    assert!(!facts.contained(main.id, kept));
+    let (shape, _) = local_named(keep, "shape");
+    assert!(!facts.contained(keep.id, shape));
 }

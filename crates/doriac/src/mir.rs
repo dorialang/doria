@@ -5,6 +5,7 @@
 //! The text dump is deterministic but not a stable public format.
 
 pub mod companion;
+pub mod escape;
 pub mod local_access;
 pub(crate) mod return_adaptation;
 pub mod structure;
@@ -174,6 +175,9 @@ pub struct Program {
     /// takes the C data model only through the native companion library,
     /// which runs unsafe code, and refuses each with E0784.
     pub foreign_values: Vec<ForeignValueSite>,
+    /// Which byte regions and payload enum values never escape, and how
+    /// calls pass them (`escape`). Computed once the program is lowered.
+    pub escape: escape::EscapeFacts,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,

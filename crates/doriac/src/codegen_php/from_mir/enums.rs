@@ -117,6 +117,7 @@ pub(super) fn emit_declaration(
             fields.join(", ")
         ));
     }
+    output.push_str(&super::fields::enum_members(context, definition)?);
     if owned {
         output.push_str(
             "
@@ -156,11 +157,21 @@ fn emit_native_results(definition: &mir::EnumDefinition, symbol: &str, output: &
         } else {
             ("int $count", "$count")
         };
+        let function = super::super::streams::outcome_case_name(&name, &case.name);
         output.push_str(&format!(
-            "function {}({parameter}): {symbol}\n{{\n    return {symbol}::{}({argument});\n}}\n\n",
-            super::super::streams::outcome_case_name(&name, &case.name),
-            case_method(case)
+            "function {function}({parameter}): {symbol}\n{{\n    return {symbol}::{}({argument});\n}}\n\nconst {} = {};\n\n",
+            case_method(case),
+            super::super::streams::outcome_tag_name(&function),
+            case.tag
         ));
+    }
+}
+
+/// The path of the first field a descriptor of `ty` is held in.
+fn nested_first(ty: mir::Type) -> &'static str {
+    match ty {
+        mir::Type::Region(_) | mir::Type::NullableRegion(_) => "bytes",
+        _ => "case",
     }
 }
 
@@ -289,7 +300,7 @@ impl Walk<'_, '_> {
         Ok(format!("{value}{access}__doriaCopy()"))
     }
 
-    fn payload_place(
+    pub(super) fn payload_place(
         &mut self,
         place: &PayloadEnumPlace,
         mode: PayloadEnumUseMode,
@@ -323,6 +334,20 @@ impl Walk<'_, '_> {
             _ => malformed("payload enums compare only for equality"),
         };
         match value {
+            BoolExpression::PayloadEnumCompare { op, left, right }
+                if self.payload_prefers(left) || self.payload_prefers(right) =>
+            {
+                let mut fields = self.payload_fields(left, None)?;
+                fields.extend(self.payload_fields(right, None)?);
+                self.compared_fields(*op, left.ty(), fields)
+            }
+            BoolExpression::NullablePayloadEnumCompare { op, left, right }
+                if self.nullable_payload_prefers(left) || self.nullable_payload_prefers(right) =>
+            {
+                let mut fields = self.nullable_payload_fields(left, None)?;
+                fields.extend(self.nullable_payload_fields(right, None)?);
+                self.compared_fields(*op, left.ty(), fields)
+            }
             BoolExpression::PayloadEnumCompare { op, left, right } => {
                 let left = self.payload_enum(left)?;
                 let right = self.payload_enum(right)?;
@@ -340,6 +365,10 @@ impl Walk<'_, '_> {
                 nullable,
             } => {
                 let tag = case_definition(self.context, *ty, *case)?.tag;
+                if let Some(fields) = self.field_variables(*local) {
+                    // An absent value's case is null.
+                    return Ok(format!("{} === {tag}", fields[0]));
+                }
                 let local = self.local(*local)?;
                 Ok(if *nullable {
                     format!("({local}?->__doriaMatchesCase({tag}) ?? false)")
@@ -347,10 +376,36 @@ impl Walk<'_, '_> {
                     format!("{local}->__doriaMatchesCase({tag})")
                 })
             }
+            BoolExpression::NullablePayloadEnumIsPresent(value)
+                if self.nullable_payload_prefers(value) =>
+            {
+                let fields = self.nullable_payload_fields(value, None)?;
+                let fields = self.stable(fields);
+                Ok(format!("({} !== null)", fields[0]))
+            }
             BoolExpression::NullablePayloadEnumIsPresent(value) => {
                 Ok(format!("({} !== null)", self.nullable_payload_enum(value)?))
             }
             _ => malformed("payload enum test of another kind"),
+        }
+    }
+
+    /// Two values compared in their fields.
+    fn compared_fields(
+        &mut self,
+        op: CompareOp,
+        ty: mir::PayloadEnumType,
+        fields: Vec<String>,
+    ) -> Emit<String> {
+        let call = format!(
+            "{}::__doriaEqualFields({})",
+            self.context.names.enum_symbol(ty.id)?,
+            fields.join(", ")
+        );
+        match op {
+            CompareOp::Equal => Ok(call),
+            CompareOp::NotEqual => Ok(format!("!{call}")),
+            _ => malformed("payload enums compare only for equality"),
         }
     }
 
@@ -371,6 +426,9 @@ impl Walk<'_, '_> {
         if case.payload.len() != targets.len() {
             return malformed("payload binding does not match its case");
         }
+        if let Some(fields) = self.field_variables(source) {
+            return self.bind_held_fields(ty, case, &fields, targets);
+        }
         let source = self.local(source)?;
         for (index, (target, field)) in targets.iter().zip(&case.payload).enumerate() {
             let read = if matches!(mode, MatchBindingMode::ConsumedArm)
@@ -380,8 +438,17 @@ impl Walk<'_, '_> {
             } else {
                 "__doriaPayloadAt"
             };
-            let target = self.local(*target)?;
             let value = format!("{source}->{read}({index})");
+            if self.fields.contains_key(target) {
+                // A field held in its own fields reads the object's.
+                let targets = self.field_variables(*target).unwrap_or_default();
+                let fields = self.unbox(field.ty, &value, Some(&targets))?;
+                for line in self.assignments(&targets, fields) {
+                    self.line(&line);
+                }
+                continue;
+            }
+            let target = self.local(*target)?;
             let value = if matches!(mode, MatchBindingMode::BorrowedArm)
                 && self.context.has_cleanup(&field.ty)
                 && !field.ty.has_move_ownership()
@@ -391,6 +458,50 @@ impl Walk<'_, '_> {
                 value
             };
             self.line(&format!("{target} = {value};"));
+        }
+        Ok(())
+    }
+
+    /// Binds the fields of the case a value held in its fields holds: each
+    /// target reads its field's variables.
+    fn bind_held_fields(
+        &mut self,
+        ty: mir::PayloadEnumType,
+        case: &mir::EnumCaseDefinition,
+        source: &[String],
+        targets: &[mir::LocalId],
+    ) -> Emit<()> {
+        let layout = super::fields::fields(self.context, mir::Type::PayloadEnum(ty))?;
+        for (target, field) in targets.iter().zip(&case.payload) {
+            let path = format!("{}.{}", case.name, field.name);
+            let descriptor = crate::mir::escape::is_descriptor(self.context.program, field.ty);
+            let first = super::fields::position(
+                &layout,
+                &if descriptor {
+                    format!("{path}/{}", nested_first(field.ty))
+                } else {
+                    path
+                },
+            )?;
+            if !descriptor {
+                let target = self.local(*target)?;
+                self.line(&format!("{target} = {};", source[first]));
+                continue;
+            }
+            let count = super::fields::fields(self.context, field.ty)?.len();
+            let nested = source[first..first + count].to_vec();
+            match self.field_variables(*target) {
+                Some(targets) => {
+                    for line in self.assignments(&targets, nested) {
+                        self.line(&line);
+                    }
+                }
+                None => {
+                    let object = super::fields::boxed(self.context, field.ty, &nested)?;
+                    let target = self.local(*target)?;
+                    self.line(&format!("{target} = {object};"));
+                }
+            }
         }
         Ok(())
     }

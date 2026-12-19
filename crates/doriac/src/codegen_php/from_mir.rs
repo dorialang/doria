@@ -18,6 +18,7 @@ mod closures;
 pub(super) mod collections;
 mod defaults;
 mod enums;
+mod fields;
 mod inline;
 pub(super) mod mixed;
 mod names;
@@ -110,6 +111,9 @@ pub(super) struct Context<'a> {
     /// Whether code forms a typed array region, whose class the runtime
     /// then carries.
     pub(super) uses_array_regions: Cell<bool>,
+    /// Which descriptor values PHP holds in their fields (`fields`), when
+    /// MIR's facts describe this program.
+    escape: Option<&'a mir::escape::EscapeFacts>,
 }
 
 impl<'a> Context<'a> {
@@ -405,6 +409,50 @@ impl<'a> Context<'a> {
             })
     }
 
+    /// Whether `local` of `function` holds a descriptor in its fields.
+    pub(super) fn contained(&self, function: FunctionId, local: mir::LocalId) -> bool {
+        self.escape
+            .is_some_and(|facts| facts.contained(function, local))
+    }
+
+    /// How calls of `function` pass its parameters and receive its result.
+    pub(super) fn boundary(&self, function: FunctionId) -> Option<&'a mir::escape::Boundary> {
+        self.escape.and_then(|facts| facts.boundary(function))
+    }
+
+    /// Whether `function` takes parameter `position` in its fields.
+    pub(super) fn passes_fields(&self, function: FunctionId, position: usize) -> bool {
+        self.boundary(function)
+            .is_some_and(|boundary| boundary.parameter(position))
+    }
+
+    /// Whether `function` returns its result in its fields.
+    pub(super) fn returns_fields(&self, function: FunctionId) -> bool {
+        self.boundary(function)
+            .is_some_and(|boundary| boundary.returns)
+    }
+
+    /// How a call through a value of `function_type` passes its arguments
+    /// and receives its result.
+    pub(super) fn function_type_boundary(
+        &self,
+        function_type: mir::FunctionTypeId,
+    ) -> Option<&'a mir::escape::Boundary> {
+        self.escape
+            .and_then(|facts| facts.function_type(function_type))
+    }
+
+    /// How a call of an interface method passes its arguments, the
+    /// receiver first, and receives its result.
+    pub(super) fn interface_boundary(
+        &self,
+        interface: mir::InterfaceTypeId,
+        slot: usize,
+    ) -> Option<&'a mir::escape::Boundary> {
+        self.escape
+            .and_then(|facts| facts.interface_method(interface, slot))
+    }
+
     /// The function a call runs: a direct variant calls its method without
     /// dispatch.
     pub(super) fn call_target(&self, id: FunctionId) -> FunctionId {
@@ -543,6 +591,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         supplies_property_values: Cell::new(false),
         uses_unicode: Cell::new(false),
         uses_array_regions: Cell::new(false),
+        escape: fields::facts(program),
     };
     let mut declarations = String::new();
     emit_interfaces(&context, &mut declarations)?;
@@ -1137,6 +1186,20 @@ pub(super) const RUNTIME: &str = r#"function __doria_process_status(int $status,
 function __doria_string_hash(string $text): int
 {
     return unpack('J', hash('fnv1a64', $text, true))[1];
+}
+
+// The first of its arguments, once PHP has evaluated them all in order: a
+// value held in its fields evaluates its later fields this way when they run
+// code (see `fields`).
+function __doria_first(mixed $value): mixed
+{
+    return $value;
+}
+
+// Code MIR proves unreachable ran.
+function __doria_unreachable(): never
+{
+    throw new LogicException("compiler invariant violated: unreachable code ran");
 }
 
 // A fresh slot holding `$value`, for a writable argument that names no place.

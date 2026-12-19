@@ -33,9 +33,15 @@ final class __DoriaPendingMember
      */
     public ?object $receiver;
 
+    /**
+     * How each callback takes and gives values, by bit: its region in fields
+     * (1 prepareRead, 2 completeRead, 4 prepareWrite, 8 completeWrite) and a
+     * completion's outcome in fields (16 completeRead, 32 completeWrite).
+     */
     public function __construct(object &$receiver, public readonly string $getter,
         private readonly ?string $prepareRead, private readonly ?string $completeRead,
-        private readonly ?string $prepareWrite, private readonly ?string $completeWrite)
+        private readonly ?string $prepareWrite, private readonly ?string $completeWrite,
+        private readonly int $fields = 0)
     {
         $this->receiver = &$receiver;
     }
@@ -46,6 +52,7 @@ final class __DoriaPendingMember
         return $this->receiver->$getter()->__doriaNativeReadinessSource();
     }
 
+    /** Runs a callback that takes its region as an object, and gives its result. */
     public function dispatch(bool $preparing, bool $reading, object $request,
         __DoriaByteRegion $region): mixed
     {
@@ -54,6 +61,57 @@ final class __DoriaPendingMember
             : ($preparing ? $this->prepareWrite : $this->completeWrite);
         if ($name === null) { __DoriaNativeIo::fail('protocol'); }
         return $this->receiver->$name($request, $region);
+    }
+
+    /**
+     * Runs a callback over the region `$bytes`, `$start`, `$length`. A
+     * callback that takes the region as an object receives `$region`, built
+     * the first time one needs it. A completion returns the runtime's
+     * outcome tag, 4 when it gives none, and its count in `$count`.
+     */
+    public function dispatchFields(bool $preparing, bool $reading, object $request, __DoriaBytes $bytes,
+        int $start, int $length, ?__DoriaByteRegion &$region, mixed &$count = null): int
+    {
+        if ($reading) {
+            $name = $preparing ? $this->prepareRead : $this->completeRead;
+            $bit = $preparing ? 1 : 2;
+            $result = 16;
+        } else {
+            $name = $preparing ? $this->prepareWrite : $this->completeWrite;
+            $bit = $preparing ? 4 : 8;
+            $result = 32;
+        }
+        if ($name === null) { __DoriaNativeIo::fail('protocol'); }
+        $count = 0;
+        $byteCount = null;
+        if (($this->fields & $bit) !== 0) {
+            if ($preparing) {
+                $this->receiver->$name($request, $bytes, $start, $length);
+                return 0;
+            }
+            $outcome = ($this->fields & $result) !== 0
+                ? $this->receiver->$name($request, $bytes, $start, $length, $byteCount)
+                : $this->receiver->$name($request, $bytes, $start, $length);
+        } else {
+            $region ??= __DoriaByteRegion::__doriaFromFields($bytes, $start, $length, $reading);
+            if ($preparing) {
+                $this->dispatch(true, $reading, $request, $region);
+                return 0;
+            }
+            $outcome = ($this->fields & $result) !== 0
+                ? $this->receiver->$name($request, $region, $byteCount)
+                : $this->dispatch(false, $reading, $request, $region);
+        }
+        if ($outcome === null) { return 4; }
+        // An outcome's case tags are the runtime's.
+        if (($this->fields & $result) !== 0) {
+            if ($outcome === 0) { $count = $byteCount; }
+            return $outcome;
+        }
+        $tag = $outcome->__doriaMatchesCase(0) ? 0 :
+            ($outcome->__doriaMatchesCase(1) ? 1 : ($outcome->__doriaMatchesCase(2) ? 2 : 3));
+        if ($tag === 0) { $count = $outcome->__doriaPayloadAt(0); }
+        return $tag;
     }
 }
 
@@ -102,6 +160,9 @@ final class __DoriaHostedTransferGroup
     public readonly FFI\CData $outcome;
     public readonly FFI\CData $control;
     private array $requests = [];
+    /** By position: the offset and length within the root of the region a transfer uses. */
+    private array $windows = [];
+    /** By position: the region object a callback received for the current window. */
     private array $regions = [];
     private array $operations = [];
 
@@ -182,8 +243,9 @@ final class __DoriaHostedTransferGroup
                 $group->requests[$index] = $reading
                     ? __DoriaReadRequest::__doriaFromPendingRequest($request)
                     : __DoriaWriteRequest::__doriaFromPendingRequest($request);
-                // The callbacks receive this region; resubmission replaces it.
-                $group->regions[$index] = $group->transferRegion($root, $reading, 0, count($root));
+                // The callbacks receive the region of this window, built when
+                // a callback first needs it; resubmission replaces the window.
+                $group->windows[$index] = [0, count($root)];
             }
             $code = $group->drive();
             if ($code !== 0) {
@@ -264,13 +326,16 @@ final class __DoriaHostedTransferGroup
             // Source handoffs have no request/buffer direction yet.
             if ($action >= 3 && $reading !== ($this->reading[0] !== 0)) { __DoriaNativeIo::fail('protocol'); }
             $error = null;
-            $result = null;
+            $tag = 4;
+            $count = 0;
             try {
                 if ($action === 1 || $action === 2) {
                     $source = $member->source();
                 } else {
-                    $result = $member->dispatch($action === 3, $reading,
-                        $this->requests[$index], $this->regions[$index]);
+                    [$offset, $length] = $this->windows[$index];
+                    $bytes = __DoriaByteRegion::__doriaIntoFields($operation->root, $rootStart, $rootLength);
+                    $tag = $member->dispatchFields($action === 3, $reading, $this->requests[$index], $bytes,
+                        $rootStart + $offset, $length, $this->regions[$index], $count);
                 }
             } catch (__DoriaCheckedError $caught) {
                 $this->errors->retain($index, $caught, $this->length[0], $this->terminalAddress);
@@ -282,9 +347,6 @@ final class __DoriaHostedTransferGroup
             } elseif ($action === 3) {
                 $reply = $runtime->dr_v1_host_pending_prepare_reply($this->viewAddress, $error);
             } elseif ($action === 4) {
-                $tag = $result === null ? 4 : ($result->__doriaMatchesCase(0) ? 0 :
-                    ($result->__doriaMatchesCase(1) ? 1 : ($result->__doriaMatchesCase(2) ? 2 : 3)));
-                $count = $tag === 0 ? $result->__doriaPayloadAt(0) : 0;
                 $reply = $runtime->dr_v1_host_pending_complete_reply($this->viewAddress,
                     $tag, $count, $error);
             } else { __DoriaNativeIo::fail('protocol'); }
@@ -354,6 +416,16 @@ final class __DoriaHostedTransferGroup
 
     public function readRegion(__DoriaReadTransferKey $key): ?__DoriaByteRegion
     {
+        $bytes = $this->readRegionFields($key, $start, $length);
+        return __DoriaByteRegion::__doriaFromFields($bytes, $start, $length, false);
+    }
+
+    /** `readRegion` in the region's fields: its storage, and its start and length in `$start` and `$length`. */
+    public function readRegionFields(__DoriaReadTransferKey $key, mixed &$start = null,
+        mixed &$length = null): ?__DoriaBytes
+    {
+        $start = null;
+        $length = null;
         $key->__doriaWriteNativeTransferKey($this->key);
         $code = $this->runtime->dr_v1_host_transfer_group_read_region($this->native(), $this->key,
             $this->callerRead, $this->length, $this->statusAddress);
@@ -361,16 +433,11 @@ final class __DoriaHostedTransferGroup
         if ($code === 3) { $this->throwStatus(__DoriaStdIoIoOperation::Access, $this->status); }
         if ($code !== 0) { __DoriaNativeIo::fail('protocol'); }
         // The core has proved this exact key's position, direction and availability.
-        return $this->regions[$this->key[1]]->getRegion(0, $this->length[0], 0, 0, '');
-    }
-
-    /** The part of a configured root region one pending transfer reads into or writes from. */
-    private function transferRegion(__DoriaByteRegion $root, bool $reading, int $offset,
-        int $length): __DoriaByteRegion
-    {
-        return $reading
-            ? $root->getWritableRegion($offset, $length, 0, 0, '')
-            : $root->getRegion($offset, $length, 0, 0, '');
+        $index = $this->key[1];
+        $bytes = __DoriaByteRegion::__doriaIntoFields($this->operations[$index]->root, $rootStart, $rootLength);
+        $start = $rootStart + $this->windows[$index][0];
+        $length = $this->length[0];
+        return $bytes;
     }
 
     public function resubmit(__DoriaReadTransferKey|__DoriaWriteTransferKey $key,
@@ -383,8 +450,8 @@ final class __DoriaHostedTransferGroup
         }
         // Successful core validation proves this position and its original root range.
         $index = $this->key[1];
-        $this->regions[$index] = $this->transferRegion($this->operations[$index]->root,
-            $reading, $offset, $length);
+        $this->windows[$index] = [$offset, $length];
+        unset($this->regions[$index]);
         $code = $this->drive();
         if ($code !== 0) { $this->throwResult($code, __DoriaStdIoIoOperation::Configure); }
     }
@@ -424,7 +491,7 @@ final class __DoriaHostedTransferGroup
         } finally {
             $this->owner = null;
             $this->errors->sweep();
-            $this->regions = [];
+            $this->regions = $this->windows = [];
             $this->requests = $this->operations = [];
         }
     }

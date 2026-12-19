@@ -14,6 +14,8 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
 {
     private ?FFI\CData $nativeBase = null;
     private readonly WeakReference $regionStorage;
+    /** Whether these are text's bytes, which only the regions over them own. */
+    private bool $text = false;
 
     private function __construct(private array|FFI\CData $values, private readonly int $length,
         private ?FFI\CData $nativeOwner = null)
@@ -66,8 +68,11 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
         foreach (unpack('C*', $text) ?: [] as $index => $value) {
             $bytes->values[$index - 1] = $value;
         }
+        $bytes->text = true;
         return $bytes;
     }
+
+    public function __doriaIsText(): bool { return $this->text; }
 
     /** String::fromBytes: the bytes as a string when they are valid UTF-8, else null. */
     public function __doriaUtf8String(): ?string
@@ -193,6 +198,102 @@ final class __DoriaByteRegion implements Countable
         private readonly bool $writable) {}
 
     public function __doriaRegionOffset(): int { return $this->offset; }
+
+    /*
+     * A region held in its fields: its storage, start and length, with
+     * null for each when an absent region is held. These helpers check and
+     * address a region in its fields and build no object; __doriaFromFields
+     * builds one where a value held in fields meets code that holds the
+     * object, and __doriaIntoFields reads an object's fields.
+     */
+
+    public static function __doriaFromFields(?__DoriaBytes $bytes, ?int $start, ?int $length,
+        bool $writable): ?self
+    {
+        if ($bytes === null) { return null; }
+        $region = new self(WeakReference::create($bytes), $start, $length, $writable);
+        if ($bytes->__doriaIsText()) { $region->text = $bytes; }
+        return $region;
+    }
+
+    public static function __doriaIntoFields(?self $region, mixed &$start = null,
+        mixed &$length = null): ?__DoriaBytes
+    {
+        if ($region === null) {
+            $start = null;
+            $length = null;
+            return null;
+        }
+        $start = $region->offset;
+        $length = $region->length;
+        return $region->source();
+    }
+
+    /** The storage of `$source->getRegion($offset, $length)` over Bytes. */
+    public static function __doriaOfBytes(__DoriaBytes $source, int $offset, int $length,
+        int $start, int $end, string $callable): __DoriaBytes
+    {
+        self::checkRegion(count($source), $offset, $length, $start, $end, $callable);
+        return $source;
+    }
+
+    /** The storage of a region of text's UTF-8 bytes. */
+    public static function __doriaOfText(string $text, int $offset, int $length,
+        int $start, int $end, string $callable): __DoriaBytes
+    {
+        self::checkRegion(strlen($text), $offset, $length, $start, $end, $callable);
+        return __DoriaBytes::__doriaFromText($text, $start, $end, $callable);
+    }
+
+    /** The storage of a region of a region held in its fields. */
+    public static function __doriaWithin(__DoriaBytes $bytes, int $regionLength, int $offset,
+        int $length, int $start, int $end, string $callable): __DoriaBytes
+    {
+        self::checkRegion($regionLength, $offset, $length, $start, $end, $callable);
+        return $bytes;
+    }
+
+    private static function checkFieldIndex(int $regionLength, int $index, int $start, int $end,
+        string $callable): void
+    {
+        if ($index < 0 || $index >= $regionLength) {
+            __doria_panic("P1301", $start, $end, null, $callable,
+                ["index" => [1, $index], "length" => [2, $regionLength]]);
+        }
+    }
+
+    public static function __doriaGet(__DoriaBytes $bytes, int $regionStart, int $regionLength,
+        int $index, int $start, int $end, string $callable): int
+    {
+        self::checkFieldIndex($regionLength, $index, $start, $end, $callable);
+        return $bytes->get($regionStart + $index, $start, $end, $callable);
+    }
+
+    public static function __doriaSet(__DoriaBytes $bytes, int $regionStart, int $regionLength,
+        int $index, int $value, int $start, int $end, string $callable): void
+    {
+        self::checkFieldIndex($regionLength, $index, $start, $end, $callable);
+        $bytes->set($regionStart + $index, $value, $start, $end, $callable);
+    }
+
+    public static function __doriaCopyWithin(__DoriaBytes $bytes, int $regionStart,
+        int $regionLength, int $offset, int $length, int $destination, int $start, int $end,
+        string $callable): void
+    {
+        // Same order as the native runtime: source range first, then destination.
+        self::checkRegion($regionLength, $offset, $length, $start, $end, $callable);
+        self::checkRegion($regionLength, $destination, $length, $start, $end, $callable);
+        $bytes->__doriaCopyFrom($regionStart + $destination, $bytes, $regionStart + $offset, $length);
+    }
+
+    /** WritableByteRegion::copyFrom with both regions in their fields. */
+    public static function __doriaCopyBetween(__DoriaBytes $bytes, int $regionStart,
+        int $regionLength, __DoriaBytes $sourceBytes, int $sourceStart, int $sourceLength): int
+    {
+        $count = min($regionLength, $sourceLength);
+        $bytes->__doriaCopyFrom($regionStart, $sourceBytes, $sourceStart, $count);
+        return $count;
+    }
 
     /** The live owner of a scalar region; the caller holds it through the native call. */
 

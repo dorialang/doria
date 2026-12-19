@@ -984,12 +984,13 @@ function main(): void {
     assert_eq!(interpreted.stdout, b"7c8");
     assert_eq!(interpreted.exit_status, 0);
     let php = doriac::compile_source_to_php("statement-field-results.doria", source).unwrap();
-    // The call returns the payload value itself; the match reads its case.
+    // The call returns the payload value in its fields; the match reads
+    // its case.
     let body = php_function_body(&php, "select");
     let call = body
-        .find(&format!(" = {}(7);", php_function_name("forward")))
+        .find(&format!("Case = {}(7, $", php_function_name("forward")))
         .unwrap();
-    let test = body.find("->__doriaMatchesCase(0)").unwrap();
+    let test = body.find("Case === 0)").unwrap();
     assert!(call < test, "{body}");
     assert_php_main_execution(&php, b"7c8", 0);
 }
@@ -2127,14 +2128,15 @@ function main(): void throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error
     )
     .expect("nullable Copy payload defaults should lower to PHP");
 
-    // PHP has no constant for a payload case, so the call that omits the
-    // argument passes the default itself, and `null` stays `null`.
-    let coordinate = php_type_name("Coordinate");
+    // The value is passed in its fields: the case and each payload field.
+    // The call that omits the argument passes the default's case itself,
+    // and `null` stays `null`.
     let describe = php_function_name("describe");
-    assert!(php.contains(&format!("(?{coordinate} $value): string")));
-    assert!(php.contains(&format!("{describe}(null)")));
-    assert!(php.contains(&format!("{describe}({coordinate}::__doriaCaseOrigin())")));
+    assert!(php.contains("(?int $valueCase, ?int $valueX, ?int $valueY): string"));
+    assert!(php.contains(&format!("{describe}(null, null, null)")));
+    assert!(php.contains(&format!("{describe}(0, null, null)")));
     assert!(!php.contains("$value ??="));
+    assert!(!php.contains("$valueCase ??="));
 
     let script = format!(
         "{}\n__DoriaFunction_6d61696e();",

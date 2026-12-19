@@ -796,6 +796,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
         c_entries: Vec::new(),
         companion: Default::default(),
         readable: Default::default(),
+        escape: doriac::mir::escape::EscapeFacts::default(),
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),

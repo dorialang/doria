@@ -267,12 +267,21 @@ pub(super) fn bind_outcomes(mut runtime: String) -> String {
         ("__DORIA_WRITE_DATA_RESULT__", "WriteOutcome", "Accepted"),
         ("__DORIA_WRITE_BLOCK_RESULT__", "WriteOutcome", "WouldBlock"),
     ] {
-        runtime = runtime.replace(
-            token,
-            &outcome_case_name(&format!("Doria\\Std\\Io\\{enumeration}"), case),
-        );
+        let name = outcome_case_name(&format!("Doria\\Std\\Io\\{enumeration}"), case);
+        runtime = runtime
+            .replace(
+                &token.replace("_RESULT__", "_TAG__"),
+                &outcome_tag_name(&name),
+            )
+            .replace(token, &name);
     }
     runtime
+}
+
+/// The constant that holds the tag of a stream transfer outcome's case,
+/// after the function that builds the case.
+pub(super) fn outcome_tag_name(case_function: &str) -> String {
+    format!("{case_function}_TAG")
 }
 
 pub(super) const RUNTIME: &str = r#"
@@ -442,6 +451,28 @@ final class __DoriaPendingRequest
             $tag === 0 ? $outcome->__doriaPayloadAt(0) : 0);
     }
 
+    /** `completeRead` with the outcome in its fields. */
+    public function completeReadFields(int $case, ?int $byteCount): void
+    {
+        $tag = match ($case) {
+            __DORIA_READ_DATA_TAG__ => 0,
+            __DORIA_READ_BLOCK_TAG__ => 1,
+            __DORIA_READ_EOF_TAG__ => 2,
+            __DORIA_READ_TIMEOUT_TAG__ => 3,
+        };
+        $this->runtime->dr_v1_pending_request_complete($this->view, $tag, $tag === 0 ? $byteCount : 0);
+    }
+
+    /** `completeWrite` with the outcome in its fields. */
+    public function completeWriteFields(int $case, ?int $byteCount): void
+    {
+        $tag = match ($case) {
+            __DORIA_WRITE_DATA_TAG__ => 0,
+            __DORIA_WRITE_BLOCK_TAG__ => 1,
+        };
+        $this->runtime->dr_v1_pending_request_complete($this->view, $tag, $tag === 0 ? $byteCount : 0);
+    }
+
     private function observe(): bool
     {
         $code = $this->runtime->dr_v1_checked_pending_request_outcome(null, $this->view,
@@ -495,6 +526,34 @@ final class __DoriaPendingRequest
         return match ($this->tag[0]) {
             0 => __DORIA_WRITE_DATA_RESULT__($this->count[0]),
             1 => __DORIA_WRITE_BLOCK_RESULT__(),
+        };
+    }
+
+    /** `readOutcome` in its fields: the case, or null when absent, and the count in `$byteCount`. */
+    public function readOutcomeFields(mixed &$byteCount = null): ?int
+    {
+        $byteCount = null;
+        if (!$this->observe()) { return null; }
+        $tag = $this->tag[0];
+        if ($tag === 0) { $byteCount = $this->count[0]; }
+        return match ($tag) {
+            0 => __DORIA_READ_DATA_TAG__,
+            1 => __DORIA_READ_BLOCK_TAG__,
+            2 => __DORIA_READ_EOF_TAG__,
+            3 => __DORIA_READ_TIMEOUT_TAG__,
+        };
+    }
+
+    /** `writeOutcome` in its fields. */
+    public function writeOutcomeFields(mixed &$byteCount = null): ?int
+    {
+        $byteCount = null;
+        if (!$this->observe()) { return null; }
+        $tag = $this->tag[0];
+        if ($tag === 0) { $byteCount = $this->count[0]; }
+        return match ($tag) {
+            0 => __DORIA_WRITE_DATA_TAG__,
+            1 => __DORIA_WRITE_BLOCK_TAG__,
         };
     }
 }
@@ -633,28 +692,57 @@ final class __DoriaFileOwner
     public function read(__DoriaByteRegion $destination): __DoriaReadOutcome
     {
         $source = $destination->__doriaNativeStorage(true);
-        $code = $this->runtime->dr_v1_host_file_object_read($this->native(),
-            $source->__doriaNativeBase(), count($source), $destination->__doriaRegionOffset(),
-            count($destination), $this->statusAddress);
-        return match ($code) {
+        return match ($this->transfer(true, $source, $destination->__doriaRegionOffset(), count($destination))) {
             0 => __DORIA_READ_DATA_RESULT__($this->status->value),
             1 => __DORIA_READ_BLOCK_RESULT__(),
             2 => __DORIA_READ_EOF_RESULT__(),
-            default => self::throwFailure($this->status, __DoriaStdIoIoOperation::Read, $this->path, $this->target),
         };
     }
 
     public function write(__DoriaByteRegion $region): __DoriaWriteOutcome
     {
         $source = $region->__doriaNativeStorage(false);
-        $code = $this->runtime->dr_v1_host_file_object_write($this->native(),
-            $source->__doriaNativeBase(), count($source), $region->__doriaRegionOffset(),
-            count($region), $this->statusAddress);
-        return match ($code) {
+        return match ($this->transfer(false, $source, $region->__doriaRegionOffset(), count($region))) {
             0 => __DORIA_WRITE_DATA_RESULT__($this->status->value),
             1 => __DORIA_WRITE_BLOCK_RESULT__(),
-            default => self::throwFailure($this->status, __DoriaStdIoIoOperation::Write, $this->path, $this->target),
         };
+    }
+
+    /** `read` with the region and the outcome in their fields: the outcome's case, and its count in `$byteCount`. */
+    public function readFields(__DoriaBytes $source, int $offset, int $length, mixed &$byteCount = null): int
+    {
+        $code = $this->transfer(true, $source, $offset, $length);
+        $byteCount = $code === 0 ? $this->status->value : null;
+        return match ($code) {
+            0 => __DORIA_READ_DATA_TAG__,
+            1 => __DORIA_READ_BLOCK_TAG__,
+            2 => __DORIA_READ_EOF_TAG__,
+        };
+    }
+
+    /** `write` with the region and the outcome in their fields. */
+    public function writeFields(__DoriaBytes $source, int $offset, int $length, mixed &$byteCount = null): int
+    {
+        $code = $this->transfer(false, $source, $offset, $length);
+        $byteCount = $code === 0 ? $this->status->value : null;
+        return match ($code) {
+            0 => __DORIA_WRITE_DATA_TAG__,
+            1 => __DORIA_WRITE_BLOCK_TAG__,
+        };
+    }
+
+    /** One transfer's code: 0 moved bytes, 1 would block and 2, reading, ended; a failure throws. */
+    private function transfer(bool $reading, __DoriaBytes $source, int $offset, int $length): int
+    {
+        $code = $reading
+            ? $this->runtime->dr_v1_host_file_object_read($this->native(),
+                $source->__doriaNativeBase(), count($source), $offset, $length, $this->statusAddress)
+            : $this->runtime->dr_v1_host_file_object_write($this->native(),
+                $source->__doriaNativeBase(), count($source), $offset, $length, $this->statusAddress);
+        if ($code === 0 || $code === 1 || ($reading && $code === 2)) { return $code; }
+        self::throwFailure($this->status, $reading ? __DoriaStdIoIoOperation::Read : __DoriaStdIoIoOperation::Write,
+            $this->path, $this->target);
+        throw new LogicException('compiler invariant violated: a failed transfer returned');
     }
 
     public function close(): void
@@ -718,6 +806,12 @@ final class __DoriaFileOwner
     {
         $request->configureFile($this->native(), $region->__doriaNativeStorage($reading),
             $region->__doriaRegionOffset(), count($region));
+    }
+
+    /** `prepare` with the region in its fields. */
+    public function prepareFields(__DoriaPendingRequest $request, __DoriaBytes $source, int $offset, int $length): void
+    {
+        $request->configureFile($this->native(), $source, $offset, $length);
     }
 
     public function drop(): void
@@ -2283,14 +2377,23 @@ try {
             $completion = str_starts_with($operation, 'complete');
             $entry = new ReflectionMethod($member->receiver, $method);
             $parameters = $entry->getParameters();
-            // Preparation returns nothing; completion returns the outcome, or
-            // null while the transfer is still pending.
+            // The entry takes its region in fields (storage, start, length);
+            // preparation returns nothing, and completion returns its
+            // outcome's case, or null while the transfer is still pending,
+            // with the count in a reference parameter.
             $result = $entry->getReturnType();
-            if (count($parameters) !== 2
-                || $parameters[1]->getType()?->getName() !== '__DoriaByteRegion'
+            $flags = (new ReflectionProperty($member, 'fields'))->getValue($member);
+            $bits = ['prepareRead' => 1, 'completeRead' => 2 | 16, 'prepareWrite' => 4,
+                'completeWrite' => 8 | 32][$operation];
+            if (($flags & $bits) !== $bits
+                || count($parameters) !== ($completion ? 5 : 4)
+                || $parameters[1]->getType()?->getName() !== '__DoriaBytes'
+                || $parameters[2]->getType()?->getName() !== 'int'
+                || $parameters[3]->getType()?->getName() !== 'int'
                 || ($completion
-                    ? !($result instanceof ReflectionNamedType) || !$result->allowsNull()
-                        || in_array($result->getName(), ['void', 'mixed', 'null'], true)
+                    ? !$parameters[4]->isPassedByReference()
+                        || !($result instanceof ReflectionNamedType) || !$result->allowsNull()
+                        || $result->getName() !== 'int'
                     : $result?->getName() !== 'void')) {
                 throw new LogicException('pending entry does not take its request and region and return its outcome: '
                     . $method . ' ' . implode(', ', array_map(fn ($parameter) => $parameter->getType() . ($parameter->isPassedByReference() ? ' &' : ''), $parameters))

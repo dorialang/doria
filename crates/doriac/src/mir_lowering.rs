@@ -2823,6 +2823,7 @@ fn lower_program_impl(
         holds_native_storage,
         operates_standard_device,
         foreign_values,
+        escape: mir::escape::EscapeFacts::default(),
         interface_types,
         interface_vtables,
         sources: program
@@ -2901,6 +2902,7 @@ fn lower_program_impl(
     unsafe_region::bind_values(&mut program);
     unsafe_region::require_every_live_region(&program, checked)?;
     unsafe_region::plan_companion(&mut program)?;
+    program.escape = mir::escape::analyze(&program);
     Ok(program)
 }
 

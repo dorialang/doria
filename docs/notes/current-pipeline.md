@@ -106,20 +106,58 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   version, when a code point's case mapping differs from the native
   runtime's, or when segmentation, width or case mapping of a 40,000-text
   corpus differs.
-  The static `__DoriaValueResult` channel, the field-argument entries and
-  the `__DoriaCell` slot carriers are gone from the PHP runtime: a stream
-  read or write returns its outcome value, a readiness set's pending
+  The static `__DoriaValueResult` channel and the `__DoriaCell` slot
+  carriers are gone from the PHP runtime: a readiness set's pending
   member calls the stream's own prepare and complete methods with the
-  group's request and byte region, and the runtime helpers only the
-  syntax-tree emitter called are removed. PHP output loads the native
+  group's request, and the runtime helpers only the syntax-tree emitter
+  called are removed. PHP output loads the native
   runtime when MIR lowering records that the program's own code holds
   native-backed storage or reads the clock for a deadline
   (`mir::Program::holds_native_storage`), when its own code operates a
   standard device (`mir::Program::operates_standard_device`: it calls a
   device member, or converts a device to an interface or mixed value and
   dispatches a stream transfer through an interface), when it uses the
-  terminal, or when it calls a byte intrinsic. Still open: PHP output
-  from MIR constructs byte-region and outcome objects inside loops.
+  terminal, or when it calls a byte intrinsic.
+  MIR records escape facts (`mir::escape`, `mir::Program::escape`;
+  Andrew, 2026-12-18: escape facts across calls): which byte regions over
+  `Bytes` or text, and which values of payload enums whose copy runs
+  nothing, never escape, across concrete, generic and erased calls. The
+  functions one call may run share a boundary (an interface method's
+  implementations, a virtual method family, a function type's closures,
+  a method's direct entry and adapters), and a boundary passes a
+  parameter, or returns its result, in parts when every member agrees on
+  the type and keeps the value contained; a result that is a writable
+  borrow returns the place its caller lent, so it comes back whole. A
+  value kept in a property,
+  collection, closure, mixed value or Error escapes, and so does every
+  local it came from. Constructors, destructors, functions C calls and
+  the compiler-owned interface methods the runtime calls by its own
+  convention take objects; a stream's `read` and `write` and its pending
+  `prepareRead`, `completeRead`, `prepareWrite` and `completeWrite`
+  callbacks follow their boundary. PHP output
+  (`codegen_php::from_mir::fields`) holds each contained value in plain
+  variables (a region's storage, start and length; an enum value's case
+  and the fields of its cases, nested descriptors flattened) and passes
+  and returns such values as named parameters, for example
+  `function window(__DoriaBytes $regionBytes, int $regionStart, int
+  $regionLength)`, with a result's fields after the first in trailing
+  reference parameters (`&$returnStart`). A borrow of a held local
+  binds a PHP reference to each of its variables. A closure carrier whose
+  function type passes values in parts has `__doriaInvokeFields` for
+  compiled calls and an `__invoke` that converts objects for the
+  runtime's calls. File, standard-stream and pending-request reads,
+  writes and outcomes, transfer group waits, completions and read
+  regions, and region indexing, copies and subregions run on the
+  fields; a readiness set's pending member passes a callback its region
+  in fields when the callback's boundary takes it so, and builds the
+  region object once per submission otherwise. An object is built only
+  where a held value meets code that holds an object
+  (`__doriaFromFields`); reading an object's fields
+  (`__doriaIntoFields`) builds nothing. An unreachable arm calls
+  `__doria_unreachable()`. Stream and file loops, through concrete,
+  generic and erased calls, construct no byte-region or outcome object
+  (`codegen_php::streams` tests for region records, native file reads
+  and group completions).
 - Implicit main, 2026-12-18 (Decision 0011, Amendment: Implicit Main;
   Andrew: "Implicit main everywhere (Recommended)"). A binary whose entry
   source declares no `main` gets an implicit `main(): void` from MIR

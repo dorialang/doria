@@ -366,7 +366,7 @@ const READINESS_SET_MEMBERS: &str = "    public static function __doriaNew(): se
 
     public function __doriaRegister(object $taken, string $class, string $getter, bool $pendingRead,
         bool $pendingWrite, ?string $prepareRead, ?string $completeRead, ?string $prepareWrite,
-        ?string $completeWrite): object
+        ?string $completeWrite, int $fields): object
     {
         try {
             $runtime = __DoriaNativeIo::get();
@@ -387,7 +387,7 @@ const READINESS_SET_MEMBERS: &str = "    public static function __doriaNew(): se
             $identity = $key->__doriaRegistrationIdentity();
             $this->__doriaReadinessMembers[$identity] = $taken;
             $this->__doriaReadinessPendingMembers[$identity] = new __DoriaPendingMember(
-                $this->__doriaReadinessMembers[$identity], $getter, $prepareRead, $completeRead, $prepareWrite, $completeWrite);
+                $this->__doriaReadinessMembers[$identity], $getter, $prepareRead, $completeRead, $prepareWrite, $completeWrite, $fields);
             $taken = null;
             return $key;
         } finally {
@@ -447,27 +447,6 @@ fn stream_enum<'a>(context: &Context<'a>, name: &str) -> Option<&'a mir::EnumDef
     })
 }
 
-/// A call that builds case `case` of `definition` from `arguments`.
-pub(super) fn case_call(
-    context: &Context<'_>,
-    definition: &mir::EnumDefinition,
-    case: &str,
-    arguments: &str,
-) -> Emit<String> {
-    match definition
-        .cases
-        .iter()
-        .find(|candidate| candidate.name == case)
-    {
-        Some(found) => Ok(format!(
-            "{}::{}({arguments})",
-            context.names.enum_symbol(definition.id)?,
-            super::enums::case_method(found)
-        )),
-        None => malformed(format!("{} has no case {case}", definition.name)),
-    }
-}
-
 /// The tag of case `case` of `definition`.
 fn case_tag(definition: &mir::EnumDefinition, case: &str) -> Emit<String> {
     match definition
@@ -485,7 +464,7 @@ fn case_tag(definition: &mir::EnumDefinition, case: &str) -> Emit<String> {
 /// that never waits uses none of its enums.
 fn next_completion(context: &Context<'_>) -> Emit<String> {
     use crate::native_abi::{TRANSFER_KIND_READ, TRANSFER_KIND_WATCH, TRANSFER_KIND_WRITE};
-    let (Some(wait), Some(result), Some(completion), Some(read), Some(write)) = (
+    let (Some(wait), Some(result), Some(completion_enum), Some(read), Some(write)) = (
         stream_enum(context, "Doria\\Std\\Io\\Wait"),
         stream_enum(context, "Doria\\Std\\Io\\TransferWaitResult"),
         stream_enum(context, "Doria\\Std\\Io\\TransferCompletion"),
@@ -494,35 +473,72 @@ fn next_completion(context: &Context<'_>) -> Emit<String> {
     ) else {
         return Ok(String::new());
     };
-    let outcome = |definition, cases: &[&str]| -> Emit<String> {
+    let (Some(wait_type), Some(result_type)) = (wait.payload_type(), result.payload_type()) else {
+        return malformed("a transfer wait enum has no payload type");
+    };
+    let wait_type = mir::Type::PayloadEnum(wait_type);
+    let result_type = mir::Type::PayloadEnum(result_type);
+    let wait_layout = super::fields::fields(context, wait_type)?;
+    let result_layout = super::fields::fields(context, result_type)?;
+    let waits: Vec<String> = wait_layout
+        .iter()
+        .map(|field| format!("$wait{}", field.suffix))
+        .collect();
+    let results: Vec<String> = result_layout
+        .iter()
+        .map(|field| format!("$result{}", field.suffix))
+        .collect();
+    let wait_at =
+        |path: &str| -> Emit<&str> { Ok(&waits[super::fields::position(&wait_layout, path)?]) };
+    let at =
+        |path: &str| -> Emit<&str> { Ok(&results[super::fields::position(&result_layout, path)?]) };
+    let completion = "Completed.completion/";
+    let outcome = |definition, kind: &str, cases: &[&str], count: &str| -> Emit<String> {
         let mut arms = Vec::new();
         for (tag, case) in cases.iter().enumerate() {
-            let arguments = if tag == 0 {
-                "$group->outcome->count"
+            let count = if tag == 0 {
+                format!(
+                    " {} = $group->outcome->count;",
+                    at(&format!("{completion}{kind}.outcome/{}.{count}", cases[0]))?
+                )
             } else {
-                ""
+                String::new()
             };
             arms.push(format!(
-                "{tag} => {},",
-                case_call(context, definition, case, arguments)?
+                "case {tag}: {} = {};{count} break;",
+                at(&format!("{completion}{kind}.outcome/case"))?,
+                case_tag(definition, case)?
             ));
         }
-        Ok(arms.join(" "))
+        // The runtime's outcome tags follow the cases' order.
+        Ok(format!(
+            "if ($code === 0) {{ switch ($group->outcome->tag) {{ {} default: __DoriaNativeIo::fail('protocol'); }} }}",
+            arms.join(" ")
+        ))
     };
+    let mut clear = String::new();
+    for output in &results[1..] {
+        clear.push_str(&format!("        {output} = null;\n"));
+    }
+    let outputs: Vec<String> = results[1..]
+        .iter()
+        .map(|output| format!("mixed &{output} = null"))
+        .collect();
+    let inputs: Vec<String> = waits.iter().map(|wait| format!("mixed {wait}")).collect();
+    let unbox_wait = super::fields::unboxed(context, wait_type, "$wait", &waits[1..])?;
+    let boxed_result = super::fields::boxed(context, result_type, &results)?;
     // The runtime's wait codes: 0 returns at once, 1 waits a duration, 2
     // until a deadline and 3 without end.
     Ok(format!(
         "
-    public function __doriaNextCompletion(object $wait): object
+    /** The next completion, with the wait and the result in their fields. */
+    public function __doriaNextCompletionFields({parameters}): int
     {{
-        $group = $this->__doriaHostedGroup();
-        [$tag, $instant] = match (true) {{
-            $wait->__doriaMatchesCase({for_tag}) => [1, $wait->__doriaPayloadAt(0)],
-            $wait->__doriaMatchesCase({until_tag}) => [2, $wait->__doriaPayloadAt(0)],
-            $wait->__doriaMatchesCase({indefinite_tag}) => [3, null],
-            default => [0, null],
-        }};
-        $code = $group->observeWait($tag, $instant);
+{clear}        $group = $this->__doriaHostedGroup();
+        if ({wait_case} === {for_tag}) {{ $code = $group->observeWait(1, {duration}); }}
+        elseif ({wait_case} === {until_tag}) {{ $code = $group->observeWait(2, {deadline}); }}
+        elseif ({wait_case} === {indefinite_tag}) {{ $code = $group->observeWait(3, null); }}
+        else {{ $code = $group->observeWait(0, null); }}
         if ($code === 5) {{ return {exhausted}; }}
         if ($code === 6) {{ return {timed_out}; }}
         // 0 carries an outcome, 4 a transfer with none, 9 a completed watch.
@@ -531,34 +547,161 @@ fn next_completion(context: &Context<'_>) -> Emit<String> {
         $key = $group->observed($kind);
         if ($key === null || ($kind === {TRANSFER_KIND_WATCH}) !== ($code === 9)) {{ __DoriaNativeIo::fail('protocol'); }}
         if ($kind === {TRANSFER_KIND_WATCH}) {{
-            $completion = {ready};
+            {completion_case} = {ready_tag};
+            {ready_key} = $key;
         }} elseif ($kind === {TRANSFER_KIND_READ}) {{
-            $outcome = $code !== 0 ? null : match ($group->outcome->tag) {{ {read_arms} default => __DoriaNativeIo::fail('protocol') }};
-            $completion = {read_completion};
+            {completion_case} = {read_tag};
+            {read_key} = $key;
+            {read_outcome}
         }} elseif ($kind === {TRANSFER_KIND_WRITE}) {{
-            $outcome = $code !== 0 ? null : match ($group->outcome->tag) {{ {write_arms} default => __DoriaNativeIo::fail('protocol') }};
-            $completion = {write_completion};
+            {completion_case} = {write_tag};
+            {write_key} = $key;
+            {write_outcome}
         }} else {{
             __DoriaNativeIo::fail('protocol');
         }}
         return {completed};
     }}
+
+    public function __doriaNextCompletion(object $wait): object
+    {{
+        {wait_first} = {unbox_wait};
+        {result_first} = $this->__doriaNextCompletionFields({wait_arguments}, {result_arguments});
+        return {boxed_result};
+    }}
 ",
+        parameters = inputs.into_iter().chain(outputs).collect::<Vec<_>>().join(", "),
+        wait_case = waits[0],
+        wait_first = waits[0],
+        duration = wait_at("For.duration")?,
+        deadline = wait_at("Until.deadline")?,
         for_tag = case_tag(wait, "For")?,
         until_tag = case_tag(wait, "Until")?,
         indefinite_tag = case_tag(wait, "Indefinite")?,
-        exhausted = case_call(context, result, "Exhausted", "")?,
-        timed_out = case_call(context, result, "TimedOut", "")?,
-        ready = case_call(context, completion, "Ready", "$key")?,
-        read_arms = outcome(read, &["Data", "WouldBlock", "EndOfStream", "TimedOut"])?,
-        read_completion = case_call(context, completion, "Read", "$key, $outcome")?,
-        write_arms = outcome(write, &["Accepted", "WouldBlock"])?,
-        write_completion = case_call(context, completion, "Write", "$key, $outcome")?,
-        completed = case_call(context, result, "Completed", "$completion")?,
+        exhausted = case_tag(result, "Exhausted")?,
+        timed_out = case_tag(result, "TimedOut")?,
+        completed = case_tag(result, "Completed")?,
+        completion_case = at(&format!("{completion}case"))?,
+        ready_tag = case_tag(completion_enum, "Ready")?,
+        ready_key = at(&format!("{completion}Ready.key"))?,
+        read_tag = case_tag(completion_enum, "Read")?,
+        read_key = at(&format!("{completion}Read.key"))?,
+        read_outcome = outcome(read, "Read", &["Data", "WouldBlock", "EndOfStream", "TimedOut"], "byteCount")?,
+        write_tag = case_tag(completion_enum, "Write")?,
+        write_key = at(&format!("{completion}Write.key"))?,
+        write_outcome = outcome(write, "Write", &["Accepted", "WouldBlock"], "byteCount")?,
+        result_first = results[0],
+        wait_arguments = waits.join(", "),
+        result_arguments = results[1..].join(", "),
     ))
 }
 
 impl super::body::Walk<'_, '_> {
+    /// The object of an operation whose operand is held in fields: the
+    /// runtime gives the result in fields, which build the object.
+    fn boxed_io(&mut self, operation: &mir::CheckedIoOperation) -> Emit<String> {
+        let Some(ty) = io_result(operation) else {
+            return malformed("an I/O operation in fields gives no value");
+        };
+        let fields = self.io_fields(operation, ty, None)?;
+        super::fields::boxed(self.context, ty, &fields)
+    }
+
+    /// The result of an I/O operation in its fields: the runtime's methods
+    /// that take regions and give outcomes in their fields. The variables
+    /// of `into` receive the fields after the first when given.
+    pub(super) fn io_fields(
+        &mut self,
+        operation: &mir::CheckedIoOperation,
+        ty: mir::Type,
+        into: Option<&[String]>,
+    ) -> Emit<Vec<String>> {
+        use mir::CheckedIoOperation as Io;
+        let layout = super::fields::fields(self.context, ty)?;
+        // An outcome holds its case and, in its first case, a count.
+        let outcome = |layout: &[super::fields::Field]| layout.len() == 2;
+        match operation {
+            Io::ReadOwnedFile {
+                file, destination, ..
+            }
+            | Io::WriteOwnedFile {
+                file,
+                source: destination,
+                ..
+            } if outcome(&layout) => {
+                let method = if matches!(operation, Io::ReadOwnedFile { .. }) {
+                    "readFields"
+                } else {
+                    "writeFields"
+                };
+                let file = self.local(*file)?;
+                let region = self.local_fields(*destination, None)?;
+                let outputs = self.outputs(ty, into)?;
+                Ok(std::iter::once(format!(
+                    "{file}->__doriaOwner()->{method}({}, {})",
+                    region.join(", "),
+                    outputs.join(", ")
+                ))
+                .chain(outputs)
+                .collect())
+            }
+            Io::TransferStandardBytes { stream, region, .. } if outcome(&layout) => {
+                let region = self.local_fields(*region, None)?;
+                let outputs = self.outputs(ty, into)?;
+                Ok(std::iter::once(format!(
+                    "__DoriaNativeStandardIo::get()->transferFields({}, {}, {}, {})",
+                    stream.runtime_tag(),
+                    stream.is_input(),
+                    region.join(", "),
+                    outputs.join(", ")
+                ))
+                .chain(outputs)
+                .collect())
+            }
+            Io::PendingRequestOutcome {
+                request,
+                outcome: kind,
+            } if outcome(&layout) => {
+                let method = format!("{}Fields", self.outcome_method(kind.id)?);
+                let request = self.local(*request)?;
+                let outputs = self.outputs(ty, into)?;
+                Ok(std::iter::once(format!(
+                    "{request}->__doriaNativePendingRequest()->{method}({})",
+                    outputs.join(", ")
+                ))
+                .chain(outputs)
+                .collect())
+            }
+            Io::ObserveTransferGroup { group, wait, .. } => {
+                let group = self.local(*group)?;
+                let wait = self.local_fields(*wait, None)?;
+                let outputs = self.outputs(ty, into)?;
+                Ok(std::iter::once(format!(
+                    "{group}->__doriaNextCompletionFields({}, {})",
+                    wait.join(", "),
+                    outputs.join(", ")
+                ))
+                .chain(outputs)
+                .collect())
+            }
+            Io::TransferGroupReadRegion { group, key } => {
+                let group = self.local(*group)?;
+                let key = self.local(*key)?;
+                let outputs = self.outputs(ty, into)?;
+                Ok(std::iter::once(format!(
+                    "{group}->__doriaHostedGroup()->readRegionFields({key}, {})",
+                    outputs.join(", ")
+                ))
+                .chain(outputs)
+                .collect())
+            }
+            _ => {
+                let object = self.runtime_io(operation)?;
+                self.unbox(ty, &object, into)
+            }
+        }
+    }
+
     /// An I/O operation on a runtime-owned object, as a PHP expression.
     pub(super) fn runtime_io(&mut self, operation: &mir::CheckedIoOperation) -> Emit<String> {
         use mir::CheckedIoOperation as Io;
@@ -582,6 +725,13 @@ impl super::body::Walk<'_, '_> {
                     self.context.names.class_symbol(*class)?,
                     arguments.join(", ")
                 )
+            }
+            Io::ReadOwnedFile { destination, .. }
+            | Io::WriteOwnedFile {
+                source: destination,
+                ..
+            } if self.fields.contains_key(destination) => {
+                return self.boxed_io(operation);
             }
             Io::ReadOwnedFile {
                 file, destination, ..
@@ -636,6 +786,32 @@ impl super::body::Walk<'_, '_> {
                 file,
                 request,
                 region,
+            } if self.fields.contains_key(region) => {
+                let region = self.local_fields(*region, None)?;
+                format!(
+                    "{}->__doriaOwner()->prepareFields({}->__doriaNativePendingRequest(), {})",
+                    self.local(*file)?,
+                    self.local(*request)?,
+                    region.join(", ")
+                )
+            }
+            Io::PreparePendingStandard {
+                stream,
+                request,
+                region,
+            } if self.fields.contains_key(region) => {
+                let region = self.local_fields(*region, None)?;
+                format!(
+                    "{}->__doriaNativePendingRequest()->configureStandard({}, {})",
+                    self.local(*request)?,
+                    stream.runtime_tag(),
+                    region.join(", ")
+                )
+            }
+            Io::PreparePendingFile {
+                file,
+                request,
+                region,
             } => format!(
                 "{}->__doriaOwner()->prepare({}->__doriaNativePendingRequest(), {}, {})",
                 self.local(*file)?,
@@ -661,6 +837,12 @@ impl super::body::Walk<'_, '_> {
                 self.local(*request)?,
                 self.outcome_method(outcome.id)?
             ),
+            Io::TransferStandardBytes { region, .. } if self.fields.contains_key(region) => {
+                return self.boxed_io(operation);
+            }
+            Io::ObserveTransferGroup { wait, .. } if self.fields.contains_key(wait) => {
+                return self.boxed_io(operation);
+            }
             Io::TransferStandardBytes { stream, region, .. } => {
                 format!(
                     "__DoriaNativeStandardIo::get()->transfer({}, {}, {})",
@@ -692,17 +874,37 @@ impl super::body::Walk<'_, '_> {
                     return malformed("a registered stream has no readiness source");
                 };
                 let mut dispatch = Vec::new();
-                for operation in [
-                    Operation::PrepareRead,
-                    Operation::CompleteRead,
-                    Operation::PrepareWrite,
-                    Operation::CompleteWrite,
+                // How each callback's boundary takes its region (the
+                // parameter after the receiver and the request) and gives
+                // a completion's outcome; see `__DoriaPendingMember`.
+                let mut fields = 0;
+                for (bit, result, operation) in [
+                    (1, 0, Operation::PrepareRead),
+                    (2, 16, Operation::CompleteRead),
+                    (4, 0, Operation::PrepareWrite),
+                    (8, 32, Operation::CompleteWrite),
                 ] {
                     dispatch.push(method(operation)?.map_or_else(
                         || "null".to_string(),
                         |name| super::super::emit_php_string_literal(&name),
                     ));
+                    let boundary = self
+                        .context
+                        .program
+                        .stream_callback(receiver, operation)
+                        .and_then(|plan| {
+                            self.context.interface_boundary(plan.interface, plan.slot)
+                        });
+                    if let Some(boundary) = boundary {
+                        if boundary.parameter(2) {
+                            fields |= bit;
+                        }
+                        if boundary.returns {
+                            fields |= result;
+                        }
+                    }
                 }
+                dispatch.push(fields.to_string());
                 let pending_read = dispatch[0] != "null";
                 let pending_write = dispatch[2] != "null";
                 format!(
@@ -819,7 +1021,7 @@ impl super::body::Walk<'_, '_> {
 
     /// The statement that completes a pending request with `outcome`.
     pub(super) fn complete_pending_request(
-        &self,
+        &mut self,
         request: mir::LocalId,
         outcome: mir::LocalId,
     ) -> Emit<String> {
@@ -828,6 +1030,13 @@ impl super::body::Walk<'_, '_> {
         } else {
             "completeWrite"
         };
+        if let Some(fields) = self.field_variables(outcome) {
+            return Ok(format!(
+                "{}->__doriaNativePendingRequest()->{method}Fields({});",
+                self.local(request)?,
+                fields.join(", ")
+            ));
+        }
         Ok(format!(
             "{}->__doriaNativePendingRequest()->{method}({});",
             self.local(request)?,
@@ -930,5 +1139,17 @@ pub(super) fn transfer_kind(key: crate::inline_value::InlineValueType) -> Emit<u
         Key::WriteTransferKey(_) => Ok(TRANSFER_KIND_WRITE),
         Key::WatchKey(_) => Ok(TRANSFER_KIND_WATCH),
         _ => malformed("a plan key is no transfer key"),
+    }
+}
+
+/// The type of the value an I/O operation in fields gives.
+fn io_result(operation: &mir::CheckedIoOperation) -> Option<mir::Type> {
+    use mir::CheckedIoOperation as Io;
+    match operation {
+        Io::ReadOwnedFile { outcome, .. }
+        | Io::WriteOwnedFile { outcome, .. }
+        | Io::TransferStandardBytes { outcome, .. }
+        | Io::ObserveTransferGroup { outcome, .. } => Some(mir::Type::PayloadEnum(*outcome)),
+        _ => None,
     }
 }

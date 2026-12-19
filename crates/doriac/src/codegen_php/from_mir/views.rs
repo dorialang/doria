@@ -279,8 +279,8 @@ pub(super) fn declares_entry(
 /// object as its first argument.
 fn forwarder(context: &Context<'_>, name: &str, entry: FunctionId) -> Emit<String> {
     let entry = context.function(entry)?;
-    let mut parameters = Vec::new();
-    let mut arguments = Vec::new();
+    let mut forwarded = Vec::new();
+    let mut receiver = "$this";
     for (index, local) in entry.params.iter().enumerate() {
         let Some(definition) = entry.locals.get(local.0) else {
             return malformed("parameter names a missing local");
@@ -290,28 +290,35 @@ fn forwarder(context: &Context<'_>, name: &str, entry: FunctionId) -> Emit<Strin
             && entry.is_writable_borrowed_place(*local);
         if index == 0 {
             // PHP passes `$this` by reference only from a variable.
-            arguments.push(if reference { "$receiver" } else { "$this" }.to_string());
+            if reference {
+                receiver = "$receiver";
+            }
             continue;
         }
-        let hint = context
-            .names
-            .type_hint(&definition.ty)
-            .map(|hint| format!("{hint} "))
-            .unwrap_or_default();
-        let reference = if reference { "&" } else { "" };
-        parameters.push(format!("{hint}{reference}$argument{index}"));
-        arguments.push(format!("$argument{index}"));
+        forwarded.push(super::fields::Forwarded {
+            index,
+            ty: definition.ty,
+            reference,
+            fields: context.passes_fields(entry.id, index),
+        });
     }
-    let return_hint = match entry.return_type {
-        ReturnType::Void => ": void".to_string(),
-        ReturnType::Value(ty) => context
+    let in_fields = match entry.return_type {
+        ReturnType::Value(ty) if context.returns_fields(entry.id) => Some(ty),
+        _ => None,
+    };
+    let (parameters, rest) = super::fields::forwarded(context, &forwarded, in_fields)?;
+    let arguments: Vec<String> = std::iter::once(receiver.to_string()).chain(rest).collect();
+    let return_hint = match (entry.return_type, in_fields) {
+        (_, Some(ty)) => super::fields::returned_hint(context, ty)?,
+        (ReturnType::Void, _) => ": void".to_string(),
+        (ReturnType::Value(ty), _) => context
             .names
             .type_hint(&ty)
             .map(|hint| format!(": {hint}"))
             .unwrap_or_default(),
     };
     let mut body = String::new();
-    if arguments.first().map(String::as_str) == Some("$receiver") {
+    if receiver == "$receiver" {
         body.push_str("        $receiver = $this;\n");
     }
     let call = format!(

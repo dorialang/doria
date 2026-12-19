@@ -6,8 +6,8 @@ use crate::codegen_php::emit_php_string_literal;
 use crate::mir::{
     self, BoolBinaryOp, BoolExpression, ClassExpression, CompareOp, FloatBinaryOp, FloatExpression,
     FunctionId, IntegerBinaryOp, IntegerExpression, IntegerUnaryOp, InterfaceValue,
-    NullableClassExpression, NullableScalarExpression, NullableStringExpression, Operand, Rvalue,
-    ScalarType, ScalarValue, Statement, StringExpression, ValueExpression,
+    NullableClassExpression, NullableScalarExpression, NullableStringExpression, Operand,
+    ReturnType, Rvalue, ScalarType, ScalarValue, Statement, StringExpression, ValueExpression,
 };
 use crate::numeric::{FloatType, FloatValue, IntegerType, IntegerValue};
 use crate::source::Span;
@@ -101,6 +101,9 @@ impl Walk<'_, '_> {
             }
             Statement::ControlFlowPlan(_) | Statement::MatchResultPlan { .. } => {}
             statement if self.context.releases(self.function, statement) => {}
+            Statement::AssignLocal { target, value } if self.fields.contains_key(target) => {
+                self.assign_held(*target, value)?
+            }
             Statement::AssignLocal { target, value } => {
                 // A borrow local binds a PHP reference to the place it
                 // borrows. Any other value it takes rebinds it to a slot of
@@ -148,7 +151,7 @@ impl Walk<'_, '_> {
                 args,
                 span,
             } => {
-                let call = self.call(*function, args, *span)?;
+                let call = self.discarded_call(*function, args, *span)?;
                 self.line(&format!("{call};"));
             }
             Statement::AssignProperty {
@@ -640,7 +643,12 @@ impl Walk<'_, '_> {
                 destination,
                 source,
                 span,
-            } => self.copy_region(destination, source, *span),
+            } => {
+                if self.prefers_fields(destination) || self.prefers_fields(source) {
+                    return self.copy_region_fields(destination, source);
+                }
+                self.copy_region(destination, source, *span)
+            }
             IntegerExpression::Terminal { call, .. } => self.terminal(*call),
         }
     }
@@ -891,6 +899,12 @@ impl Walk<'_, '_> {
                 Ok(format!("__doria_equal({left}, {right})"))
             }
             BoolExpression::NullableByteRegionIsPresent(value) => {
+                if self.nullable_region_prefers(value) {
+                    // A value is absent when its first field is null.
+                    let fields = self.nullable_region_fields(value, None)?;
+                    let fields = self.stable(fields);
+                    return Ok(format!("{} !== null", fields[0]));
+                }
                 let value = self.nullable_region(value)?;
                 Ok(format!("{value} !== null"))
             }
@@ -1412,6 +1426,10 @@ impl Walk<'_, '_> {
     /// out of the local, as MIR's transfer does, when dropping the value
     /// runs Doria code: the local's own drop then finds nothing.
     pub(super) fn operand_local(&self, local: mir::LocalId, transfer: bool) -> Emit<String> {
+        // A value held in its fields becomes an object where code holds one.
+        if let Some(object) = self.boxed_local(local)? {
+            return Ok(object);
+        }
         let name = self.local(local)?;
         let Some(definition) = self.function.locals.get(local.0) else {
             return malformed(format!("MIR names missing local{}", local.0));
@@ -1662,6 +1680,10 @@ impl Walk<'_, '_> {
                     .params
                     .get(index)
                     .is_some_and(|local| function.is_writable_borrowed_place(*local));
+            if self.context.passes_fields(function.id, index) {
+                written.extend(self.field_arguments(arg, by_reference)?);
+                continue;
+            }
             written.push(if by_reference {
                 self.lent_place(arg)?
             } else {
@@ -1692,57 +1714,76 @@ impl Walk<'_, '_> {
         })
     }
 
-    /// A call. A method call names its receiver, the first argument, and
-    /// dispatches through PHP unless MIR calls one implementation directly.
-    pub(super) fn call(
+    /// A call, its result's fields after the first written to `outputs`
+    /// when it returns its result in fields; and whether the call is
+    /// null-safe, skipped with its arguments when its receiver is absent.
+    /// A method call names its receiver, the first argument, and dispatches
+    /// through PHP unless MIR calls one implementation directly.
+    pub(super) fn call_parts(
         &mut self,
         function: FunctionId,
         args: &[Rvalue],
         span: Span,
-    ) -> Emit<String> {
+        outputs: &[String],
+    ) -> Emit<(String, bool)> {
         let target = self.context.call_target(function);
         let callee = self.context.function(target)?;
         let dispatched = self.context.function(function)?.virtual_slot.is_some();
+        let with_outputs = |mut arguments: Vec<Argument>| {
+            arguments.extend(outputs.iter().cloned().map(Argument::place));
+            arguments
+        };
         let Some(method) = &callee.method else {
             if let Some(closure) = &callee.closure {
                 // A direct call of a closure's body passes its environment
                 // first, as the carrier does.
-                let arguments = self.arguments(callee, args, 0, 0)?;
+                let arguments = with_outputs(self.arguments(callee, args, 0, 0)?);
                 let name = self.context.closure_entry_callee(closure.descriptor)?;
-                return Ok(self.sited(Callee::Named(name), arguments, span));
+                return Ok((self.sited(Callee::Named(name), arguments, span), false));
             }
-            let arguments = self.arguments(callee, args, 0, 0)?;
+            let arguments = with_outputs(self.arguments(callee, args, 0, 0)?);
             let name = self.context.names.function_symbol(callee)?;
-            return Ok(self.sited(Callee::Named(name), arguments, span));
+            return Ok((self.sited(Callee::Named(name), arguments, span), false));
         };
         let name = self.context.names.method_symbol(callee)?;
         let class = self.context.names.class_symbol(method.class)?;
         if callee.receiver_mode.is_none() {
-            let arguments = self.arguments(callee, args, 0, 0)?;
-            return Ok(self.sited(Callee::Named(format!("{class}::{name}")), arguments, span));
+            let arguments = with_outputs(self.arguments(callee, args, 0, 0)?);
+            return Ok((
+                self.sited(Callee::Named(format!("{class}::{name}")), arguments, span),
+                false,
+            ));
         }
         let Some(receiver) = args.first() else {
             return malformed("a method call has no receiver");
         };
         // The present arm of a null-safe construct calls the method on its
         // operand: PHP's `?->` makes the test and the call one expression.
+        // A result in fields is read from its variables, which a skipped
+        // call leaves alone, so that call tests its receiver first.
         let null_safe = matches!(
             receiver,
             Rvalue::Class(mir::ClassExpression::NullableLocalAssumeNonNull { local, .. })
                 if Some(*local) == self.null_safe_operand
-        );
+        ) && !self.context.returns_fields(target);
         let receiver = self.rvalue(receiver)?;
-        let arguments = self.arguments(callee, args, 1, 0)?;
+        let arguments = with_outputs(self.arguments(callee, args, 1, 0)?);
         if !dispatched && self.context.program.readable.parent_calls.contains(&span) {
             // The source names the parent's implementation; PHP calls it on
             // this object the same way.
-            return Ok(self.sited(Callee::Named(format!("parent::{name}")), arguments, span));
+            return Ok((
+                self.sited(Callee::Named(format!("parent::{name}")), arguments, span),
+                false,
+            ));
         }
         if !dispatched && receiver == "$this" {
             // One implementation, called on this object without dispatch: a
             // parent constructor, an overridden parent method or an exact
             // call. PHP calls it by naming its class.
-            return Ok(self.sited(Callee::Named(format!("{class}::{name}")), arguments, span));
+            return Ok((
+                self.sited(Callee::Named(format!("{class}::{name}")), arguments, span),
+                false,
+            ));
         }
         if !dispatched && method.name == "__construct" {
             // MIR validation calls a constructor only on the object its
@@ -1760,7 +1801,7 @@ impl Walk<'_, '_> {
                 arguments,
                 span,
             );
-            return self.adapted_result(callee, call);
+            return Ok((self.adapted_result(callee, call)?, false));
         }
         let call = self.sited(
             Callee::Method {
@@ -1775,7 +1816,7 @@ impl Walk<'_, '_> {
             self.null_safe_operand = None;
             self.null_safe_call = Some(call.clone());
         }
-        Ok(call)
+        Ok((call, null_safe))
     }
 
     /// A method call on an object that may be absent: PHP's `?->` skips
@@ -1801,7 +1842,15 @@ impl Walk<'_, '_> {
         } else {
             self.context.names.method_symbol(callee)?
         };
-        let arguments = self.arguments(callee, args, 0, 1)?;
+        let mut arguments = self.arguments(callee, args, 0, 1)?;
+        if self.context.returns_fields(callee.id) {
+            // Only a statement discards such a call's result.
+            let ReturnType::Value(ty) = callee.return_type else {
+                return malformed("a call that returns nothing gives a value");
+            };
+            let outputs = self.outputs(ty, None)?;
+            arguments.extend(outputs.into_iter().map(Argument::place));
+        }
         let call = self.sited(
             Callee::Method {
                 receiver,
@@ -1982,18 +2031,129 @@ impl Walk<'_, '_> {
         Ok(format!("{receiver}?->{}", definition.name))
     }
 
+    /// A call through a function value or an interface, as code that holds
+    /// an object reads it: a result returned in fields becomes an object.
     pub(super) fn indirect_call(
         &mut self,
         callee: &mir::IndirectCallee,
         args: &[Rvalue],
         span: Span,
     ) -> Emit<String> {
+        match self.indirect_returns(callee)? {
+            Some(ty) => {
+                let fields = self.indirect_call_fields(callee, args, span, None)?;
+                super::fields::boxed(self.context, ty, &fields)
+            }
+            None => self.indirect_call_parts(callee, args, span, &[]),
+        }
+    }
+
+    /// The fields of an indirect call's result.
+    pub(super) fn indirect_call_fields(
+        &mut self,
+        callee: &mir::IndirectCallee,
+        args: &[Rvalue],
+        span: Span,
+        into: Option<&[String]>,
+    ) -> Emit<Vec<String>> {
+        let ty = self.indirect_result_type(callee)?;
+        if self.indirect_returns(callee)?.is_some() {
+            let outputs = self.outputs(ty, into)?;
+            let call = self.indirect_call_parts(callee, args, span, &outputs)?;
+            return Ok(std::iter::once(call).chain(outputs).collect());
+        }
+        let object = self.indirect_call_parts(callee, args, span, &[])?;
+        self.unbox(ty, &object, into)
+    }
+
+    /// An indirect call whose result nothing reads.
+    pub(super) fn discarded_indirect_call(
+        &mut self,
+        callee: &mir::IndirectCallee,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        match self.indirect_returns(callee)? {
+            Some(ty) => {
+                let outputs = self.outputs(ty, None)?;
+                self.indirect_call_parts(callee, args, span, &outputs)
+            }
+            None => self.indirect_call_parts(callee, args, span, &[]),
+        }
+    }
+
+    fn indirect_call_parts(
+        &mut self,
+        callee: &mir::IndirectCallee,
+        args: &[Rvalue],
+        span: Span,
+        outputs: &[String],
+    ) -> Emit<String> {
         // A reference binds this call's result, never its operands'.
         let binds_reference = std::mem::take(&mut self.binds_reference);
         let parts = self.indirect_parts(callee, args);
         self.binds_reference = binds_reference;
-        let (callee, arguments) = parts?;
+        let (callee, mut arguments) = parts?;
+        arguments.extend(outputs.iter().cloned().map(Argument::place));
         Ok(self.sited(callee, arguments, span))
+    }
+
+    /// The boundary an indirect call crosses: its function type's, or its
+    /// interface method's.
+    fn indirect_boundary(
+        &self,
+        callee: &mir::IndirectCallee,
+    ) -> Option<&'_ crate::mir::escape::Boundary> {
+        match callee {
+            mir::IndirectCallee::Closure(value) => {
+                self.context.function_type_boundary(value.function_type())
+            }
+            mir::IndirectCallee::InterfaceMethod {
+                interface, slot, ..
+            } => self.context.interface_boundary(*interface, *slot),
+        }
+    }
+
+    /// The function type an indirect call's callee has.
+    fn indirect_signature(&self, callee: &mir::IndirectCallee) -> Emit<&mir::FunctionType> {
+        let function_type = match callee {
+            mir::IndirectCallee::Closure(value) => value.function_type(),
+            mir::IndirectCallee::InterfaceMethod {
+                interface, slot, ..
+            } => match self
+                .context
+                .program
+                .interface_types
+                .get(interface.0)
+                .and_then(|interface| interface.methods.get(*slot))
+            {
+                Some(method) => method.signature,
+                None => return malformed("an interface call names a missing method"),
+            },
+        };
+        match self.context.program.function_types.get(function_type.0) {
+            Some(definition) => Ok(definition),
+            None => malformed("an indirect call names a missing function type"),
+        }
+    }
+
+    fn indirect_result_type(&self, callee: &mir::IndirectCallee) -> Emit<mir::Type> {
+        match self.indirect_signature(callee)?.return_type {
+            ReturnType::Value(ty) => Ok(ty),
+            ReturnType::Void => malformed("a call that returns nothing gives a value"),
+        }
+    }
+
+    /// The result type of an indirect call that returns its result in
+    /// fields.
+    fn indirect_returns(&self, callee: &mir::IndirectCallee) -> Emit<Option<mir::Type>> {
+        if !self
+            .indirect_boundary(callee)
+            .is_some_and(|boundary| boundary.returns)
+        {
+            return Ok(None);
+        }
+        self.indirect_result_type(callee).map(Some)
     }
 
     fn indirect_parts(
@@ -2001,6 +2161,7 @@ impl Walk<'_, '_> {
         callee: &mir::IndirectCallee,
         args: &[Rvalue],
     ) -> Emit<(Callee, Vec<Argument>)> {
+        let boundary = self.indirect_boundary(callee).cloned().unwrap_or_default();
         match callee {
             mir::IndirectCallee::InterfaceMethod {
                 receiver,
@@ -2008,6 +2169,7 @@ impl Walk<'_, '_> {
                 slot,
             } => {
                 let name = self.context.names.interface_method(*interface, *slot)?;
+                let signature = self.indirect_signature(callee)?.clone();
                 // The first argument passes the receiver: a consuming
                 // method takes it out of its local.
                 let receiver = match args.first() {
@@ -2015,7 +2177,16 @@ impl Walk<'_, '_> {
                     None => self.local(*receiver)?,
                 };
                 let mut arguments = Vec::new();
-                for arg in args.iter().skip(1) {
+                for (position, arg) in args.iter().enumerate().skip(1) {
+                    if boundary.parameter(position) {
+                        // The signature's first parameter is the receiver.
+                        let writable =
+                            signature.parameters.get(position).is_some_and(|parameter| {
+                                parameter.mode == mir::FunctionParameterMode::Writable
+                            });
+                        arguments.extend(self.field_arguments(arg, writable)?);
+                        continue;
+                    }
                     arguments.push(Argument::value(self.rvalue(arg)?));
                 }
                 Ok((
@@ -2049,11 +2220,27 @@ impl Walk<'_, '_> {
                             .is_some_and(|parameter| {
                                 parameter.mode == mir::FunctionParameterMode::Writable
                             });
+                    if boundary.parameter(index) {
+                        arguments.extend(self.field_arguments(arg, by_reference)?);
+                        continue;
+                    }
                     arguments.push(if by_reference {
                         self.lent_place(arg)?
                     } else {
                         Argument::value(self.rvalue(arg)?)
                     });
+                }
+                let fields_abi =
+                    boundary.returns || boundary.parameters.iter().any(|fields| *fields);
+                if fields_abi {
+                    return Ok((
+                        Callee::Method {
+                            receiver: target,
+                            name: super::fields::INVOKE_FIELDS.to_string(),
+                            null_safe: false,
+                        },
+                        arguments,
+                    ));
                 }
                 Ok((Callee::Value(target), arguments))
             }
@@ -2331,10 +2518,19 @@ pub(super) struct Argument {
 }
 
 impl Argument {
-    fn value(text: String) -> Self {
+    pub(super) fn value(text: String) -> Self {
         Self {
             text,
             by_reference: false,
+            slot: false,
+        }
+    }
+
+    /// A variable passed to a reference parameter.
+    pub(super) fn place(text: String) -> Self {
+        Self {
+            text,
+            by_reference: true,
             slot: false,
         }
     }

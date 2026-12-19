@@ -42,6 +42,67 @@ pub enum HostReach {
     Io,
 }
 
+/// A byte region or payload enum value as an expression: the values a
+/// backend may hold in their parts instead of as one object
+/// (`super::escape`).
+#[derive(Debug, Clone, Copy)]
+pub enum DescriptorValue<'m> {
+    Region(&'m RegionExpression),
+    NullableRegion(&'m NullableRegionExpression),
+    PayloadEnum(&'m PayloadEnumExpression),
+    NullablePayloadEnum(&'m NullablePayloadEnumExpression),
+}
+
+/// The callee of a call through a function value or an interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndirectTarget {
+    FunctionType(FunctionTypeId),
+    InterfaceMethod {
+        interface: InterfaceTypeId,
+        slot: usize,
+    },
+}
+
+/// Where a descriptor value goes once its expression runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorSink {
+    /// Assigned to a local.
+    Local(LocalId),
+    /// Passed as parameter `position` of a direct call of `function`.
+    Argument {
+        function: FunctionId,
+        position: usize,
+    },
+    /// Passed as argument `position` of a call through a function value or
+    /// an interface; an interface method's receiver is not an argument.
+    IndirectArgument {
+        callee: IndirectTarget,
+        position: usize,
+    },
+    /// Returned by the function.
+    Returned,
+    /// Read where it is formed and then gone: compared, tested for
+    /// presence, or copied from or into.
+    Transient,
+    /// Kept by something other than a local: a property, a static, a
+    /// collection, a mixed value, a closure, an error or the runtime.
+    Retained,
+}
+
+/// How a statement or terminator uses a descriptor value.
+#[derive(Debug, Clone, Copy)]
+pub enum DescriptorUse<'m> {
+    /// A descriptor expression outside any other descriptor expression,
+    /// and where its value goes. The descriptor expressions inside it (a
+    /// region's source, a payload field, the arms of `??`) belong to it;
+    /// a call inside it reports its own arguments.
+    Value(DescriptorValue<'m>, DescriptorSink),
+    /// A read of part of a descriptor local: a byte, the length, presence,
+    /// the case or the fields of a case, a byte copy, or the operand an I/O
+    /// operation reads.
+    Part(LocalId),
+}
+
 /// Every local `statement` touches, in the order its parts are written.
 pub fn statement_locals(
     statement: &Statement,
@@ -67,13 +128,7 @@ pub fn statement_touches(
     visit: &mut dyn FnMut(LocalId, LocalAccess),
     host: &mut dyn FnMut(HostReach),
 ) {
-    Walker {
-        visit,
-        modes,
-        host,
-        argument: false,
-    }
-    .statement(statement);
+    Walker::new(visit, modes, host, &mut |_| {}).statement(statement);
 }
 
 /// `terminator_locals`, also reporting each part only the host can run.
@@ -83,24 +138,89 @@ pub fn terminator_touches(
     visit: &mut dyn FnMut(LocalId, LocalAccess),
     host: &mut dyn FnMut(HostReach),
 ) {
-    Walker {
-        visit,
-        modes,
-        host,
-        argument: false,
-    }
-    .terminator(terminator);
+    Walker::new(visit, modes, host, &mut |_| {}).terminator(terminator);
+}
+
+/// `statement_locals`, also reporting each use of a descriptor value.
+pub fn statement_uses(
+    statement: &Statement,
+    modes: ParameterModes<'_>,
+    visit: &mut dyn FnMut(LocalId, LocalAccess),
+    uses: &mut dyn FnMut(DescriptorUse<'_>),
+) {
+    Walker::new(visit, modes, &mut |_| {}, uses).statement(statement);
+}
+
+/// `terminator_locals`, also reporting each use of a descriptor value.
+pub fn terminator_uses(
+    terminator: &Terminator,
+    modes: ParameterModes<'_>,
+    visit: &mut dyn FnMut(LocalId, LocalAccess),
+    uses: &mut dyn FnMut(DescriptorUse<'_>),
+) {
+    Walker::new(visit, modes, &mut |_| {}, uses).terminator(terminator);
 }
 
 struct Walker<'v, 'h> {
     visit: &'v mut dyn FnMut(LocalId, LocalAccess),
     modes: ParameterModes<'v>,
     host: &'h mut dyn FnMut(HostReach),
+    uses: &'h mut dyn FnMut(DescriptorUse<'_>),
     /// Inside a call argument, where a read may be a writable borrow.
     argument: bool,
+    /// Inside a descriptor expression, whose inner descriptor expressions
+    /// belong to it.
+    nested: bool,
+    /// Where the next outermost descriptor expression's value goes.
+    sink: DescriptorSink,
+}
+
+impl<'v, 'h> Walker<'v, 'h> {
+    fn new(
+        visit: &'v mut dyn FnMut(LocalId, LocalAccess),
+        modes: ParameterModes<'v>,
+        host: &'h mut dyn FnMut(HostReach),
+        uses: &'h mut dyn FnMut(DescriptorUse<'_>),
+    ) -> Self {
+        Self {
+            visit,
+            modes,
+            host,
+            uses,
+            argument: false,
+            nested: false,
+            sink: DescriptorSink::Retained,
+        }
+    }
 }
 
 impl Walker<'_, '_> {
+    /// Walks `walk` with the descriptor expressions it reaches going to
+    /// `sink`.
+    fn flowing_into(&mut self, sink: DescriptorSink, walk: impl FnOnce(&mut Self)) {
+        let outer = (self.nested, self.sink);
+        self.nested = false;
+        self.sink = sink;
+        walk(self);
+        (self.nested, self.sink) = outer;
+    }
+
+    /// Reports `value` when it is outermost, then walks it with
+    /// `walk`, inside which descriptor expressions belong to it.
+    fn descriptor(&mut self, value: DescriptorValue<'_>, walk: impl FnOnce(&mut Self)) {
+        if !self.nested {
+            (self.uses)(DescriptorUse::Value(value, self.sink));
+        }
+        let outer = std::mem::replace(&mut self.nested, true);
+        walk(self);
+        self.nested = outer;
+    }
+
+    /// A read of part of the descriptor local `local`.
+    fn part(&mut self, local: LocalId) {
+        (self.uses)(DescriptorUse::Part(local));
+    }
+
     fn report(&mut self, local: LocalId, access: LocalAccess) {
         let access = if self.argument && access == LocalAccess::Read {
             LocalAccess::Write
@@ -144,14 +264,40 @@ impl Walker<'_, '_> {
     fn call(&mut self, function: FunctionId, args: &[Rvalue]) {
         (self.host)(HostReach::Call(Some(function)));
         for (position, arg) in args.iter().enumerate() {
-            match (self.modes)(function, position) {
+            let sink = DescriptorSink::Argument { function, position };
+            self.flowing_into(sink, |walker| match (walker.modes)(function, position) {
                 Some(FunctionParameterMode::Readonly | FunctionParameterMode::Take) => {
-                    self.rvalue(arg)
+                    walker.rvalue(arg)
                 }
                 Some(FunctionParameterMode::Writable) | None => {
-                    self.arguments(std::slice::from_ref(arg))
+                    walker.arguments(std::slice::from_ref(arg))
                 }
+            });
+        }
+    }
+
+    /// The arguments of a call through a function value or an interface.
+    fn indirect_arguments(&mut self, callee: &IndirectCallee, args: &[Rvalue]) {
+        let (target, skip) = match callee {
+            IndirectCallee::Closure(function) => {
+                (IndirectTarget::FunctionType(function.function_type()), 0)
             }
+            IndirectCallee::InterfaceMethod {
+                interface, slot, ..
+            } => (
+                IndirectTarget::InterfaceMethod {
+                    interface: *interface,
+                    slot: *slot,
+                },
+                0,
+            ),
+        };
+        for (position, arg) in args.iter().enumerate().skip(skip) {
+            let sink = DescriptorSink::IndirectArgument {
+                callee: target,
+                position,
+            };
+            self.flowing_into(sink, |walker| walker.arguments(std::slice::from_ref(arg)));
         }
     }
 
@@ -174,6 +320,8 @@ impl Walker<'_, '_> {
             } => {
                 self.write(*request);
                 self.write(*outcome);
+                // The runtime reads the outcome's case and count.
+                self.part(*outcome);
             }
             Statement::EndBorrow { local } => self.read(*local),
             Statement::AssignRegionIndex {
@@ -184,6 +332,7 @@ impl Walker<'_, '_> {
             } => {
                 self.rvalue(index);
                 self.rvalue(value);
+                self.part(*region);
                 self.write(*region);
             }
             Statement::CopyWithinByteRegion {
@@ -196,6 +345,7 @@ impl Walker<'_, '_> {
                 self.rvalue(offset);
                 self.rvalue(length);
                 self.rvalue(destination);
+                self.part(*region);
                 self.write(*region);
             }
             Statement::CoreCollection {
@@ -216,7 +366,9 @@ impl Walker<'_, '_> {
                 }
             }
             Statement::AssignLocal { target, value } => {
-                self.rvalue(value);
+                self.flowing_into(DescriptorSink::Local(*target), |walker| {
+                    walker.rvalue(value)
+                });
                 self.write(*target);
             }
             Statement::AssignLocalGroup { targets, value } => {
@@ -228,6 +380,7 @@ impl Walker<'_, '_> {
             Statement::BindPayloadEnumFields {
                 source, targets, ..
             } => {
+                self.part(*source);
                 self.write(*source);
                 for target in targets {
                     self.write(*target);
@@ -383,7 +536,9 @@ impl Walker<'_, '_> {
 
     fn terminator(&mut self, terminator: &Terminator) {
         match terminator {
-            Terminator::Return(value) => self.rvalue(value),
+            Terminator::Return(value) => {
+                self.flowing_into(DescriptorSink::Returned, |walker| walker.rvalue(value))
+            }
             Terminator::ReturnVoid | Terminator::Unreachable | Terminator::Jump(_) => {}
             Terminator::Panic { message, .. } => self.string(message),
             Terminator::Branch { condition, .. } => self.bool(condition),
@@ -404,7 +559,7 @@ impl Walker<'_, '_> {
                 ..
             } => {
                 self.indirect_callee(callee);
-                self.arguments(args);
+                self.indirect_arguments(callee, args);
                 self.results(*result, None);
             }
             Terminator::CheckedIndirectCall {
@@ -415,7 +570,7 @@ impl Walker<'_, '_> {
                 ..
             } => {
                 self.indirect_callee(callee);
-                self.arguments(args);
+                self.indirect_arguments(callee, args);
                 self.results(*result, Some(*error));
             }
             Terminator::CheckedConstruct {
@@ -624,6 +779,7 @@ impl Walker<'_, '_> {
         match operation {
             CheckedIoOperation::ObserveTransferGroup { group, wait, .. } => {
                 self.write(*group);
+                self.part(*wait);
                 self.write(*wait);
             }
             CheckedIoOperation::ResubmitTransfer {
@@ -697,6 +853,7 @@ impl Walker<'_, '_> {
                 request,
                 region,
             } => {
+                self.part(*region);
                 for local in [file, request, region] {
                     self.write(*local);
                 }
@@ -705,6 +862,7 @@ impl Walker<'_, '_> {
                 request, region, ..
             } => {
                 self.write(*request);
+                self.part(*region);
                 self.write(*region);
             }
             CheckedIoOperation::OpenOwnedFile {
@@ -722,13 +880,18 @@ impl Walker<'_, '_> {
                 file, destination, ..
             } => {
                 self.write(*file);
+                self.part(*destination);
                 self.write(*destination);
             }
             CheckedIoOperation::WriteOwnedFile { file, source, .. } => {
                 self.write(*file);
+                self.part(*source);
                 self.write(*source);
             }
-            CheckedIoOperation::TransferStandardBytes { region, .. } => self.write(*region),
+            CheckedIoOperation::TransferStandardBytes { region, .. } => {
+                self.part(*region);
+                self.write(*region)
+            }
             CheckedIoOperation::CloseOwnedFile { file } => self.write(*file),
             CheckedIoOperation::ControlOwnedFile { file, control } => {
                 self.write(*file);
@@ -800,6 +963,17 @@ impl Walker<'_, '_> {
     }
 
     fn rvalue(&mut self, value: &Rvalue) {
+        if !matches!(
+            value,
+            Rvalue::Region(_)
+                | Rvalue::NullableRegion(_)
+                | Rvalue::PayloadEnum(_)
+                | Rvalue::NullablePayloadEnum(_)
+        ) && (self.nested || self.sink != DescriptorSink::Retained)
+        {
+            // A value of another type keeps what it holds.
+            return self.flowing_into(DescriptorSink::Retained, |walker| walker.rvalue(value));
+        }
         match value {
             Rvalue::Value(value) => self.value(value),
             Rvalue::String(value) => self.string(value),
@@ -836,12 +1010,16 @@ impl Walker<'_, '_> {
 
     fn operand(&mut self, operand: &Operand) {
         match operand {
-            Operand::RegionLength(local)
-            | Operand::Local(local)
+            Operand::RegionLength(local) => {
+                self.part(*local);
+                self.read(*local);
+            }
+            Operand::Local(local)
             | Operand::NullablePayload(local)
             | Operand::CollectionLength(local) => self.read(*local),
             Operand::RegionIndex { region, index, .. } => {
                 self.rvalue(index);
+                self.part(*region);
                 self.read(*region);
             }
             Operand::Scalar(_) | Operand::Constant { .. } => {}
@@ -900,12 +1078,12 @@ impl Walker<'_, '_> {
                 destination,
                 source,
                 ..
-            } => {
-                let outer = std::mem::replace(&mut self.argument, true);
-                self.rvalue(destination);
-                self.argument = outer;
-                self.rvalue(source);
-            }
+            } => self.flowing_into(DescriptorSink::Transient, |walker| {
+                let outer = std::mem::replace(&mut walker.argument, true);
+                walker.rvalue(destination);
+                walker.argument = outer;
+                walker.rvalue(source);
+            }),
             IntegerExpression::Terminal { call, .. } => {
                 (self.host)(HostReach::Io);
                 match call {
@@ -1004,7 +1182,10 @@ impl Walker<'_, '_> {
             BoolExpression::NullableClassIsPresent(value) => self.nullable_class(value),
             BoolExpression::ClassIs { value, .. } => self.nullable_class(value),
             BoolExpression::NullableCollectionIsPresent(value) => self.nullable_collection(value),
-            BoolExpression::NullableByteRegionIsPresent(value) => self.nullable_region(value),
+            BoolExpression::NullableByteRegionIsPresent(value) => self
+                .flowing_into(DescriptorSink::Transient, |walker| {
+                    walker.nullable_region(value)
+                }),
             BoolExpression::NullableSharedReferenceIsPresent(value) => self.nullable_shared(value),
             BoolExpression::NullableWeakReferenceIsPresent(value) => self.nullable_weak(value),
             BoolExpression::NullableWritableSharedReferenceIsPresent(value) => {
@@ -1018,21 +1199,29 @@ impl Walker<'_, '_> {
             }
             BoolExpression::NullableMixedIsPresent(value) => self.nullable_mixed(value),
             BoolExpression::NullableErrorIsPresent(value) => self.nullable_interface(&value.value),
-            BoolExpression::NullablePayloadEnumIsPresent(value) => {
-                self.nullable_payload_enum(value)
-            }
+            BoolExpression::NullablePayloadEnumIsPresent(value) => self
+                .flowing_into(DescriptorSink::Transient, |walker| {
+                    walker.nullable_payload_enum(value)
+                }),
             BoolExpression::NullableForeignAggregateIsPresent(value) => {
                 self.nullable_foreign_aggregate(value)
             }
             BoolExpression::NullableFunctionIsPresent(value) => self.nullable_function(value),
             BoolExpression::PayloadEnumCompare { left, right, .. } => {
-                self.payload_enum(left);
-                self.payload_enum(right);
+                self.flowing_into(DescriptorSink::Transient, |walker| {
+                    walker.payload_enum(left);
+                    walker.payload_enum(right);
+                })
             }
-            BoolExpression::PayloadEnumIsCase { local, .. } => self.read(*local),
+            BoolExpression::PayloadEnumIsCase { local, .. } => {
+                self.part(*local);
+                self.read(*local)
+            }
             BoolExpression::NullablePayloadEnumCompare { left, right, .. } => {
-                self.nullable_payload_enum(left);
-                self.nullable_payload_enum(right);
+                self.flowing_into(DescriptorSink::Transient, |walker| {
+                    walker.nullable_payload_enum(left);
+                    walker.nullable_payload_enum(right);
+                })
             }
             BoolExpression::Not(value) => self.bool(value),
             BoolExpression::Binary { left, right, .. } => {
@@ -1180,6 +1369,12 @@ impl Walker<'_, '_> {
     }
 
     fn region(&mut self, value: &RegionExpression) {
+        self.descriptor(DescriptorValue::Region(value), |walker| {
+            walker.region_parts(value)
+        });
+    }
+
+    fn region_parts(&mut self, value: &RegionExpression) {
         match value {
             RegionExpression::CollectionIndex {
                 collection,
@@ -1230,6 +1425,12 @@ impl Walker<'_, '_> {
     }
 
     fn nullable_region(&mut self, value: &NullableRegionExpression) {
+        self.descriptor(DescriptorValue::NullableRegion(value), |walker| {
+            walker.nullable_region_parts(value)
+        });
+    }
+
+    fn nullable_region_parts(&mut self, value: &NullableRegionExpression) {
         match value {
             NullableRegionExpression::CollectionIndex {
                 collection,
@@ -1885,6 +2086,12 @@ impl Walker<'_, '_> {
     }
 
     fn payload_enum(&mut self, value: &PayloadEnumExpression) {
+        self.descriptor(DescriptorValue::PayloadEnum(value), |walker| {
+            walker.payload_enum_parts(value)
+        });
+    }
+
+    fn payload_enum_parts(&mut self, value: &PayloadEnumExpression) {
         match value {
             PayloadEnumExpression::Construct { fields, .. } => {
                 for field in fields {
@@ -1901,6 +2108,12 @@ impl Walker<'_, '_> {
     }
 
     fn nullable_payload_enum(&mut self, value: &NullablePayloadEnumExpression) {
+        self.descriptor(DescriptorValue::NullablePayloadEnum(value), |walker| {
+            walker.nullable_payload_enum_parts(value)
+        });
+    }
+
+    fn nullable_payload_enum_parts(&mut self, value: &NullablePayloadEnumExpression) {
         match value {
             NullablePayloadEnumExpression::Null(_) => {}
             NullablePayloadEnumExpression::Value(value) => self.payload_enum(value),
