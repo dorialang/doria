@@ -125,7 +125,7 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
-    fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
+    pub(super) fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
         let collection = self.collection_local_type(local)?;
         match Storage::of(collection) {
             Storage::ForeignString => super::rejections::foreign_code(self.function.source_span),
@@ -134,7 +134,7 @@ impl<'a> Walk<'_, 'a> {
     }
 
     /// The source location arguments a runtime helper reports a panic at.
-    fn site_arguments(&self, span: Span) -> String {
+    pub(super) fn site_arguments(&self, span: Span) -> String {
         format!(
             "{}, {}, {}",
             self.location(span, span.start),

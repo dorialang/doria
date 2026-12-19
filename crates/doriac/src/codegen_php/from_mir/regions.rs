@@ -96,8 +96,29 @@ impl Walk<'_, '_> {
                 remove,
                 ..
             } => self.element(*collection, index, *positional, *remove, *index_span),
-            RegionExpression::Foreign { .. } => {
-                super::rejections::foreign_code(self.function.source_span)
+            // A region over foreign memory, which a host operation of
+            // unsafe code builds (Decision 0148 section 10): the range a
+            // `ForeignRange` checked, at the address the pointer holds.
+            // Reading the owner has no effect.
+            RegionExpression::Foreign {
+                kind, data, length, ..
+            } => {
+                let data = self.local(*data)?;
+                let length = self.local(*length)?;
+                let writable = kind.is_writable();
+                match kind.array {
+                    Some(array) => {
+                        self.context.uses_array_regions.set(true);
+                        let codec =
+                            super::host::element_codec(self.context, Type::Collection(array))?;
+                        Ok(format!(
+                            "__DoriaArrayRegion::__doriaForeign({data}, {codec}, {length}, {writable})"
+                        ))
+                    }
+                    None => Ok(format!(
+                        "__DoriaCompanion::foreignRegion({data}, {length}, {writable})"
+                    )),
+                }
             }
         }
     }
@@ -230,6 +251,12 @@ pub(in crate::codegen_php) const ARRAY_REGION_RUNTIME: &str = r#"
 final class __DoriaArrayRegion implements Countable
 {
     private array $values;
+    /**
+     * For a region over memory a foreign library owns, which unsafe code
+     * returned: the address of its first element and the element's codec
+     * (`__DoriaCompanion`). Each read and write goes to that memory.
+     */
+    private ?array $foreign = null;
 
     private function __construct(private readonly int $offset, private readonly int $length,
         private readonly bool $writable) {}
@@ -261,13 +288,75 @@ final class __DoriaArrayRegion implements Countable
         return $region;
     }
 
+    /** A region over `$length` elements a foreign library owns from `$address`. */
+    public static function __doriaForeign(int $address, array $codec, int $length, bool $writable): self
+    {
+        $region = new self(0, $length, $writable);
+        $region->values = [];
+        $region->foreign = [$address, $codec];
+        return $region;
+    }
+
     public function count(): int { return $this->length; }
+
+    /**
+     * The region of `$length` elements from `$offset` in this one's storage
+     * that unsafe code returned, with the access the code gave it.
+     */
+    public function __doriaView(int $offset, int $length, bool $writable): self
+    {
+        $region = new self($this->offset + $offset, $length, $writable);
+        $region->values = &$this->values;
+        $region->foreign = $this->foreign;
+        return $region;
+    }
+
+    /** The address of a foreign region's first element; `null` over a PHP array. */
+    public function __doriaForeignAddress(): ?int
+    {
+        return $this->foreign === null ? null : $this->foreign[0] + $this->offset * $this->foreign[1][2];
+    }
+
+    /** The region's elements, in order. */
+    public function __doriaElements(): array
+    {
+        if ($this->foreign !== null) {
+            $elements = [];
+            for ($index = 0; $index < $this->length; $index++) { $elements[] = $this->read($index); }
+            return $elements;
+        }
+        return array_slice($this->values, $this->offset, $this->length);
+    }
+
+    /** Writes `$elements` over the region's elements, in order. */
+    public function __doriaReplace(array $elements): void
+    {
+        foreach ($elements as $index => $value) { $this->write($index, $value); }
+    }
+
+    private function read(int $index): mixed
+    {
+        if ($this->foreign === null) { return $this->values[$this->offset + $index]; }
+        [$address, $codec] = $this->foreign;
+        return __DoriaCompanion::element($codec, $address + ($this->offset + $index) * $codec[2]);
+    }
+
+    private function write(int $index, mixed $value): void
+    {
+        if ($this->foreign === null) {
+            $this->values[$this->offset + $index] = $value;
+            return;
+        }
+        [$address, $codec] = $this->foreign;
+        __DoriaCompanion::setElement($codec, $address + ($this->offset + $index) * $codec[2], $value);
+    }
 
     public function getRegion(int $offset, int $length, int $start, int $end, string $callable): self
     {
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
         $region = new self($this->offset + $offset, $length, false);
         $region->values = $this->values;
+        $region->foreign = $this->foreign;
         return $region;
     }
 
@@ -277,6 +366,7 @@ final class __DoriaArrayRegion implements Countable
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
         $region = new self($this->offset + $offset, $length, true);
         $region->values = &$this->values;
+        $region->foreign = $this->foreign;
         return $region;
     }
 
@@ -285,8 +375,8 @@ final class __DoriaArrayRegion implements Countable
     {
         if (!$this->writable) { throw new LogicException("MIR region copy wrote through readonly access"); }
         $count = min($this->length, $source->length);
-        $elements = array_slice($source->values, $source->offset, $count);
-        foreach ($elements as $index => $value) { $this->values[$this->offset + $index] = $value; }
+        $elements = array_slice($source->__doriaElements(), 0, $count);
+        foreach ($elements as $index => $value) { $this->write($index, $value); }
         return $count;
     }
 
@@ -301,14 +391,14 @@ final class __DoriaArrayRegion implements Countable
     public function get(int $index, int $start, int $end, string $callable): mixed
     {
         $this->checkIndex($index, $start, $end, $callable);
-        return $this->values[$this->offset + $index];
+        return $this->read($index);
     }
 
     public function set(int $index, mixed $value, int $start, int $end, string $callable): void
     {
         if (!$this->writable) { throw new LogicException("MIR region wrote through readonly access"); }
         $this->checkIndex($index, $start, $end, $callable);
-        $this->values[$this->offset + $index] = $value;
+        $this->write($index, $value);
     }
 }
 

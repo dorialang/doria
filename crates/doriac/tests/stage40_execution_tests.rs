@@ -20,8 +20,59 @@ fn program(source: &str) -> doriac::mir::Program {
         .unwrap_or_else(|diagnostics| panic!("the program should build: {diagnostics:#?}"))
 }
 
-/// The program prints `stdout` and exits 0 in the interpreter and on every
-/// native profile.
+/// PHP output of `source` published with its runtime and companion library
+/// and run, or `None` when PHP output reports E0784 for a form it does not
+/// build yet, or PHP with FFI is unavailable outside CI.
+fn run_php(source: &str) -> Option<std::process::Output> {
+    let output = match doriac::compile_source(
+        "stage40.doria",
+        source,
+        doriac::backend::BackendTarget::Php,
+    ) {
+        Ok(output) => output,
+        Err(diagnostics)
+            if diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code == "E0784") =>
+        {
+            eprintln!(
+                "PHP output does not build this program yet: {:?}",
+                diagnostics
+                    .iter()
+                    .map(|diagnostic| &diagnostic.title)
+                    .collect::<Vec<_>>()
+            );
+            return None;
+        }
+        Err(diagnostics) => panic!("PHP output should build the program: {diagnostics:#?}"),
+    };
+    let available = std::process::Command::new("php")
+        .args(["-r", "exit(class_exists('FFI') ? 0 : 1);"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !available {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must run PHP output with FFI"
+        );
+        eprintln!("PHP with FFI is unavailable; PHP execution skipped");
+        return None;
+    }
+    let directory = execution_directory::ExecutionDirectory::new();
+    let script = directory.path().join("program.php");
+    doriac::backend::publish_output(&script, output).expect("PHP output publishes");
+    Some(
+        std::process::Command::new("php")
+            .arg(&script)
+            .current_dir(directory.path())
+            .output()
+            .expect("PHP runs"),
+    )
+}
+
+/// The program prints `stdout` and exits 0 in the interpreter, on every
+/// native profile and under PHP output, which runs its unsafe code in the
+/// native companion library (`run_php`).
 fn assert_runs_everywhere(source: &str, stdout: &str) {
     let mir = program(source);
     let interpreted = interpret(&mir).expect("the interpreter should run the program");
@@ -39,6 +90,11 @@ fn assert_runs_everywhere(source: &str, stdout: &str) {
         assert_eq!(run.status.code(), Some(0), "{profile:?}: {run:?}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "{profile:?}");
         assert!(run.stderr.is_empty(), "{profile:?}: {run:?}");
+    }
+    if let Some(run) = run_php(source) {
+        assert_eq!(run.status.code(), Some(0), "PHP output: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "PHP output");
+        assert!(run.stderr.is_empty(), "PHP output: {run:?}");
     }
 }
 
@@ -500,7 +556,9 @@ fn an_offset_that_leaves_the_address_space_panics_with_p1703() {
 }
 
 #[test]
-fn the_interpreter_runs_pointer_operations_and_php_output_reports_them() {
+fn the_interpreter_and_php_output_run_pointer_operations_with_host_operations() {
+    // The pointer runs in the companion; `echo` is a host operation, which
+    // the interpreter and PHP output run on the host.
     let source = format!(
         "{POINTER}function main(): void {{ unsafe {{ ?Pointer<int32> $pointer = Pointer::fromAddress(4096); echo $pointer == null; }} }}"
     );
@@ -515,20 +573,22 @@ fn the_interpreter_runs_pointer_operations_and_php_output_reports_them() {
             if contents == "exit_status: 0\nstdout: false\n"),
         "{debug:?}"
     );
-    let php = doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
-        .expect_err("PHP output does not run `echo` inside unsafe code yet");
-    // The pointer runs in the companion; `echo` is a host operation. The
-    // diagnostic names the targets that build it.
-    assert!(
-        php.iter().any(|diagnostic| diagnostic.code == "E0784"
-            && diagnostic.title
-                == "Host Operations In Unsafe Code Cannot Be Built For PHP Output Yet"
-            && diagnostic.helps
-                == [
-                    "build the program with `--target native`, or run it with `--target debug`; both build this form"
-                ]),
-        "{php:#?}"
-    );
+    doriac::compile_source(
+        "stage40.doria",
+        source.clone(),
+        doriac::backend::BackendTarget::Php,
+    )
+    .expect("PHP output builds host operations inside unsafe code");
+    if let Some(php) = run_php(&source) {
+        assert_eq!(
+            (
+                php.status.code(),
+                String::from_utf8_lossy(&php.stdout).into_owned()
+            ),
+            (Some(0), "false".to_string()),
+            "{php:?}"
+        );
+    }
 }
 
 #[test]
@@ -2798,6 +2858,75 @@ function main(): void
         );
         assert_eq!(sorted, "123", "{profile:?}");
         assert!(run.stderr.is_empty(), "{profile:?}: {run:?}");
+    }
+    // PHP output runs the callback as PHP code the companion calls back.
+    if let Some(php) = run_php(source) {
+        assert_eq!(php.status.code(), Some(0), "PHP: {php:?}");
+        let stdout = String::from_utf8_lossy(&php.stdout);
+        let (dots, sorted) = stdout
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("PHP: {stdout}"));
+        assert!(
+            !dots.is_empty() && dots.chars().all(|character| character == '.'),
+            "PHP: {stdout}"
+        );
+        assert_eq!(sorted, "123", "PHP");
+        assert!(php.stderr.is_empty(), "PHP: {php:?}");
+    }
+}
+
+#[test]
+fn doria_output_leaves_before_what_unsafe_code_writes() {
+    // Decision 0148, amendment of 2026-12-18 ("Flush at region entry"): PHP
+    // output flushes what the program wrote before each region entry, so
+    // what C writes to the same stream follows it, as in native code.
+    let source = "use Doria\\Std\\Ffi\\{Opaque, WritablePointer};
+
+extern \"C\"
+{
+    /** @safety Writes one byte to standard output. */
+    function putchar(int32 $character): int32;
+
+    /** @safety `$stream` is null or an open stream. */
+    function fflush(?WritablePointer<Opaque> $stream): int32;
+}
+
+function main(): void
+{
+    echo \"a\";
+    unsafe {
+        putchar(66);
+        fflush(null);
+    }
+    echo \"c\";
+    unsafe {
+        putchar(68);
+        fflush(null);
+    }
+    echo \"\\n\";
+}
+";
+    let mir = program(source);
+    for profile in NativeProfile::AVAILABLE {
+        let run = execute_native(&mir, *profile);
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).into_owned()
+            ),
+            (Some(0), "aBcD\n".to_string()),
+            "{profile:?}: {run:?}"
+        );
+    }
+    if let Some(php) = run_php(source) {
+        assert_eq!(
+            (
+                php.status.code(),
+                String::from_utf8_lossy(&php.stdout).into_owned()
+            ),
+            (Some(0), "aBcD\n".to_string()),
+            "PHP: {php:?}"
+        );
     }
 }
 

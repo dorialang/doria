@@ -18,6 +18,7 @@ mod closures;
 pub(super) mod collections;
 mod defaults;
 mod enums;
+pub(super) mod host;
 mod inline;
 pub(super) mod mixed;
 mod names;
@@ -64,9 +65,11 @@ pub(super) struct ProgramText {
     /// Whether the program's code calls a byte intrinsic, which transfers
     /// through the shared runtime's standard I/O.
     pub(super) native_standard_io: bool,
-    /// The PHP function of each companion callback, in plan order: the
-    /// C-callable function C calls through it.
-    pub(super) callbacks: Vec<String>,
+    /// The companion's host operations and the tables the PHP host reads
+    /// (`host`): every region entry, host operation, binding entry and
+    /// callback with the slot records it exchanges. They follow the
+    /// declarations, whose classes and enum cases they name.
+    pub(super) companion: String,
     /// Whether the program runs a Unicode `String` operation
     /// (`codegen_php::unicode`).
     pub(super) uses_unicode: bool,
@@ -629,11 +632,14 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
                 .function_symbol(context.function(callback.function)?)
         })
         .collect::<Emit<Vec<_>>>()?;
+    let mut companion = String::new();
+    host::emit(&context, &mut companion)?;
+    companion.push_str(&host::tables(&context, &callbacks)?);
     Ok(ProgramText {
         declarations,
         entry,
         native_standard_io: context.native_standard_io.get(),
-        callbacks,
+        companion,
         uses_unicode: context.uses_unicode.get(),
         uses_array_regions: context.uses_array_regions.get(),
     })

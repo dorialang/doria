@@ -138,33 +138,37 @@ struct CopyView {
 
 impl ActiveRegionCall {
     /// Every copy a region crossing back from this call can lie in: the
-    /// host's native copies, the buffers the companion handed over, and
-    /// the companion's copies of its buffer inputs.
-    fn views(&self) -> Vec<CopyView> {
+    /// host's native copies, the buffers the companion handed over, and,
+    /// with `exit`, the companion's copies of its buffer inputs. Until the
+    /// call's exit the companion's copy is the input's value, which the
+    /// host's storage does not follow, so a region in it that crosses to a
+    /// host operation views the companion's memory in place.
+    fn views(&self, exit: bool) -> Vec<CopyView> {
         let lent = self.lent.regions.iter().map(|lent| CopyView {
             data: lent.data,
             length: lent.length,
             stride: lent.stride,
             source: lent.source,
         });
-        let inputs = self
-            .buffer_inputs
-            .iter()
-            .filter_map(|&(slot, stride, source)| {
-                // SAFETY: `slot` is a content slot of the call's live `inputs`.
-                let (data, length) = unsafe {
-                    (
-                        (slot as *const usize).read_unaligned(),
-                        ((slot + 8) as *const usize).read_unaligned(),
-                    )
-                };
-                (data != 0).then_some(CopyView {
-                    data,
-                    length,
-                    stride,
-                    source,
-                })
-            });
+        let inputs =
+            self.buffer_inputs
+                .iter()
+                .filter(|_| exit)
+                .filter_map(|&(slot, stride, source)| {
+                    // SAFETY: `slot` is a content slot of the call's live `inputs`.
+                    let (data, length) = unsafe {
+                        (
+                            (slot as *const usize).read_unaligned(),
+                            ((slot + 8) as *const usize).read_unaligned(),
+                        )
+                    };
+                    (data != 0).then_some(CopyView {
+                        data,
+                        length,
+                        stride,
+                        source,
+                    })
+                });
         lent.chain(self.handed.iter().copied())
             .chain(inputs)
             .collect()
@@ -849,7 +853,7 @@ impl<'program> Interpreter<'program> {
         }
 
         // Writable places cross back before the host resumes, on every exit.
-        let views = call.views();
+        let views = call.views(true);
         let mut writes = Vec::new();
         for slot in &plan.outputs.slots {
             let source = unsafe { outputs.as_mut_ptr().add(slot.offset as usize) };
@@ -1402,7 +1406,7 @@ impl<'program> Interpreter<'program> {
                 .iter()
                 .find(|slot| slot.offset == offset)
                 .ok_or_else(|| InterpreterError::new("operation 0 receives an output slot"))?;
-            let value = self.read_slot(function, slot.value, arguments, &call.views())?;
+            let value = self.read_slot(function, slot.value, arguments, &call.views(true))?;
             // The companion hands over a buffer it owns: a region it
             // returns over that buffer views the host collection built
             // from it.
@@ -1478,7 +1482,7 @@ impl<'program> Interpreter<'program> {
                 .region_calls
                 .last()
                 .ok_or_else(|| InterpreterError::new("a region call is in progress"))?
-                .views();
+                .views(false);
             writes.push((
                 slot.value.local,
                 self.read_slot(function, slot.value, source, &views)?,

@@ -29,7 +29,7 @@ pub fn companion_form(span: Span, title: &str, message: impl Into<String>) -> Di
     Diagnostic::new(NOT_AVAILABLE_CODE, message, span)
         .with_title(title)
         .with_explanation(
-            "Unsafe code and the foreign function interface are part of Doria (Decision 0148). The program checks and builds for the native target, and the debug target runs it through the native companion library. PHP output runs unsafe code in the companion when that code calls no Doria code and passes only numbers, `bool` values and strings. PHP output does not build this form yet.",
+            "Unsafe code and the foreign function interface are part of Doria (Decision 0148). The program checks and builds for the native target, and the debug target runs it through the native companion library. PHP output runs unsafe code in the companion, and the Doria code inside it as generated PHP. PHP output does not build this form yet.",
         )
         .with_help(
             "build the program with `--target native`, or run it with `--target debug`; both build this form",

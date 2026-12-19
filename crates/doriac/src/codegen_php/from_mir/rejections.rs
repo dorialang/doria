@@ -77,3 +77,13 @@ pub(super) fn foreign_code<T>(span: Span) -> Emit<T> {
         "C values are part of Doria; PHP output does not build them outside unsafe code yet",
     )]))
 }
+
+/// A pointer operation of a host operation in unsafe code whose value PHP
+/// output does not build yet: the refusal names it at `span`.
+pub(super) fn host_pointer<T>(span: Span, title: &str, values: &str) -> Emit<T> {
+    Err(Gap::Unsupported(vec![crate::unsafe_code::companion_form(
+        span,
+        title,
+        format!("{values} are part of Doria; PHP output does not build them yet"),
+    )]))
+}

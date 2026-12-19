@@ -1,4 +1,4 @@
 # PHP output checks every unsafe region before it writes any code and
-# reports an E0784 for each host operation and C-callable function it
-# cannot run there.
+# reports an E0784 for each region whose foreign structs cross into unsafe
+# code, which it does not carry yet.
 E0784
