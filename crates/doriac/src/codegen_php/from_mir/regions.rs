@@ -7,7 +7,7 @@
 //! view, so copying or dropping one leaves the storage alone.
 
 use super::body::Walk;
-use super::{not_yet, Emit};
+use super::{malformed, Emit};
 use crate::mir::{self, NullableRegionExpression, RegionExpression, Rvalue, Type};
 use crate::source::Span;
 
@@ -38,14 +38,21 @@ impl Walk<'_, '_> {
                 let source = self.rvalue(source)?;
                 let offset = self.rvalue(offset)?;
                 let length = self.rvalue(length)?;
+                if matches!(source_type, Type::String | Type::NullableString) {
+                    // Text is readonly: checking gives it no writable region.
+                    if kind.is_writable() {
+                        return malformed("a writable region views text");
+                    }
+                    return Ok(format!(
+                        "__DoriaByteRegion::fromText({source}, {offset}, {length}, {})",
+                        self.region_site(*span)
+                    ));
+                }
                 let method = if kind.is_writable() {
                     "getWritableRegion"
                 } else {
                     "getRegion"
                 };
-                if matches!(source_type, Type::String | Type::NullableString) {
-                    return not_yet("byte regions over text");
-                }
                 Ok(format!(
                     "{source}->{method}({offset}, {length}, {})",
                     self.region_site(*span)
@@ -74,7 +81,9 @@ impl Walk<'_, '_> {
                 remove,
                 ..
             } => self.element(*collection, index, *positional, *remove, *index_span),
-            RegionExpression::Foreign { .. } => not_yet("foreign code"),
+            RegionExpression::Foreign { .. } => {
+                super::rejections::foreign_code(self.function.source_span)
+            }
         }
     }
 

@@ -982,10 +982,7 @@ enum EvaluationTask {
     NullableStringCompare(mir::CompareOp),
     Format(mir::FormatExpression),
     BuildFormat(mir::FormatExpression),
-    ReadFile(Span),
     ReadLine(Span),
-    WriteFile,
-    AppendFile,
     ReadFileBytes(mir::CollectionTypeId, Span),
     /// `CString::from` (`span`, panicking on NUL) or `tryFrom` (`None`,
     /// absent on NUL) over the string on the value stack.
@@ -994,14 +991,6 @@ enum EvaluationTask {
         span: Option<Span>,
     },
     AllocateBytes(mir::CollectionTypeId, Span),
-    WriteFileBytes {
-        contents: mir::LocalId,
-        append: bool,
-    },
-    WriteStreamBytes {
-        contents: mir::LocalId,
-        stderr: bool,
-    },
     WriteStderr,
     StringConcat(usize),
     StringIntrinsic {
@@ -2429,34 +2418,6 @@ impl<'a> Interpreter<'a> {
                 frame.tasks.push(EvaluationTask::Echo);
                 frame.tasks.push(EvaluationTask::Format(format));
             }
-            mir::Statement::WriteFile { path, contents } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::WriteFile);
-                frame.tasks.push(EvaluationTask::String(contents));
-                frame.tasks.push(EvaluationTask::String(path));
-            }
-            mir::Statement::AppendFile { path, contents } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AppendFile);
-                frame.tasks.push(EvaluationTask::String(contents));
-                frame.tasks.push(EvaluationTask::String(path));
-            }
-            mir::Statement::WriteFileBytes {
-                path,
-                contents,
-                append,
-            } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::WriteFileBytes { contents, append });
-                frame.tasks.push(EvaluationTask::String(path));
-            }
-            mir::Statement::WriteStreamBytes { contents, stderr } => {
-                self.current_frame_mut()?
-                    .tasks
-                    .push(EvaluationTask::WriteStreamBytes { contents, stderr });
-            }
             mir::Statement::WriteStderr(value) => {
                 let frame = self.current_frame_mut()?;
                 frame.tasks.push(EvaluationTask::WriteStderr);
@@ -3095,14 +3056,12 @@ impl<'a> Interpreter<'a> {
             mir::Terminator::ErrorSwitch {
                 error,
                 cases,
-                catch_all,
                 fallback,
             } => {
                 let descriptor = self.interface_error_metadata(self.error_local(error)?)?.id;
                 let target = cases
                     .into_iter()
                     .find_map(|(candidate, target)| (candidate == descriptor).then_some(target))
-                    .or(catch_all)
                     .unwrap_or(fallback);
                 self.move_to_block(function, target)?;
                 Ok(StepOutcome::Continue)
@@ -6705,39 +6664,6 @@ impl<'a> Interpreter<'a> {
                     self.push_nullable_string(Some(line.into()))?;
                 }
             }
-            EvaluationTask::ReadFile(path_span) => {
-                let path = self.pop_string()?;
-                if path.as_bytes().contains(&0) {
-                    return self.runtime_panic_step_at("P1405", path_span);
-                }
-                let Some(bytes) = self.files.get(path.as_ref()) else {
-                    return self.runtime_panic_step_at("P1401", path_span);
-                };
-                let Ok(value) = String::from_utf8(bytes.clone()) else {
-                    return self.runtime_panic_step_at("P1406", path_span);
-                };
-                self.push_string(value)?;
-            }
-            EvaluationTask::WriteFile => {
-                let contents = self.pop_string()?;
-                let path = self.pop_string()?;
-                if path.as_bytes().contains(&0) {
-                    return self.runtime_panic_step("P1405");
-                }
-                self.files
-                    .insert(path.to_string(), contents.as_bytes().to_vec());
-            }
-            EvaluationTask::AppendFile => {
-                let contents = self.pop_string()?;
-                let path = self.pop_string()?;
-                if path.as_bytes().contains(&0) {
-                    return self.runtime_panic_step("P1405");
-                }
-                self.files
-                    .entry(path.to_string())
-                    .or_default()
-                    .extend_from_slice(contents.as_bytes());
-            }
             EvaluationTask::AllocateBytes(collection, length_span) => {
                 let LocalValue::Scalar(mir::ScalarValue::Integer(length)) =
                     self.pop_local_value()?
@@ -6844,29 +6770,6 @@ impl<'a> Interpreter<'a> {
                     return self.runtime_panic_step_at("P1401", path_span);
                 };
                 self.push_byte_collection(collection, &contents)?;
-            }
-            EvaluationTask::WriteFileBytes { contents, append } => {
-                let path = self.pop_string()?;
-                if path.as_bytes().contains(&0) {
-                    return self.runtime_panic_step("P1405");
-                }
-                let bytes = self.byte_collection(contents)?;
-                if append {
-                    self.files
-                        .entry(path.to_string())
-                        .or_default()
-                        .extend_from_slice(&bytes);
-                } else {
-                    self.files.insert(path.to_string(), bytes);
-                }
-            }
-            EvaluationTask::WriteStreamBytes { contents, stderr } => {
-                let bytes = self.byte_collection(contents)?;
-                if stderr {
-                    self.stderr.extend_from_slice(&bytes);
-                } else {
-                    self.stdout.extend_from_slice(&bytes);
-                }
             }
             EvaluationTask::WriteStderr => {
                 let value = self.pop_string()?;
@@ -8364,11 +8267,6 @@ impl<'a> Interpreter<'a> {
                     ReturnExpectation::Value(mir::Type::String),
                     span,
                 )?;
-            }
-            mir::StringExpression::ReadFile { path, path_span } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::ReadFile(path_span));
-                frame.tasks.push(EvaluationTask::String(*path));
             }
             mir::StringExpression::Format(format) => {
                 self.current_frame_mut()?

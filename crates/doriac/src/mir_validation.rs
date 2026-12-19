@@ -3682,18 +3682,6 @@ fn validate_statement(
             ..
         } => validate_null_safe_statement_call(program, function, object, *callee, args),
         mir::Statement::Printf(format) => validate_format_expression(program, function, format),
-        mir::Statement::WriteFile { path, contents }
-        | mir::Statement::AppendFile { path, contents } => {
-            validate_string_expression(program, function, path)?;
-            validate_string_expression(program, function, contents)
-        }
-        mir::Statement::WriteFileBytes { path, contents, .. } => {
-            validate_string_expression(program, function, path)?;
-            validate_bytes_local(program, function, *contents)
-        }
-        mir::Statement::WriteStreamBytes { contents, .. } => {
-            validate_bytes_local(program, function, *contents)
-        }
         mir::Statement::WriteStderr(value) => validate_string_expression(program, function, value),
         mir::Statement::AssignProperty {
             object,
@@ -4165,6 +4153,13 @@ fn validate_statement(
                     ));
                 }
             }
+            // A collection whose hash or order is a user comparison changes
+            // through core operations, after comparing.
+            if definition.uses_core_operations() && *op != mir::CollectionMutationOp::Initialize {
+                return Err(malformed_mir(
+                    "a core collection changes through a collection mutation",
+                ));
+            }
             validate_rvalue(program, function, value)?;
             require_owned_inline_claim(value)
         }
@@ -4194,6 +4189,11 @@ fn validate_statement(
             }
             if key.ty() != key_type || value.ty() != definition.value {
                 return Err(malformed_mir("collection set key/value type mismatch"));
+            }
+            if definition.uses_core_operations() {
+                return Err(malformed_mir(
+                    "a core collection changes through a keyed assignment",
+                ));
             }
             validate_rvalue(program, function, key)?;
             require_owned_inline_claim(key)?;
@@ -5309,7 +5309,6 @@ fn validate_terminator(
         mir::Terminator::ErrorSwitch {
             error,
             cases,
-            catch_all,
             fallback,
         } => {
             let error = local_in(function, *error)?;
@@ -5327,9 +5326,6 @@ fn validate_terminator(
                         "Error dispatch repeats a concrete descriptor",
                     ));
                 }
-            }
-            if let Some(target) = catch_all {
-                block_in(function, *target)?;
             }
             block_in(function, *fallback)?;
             Ok(())
@@ -6403,6 +6399,21 @@ fn validate_value_expression(
         mir::ValueExpression::Inline(value) => {
             validate_inline_value_expression(program, function, value)
         }
+    }
+}
+
+/// Display writes numbers and `bool` values. An enum case and an inline
+/// value have no text of their own: checking requires an explicit
+/// projection for them (E0415, E0457).
+fn validate_displayed_value(value: &mir::ValueExpression) -> Result<(), BackendError> {
+    match value.ty() {
+        mir::ScalarType::Enum(_) => Err(malformed_mir(
+            "enum display requires an explicit projection",
+        )),
+        mir::ScalarType::Inline(_) => {
+            Err(malformed_mir("inline values have no display conversion"))
+        }
+        mir::ScalarType::Integer(_) | mir::ScalarType::Float(_) | mir::ScalarType::Bool => Ok(()),
     }
 }
 
@@ -9959,6 +9970,13 @@ fn validate_collection_expression(
             if !source_matches {
                 return Err(malformed_mir("collection conversion type mismatch"));
             }
+            // Lowering builds and reads a collection whose order or hash is
+            // a user comparison through core operations, after comparing.
+            if definition.uses_core_operations() || source_type.uses_core_operations() {
+                return Err(malformed_mir(
+                    "collection conversion builds or reads a core collection",
+                ));
+            }
             if *transfer {
                 return Err(malformed_mir(
                     "non-consuming collection construction must borrow its source collection",
@@ -10794,6 +10812,20 @@ fn validate_dictionary_get(
             && crate::native_abi::nullable_payload_type(collection.value) != Some(expected))
     {
         return Err(malformed_mir("nullable collection access type mismatch"));
+    }
+    // A key lookup in a collection whose hash or order is a user comparison
+    // compares first and then runs a core operation.
+    if collection.uses_core_operations()
+        && matches!(
+            access,
+            mir::NullableCollectionAccess::Get
+                | mir::NullableCollectionAccess::Index
+                | mir::NullableCollectionAccess::Remove
+        )
+    {
+        return Err(malformed_mir(
+            "a key lookup in a core collection is not a core operation",
+        ));
     }
     let expected_key = match access {
         mir::NullableCollectionAccess::Get | mir::NullableCollectionAccess::Remove => {
@@ -14530,9 +14562,6 @@ fn collect_string_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::StringExpression::ReadFile { path, .. } => {
-            collect_string_class_local_accesses(path, accesses);
-        }
         mir::StringExpression::Format(format) => {
             collect_format_class_local_accesses(format, accesses);
         }
@@ -15370,16 +15399,6 @@ fn collect_statement_class_local_accesses(statement: &mir::Statement) -> ClassLo
         mir::Statement::Printf(format) => {
             collect_format_class_local_accesses(format, &mut accesses);
         }
-        mir::Statement::WriteFile { path, contents }
-        | mir::Statement::AppendFile { path, contents } => {
-            collect_string_class_local_accesses(path, &mut accesses);
-            collect_string_class_local_accesses(contents, &mut accesses);
-        }
-        mir::Statement::WriteFileBytes { path, contents, .. } => {
-            accesses.resource_read(*contents);
-            collect_string_class_local_accesses(path, &mut accesses);
-            accesses.contents_access(*contents, false);
-        }
         mir::Statement::AssignProperty {
             object,
             property,
@@ -15434,10 +15453,6 @@ fn collect_statement_class_local_accesses(statement: &mir::Statement) -> ClassLo
         mir::Statement::EnsureErrorOrigin { error, .. } => accesses.borrow(*error),
         mir::Statement::ExtractErrorObject { error, .. } => accesses.transfer(*error),
         mir::Statement::TakeProperty { object, .. } => accesses.borrow(*object),
-        mir::Statement::WriteStreamBytes { contents, .. } => {
-            accesses.resource_read(*contents);
-            accesses.contents_access(*contents, false);
-        }
         mir::Statement::EchoStringLiteral(_)
         | mir::Statement::DropClass { .. }
         | mir::Statement::DropString { .. }
@@ -15887,15 +15902,11 @@ fn validate_nullable_presence(
                 }
             }
             mir::Terminator::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => {
                 let targets = cases
                     .iter()
                     .map(|(_, target)| *target)
-                    .chain(catch_all.iter().copied())
                     .chain(std::iter::once(*fallback));
                 for target in targets {
                     if merge_definitely_present(&mut entries[target.0], &present) {
@@ -16010,15 +16021,11 @@ fn validate_mixed_tag_proofs(
                 }
             }
             mir::Terminator::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => {
                 let targets = cases
                     .iter()
                     .map(|(_, target)| *target)
-                    .chain(catch_all.iter().copied())
                     .chain(std::iter::once(*fallback));
                 for target in targets {
                     if merge_definite_mixed_tags(&mut entries[target.0], &tags) {
@@ -16133,15 +16140,11 @@ fn validate_class_refinement_proofs(
                 }
             }
             mir::Terminator::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => {
                 let targets = cases
                     .iter()
                     .map(|(_, target)| *target)
-                    .chain(catch_all.iter().copied())
                     .chain(std::iter::once(*fallback));
                 for target in targets {
                     if merge_definite_class_refinements(&mut entries[target.0], &refinements) {
@@ -16257,14 +16260,12 @@ fn validate_payload_case_proofs(
             }
             mir::Terminator::ErrorSwitch {
                 cases: dispatch_cases,
-                catch_all,
                 fallback,
                 ..
             } => {
                 let targets = dispatch_cases
                     .iter()
                     .map(|(_, target)| *target)
-                    .chain(catch_all.iter().copied())
                     .chain(std::iter::once(*fallback));
                 for target in targets {
                     if merge_definite_payload_cases(&mut entries[target.0], &cases) {
@@ -18837,15 +18838,9 @@ fn validate_result_path(
                 ));
             }
             mir::Terminator::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => {
                 for (_, target) in cases {
-                    pending.push_back((*target, assignments, error_acquired, selections.clone()));
-                }
-                if let Some(target) = catch_all {
                     pending.push_back((*target, assignments, error_acquired, selections.clone()));
                 }
                 pending.push_back((*fallback, assignments, error_acquired, selections.clone()));
@@ -21293,8 +21288,7 @@ fn statement_observes_property(
         | mir::Statement::DropWeakReference { .. }
         | mir::Statement::DropWritableSharedReference { .. }
         | mir::Statement::DropWritableWeakReference { .. }
-        | mir::Statement::DropSharedReferenceAccess { .. }
-        | mir::Statement::WriteStreamBytes { .. } => false,
+        | mir::Statement::DropSharedReferenceAccess { .. } => false,
         mir::Statement::AssignStatic { value, .. } => {
             rvalue_observes_property(value, receiver, property)
         }
@@ -21311,14 +21305,6 @@ fn statement_observes_property(
                     .any(|value| rvalue_observes_property(value, receiver, property))
         }
         mir::Statement::Printf(format) => format_observes_property(format, receiver, property),
-        mir::Statement::WriteFile { path, contents }
-        | mir::Statement::AppendFile { path, contents } => {
-            string_observes_property(path, receiver, property)
-                || string_observes_property(contents, receiver, property)
-        }
-        mir::Statement::WriteFileBytes { path, .. } => {
-            string_observes_property(path, receiver, property)
-        }
         mir::Statement::AssignProperty { value, .. } => {
             rvalue_observes_property(value, receiver, property)
         }
@@ -22428,9 +22414,6 @@ fn string_observes_property(
         mir::StringExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::StringExpression::ReadFile { path, .. } => {
-            string_observes_property(path, receiver, property)
-        }
         mir::StringExpression::Format(format) => {
             format_observes_property(format, receiver, property)
         }
@@ -22902,6 +22885,7 @@ fn validate_call_args_shape(
             .then_some((class.id, "__construct"))
             .or_else(|| (class.destructor == Some(callee.id)).then_some((class.id, "__destruct")))
     });
+    // A constructor runs on the object its child's constructor is building.
     let valid_parent_constructor = lifecycle_call.is_some_and(|(callee_class, name)| {
         name == "__construct"
             && caller.method.as_ref().is_some_and(|method| {
@@ -22911,6 +22895,14 @@ fn validate_call_args_shape(
                         .get(method.class.0)
                         .is_some_and(|class| class.parent == Some(callee_class))
             })
+            && matches!(
+                args.first(),
+                Some(mir::Rvalue::Class(mir::ClassExpression::Local {
+                    local,
+                    transfer: false,
+                    ..
+                })) if caller.params.first() == Some(local)
+            )
     });
     if lifecycle_call.is_some() && !valid_parent_constructor {
         return Err(malformed_mir(format!(
@@ -24411,6 +24403,18 @@ fn validate_condition(
                     ));
                 }
             }
+            // A collection whose hash or order is a user comparison changes
+            // through core operations, after comparing.
+            if collection_type.uses_core_operations()
+                && matches!(
+                    op,
+                    mir::CollectionMembershipOp::Add | mir::CollectionMembershipOp::Remove
+                )
+            {
+                return Err(malformed_mir(
+                    "a core collection changes through a membership operation",
+                ));
+            }
             validate_rvalue(program, function, value)
         }
         mir::BoolExpression::CollectionIsEmpty { collection } => {
@@ -24917,6 +24921,7 @@ fn validate_string_expression(
             Ok(())
         }
         mir::StringExpression::Display(value) => {
+            validate_displayed_value(value)?;
             validate_value_expression(program, function, value)
         }
         mir::StringExpression::Call {
@@ -24929,9 +24934,6 @@ fn validate_string_expression(
                 return Err(malformed_mir("string call targets a non-string function"));
             }
             validate_call_args(program, function, callee, args)
-        }
-        mir::StringExpression::ReadFile { path, .. } => {
-            validate_string_expression(program, function, path)
         }
         mir::StringExpression::Format(format) => {
             validate_format_expression(program, function, format)
@@ -25574,6 +25576,9 @@ fn validate_format_expression(
         }
         match argument {
             mir::FormatArgument::Value(value) => {
+                if spec.conversion == FormatConversion::Display {
+                    validate_displayed_value(value)?;
+                }
                 validate_value_expression(program, function, value)?
             }
             mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value) => {

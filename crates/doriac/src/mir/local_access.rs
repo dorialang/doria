@@ -252,20 +252,6 @@ impl Walker<'_, '_> {
                 (self.host)(HostReach::Io);
                 self.format(format);
             }
-            Statement::WriteFile { path, contents } | Statement::AppendFile { path, contents } => {
-                (self.host)(HostReach::Io);
-                self.string(path);
-                self.string(contents);
-            }
-            Statement::WriteFileBytes { path, contents, .. } => {
-                (self.host)(HostReach::Io);
-                self.string(path);
-                self.read(*contents);
-            }
-            Statement::WriteStreamBytes { contents, .. } => {
-                (self.host)(HostReach::Io);
-                self.read(*contents);
-            }
             Statement::AssignProperty { object, value, .. } => {
                 self.rvalue(value);
                 self.write(*object);
@@ -1085,7 +1071,6 @@ impl Walker<'_, '_> {
             }
             StringExpression::Display(value) => self.value(value),
             StringExpression::Call { function, args, .. } => self.call(*function, args),
-            StringExpression::ReadFile { path, .. } => self.string(path),
             StringExpression::Format(format) => self.format(format),
             StringExpression::Coalesce { left, right } => {
                 self.nullable_string(left);

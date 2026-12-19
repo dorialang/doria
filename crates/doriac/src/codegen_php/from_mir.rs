@@ -43,21 +43,14 @@ pub(super) use names::Names;
 /// Why a program has no PHP output from MIR yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gap {
-    /// The program uses a construct this emitter does not write yet. The
-    /// name says which one.
-    NotYetCovered(&'static str),
-    /// The program uses a construct PHP output cannot keep the behavior of.
-    /// The diagnostic names the construct and its source span.
-    Unsupported(Box<crate::diagnostics::Diagnostic>),
+    /// The program uses constructs PHP output cannot keep the behavior of.
+    /// Each diagnostic names one construct and its source span.
+    Unsupported(Vec<crate::diagnostics::Diagnostic>),
     /// The MIR does not have the shape validation guarantees.
     Malformed(String),
 }
 
 pub(super) type Emit<T> = Result<T, Gap>;
-
-pub(super) fn not_yet<T>(construct: &'static str) -> Emit<T> {
-    Err(Gap::NotYetCovered(construct))
-}
 
 pub(super) fn malformed<T>(message: impl Into<String>) -> Emit<T> {
     Err(Gap::Malformed(message.into()))
@@ -71,6 +64,9 @@ pub(super) struct ProgramText {
     /// Whether the program's code calls a byte intrinsic, which transfers
     /// through the shared runtime's standard I/O.
     pub(super) native_standard_io: bool,
+    /// The PHP function of each companion callback, in plan order: the
+    /// C-callable function C calls through it.
+    pub(super) callbacks: Vec<String>,
 }
 
 /// Program-wide facts every function body reads.
@@ -99,6 +95,9 @@ pub(super) struct Context<'a> {
     drops_unobservable: bool,
     /// Set when code calls a byte intrinsic.
     native_standard_io: Cell<bool>,
+    /// Whether a construction supplies property values, whose helpers the
+    /// declarations then carry.
+    pub(super) supplies_property_values: Cell<bool>,
 }
 
 impl<'a> Context<'a> {
@@ -401,11 +400,36 @@ impl<'a> Context<'a> {
     }
 }
 
+/// The helpers of a construction that supplies property values before its
+/// constructor runs.
+const SUPPLIED_PROPERTY_VALUES: &str = r#"
+// A construction that supplies property values: the object, its supplied
+// values stored, before its constructor runs.
+function __doria_prepare(string $class, array $values): object
+{
+    $object = (new ReflectionClass($class))->newInstanceWithoutConstructor();
+    foreach ($values as $property => $value) {
+        $object->$property = $value;
+    }
+    return $object;
+}
+
+// Stores a constructor argument a property takes, and passes it on.
+function __doria_forward(object $object, string $property, mixed $value): mixed
+{
+    $object->$property = $value;
+    return $value;
+}
+
+function __doria_constructed(mixed $constructorResult, object $object): object
+{
+    return $object;
+}
+
+"#;
+
 /// Writes the program's declarations and entry from validated MIR.
 pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
-    if !program.c_entries.is_empty() {
-        return not_yet("C-callable functions");
-    }
     rejections::foreign_values(program)?;
     let names = Names::new(program)?;
     let mut skipped = HashSet::new();
@@ -500,6 +524,7 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             })
         }),
         native_standard_io: Cell::new(false),
+        supplies_property_values: Cell::new(false),
     };
     let mut declarations = String::new();
     rejections::check(&context)?;
@@ -522,6 +547,17 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
             body::emit_function(&context, function, &mut declarations)?;
             declarations.push('\n');
         }
+    }
+    // Code PHP runs calls an extern declaration's function through its
+    // binding entry in the native companion library.
+    for binding in &program.companion.bindings {
+        let symbol = context
+            .names
+            .function_symbol(context.function(binding.function)?)?;
+        declarations.push_str(&format!(
+            "function {symbol}(mixed ...$arguments): mixed\n{{\n    return __DoriaCompanion::binding({}, $arguments);\n}}\n\n",
+            binding.index
+        ));
     }
     // Code reads a scalar or string constant by name. PHP builds no object
     // in a constant expression, so code reads such a constant's value.
@@ -563,10 +599,24 @@ pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<Progr
         Some(entry) => emit_entry(&context, context.function(entry)?)?,
         None => String::new(),
     };
+    if context.supplies_property_values.get() {
+        declarations.push_str(SUPPLIED_PROPERTY_VALUES);
+    }
+    let callbacks = program
+        .companion
+        .callbacks
+        .iter()
+        .map(|callback| {
+            context
+                .names
+                .function_symbol(context.function(callback.function)?)
+        })
+        .collect::<Emit<Vec<_>>>()?;
     Ok(ProgramText {
         declarations,
         entry,
         native_standard_io: context.native_standard_io.get(),
+        callbacks,
     })
 }
 
@@ -864,7 +914,9 @@ pub(super) fn static_value(context: &Context<'_>, value: &mir::StaticValue) -> E
             inline::constant(context, *value)?
         }
         mir::StaticValue::PayloadEnum(value) => enums::constant(context, value)?,
-        mir::StaticValue::ForeignAggregate(_) => return not_yet("foreign code"),
+        mir::StaticValue::ForeignAggregate(_) => {
+            return rejections::foreign_code(crate::source::Span::default())
+        }
     })
 }
 

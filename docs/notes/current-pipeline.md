@@ -68,8 +68,29 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   emitter needed and MIR output does not are gone: shared ownership,
   writable element iteration, the collection methods and constructors
   it did not write, and an enum's `hash` and `compare`, each now held
-  to native output by `php_native_comparison_tests`. Still unwritten:
-  byte regions over text, C-callable functions, and a few MIR shapes the emitter reports as not written yet.
+  to native output by `php_native_comparison_tests`. B4601 points at
+  the first expression of the function that has such a collection as
+  its value (`mir::Program::enum_keyed_collections`), and E0784 reports
+  every foreign value outside unsafe code, once each, in source order.
+  The emitter writes every MIR shape: a shape MIR validation rules out
+  is malformed MIR (displaying or ordering an enum case or inline value,
+  a loop body that repeats a loop past its latch, a dispatcher that
+  receives its Error in two locals, a switch decided by anything but an
+  Error switch, a conversion, key lookup, membership change or mutation
+  of a core collection outside core operations, a constructor run on an
+  object other than the one its child's constructor builds). The legacy
+  file and stream statements and `read_file` expression no lowering
+  produced are removed from MIR, and so is the Error switch's catch-all
+  target. PHP output reads `ForeignCall::lastSystemCode` from the shared
+  runtime, views a string's UTF-8 bytes as a readonly region, moves an
+  Error out of a property it transfers, and builds an object whose
+  construction supplies property values before its constructor runs.
+  The PHP companion host runs C-callable functions C calls back into
+  (numbers, `bool` values and pointers cross as PHP values; a pointer is
+  a PHP `int` holding its address), calls an extern declaration's
+  function through its binding entry, and continues a `return` that
+  leaves unsafe code. Host operations inside unsafe code still report
+  E0784.
   The static `__DoriaValueResult` channel, the field-argument entries and
   the `__DoriaCell` slot carriers are gone from the PHP runtime: a stream
   read or write returns its outcome value, a readiness set's pending

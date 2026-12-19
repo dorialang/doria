@@ -2819,10 +2819,12 @@ fn lower_program_impl(
     let holds_native_storage = native_storage::holds_native_storage(program);
     let operates_standard_device = native_storage::operates_standard_device(program);
     let foreign_values = native_storage::foreign_values(program);
+    let enum_keyed_collections = native_storage::enum_keyed_collections(program);
     let mut program = mir::Program {
         holds_native_storage,
         operates_standard_device,
         foreign_values,
+        enum_keyed_collections,
         interface_types,
         interface_vtables,
         sources: program
@@ -6268,20 +6270,12 @@ fn lower_expression_statement(
         let _ = materialize_indirect_call(call, false, context)?;
         return Ok(());
     }
-    if let hir::Expr::FunctionCall {
-        name,
-        args,
-        span: call_span,
-    } = expr
-    {
+    if let hir::Expr::FunctionCall { name, .. } = expr {
         if let Some(builtin) = crate::builtins::Builtin::from_name(name) {
             if builtin_has_checked_effects(builtin) {
                 let _ = materialize_checked_call(expr, false, context)?;
                 return Ok(());
             }
-        }
-        if lower_byte_file_write_statement(name, args, *call_span, context)? {
-            return Ok(());
         }
     }
     if byte_region::copy_within(expr, context)? {
@@ -6401,38 +6395,6 @@ fn lower_expression_statement(
     } else if name == "printf" {
         let format = lower_format_expression(args, *call_span, context)?;
         context.push_statement(mir::Statement::Printf(format));
-    } else if name == "write_file" {
-        let [path, contents] = argument_values(args)[..] else {
-            return Err(vec![unsupported(
-                *call_span,
-                "write_file expects 2 arguments",
-            )]);
-        };
-        let path = lower_string_expression(path, context)?;
-        let contents = lower_string_expression(contents, context)?;
-        context.push_statement(mir::Statement::WriteFile { path, contents });
-    } else if name == "append_file" {
-        let [path, contents] = argument_values(args)[..] else {
-            return Err(vec![unsupported(
-                *call_span,
-                "append_file expects 2 arguments",
-            )]);
-        };
-        let path = lower_string_expression(path, context)?;
-        let contents = lower_string_expression(contents, context)?;
-        context.push_statement(mir::Statement::AppendFile { path, contents });
-    } else if matches!(name.as_str(), "write_stdout_bytes" | "write_stderr_bytes") {
-        let [contents] = argument_values(args)[..] else {
-            return Err(vec![unsupported(
-                *call_span,
-                format!("{name} expects 1 argument"),
-            )]);
-        };
-        let contents = lower_bytes_local(contents, context)?.0;
-        context.push_statement(mir::Statement::WriteStreamBytes {
-            contents,
-            stderr: name == "write_stderr_bytes",
-        });
     } else if name == "write_stderr" {
         let [value] = argument_values(args)[..] else {
             return Err(vec![unsupported(
@@ -7193,7 +7155,6 @@ fn materialize_caught_error_assertion_facts(
     context.terminate_current(mir::Terminator::ErrorSwitch {
         error: caught,
         cases: cases.clone(),
-        catch_all: None,
         fallback,
     });
     context.record_structure(
@@ -13728,15 +13689,6 @@ fn lower_string_expression(
             Ok(mir::StringExpression::Concat(lowered))
         }
         hir::Expr::FunctionCall { name, args, span } => {
-            if name == "read_file" {
-                let [path] = argument_values(args)[..] else {
-                    return Err(vec![unsupported(*span, "read_file expects 1 argument")]);
-                };
-                return Ok(mir::StringExpression::ReadFile {
-                    path: Box::new(lower_string_expression(path, context)?),
-                    path_span: path.span(),
-                });
-            }
             if name == "sprintf" {
                 return Ok(mir::StringExpression::Format(Box::new(
                     lower_format_expression(args, *span, context)?,
@@ -15621,42 +15573,6 @@ fn append_string_concat_parts(
             Ok(())
         }
     }
-}
-
-fn lower_byte_file_write_statement(
-    name: &str,
-    args: &[hir::Argument],
-    span: Span,
-    context: &mut LoweringContext,
-) -> DiagnosticResult<bool> {
-    if !matches!(name, "write_file_bytes" | "append_file_bytes") {
-        return Ok(false);
-    }
-    let [path, contents] = argument_values(args)[..] else {
-        return Err(vec![unsupported(
-            span,
-            format!("{name} expects 2 arguments"),
-        )]);
-    };
-
-    materialize_nested_collection_places(path, false, context)?;
-    let path = lower_string_expression(path, context)?;
-    let path_local = context.declare_string_temp();
-    context.push_statement(mir::Statement::AssignLocal {
-        target: path_local,
-        value: mir::Rvalue::String(path),
-    });
-
-    materialize_nested_collection_places(contents, false, context)?;
-    materialize_collection_place(contents, false, context)?;
-    let contents = lower_bytes_local(contents, context)?.0;
-    context.push_statement(mir::Statement::WriteFileBytes {
-        path: mir::StringExpression::Local(path_local),
-        contents,
-        append: name == "append_file_bytes",
-    });
-    context.push_statement(mir::Statement::DropString { local: path_local });
-    Ok(true)
 }
 
 fn lower_integer_call(
@@ -18718,18 +18634,12 @@ fn reroute_condition_target(
             }
         }
         mir::Terminator::ErrorSwitch {
-            cases,
-            catch_all,
-            fallback,
-            ..
+            cases, fallback, ..
         } => {
             for (_, target) in cases {
                 if *target == from {
                     *target = to;
                 }
-            }
-            if catch_all.as_ref().is_some_and(|target| *target == from) {
-                *catch_all = Some(to);
             }
             if *fallback == from {
                 *fallback = to;

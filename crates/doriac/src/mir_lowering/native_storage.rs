@@ -224,6 +224,35 @@ pub(super) fn foreign_values(program: &hir::Program) -> Vec<crate::mir::ForeignV
     sites
 }
 
+/// Each expression of the program's own code whose checked type is a `Set`,
+/// `Dictionary` or `SortedDictionary` keyed by enum values, in source order.
+pub(super) fn enum_keyed_collections(program: &hir::Program) -> Vec<crate::source::Span> {
+    let keyed_by_enum = |ty: &ResolvedType| {
+        let key = match ty {
+            ResolvedType::Set(key)
+            | ResolvedType::Dictionary(key, _)
+            | ResolvedType::SortedDictionary(key, _) => key,
+            _ => return false,
+        };
+        matches!(key.as_ref(), ResolvedType::Enum(_))
+    };
+    let mut sites = program
+        .semantic_info
+        .expression_types
+        .iter()
+        .filter(|(span, ty)| {
+            !span.source.is_compiler_owned()
+                && match ty {
+                    ResolvedType::Nullable(inner) => keyed_by_enum(inner),
+                    ty => keyed_by_enum(ty),
+                }
+        })
+        .map(|(span, _)| *span)
+        .collect::<Vec<_>>();
+    sites.sort();
+    sites
+}
+
 fn runtime_declaration(source: SourceId) -> bool {
     source == crate::compiler_known_stream::SOURCE_ID
         || source == crate::compiler_known_concurrency::SOURCE_ID

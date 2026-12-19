@@ -904,6 +904,16 @@ function __doria_take(mixed &$place): mixed
     return $value;
 }
 
+// Moves a value out of an object's property, which no longer holds it: the
+// object's cleanup finds the property unset and drops nothing. Unsetting
+// keeps the property's declared type, which takes no null.
+function __doria_take_property(object $object, string $property): mixed
+{
+    $value = $object->$property;
+    unset($object->$property);
+    return $value;
+}
+
 function __doria_drop_value(mixed &$value): void
 {
     if (!__doria_cleanup_enabled()) { return; }
@@ -989,10 +999,7 @@ pub fn generate_artifact(
     let companion = companion::Sites::build(program)?;
     let sites = RefCell::new(diagnostic_sites::Sites::default());
     let text = from_mir::emit(program, &sites).map_err(|gap| match gap {
-        from_mir::Gap::NotYetCovered(construct) => {
-            BackendError::new(format!("PHP output does not write {construct} yet"))
-        }
-        from_mir::Gap::Unsupported(diagnostic) => BackendError::from_diagnostics(vec![*diagnostic]),
+        from_mir::Gap::Unsupported(diagnostics) => BackendError::from_diagnostics(diagnostics),
         from_mir::Gap::Malformed(message) => BackendError::new(format!(
             "backend emission failure: malformed MIR: {message}"
         )),
@@ -1022,7 +1029,7 @@ pub fn generate_artifact(
         native_runtime::emit(&mut output, program, runtime);
     }
     if let Some(sites) = &companion {
-        companion::emit_runtime(&mut output, sites)?;
+        companion::emit_runtime(&mut output, sites, &text.callbacks)?;
     }
     standard_io::emit_runtime(&mut output, runtime.is_some());
     bytes::emit_runtime(&mut output, runtime.is_some());

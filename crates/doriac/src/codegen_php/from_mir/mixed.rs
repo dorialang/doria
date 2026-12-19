@@ -8,7 +8,7 @@
 //! one; every other tag answers only its exact type.
 
 use super::body::Walk;
-use super::{malformed, not_yet, Emit};
+use super::{malformed, Emit};
 use crate::codegen_php::emit_php_string_literal;
 use crate::mir::{
     self, BoolExpression, MixedExpression, MixedOwnership, MixedTag, NullableMixedExpression,
@@ -37,7 +37,7 @@ impl Walk<'_, '_> {
                 format!("class:{}", self.context.class(class)?.name)
             }
             MixedTag::Pointer(_) | MixedTag::ForeignAggregate(_) | MixedTag::Boundary(_) => {
-                return not_yet("foreign code");
+                return super::rejections::foreign_code(self.function.source_span);
             }
         };
         Ok(emit_php_string_literal(&text))
@@ -77,7 +77,9 @@ impl Walk<'_, '_> {
                 let value = self.value(value)?;
                 Ok(self.mixed_box(&tag, value, false))
             }
-            MixedExpression::BoxForeignAggregate(_) => not_yet("foreign code"),
+            MixedExpression::BoxForeignAggregate(_) => {
+                super::rejections::foreign_code(self.function.source_span)
+            }
             MixedExpression::BoxString { value, .. } => {
                 let value = self.string(value)?;
                 Ok(self.mixed_box("'string'", value, false))

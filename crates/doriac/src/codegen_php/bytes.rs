@@ -59,6 +59,16 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
         return $copy;
     }
 
+    /** The UTF-8 bytes of `$text`, which a readonly region views. */
+    public static function __doriaFromText(string $text, int $start, int $end, string $callable): self
+    {
+        $bytes = self::allocate(strlen($text), $start, $end, $callable);
+        foreach (unpack('C*', $text) ?: [] as $index => $value) {
+            $bytes->values[$index - 1] = $value;
+        }
+        return $bytes;
+    }
+
     /** String::fromBytes: the bytes as a string when they are valid UTF-8, else null. */
     public function __doriaUtf8String(): ?string
     {
@@ -172,6 +182,12 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
 
 final class __DoriaByteRegion implements Countable
 {
+    /**
+     * The bytes a region over text reads: text has no owner that outlives
+     * the region, and the bytes never change.
+     */
+    private ?__DoriaBytes $text = null;
+
     private function __construct(private readonly WeakReference $storage,
         private readonly int $offset, private readonly int $length,
         private readonly bool $writable) {}
@@ -196,6 +212,17 @@ final class __DoriaByteRegion implements Countable
         return new self(WeakReference::create($source), $offset, $length, $writable);
     }
 
+    /** `$text->byteRegion` and its ranges: a readonly view of the text's UTF-8 bytes. */
+    public static function fromText(string $text, int $offset, int $length,
+        int $start, int $end, string $callable): self
+    {
+        self::checkRegion(strlen($text), $offset, $length, $start, $end, $callable);
+        $bytes = __DoriaBytes::__doriaFromText($text, $start, $end, $callable);
+        $region = new self(WeakReference::create($bytes), $offset, $length, false);
+        $region->text = $bytes;
+        return $region;
+    }
+
     private function source(): __DoriaBytes
     {
         return $this->storage->get() ?? throw new LogicException("MIR byte region outlived its source");
@@ -215,7 +242,9 @@ final class __DoriaByteRegion implements Countable
     public function getRegion(int $offset, int $length, int $start, int $end, string $callable): self
     {
         self::checkRegion($this->length, $offset, $length, $start, $end, $callable);
-        return new self($this->storage, $this->offset + $offset, $length, false);
+        $region = new self($this->storage, $this->offset + $offset, $length, false);
+        $region->text = $this->text;
+        return $region;
     }
 
     public function copyWithin(int $offset, int $length, int $destination, int $start, int $end, string $callable): void

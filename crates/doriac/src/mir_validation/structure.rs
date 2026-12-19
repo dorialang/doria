@@ -18,17 +18,68 @@ use crate::mir::{
 };
 
 pub(super) fn validate(function: &mir::Function) -> Result<(), BackendError> {
-    Walk::new(function)?.run()
+    Walk::new(function)?.run()?;
+    validate_dispatchers(function)
+}
+
+/// Every checked Error a `try` statement's dispatcher receives arrives in
+/// one local, which the dispatcher reads: the raising call writes it, or a
+/// structured exit carries it there.
+fn validate_dispatchers(function: &mir::Function) -> Result<(), BackendError> {
+    let plan = &function.structure;
+    for construct in &plan.constructs {
+        let StructureShape::Try { dispatcher, .. } = construct.shape else {
+            continue;
+        };
+        let mut locals = Vec::new();
+        for exit in &plan.exits {
+            if let StructuredExitKind::CheckedError { error } = exit.kind {
+                let jumps_there = function.blocks.get(exit.source.0).is_some_and(|block| {
+                    matches!(block.terminator, Terminator::Jump(target) if target == dispatcher)
+                });
+                if jumps_there {
+                    locals.push(error);
+                }
+            }
+        }
+        for block in &function.blocks {
+            match &block.terminator {
+                Terminator::CheckedCall { error, failure, .. }
+                | Terminator::CheckedIndirectCall { error, failure, .. }
+                | Terminator::CheckedConstruct { error, failure, .. }
+                | Terminator::CheckedIo { error, failure, .. }
+                | Terminator::CheckedDeadlineFromNow { error, failure, .. }
+                | Terminator::CheckedCancellationRequest { error, failure, .. }
+                    if *failure == dispatcher =>
+                {
+                    locals.push(*error);
+                }
+                _ => {}
+            }
+        }
+        locals.sort_by_key(|local| local.0);
+        locals.dedup();
+        if locals.len() > 1 {
+            return Err(structure_error(
+                dispatcher,
+                "its dispatcher receives the Error in more than one local",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Frame {
     /// An arm, body or case that ends where control reaches `stop`.
     Arm { stop: Option<BlockId> },
+    /// A loop. With a latch, only the latch repeats the loop: every
+    /// iteration's end runs it, so the body reaches the header through it.
     Loop {
         header: BlockId,
         latch: Option<BlockId>,
         exit: Option<BlockId>,
+        in_latch: bool,
     },
     /// A `try` body: checked Errors go to `dispatcher`.
     Handler { dispatcher: BlockId },
@@ -382,6 +433,12 @@ impl<'function> Walk<'function> {
             }
         }
         if let Some((header, latch, exit)) = self.innermost_loop() {
+            if target == header && latch.is_some() && !self.in_latch() {
+                return Err(structure_error(
+                    source.unwrap_or(target),
+                    format!("it repeats the loop at block{} without its latch", header.0),
+                ));
+            }
             if target == header || Some(target) == latch || Some(target) == exit {
                 return Ok(None);
             }
@@ -436,9 +493,22 @@ impl<'function> Walk<'function> {
                 header,
                 latch,
                 exit,
+                ..
             } => Some((*header, *latch, *exit)),
             _ => None,
         })
+    }
+
+    /// Whether the walk is in the latch of the innermost loop.
+    fn in_latch(&self) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                Frame::Loop { in_latch, .. } => Some(*in_latch),
+                _ => None,
+            })
+            .unwrap_or(false)
     }
 
     fn exit(&self, exit: StructureExit, target: BlockId) -> Result<(), BackendError> {
@@ -495,10 +565,14 @@ impl<'function> Walk<'function> {
                         header,
                         latch,
                         exit,
+                        in_latch: false,
                     },
                     |walk| {
                         walk.sequence(header)?;
                         if let Some(latch) = latch.filter(|latch| walk.reachable[latch.0]) {
+                            if let Some(Frame::Loop { in_latch, .. }) = walk.frames.last_mut() {
+                                *in_latch = true;
+                            }
                             walk.sequence(latch)?;
                         }
                         Ok(())
@@ -736,6 +810,13 @@ impl<'function> Walk<'function> {
         else {
             unreachable!("switches index switch constructs");
         };
+        // A switch is MIR's one multi-way decision, the Error switch.
+        if !matches!(self.terminator(decision), Terminator::ErrorSwitch { .. }) {
+            return Err(structure_error(
+                decision,
+                "its switch decides by a terminator other than an Error switch",
+            ));
+        }
         let targets = self.terminator(decision).targets();
         self.with_frame(Frame::Arm { stop: merge }, |walk| {
             for target in targets {

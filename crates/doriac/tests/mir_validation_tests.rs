@@ -2400,7 +2400,6 @@ fn shared_validator_rejects_malformed_checked_calls_catches_and_carrier_ownershi
     *switch = Terminator::ErrorSwitch {
         error: *local,
         cases: vec![(mir::ErrorDescriptorId(99), *then_block)],
-        catch_all: None,
         fallback: *else_block,
     };
     assert_malformed(
@@ -8938,6 +8937,7 @@ fn valid_void_program() -> Program {
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
+        enum_keyed_collections: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

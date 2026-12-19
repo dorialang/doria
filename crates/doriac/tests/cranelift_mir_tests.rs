@@ -624,6 +624,7 @@ fn void_program() -> Program {
         holds_native_storage: false,
         operates_standard_device: false,
         foreign_values: Vec::new(),
+        enum_keyed_collections: Vec::new(),
         functions: vec![Function {
             id: FunctionId(0),
             name: "main".to_string(),

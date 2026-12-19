@@ -1,0 +1,21 @@
+extern "C"
+{
+    /** @safety Any value but the least `int32`. */
+    function abs(int32 $value): int32;
+}
+
+function magnitude(int32 $value): int32
+{
+    unsafe {
+        if ($value < 0) {
+            return abs($value);
+        }
+    }
+    return $value + 100;
+}
+
+function main(): void
+{
+    echo magnitude(-5) . " " . magnitude(5) . " ";
+    echo "\n";
+}

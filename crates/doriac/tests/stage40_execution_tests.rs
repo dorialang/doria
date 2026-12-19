@@ -172,6 +172,32 @@ fn php_output_reports_that_it_does_not_build_boundary_values_yet() {
     );
 }
 
+#[test]
+fn php_output_reports_each_boundary_value_once_in_source_order() {
+    // Each C value outside unsafe code is reported where it is, as the
+    // checker reports its findings; a value inside a reported one is part
+    // of that one.
+    let source = format!(
+        "{BOUNDARY}function main(): void {{ let $size = CSize::from(1); let $other = CSize::from(2) == $size; }}"
+    );
+    let diagnostics = doriac::compile_source(
+        "stage40.doria",
+        &source,
+        doriac::backend::BackendTarget::Php,
+    )
+    .expect_err("PHP output does not build boundary values yet");
+    let sites = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "E0784")
+        .map(|diagnostic| &source[diagnostic.span.start..diagnostic.span.end])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sites,
+        ["CSize::from(1)", "CSize::from(2)", "$size"],
+        "{diagnostics:#?}"
+    );
+}
+
 /// Runs `source` in the interpreter in a child process, `doriac compile
 /// --target debug`: a panic inside an unsafe region ends the process that
 /// hosts the companion (Decision 0148 section 23), which writes the

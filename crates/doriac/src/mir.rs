@@ -174,6 +174,10 @@ pub struct Program {
     /// takes the C data model only through the native companion library,
     /// which runs unsafe code, and refuses each with E0784.
     pub foreign_values: Vec<ForeignValueSite>,
+    /// Where the program's own code has a value of a `Set`, `Dictionary`
+    /// or `SortedDictionary` keyed by enum values, in source order. PHP
+    /// output keeps none of them and refuses the first with B4601.
+    pub enum_keyed_collections: Vec<crate::source::Span>,
     pub functions: Vec<Function>,
     /// The validated process entry. Libraries deliberately have no entry.
     pub selected_entry: Option<FunctionId>,
@@ -7071,10 +7075,6 @@ pub enum StringExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    ReadFile {
-        path: Box<StringExpression>,
-        path_span: Span,
-    },
     Format(Box<FormatExpression>),
     Coalesce {
         left: Box<NullableStringExpression>,
@@ -7606,24 +7606,7 @@ pub enum Statement {
         span: Span,
     },
     Printf(FormatExpression),
-    WriteFile {
-        path: StringExpression,
-        contents: StringExpression,
-    },
-    AppendFile {
-        path: StringExpression,
-        contents: StringExpression,
-    },
     WriteStderr(StringExpression),
-    WriteFileBytes {
-        path: StringExpression,
-        contents: LocalId,
-        append: bool,
-    },
-    WriteStreamBytes {
-        contents: LocalId,
-        stderr: bool,
-    },
     AssignProperty {
         object: LocalId,
         property: PropertyId,
@@ -8953,8 +8936,8 @@ pub enum Terminator {
     },
     ErrorSwitch {
         error: LocalId,
+        /// An Error no case names continues at `fallback`.
         cases: Vec<(ErrorDescriptorId, BlockId)>,
-        catch_all: Option<BlockId>,
         fallback: BlockId,
     },
     PropagateError {
@@ -8994,14 +8977,10 @@ impl Terminator {
             } => vec![success, failure],
             Self::IndirectCall { continuation, .. } => vec![continuation],
             Self::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => cases
                 .iter_mut()
                 .map(|(_, target)| target)
-                .chain(catch_all.iter_mut())
                 .chain(std::iter::once(fallback))
                 .collect(),
             Self::Return(_)
@@ -9040,14 +9019,10 @@ impl Terminator {
             } => vec![*success, *failure],
             Self::IndirectCall { continuation, .. } => vec![*continuation],
             Self::ErrorSwitch {
-                cases,
-                catch_all,
-                fallback,
-                ..
+                cases, fallback, ..
             } => cases
                 .iter()
                 .map(|(_, target)| *target)
-                .chain(catch_all.iter().copied())
                 .chain(std::iter::once(*fallback))
                 .collect(),
             Self::Return(_)
@@ -9493,8 +9468,7 @@ fn statement_class_temporary_capacity(statement: &Statement) -> usize {
         | Statement::DropInlineValue { .. }
         | Statement::CollectionClear { .. }
         | Statement::DropCollection { .. }
-        | Statement::DropFunction { .. }
-        | Statement::WriteStreamBytes { .. } => 0,
+        | Statement::DropFunction { .. } => 0,
         Statement::ForeignCall { .. }
         | Statement::HostRecord { .. }
         | Statement::RegionSlot { .. }
@@ -9535,10 +9509,6 @@ fn statement_class_temporary_capacity(statement: &Statement) -> usize {
                     .sum::<usize>()
         }
         Statement::Printf(format) => format_class_temporary_capacity(format),
-        Statement::WriteFile { path, contents } | Statement::AppendFile { path, contents } => {
-            string_class_temporary_capacity(path) + string_class_temporary_capacity(contents)
-        }
-        Statement::WriteFileBytes { path, .. } => string_class_temporary_capacity(path),
     }
 }
 
@@ -10369,7 +10339,6 @@ fn string_class_temporary_capacity(value: &StringExpression) -> usize {
         StringExpression::Call { args, .. } => {
             args.iter().map(rvalue_class_temporary_capacity).sum()
         }
-        StringExpression::ReadFile { path, .. } => string_class_temporary_capacity(path),
         StringExpression::Format(format) => format_class_temporary_capacity(format),
         StringExpression::Coalesce { left, right } => {
             nullable_string_class_temporary_capacity(left) + string_class_temporary_capacity(right)
@@ -12319,7 +12288,6 @@ impl fmt::Display for StringExpression {
             }
             StringExpression::Display(value) => write!(formatter, "display({value})"),
             StringExpression::Call { function, args, .. } => write_call(formatter, *function, args),
-            StringExpression::ReadFile { path, .. } => write!(formatter, "read_file({path})"),
             StringExpression::Format(format) => write!(formatter, "format({format})"),
             StringExpression::Coalesce { left, right } => {
                 write!(formatter, "({left} ?? {right})")
@@ -12865,37 +12833,7 @@ impl fmt::Display for Statement {
                 write_call(formatter, *function, args)
             }
             Statement::Printf(format) => write!(formatter, "printf {format}"),
-            Statement::WriteFile { path, contents } => {
-                write!(formatter, "write_file({path}, {contents})")
-            }
-            Statement::AppendFile { path, contents } => {
-                write!(formatter, "append_file({path}, {contents})")
-            }
             Statement::WriteStderr(value) => write!(formatter, "write_stderr({value})"),
-            Statement::WriteFileBytes {
-                path,
-                contents,
-                append,
-            } => write!(
-                formatter,
-                "{}({path}, local{})",
-                if *append {
-                    "append_file_bytes"
-                } else {
-                    "write_file_bytes"
-                },
-                contents.0
-            ),
-            Statement::WriteStreamBytes { contents, stderr } => write!(
-                formatter,
-                "{}(local{})",
-                if *stderr {
-                    "write_stderr_bytes"
-                } else {
-                    "write_stdout_bytes"
-                },
-                contents.0
-            ),
             Statement::AssignProperty {
                 object,
                 property,
@@ -13553,20 +13491,16 @@ impl fmt::Display for Terminator {
             Terminator::ErrorSwitch {
                 error,
                 cases,
-                catch_all,
                 fallback,
             } => write!(
                 formatter,
-                "switch error local{} [{}] catch_all {} fallback block{}",
+                "switch error local{} [{}] fallback block{}",
                 error.0,
                 cases
                     .iter()
                     .map(|(descriptor, block)| format!("error#{}=>block{}", descriptor.0, block.0))
                     .collect::<Vec<_>>()
                     .join(", "),
-                catch_all
-                    .map(|block| format!("block{}", block.0))
-                    .unwrap_or_else(|| "none".to_string()),
                 fallback.0
             ),
             Terminator::PropagateError { error } => {

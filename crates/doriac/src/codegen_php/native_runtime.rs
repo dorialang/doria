@@ -269,6 +269,7 @@ void dr_v1_terminal_process_ending(void);
 void dr_v1_provide_absent_streams(uint32_t absent_at_start);
 void dr_v1_attach_region_host(void *host);
 void dr_v1_exit_process(int32_t status);
+int64_t dr_v1_last_system_code(void);
 DORIA_NATIVE_ABI, $path);
         } catch (Throwable) {
             // Configuration failures are backend diagnostics, never Doria IoError.

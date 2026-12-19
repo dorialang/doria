@@ -19,12 +19,12 @@ use crate::mir;
 use crate::mir_validation;
 use crate::native_abi::{
     collection_comparator_code, collection_header_size, collection_value_width, function_symbol,
-    nullable_collection_access_code, nullable_payload_type, stage26_collection_kind, APPEND_FILE,
-    APPEND_FILE_BYTES, BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL,
-    BYTES_FREE, BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET,
-    BYTES_TO_COLLECTION, BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET,
-    BYTE_REGION_SET, BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE,
-    CHECKED_IO_ERROR_INVALID_UTF8, CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
+    nullable_collection_access_code, nullable_payload_type, stage26_collection_kind,
+    BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL, BYTES_FREE,
+    BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET, BYTES_TO_COLLECTION,
+    BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET, BYTE_REGION_SET,
+    BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE, CHECKED_IO_ERROR_INVALID_UTF8,
+    CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
     CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT,
     CHECKED_IO_META_KIND_SHIFT, CHECKED_IO_META_OPERATION_SHIFT, CHECKED_IO_META_REASON_SHIFT,
     CHECKED_IO_META_TARGET_SHIFT, CHECKED_IO_NEW_READINESS_SET, CHECKED_IO_READ_FILE_BYTES,
@@ -55,14 +55,14 @@ use crate::native_abi::{
     MIXED_TAG_FUNCTION, MIXED_TAG_INLINE, MIXED_TAG_INT16, MIXED_TAG_INT32, MIXED_TAG_INT64,
     MIXED_TAG_INT8, MIXED_TAG_INTERFACE, MIXED_TAG_PAYLOAD_ENUM, MIXED_TAG_POINTER,
     MIXED_TAG_STRING, MIXED_TAG_UINT16, MIXED_TAG_UINT32, MIXED_TAG_UINT64, MIXED_TAG_UINT8,
-    MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE, READ_FILE_BYTES,
-    READ_STDIN_BYTES, READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR,
-    SHARED_RELEASE, SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE,
-    STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
-    STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
-    STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
-    STRING_FROM_BYTES, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
-    STRING_FROM_UTF8, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE_BYTES, READ_STDIN_BYTES,
+    READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR, SHARED_RELEASE,
+    SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE, STRING_BYTE_LENGTH,
+    STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
+    STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
+    STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
+    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64, STRING_FROM_UTF8,
+    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -71,8 +71,7 @@ use crate::native_abi::{
     STRING_UPPER_FIRST, STRING_WRITE_STDERR, STRING_WRITE_STDOUT,
     WRITABLE_SHARED_PAYLOAD_DESCRIPTOR, WRITABLE_SHARED_READONLY_PAYLOAD, WRITABLE_SHARED_RELEASE,
     WRITABLE_SHARED_RELEASE_READONLY_ACCESS, WRITABLE_SHARED_RELEASE_WEAK,
-    WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS, WRITABLE_SHARED_WRITABLE_PAYLOAD, WRITE_FILE,
-    WRITE_FILE_BYTES, WRITE_STDERR_BYTES, WRITE_STDOUT_BYTES,
+    WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS, WRITABLE_SHARED_WRITABLE_PAYLOAD,
 };
 use crate::native_abi::{
     CHECKED_PENDING_REQUEST_OUTCOME, CHECKED_STANDARD_STREAM_IO, CORE_COLLECTION_HASH_NEXT,
@@ -4920,65 +4919,6 @@ fn lower_statement(
             )?;
             release_string(builder, string, resources)?;
         }
-        mir::Statement::WriteFile { path, contents }
-        | mir::Statement::AppendFile { path, contents } => {
-            let path = lower_string_expression(builder, path, resources)?;
-            let contents = lower_string_expression(builder, contents, resources)?;
-            let pointer = resources.module.target_config().pointer_type();
-            let name = if matches!(statement, mir::Statement::AppendFile { .. }) {
-                APPEND_FILE
-            } else {
-                WRITE_FILE
-            };
-            let _ = runtime_call(
-                builder,
-                name,
-                &[pointer, pointer, pointer],
-                None,
-                &[resources.current_frame, path, contents],
-                resources,
-            )?;
-            release_string(builder, path, resources)?;
-            release_string(builder, contents, resources)?;
-        }
-        mir::Statement::WriteFileBytes {
-            path,
-            contents,
-            append,
-        } => {
-            let path = lower_string_expression(builder, path, resources)?;
-            let contents = lower_collection_pointer(builder, *contents, resources)?;
-            let pointer = resources.module.target_config().pointer_type();
-            let _ = runtime_call(
-                builder,
-                if *append {
-                    APPEND_FILE_BYTES
-                } else {
-                    WRITE_FILE_BYTES
-                },
-                &[pointer, pointer, pointer],
-                None,
-                &[resources.current_frame, path, contents],
-                resources,
-            )?;
-            release_string(builder, path, resources)?;
-        }
-        mir::Statement::WriteStreamBytes { contents, stderr } => {
-            let contents = lower_collection_pointer(builder, *contents, resources)?;
-            let pointer = resources.module.target_config().pointer_type();
-            let _ = runtime_call(
-                builder,
-                if *stderr {
-                    WRITE_STDERR_BYTES
-                } else {
-                    WRITE_STDOUT_BYTES
-                },
-                &[pointer, pointer],
-                None,
-                &[resources.current_frame, contents],
-                resources,
-            )?;
-        }
         mir::Statement::AssignProperty {
             object,
             property,
@@ -6775,7 +6715,6 @@ fn lower_terminator(
         mir::Terminator::ErrorSwitch {
             error,
             cases,
-            catch_all,
             fallback,
         } => {
             let pointer = resources.module.target_config().pointer_type();
@@ -6793,8 +6732,7 @@ fn lower_terminator(
                     .brif(matches, block_for(blocks, *target)?, &[], next, &[]);
                 builder.switch_to_block(next);
             }
-            let target = catch_all.unwrap_or(*fallback);
-            builder.ins().jump(block_for(blocks, target)?, &[]);
+            builder.ins().jump(block_for(blocks, *fallback)?, &[]);
         }
         mir::Terminator::PropagateError { error } => {
             let destination = resources
@@ -20492,22 +20430,6 @@ fn lower_string_expression(
         } => lower_function_call_at(builder, *function, args, *span, resources)?
             .ok_or_else(|| malformed_mir("string call produced no result"))?
             .single(),
-        mir::StringExpression::ReadFile { path, path_span } => {
-            let path = lower_string_expression(builder, path, resources)?;
-            set_active_panic_site(builder, *path_span, resources);
-            let pointer = resources.module.target_config().pointer_type();
-            let result = runtime_call(
-                builder,
-                READ_FILE,
-                &[pointer, pointer],
-                Some(pointer),
-                &[resources.current_frame, path],
-                resources,
-            )?
-            .ok_or_else(|| backend_failure("read_file produced no result"))?;
-            release_string(builder, path, resources)?;
-            Ok(result)
-        }
         mir::StringExpression::Format(format) => {
             lower_format_expression(builder, format, resources)
         }
@@ -26134,7 +26056,6 @@ fn resolve_string_expression_from_definitions(
         | mir::StringExpression::EnumBacking { .. }
         | mir::StringExpression::Display(_)
         | mir::StringExpression::Call { .. }
-        | mir::StringExpression::ReadFile { .. }
         | mir::StringExpression::Format(_)
         | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
@@ -26183,7 +26104,6 @@ fn resolve_string_expression(
         | mir::StringExpression::EnumBacking { .. }
         | mir::StringExpression::Display(_)
         | mir::StringExpression::Call { .. }
-        | mir::StringExpression::ReadFile { .. }
         | mir::StringExpression::Format(_)
         | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }

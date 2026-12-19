@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use super::{location, malformed, not_yet, Context, Emit};
+use super::{location, malformed, Context, Emit};
 use crate::codegen_php::emit_php_string_literal;
 use crate::mir::{
     self, BlockId, LocalId, Statement, StructureCondition, StructureExit, StructureId,
@@ -1340,6 +1340,11 @@ impl<'c, 'a> Walk<'c, 'a> {
         if let Some(id) = self.dispatches.get(&block).copied() {
             return self.dispatch(id);
         }
+        self.terminate(block)
+    }
+
+    /// The PHP of `block`'s terminator, and the block control continues at.
+    fn terminate(&mut self, block: BlockId) -> Emit<Option<BlockId>> {
         match self.terminator(block) {
             Terminator::Return(value) => {
                 if Context::returns_place(self.function.return_borrow, self.function.return_type) {
@@ -1565,12 +1570,20 @@ impl<'c, 'a> Walk<'c, 'a> {
             self.line(&format!("{local} = {frame}[{}];", output.local.0));
         }
         for (position, exit) in region.exits.iter().enumerate() {
-            let Some(target) = exit.target else {
-                return not_yet("returns and errors that leave unsafe code");
-            };
             self.open(&format!("if ({frame}[-1] === {position}) {{"));
-            if let Some(next) = self.target(Some(exit.source), target)? {
-                self.sequence(next)?;
+            match exit.target {
+                Some(target) => {
+                    if let Some(next) = self.target(Some(exit.source), target)? {
+                        self.sequence(next)?;
+                    }
+                }
+                // The exit's own terminator leaves the function, after the
+                // region gave its outputs back.
+                None => {
+                    if self.terminate(exit.source)?.is_some() {
+                        return malformed("an exit without a landing block continues");
+                    }
+                }
             }
             self.close("}");
         }
@@ -1798,8 +1811,10 @@ impl<'c, 'a> Walk<'c, 'a> {
         }
         if let Some((header, latch, exit, form)) = self.innermost_loop() {
             if target == header {
+                // MIR validation lets only a loop's latch repeat a loop
+                // that has one.
                 if matches!(form, LoopForm::For | LoopForm::Foreach { .. }) {
-                    return not_yet("loop edges that skip the latch");
+                    return malformed("a loop body repeats its loop without the latch");
                 }
                 self.line("continue;");
                 return Ok(None);
@@ -2061,7 +2076,8 @@ impl<'c, 'a> Walk<'c, 'a> {
         match locals.len() {
             1 => Ok(locals.into_iter().next().expect("one local")),
             0 => malformed("a reached dispatcher receives no Error"),
-            _ => not_yet("dispatchers that read the Error from several locals"),
+            // MIR validation admits one Error local per dispatcher.
+            _ => malformed("a dispatcher receives the Error in several locals"),
         }
     }
 
@@ -2961,14 +2977,14 @@ impl<'c, 'a> Walk<'c, 'a> {
         else {
             return malformed("switches index switch constructs");
         };
+        // MIR validation decides a switch by an Error switch only.
         let Terminator::ErrorSwitch {
             error,
             cases,
-            catch_all,
             fallback,
         } = self.terminator(decision)
         else {
-            return not_yet("switches over values");
+            return malformed("a switch decides by a terminator other than an Error switch");
         };
         let error = self.local(*error)?;
         self.with_frame(Frame::Arm { stop: merge }, |walk| {
@@ -2984,16 +3000,12 @@ impl<'c, 'a> Walk<'c, 'a> {
                 walk.indent -= 1;
                 keyword = "} elseif";
             }
-            let rest = catch_all.unwrap_or(*fallback);
             if keyword == "if" {
-                walk.region(rest)?;
+                walk.region(*fallback)?;
             } else {
                 walk.open("} else {");
-                walk.region(rest)?;
+                walk.region(*fallback)?;
                 walk.close("}");
-            }
-            if catch_all.is_some() && walk.reachable[fallback.0] && *fallback != rest {
-                return not_yet("error switches with a catch-all and a fallback");
             }
             Ok(())
         })?;

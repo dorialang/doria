@@ -28,12 +28,12 @@ use crate::mir;
 use crate::mir_validation;
 use crate::native_abi::{
     collection_comparator_code, collection_value_width, function_symbol,
-    nullable_collection_access_code, nullable_payload_type, stage26_collection_kind, APPEND_FILE,
-    APPEND_FILE_BYTES, BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL,
-    BYTES_FREE, BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET,
-    BYTES_TO_COLLECTION, BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET,
-    BYTE_REGION_SET, BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE,
-    CHECKED_IO_ERROR_INVALID_UTF8, CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
+    nullable_collection_access_code, nullable_payload_type, stage26_collection_kind,
+    BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL, BYTES_FREE,
+    BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET, BYTES_TO_COLLECTION,
+    BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET, BYTE_REGION_SET,
+    BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE, CHECKED_IO_ERROR_INVALID_UTF8,
+    CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
     CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT,
     CHECKED_IO_META_KIND_SHIFT, CHECKED_IO_META_OPERATION_SHIFT, CHECKED_IO_META_REASON_SHIFT,
     CHECKED_IO_META_TARGET_SHIFT, CHECKED_IO_READ_FILE_BYTES, CHECKED_IO_READ_FILE_TEXT,
@@ -64,10 +64,10 @@ use crate::native_abi::{
     MIXED_TAG_FOREIGN_AGGREGATE, MIXED_TAG_FUNCTION, MIXED_TAG_INLINE, MIXED_TAG_INT16,
     MIXED_TAG_INT32, MIXED_TAG_INT64, MIXED_TAG_INT8, MIXED_TAG_INTERFACE, MIXED_TAG_PAYLOAD_ENUM,
     MIXED_TAG_POINTER, MIXED_TAG_STRING, MIXED_TAG_UINT16, MIXED_TAG_UINT32, MIXED_TAG_UINT64,
-    MIXED_TAG_UINT8, MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE,
-    READ_FILE_BYTES, READ_STDIN_BYTES, READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD,
-    SHARED_PAYLOAD_DESCRIPTOR, SHARED_RELEASE, SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE,
-    STRING_ASSERTION_QUOTE, STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
+    MIXED_TAG_UINT8, MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE_BYTES,
+    READ_STDIN_BYTES, READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR,
+    SHARED_RELEASE, SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE,
+    STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
     STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
     STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
     STRING_FROM_BYTES, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
@@ -80,8 +80,7 @@ use crate::native_abi::{
     STRING_UPPER_FIRST, STRING_WRITE_STDERR, STRING_WRITE_STDOUT,
     WRITABLE_SHARED_PAYLOAD_DESCRIPTOR, WRITABLE_SHARED_READONLY_PAYLOAD, WRITABLE_SHARED_RELEASE,
     WRITABLE_SHARED_RELEASE_READONLY_ACCESS, WRITABLE_SHARED_RELEASE_WEAK,
-    WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS, WRITABLE_SHARED_WRITABLE_PAYLOAD, WRITE_FILE,
-    WRITE_FILE_BYTES, WRITE_STDERR_BYTES, WRITE_STDOUT_BYTES,
+    WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS, WRITABLE_SHARED_WRITABLE_PAYLOAD,
 };
 use crate::native_abi::{
     CHECKED_PENDING_REQUEST_OUTCOME, CHECKED_STANDARD_STREAM_IO, PENDING_REQUEST_COMPLETE,
@@ -6351,58 +6350,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?;
                 self.release_string(value)?;
             }
-            mir::Statement::WriteFile { path, contents }
-            | mir::Statement::AppendFile { path, contents } => {
-                let path = self.lower_string_expression(path)?;
-                let contents = self.lower_string_expression(contents)?;
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let _ = self.call_runtime(
-                    if matches!(statement, mir::Statement::AppendFile { .. }) {
-                        APPEND_FILE
-                    } else {
-                        WRITE_FILE
-                    },
-                    &[pointer.into(), pointer.into(), pointer.into()],
-                    None,
-                    &[self.current_frame.into(), path.into(), contents.into()],
-                )?;
-                self.release_string(path)?;
-                self.release_string(contents)?;
-            }
-            mir::Statement::WriteFileBytes {
-                path,
-                contents,
-                append,
-            } => {
-                let path = self.lower_string_expression(path)?;
-                let contents = self.collection_pointer(*contents)?;
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let _ = self.call_runtime(
-                    if *append {
-                        APPEND_FILE_BYTES
-                    } else {
-                        WRITE_FILE_BYTES
-                    },
-                    &[pointer.into(), pointer.into(), pointer.into()],
-                    None,
-                    &[self.current_frame.into(), path.into(), contents.into()],
-                )?;
-                self.release_string(path)?;
-            }
-            mir::Statement::WriteStreamBytes { contents, stderr } => {
-                let contents = self.collection_pointer(*contents)?;
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let _ = self.call_runtime(
-                    if *stderr {
-                        WRITE_STDERR_BYTES
-                    } else {
-                        WRITE_STDOUT_BYTES
-                    },
-                    &[pointer.into(), pointer.into()],
-                    None,
-                    &[self.current_frame.into(), contents.into()],
-                )?;
-            }
             mir::Statement::AssignProperty {
                 object,
                 property,
@@ -7662,7 +7609,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Terminator::ErrorSwitch {
                 error,
                 cases,
-                catch_all,
                 fallback,
             } => {
                 let slot = local_slot(&self.local_slots, *error)?;
@@ -7691,10 +7637,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ))?;
                     self.builder.position_at_end(next);
                 }
-                build(self.builder.build_unconditional_branch(block_for(
-                    &self.blocks,
-                    catch_all.unwrap_or(*fallback),
-                )?))?;
+                build(
+                    self.builder
+                        .build_unconditional_branch(block_for(&self.blocks, *fallback)?),
+                )?;
             }
             mir::Terminator::PropagateError { error } => {
                 let destination = self.checked_error_address.ok_or_else(|| {
@@ -22742,21 +22688,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .lower_call_at(*function, args, true, *span)?
                 .ok_or_else(|| malformed_mir("string call produced no result"))?
                 .into_pointer_value()),
-            mir::StringExpression::ReadFile { path, path_span } => {
-                let path = self.lower_string_expression(path)?;
-                self.set_active_panic_site(*path_span)?;
-                let result = self
-                    .call_runtime(
-                        READ_FILE,
-                        &[pointer.into(), pointer.into()],
-                        Some(pointer.into()),
-                        &[self.current_frame.into(), path.into()],
-                    )?
-                    .ok_or_else(|| backend_failure("read_file produced no result"))?
-                    .into_pointer_value();
-                self.release_string(path)?;
-                Ok(result)
-            }
             mir::StringExpression::Format(format) => self.lower_format_expression(format),
             mir::StringExpression::Coalesce { left, right } => {
                 let left = self.lower_nullable_string_expression(left)?;
@@ -28168,7 +28099,6 @@ fn resolve_string_expression_from_definitions(
         | mir::StringExpression::Static(_)
         | mir::StringExpression::MixedPayload(_)
         | mir::StringExpression::NullableLocalAssumeNonNull(_)
-        | mir::StringExpression::ReadFile { .. }
         | mir::StringExpression::Format(_)
         | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
@@ -28209,7 +28139,6 @@ fn resolve_string_expression(
         | mir::StringExpression::Static(_)
         | mir::StringExpression::MixedPayload(_)
         | mir::StringExpression::NullableLocalAssumeNonNull(_)
-        | mir::StringExpression::ReadFile { .. }
         | mir::StringExpression::Format(_)
         | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }

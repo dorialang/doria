@@ -764,9 +764,15 @@ function main(): void {{
     }
 
     // PHP's array keys take no enum objects.
-    for body in [
-        "function main(): void { writable Set<Focus> $seen = Set::from([]); $seen->add(Focus::List); }",
-        "function main(): void { writable Dictionary<Focus, int> $counts = []; $counts[Focus::List] = 1; }",
+    for (body, site) in [
+        (
+            "function main(): void { writable Set<Focus> $seen = Set::from([]); $seen->add(Focus::List); }",
+            "$seen",
+        ),
+        (
+            "function main(): void { writable Dictionary<Focus, int> $counts = []; $counts[Focus::List] = 1; }",
+            "$counts",
+        ),
     ] {
         let source = format!("{enums} {body}");
         doriac::check_source("enum-core.doria", &source)
@@ -774,6 +780,10 @@ function main(): void {{
         let diagnostics = doriac::compile_source_to_php("enum-core.doria", &source)
             .expect_err("PHP output must refuse a collection keyed by enum values");
         assert_eq!(diagnostics[0].code, "B4601", "{body}: {diagnostics:?}");
+        // The diagnostic points at the first expression that has such a
+        // collection as its value.
+        let span = diagnostics[0].span;
+        assert_eq!(&source[span.start..span.end], site, "{body}");
         assert_eq!(
             diagnostics[0].title,
             "PHP Target Cannot Order Or Hash Enum Values Yet"

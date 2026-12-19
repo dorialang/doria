@@ -9,7 +9,7 @@
 //! claim, and dropping the copy releases the claim once.
 
 use super::body::Walk;
-use super::{not_yet, Context, Emit};
+use super::{malformed, Context, Emit};
 use crate::inline_value::{InlineValue, InlineValueKind, InlineValueType};
 use crate::mir::{self, InlineValueExpression, InlineValueUseMode, NullableScalarExpression};
 
@@ -204,8 +204,10 @@ fn word_literal(word: u64) -> String {
 
 /// An inline value MIR spells as constant bits.
 pub(super) fn constant(context: &Context<'_>, value: InlineValue) -> Emit<String> {
+    // Runtime state has no constant bits: MIR validation admits no
+    // fabricated cancellation token.
     if has_cleanup(value.ty) {
-        return not_yet("inline values that hold runtime state");
+        return malformed("an inline value with runtime state is spelled as constant bits");
     }
     let symbol = context.names.inline_symbol(value.ty)?;
     let low = word_literal(value.bits as u64);

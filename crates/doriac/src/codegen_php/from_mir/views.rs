@@ -391,7 +391,10 @@ impl Walk<'_, '_> {
                 Some(ReturnType::Value(Type::NullableInterface(_))),
                 ReturnType::Value(Type::NullableCollection(_) | Type::Collection(_)),
             ) => Ok(format!("{call}?->__doriaTake()")),
-            _ => super::not_yet("covariant results of this kind"),
+            // MIR validation rebuilds each return adapter: a result whose
+            // PHP representation differs from its family's is a collection
+            // the family returns as an interface value.
+            _ => malformed("a return adapter changes a result PHP represents alike"),
         }
     }
 }

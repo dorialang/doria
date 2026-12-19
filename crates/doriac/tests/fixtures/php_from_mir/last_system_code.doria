@@ -1,0 +1,16 @@
+use Doria\Std\Ffi\{CaptureSystemCode, ForeignCall, SystemCodeSource};
+
+extern "C"
+{
+    /** @safety Any descriptor. */
+    #[CaptureSystemCode(SystemCodeSource::Errno)]
+    function close(int32 $descriptor): int32;
+}
+
+function main(): void
+{
+    echo ForeignCall::lastSystemCode . " ";
+    int32 $status = unsafe(close(-1));
+    string $between = "text " . $status;
+    echo $between . " " . ForeignCall::lastSystemCode;
+}

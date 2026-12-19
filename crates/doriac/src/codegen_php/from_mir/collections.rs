@@ -15,7 +15,7 @@
 //! PHP reference to the collection's place.
 
 use super::body::Walk;
-use super::{malformed, not_yet, Context, Emit};
+use super::{malformed, Context, Emit};
 use crate::mir::{
     self, CollectionKind, CollectionMembershipOp, CollectionMutationOp, CollectionTypeId,
     CoreCollectionOperation, LocalId, NullableCollectionAccess, Rvalue, ScalarType, Type,
@@ -124,7 +124,7 @@ impl<'a> Walk<'_, 'a> {
     fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
         let collection = self.collection_local_type(local)?;
         match Storage::of(collection) {
-            Storage::ForeignString => not_yet("foreign code"),
+            Storage::ForeignString => super::rejections::foreign_code(self.function.source_span),
             storage => Ok((storage, collection)),
         }
     }
@@ -153,7 +153,9 @@ impl<'a> Walk<'_, 'a> {
                 Storage::core_mode(collection.kind)
             ),
             Storage::Bytes => format!("__DoriaBytes::allocate(0, 0, 0, {})", self.callable),
-            Storage::ForeignString => return not_yet("foreign code"),
+            Storage::ForeignString => {
+                return super::rejections::foreign_code(self.function.source_span)
+            }
         })
     }
 
@@ -182,11 +184,12 @@ impl<'a> Walk<'_, 'a> {
                 count,
                 count_span,
             } => {
+                // MIR validation fills lists and typed arrays only.
                 if !matches!(
                     Storage::of(self.context.collection_type(*collection)?),
                     Storage::List
                 ) {
-                    return not_yet("collections");
+                    return malformed("a fill builds a collection other than a list");
                 }
                 let value = self.rvalue(value)?;
                 let count = self.integer(count)?;
@@ -253,7 +256,7 @@ impl<'a> Walk<'_, 'a> {
             E::ReadFileBytes { .. } | E::ReadStdinBytes { .. } => {
                 malformed("MIR reads bytes through checked I/O")
             }
-            E::ForeignString { .. } => not_yet("foreign code"),
+            E::ForeignString { .. } => super::rejections::foreign_code(self.function.source_span),
             E::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }
@@ -298,7 +301,9 @@ impl<'a> Walk<'_, 'a> {
                 access,
                 ..
             } => self.optional_element(*source, key, *access, *index_span),
-            E::TryForeignString { .. } => not_yet("foreign code"),
+            E::TryForeignString { .. } => {
+                super::rejections::foreign_code(self.function.source_span)
+            }
         }
     }
 
@@ -340,7 +345,9 @@ impl<'a> Walk<'_, 'a> {
             Storage::Core if entries.is_empty() => self.empty_collection(id)?,
             Storage::Core => return malformed("a core collection literal has entries"),
             Storage::Bytes => format!("__DoriaBytes::fromArray({list}, 0, 0, {})", self.callable),
-            Storage::ForeignString => return not_yet("foreign code"),
+            Storage::ForeignString => {
+                return super::rejections::foreign_code(self.function.source_span)
+            }
         })
     }
 
@@ -356,12 +363,14 @@ impl<'a> Walk<'_, 'a> {
         let target = self.context.collection_type(id)?;
         let target_storage = Storage::of(target);
         let (source_storage, _) = self.storage_of(source)?;
+        // MIR validation converts sequences and dictionaries into ordered
+        // and hashed collections, none of them core collections.
         if matches!(
             target_storage,
             Storage::Core | Storage::Bytes | Storage::ForeignString
         ) || source_storage == Storage::Core
         {
-            return not_yet("collections");
+            return malformed("a conversion builds or reads a core, byte or foreign collection");
         }
         let source = self.operand_local(source, transfer)?;
         if let Some((op, right)) = algebra {
@@ -518,7 +527,10 @@ impl<'a> Walk<'_, 'a> {
                         format!("__doria_collection_remove({values}, {key}, false, {site})")
                     }
                     (A::RemoveAt, _) => format!("{values}->takeAt({key}, {site})"),
-                    _ => return not_yet("collections"),
+                    // MIR validation looks keys up in dictionaries, and in
+                    // lists by position, and in a core collection only
+                    // through core operations.
+                    _ => return malformed("a key lookup names a collection without keys"),
                 }
             }
         })
@@ -581,7 +593,9 @@ impl<'a> Walk<'_, 'a> {
             (CollectionMembershipOp::Remove, Storage::SortedSet | Storage::Deque) => {
                 format!("{values}->remove({needle})")
             }
-            _ => return not_yet("collections"),
+            // MIR validation adds to sets and removes from lists and sets,
+            // and changes a core collection through core operations only.
+            _ => return malformed("a membership operation changes a collection of another kind"),
         })
     }
 
@@ -657,7 +671,14 @@ impl<'a> Walk<'_, 'a> {
                     (CollectionMutationOp::Remove, Storage::SortedSet | Storage::Deque) => {
                         format!("{values}->remove({value});")
                     }
-                    _ => return not_yet("collections"),
+                    // MIR validation matches each mutation to its collection
+                    // kind and changes a core collection through core
+                    // operations only.
+                    _ => {
+                        return malformed(
+                            "a collection mutation changes a collection of another kind",
+                        )
+                    }
                 };
                 self.line(&line);
             }
@@ -668,8 +689,10 @@ impl<'a> Walk<'_, 'a> {
                 value,
             } => {
                 let (storage, _) = self.storage_of(*collection)?;
+                // MIR validation assigns keys of dictionaries other than
+                // core collections.
                 if !matches!(storage, Storage::Map | Storage::SortedDictionary) {
-                    return not_yet("collections");
+                    return malformed("a keyed assignment changes a collection without keys");
                 }
                 let values = self.local(*collection)?;
                 let key = self.rvalue(key)?;

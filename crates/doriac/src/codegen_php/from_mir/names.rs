@@ -9,7 +9,7 @@
 //! identity, so two specializations never share one.
 
 use super::super::{hex_bytes, interface, php_function_name, php_type_symbol};
-use super::{malformed, not_yet, views, Emit};
+use super::{malformed, views, Emit};
 use crate::class_layout::ClassId;
 use crate::enums::EnumId;
 use crate::mir::{self, FunctionId, InterfaceTypeId, ScalarType, Type};
@@ -88,7 +88,7 @@ impl<'a> Names<'a> {
     /// carries every inline value as an object of that class.
     pub(super) fn inline_class(&self, ty: crate::inline_value::InlineValueType) -> Emit<ClassId> {
         if ty == crate::inline_value::InlineValueType::Pointer {
-            return not_yet("foreign code");
+            return super::rejections::foreign_code(crate::source::Span::default());
         }
         if let Some(class) = ty.nominal_class() {
             return Ok(class);
@@ -126,8 +126,9 @@ impl<'a> Names<'a> {
         else {
             return malformed("enum value names a missing case");
         };
+        // MIR validation represents no enum with payload cases as a scalar.
         if definition.payload_type().is_some() {
-            return not_yet("payload enums");
+            return malformed("a payload enum is represented as a scalar enum");
         }
         Ok(format!(
             "{}::{}",
@@ -285,8 +286,12 @@ impl<'a> Names<'a> {
             Type::NullableInterface(id) => self.nullable_identity(Type::Interface(*id))?,
             Type::Region(region) => self.region_identity(*region)?,
             Type::NullableRegion(region) => self.nullable_identity(Type::Region(*region))?,
-            _ => {
-                return not_yet("type arguments other than values, strings, classes and interfaces")
+            Type::ForeignAggregate(_) | Type::NullableForeignAggregate(_) => {
+                return super::rejections::foreign_code(crate::source::Span::default())
+            }
+            // A closure environment is no value a program names.
+            Type::ClosureEnvironment(_) => {
+                return malformed("a closure environment is a type argument")
             }
         })
     }
@@ -319,7 +324,9 @@ impl<'a> Names<'a> {
         };
         Ok(match collection.kind {
             mir::CollectionKind::Bytes => "Bytes".into(),
-            mir::CollectionKind::ForeignString(_) => return not_yet("foreign code"),
+            mir::CollectionKind::ForeignString(_) => {
+                return super::rejections::foreign_code(crate::source::Span::default())
+            }
             mir::CollectionKind::TypedArray => format!("array[{value}]"),
             mir::CollectionKind::List => format!("List[{value}]"),
             mir::CollectionKind::Dictionary => format!("Dictionary[{}][{value}]", key()?),
@@ -557,8 +564,11 @@ impl<'a> Names<'a> {
             | Type::NullableWritableSharedReferenceAccess(_)
             | Type::Region(_)
             | Type::NullableRegion(_) => self.resolved_identity(ty)?,
-            _ => {
-                return not_yet("type arguments other than values, strings, classes and interfaces")
+            Type::ForeignAggregate(_) | Type::NullableForeignAggregate(_) => {
+                return super::rejections::foreign_code(crate::source::Span::default())
+            }
+            Type::ClosureEnvironment(_) => {
+                return malformed("a closure environment is a type argument")
             }
         })
     }

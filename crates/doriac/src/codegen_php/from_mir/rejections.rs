@@ -18,14 +18,14 @@ const ENUM_CORE: &str = "B4601";
 const ENUM_CORE_TITLE: &str = "PHP Target Cannot Order Or Hash Enum Values Yet";
 
 fn refuse<T>(code: &'static str, feature: String, extensions: bool, span: Span) -> Emit<T> {
-    Err(Gap::Unsupported(Box::new(Diagnostic::new(
+    Err(Gap::Unsupported(vec![Diagnostic::new(
         code,
         format!(
             "PHP compatibility backend cannot preserve {feature} exactly{}; use the `native` or `debug` target for this valid Doria program",
             if extensions { " without optional extensions" } else { "" }
         ),
         span,
-    ))))
+    )]))
 }
 
 /// A `String` operation other than hashing and `String::fromBytes`.
@@ -43,15 +43,40 @@ pub(super) fn string_operation<T>(call: &mir::StringIntrinsicCall) -> Emit<T> {
     refuse(STRING_RUNTIME, feature, true, call.span)
 }
 
-/// A C value the program's own code holds outside unsafe code. PHP output
-/// takes the C data model only through the native companion library, which
-/// runs unsafe code; the first such value, in source order, is refused.
+/// The C values the program's own code holds outside unsafe code. PHP
+/// output takes the C data model only through the native companion
+/// library, which runs unsafe code. Each site is reported once, in source
+/// order, as the checker reports its findings; a site inside another
+/// reported site is part of that one.
 pub(super) fn foreign_values(program: &mir::Program) -> Emit<()> {
-    use mir::ForeignValueKind as Kind;
-    let Some(site) = program.foreign_values.first() else {
+    let mut sites = program.foreign_values.clone();
+    sites.sort_by_key(|site| (site.span.start, std::cmp::Reverse(site.span.end)));
+    let mut reported: Vec<&mir::ForeignValueSite> = Vec::new();
+    for site in &sites {
+        let inside = reported.iter().any(|outer| {
+            outer.span.source == site.span.source
+                && outer.span.start <= site.span.start
+                && site.span.end <= outer.span.end
+        });
+        if !inside {
+            reported.push(site);
+        }
+    }
+    if reported.is_empty() {
         return Ok(());
-    };
-    let (title, values) = match site.kind {
+    }
+    Err(Gap::Unsupported(
+        reported
+            .into_iter()
+            .map(|site| foreign_value(site.kind, site.span))
+            .collect(),
+    ))
+}
+
+/// The E0784 diagnostic for a C value of `kind` at `span`.
+fn foreign_value(kind: mir::ForeignValueKind, span: Span) -> Diagnostic {
+    use mir::ForeignValueKind as Kind;
+    let (title, values) = match kind {
         Kind::BoundaryValue => (
             "C Boundary Values Cannot Be Built For PHP Output Yet",
             "C boundary values",
@@ -70,13 +95,22 @@ pub(super) fn foreign_values(program: &mir::Program) -> Emit<()> {
             "the size and alignment of foreign structs and unions",
         ),
     };
-    Err(Gap::Unsupported(Box::new(
-        crate::unsafe_code::companion_form(
-            site.span,
-            title,
-            format!("{values} are part of Doria; PHP output does not build them yet"),
-        ),
-    )))
+    crate::unsafe_code::companion_form(
+        span,
+        title,
+        format!("{values} are part of Doria; PHP output does not build them yet"),
+    )
+}
+
+/// A C value a construct outside unsafe code holds where no source
+/// expression of it is checked, such as a compiler-owned declaration: the
+/// same refusal, at the function that holds it.
+pub(super) fn foreign_code<T>(span: Span) -> Emit<T> {
+    Err(Gap::Unsupported(vec![crate::unsafe_code::companion_form(
+        span,
+        "Foreign Values Cannot Be Built For PHP Output Yet",
+        "C values are part of Doria; PHP output does not build them outside unsafe code yet",
+    )]))
 }
 
 /// A typed array region (Decision 0148 section 8). PHP output builds byte
@@ -92,7 +126,7 @@ pub(super) fn array_region<T>(span: Span) -> Emit<T> {
 
 /// A collection whose keys are values of `enumeration`.
 pub(super) fn enum_keyed_collection<T>(collection: &str, enumeration: &str, span: Span) -> Emit<T> {
-    Err(Gap::Unsupported(Box::new(
+    Err(Gap::Unsupported(vec![
         Diagnostic::new(
             ENUM_CORE,
             format!(
@@ -101,7 +135,7 @@ pub(super) fn enum_keyed_collection<T>(collection: &str, enumeration: &str, span
             span,
         )
         .with_title(ENUM_CORE_TITLE),
-    )))
+    ]))
 }
 
 /// Refuses a program PHP cannot keep the behavior of as a whole: a class
@@ -154,7 +188,14 @@ pub(super) fn check(context: &super::Context<'_>) -> Emit<()> {
                 .iter()
                 .find(|definition| definition.id == enumeration)
                 .map_or("<enum>", |definition| definition.name.as_str());
-            return enum_keyed_collection(name, enumeration, function.source_span);
+            // The first expression of the function that has such a value.
+            let span = program
+                .enum_keyed_collections
+                .iter()
+                .copied()
+                .find(|site| function.source_span.contains(*site))
+                .unwrap_or(function.source_span);
+            return enum_keyed_collection(name, enumeration, span);
         }
     }
     Ok(())

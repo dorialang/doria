@@ -1,7 +1,7 @@
 //! Statements and typed MIR expressions written as PHP.
 
 use super::body::Walk;
-use super::{malformed, not_yet, Emit};
+use super::{malformed, Emit};
 use crate::codegen_php::emit_php_string_literal;
 use crate::mir::{
     self, BoolBinaryOp, BoolExpression, ClassExpression, CompareOp, FloatBinaryOp, FloatExpression,
@@ -313,10 +313,6 @@ impl Walk<'_, '_> {
             | Statement::AssignCollectionIndex { .. }
             | Statement::CollectionClear { .. }
             | Statement::DropCollection { .. } => self.collection_statement(statement)?,
-            Statement::WriteFile { .. }
-            | Statement::AppendFile { .. }
-            | Statement::WriteFileBytes { .. }
-            | Statement::WriteStreamBytes { .. } => return not_yet("I/O operations"),
             Statement::CompletePendingRequest {
                 request, outcome, ..
             } => {
@@ -346,7 +342,9 @@ impl Walk<'_, '_> {
             | Statement::ForeignField { .. }
             | Statement::HostRecord { .. }
             | Statement::RegionSlot { .. }
-            | Statement::CallHost { .. } => return not_yet("foreign code"),
+            | Statement::CallHost { .. } => {
+                return super::rejections::foreign_code(self.function.source_span)
+            }
             Statement::DropError { local } => {
                 let local = self.local(*local)?;
                 self.line(&format!("__doria_drop_value({local});"));
@@ -385,6 +383,29 @@ impl Walk<'_, '_> {
         Ok(format!("{object_name}->{}", definition.name))
     }
 
+    /// A property read as an operand. A read that transfers the value moves
+    /// it out of the property when dropping it runs Doria code, so the
+    /// object's own cleanup then finds nothing there.
+    fn property_take(
+        &self,
+        object: mir::LocalId,
+        property: crate::class_layout::PropertyId,
+        transfer: bool,
+    ) -> Emit<String> {
+        if !transfer || self.context.destructor_free_program() {
+            return self.property(object, property);
+        }
+        let object_name = self.local(object)?;
+        let class = self.context.class(property.class)?;
+        let Some(definition) = class.properties.get(property.index) else {
+            return malformed("MIR names a missing property");
+        };
+        Ok(format!(
+            "__doria_take_property({object_name}, {})",
+            emit_php_string_literal(&definition.name)
+        ))
+    }
+
     pub(super) fn rvalue(&mut self, value: &Rvalue) -> Emit<String> {
         match value {
             Rvalue::Value(value) => self.value(value),
@@ -406,7 +427,7 @@ impl Walk<'_, '_> {
             Rvalue::Function(value) => self.function_value(value),
             Rvalue::NullableFunction(value) => self.nullable_function(value),
             Rvalue::ForeignAggregate(_) | Rvalue::NullableForeignAggregate(_) => {
-                not_yet("foreign code")
+                super::rejections::foreign_code(self.function.source_span)
             }
             Rvalue::SharedReference(value) => self.shared_reference(value),
             Rvalue::WeakReference(value) => self.weak_reference(value),
@@ -548,7 +569,7 @@ impl Walk<'_, '_> {
                 boundary,
             } => {
                 if boundary.is_some() {
-                    return not_yet("C boundary conversions");
+                    return super::rejections::foreign_code(self.function.source_span);
                 }
                 let source = value.ty();
                 let value = self.integer(value)?;
@@ -606,7 +627,15 @@ impl Walk<'_, '_> {
                 Ok(format!("{value}->value"))
             }
             IntegerExpression::InlineWord(value) => self.inline_word(value),
-            IntegerExpression::LastSystemCode => not_yet("system codes"),
+            // A capturing foreign call runs only in unsafe code, which the
+            // companion runs; the shared runtime it links stores the code.
+            IntegerExpression::LastSystemCode => {
+                Ok(if self.context.program.companion.regions.is_empty() {
+                    "0".into()
+                } else {
+                    "__DoriaNativeIo::get()->dr_v1_last_system_code()".into()
+                })
+            }
             IntegerExpression::CopyRegion {
                 destination,
                 source,
@@ -698,8 +727,9 @@ impl Walk<'_, '_> {
                 })
             }
             FloatExpression::IntToFloat { value } => {
-                if value.ty() == IntegerType::UInt64 {
-                    return not_yet("UInt64 to float conversion");
+                // MIR validation admits only the canonical `int`.
+                if value.ty() != IntegerType::Int64 {
+                    return malformed("Int::toFloat converts a value other than `int`");
                 }
                 let value = self.integer(value)?;
                 Ok(format!("(float) {value}"))
@@ -745,7 +775,10 @@ impl Walk<'_, '_> {
                         let negate = if *op == CompareOp::NotEqual { "!" } else { "" };
                         Ok(format!("{negate}__doria_equal({left}, {right})"))
                     }
-                    _ => not_yet("comparisons of this kind"),
+                    // MIR validation admits only equality of these.
+                    ScalarType::Enum(_) | ScalarType::Inline(_) => {
+                        malformed("an enum case or inline value is ordered")
+                    }
                 }
             }
             BoolExpression::StringCompare { op, left, right } => {
@@ -792,7 +825,8 @@ impl Walk<'_, '_> {
                     mir::Type::Interface(id) | mir::Type::NullableInterface(id) => {
                         self.context.names.interface_specialization_symbol(*id)?
                     }
-                    _ => return not_yet("type tests of this kind"),
+                    // MIR validation admits class and interface targets only.
+                    _ => return malformed("a type test names a target that is not nominal"),
                 };
                 let mixed = matches!(
                     self.function.locals.get(local.0).map(|local| local.ty),
@@ -887,7 +921,9 @@ impl Walk<'_, '_> {
             | BoolExpression::PayloadEnumIsCase { .. }
             | BoolExpression::NullablePayloadEnumCompare { .. }
             | BoolExpression::NullablePayloadEnumIsPresent(_) => self.payload_enum_bool(value),
-            BoolExpression::NullableForeignAggregateIsPresent(_) => not_yet("foreign code"),
+            BoolExpression::NullableForeignAggregateIsPresent(_) => {
+                super::rejections::foreign_code(self.function.source_span)
+            }
             BoolExpression::NullableFunctionIsPresent(value) => {
                 let value = self.nullable_function(value)?;
                 Ok(format!("({value} !== null)"))
@@ -930,7 +966,6 @@ impl Walk<'_, '_> {
                 Ok(format!("{value}->value"))
             }
             StringExpression::Static(id) => self.context.static_property(*id),
-            StringExpression::ReadFile { .. } => not_yet("I/O operations"),
             StringExpression::Format(format) => {
                 let arguments = self.format(format)?;
                 Ok(format!("__doria_sprintf({})", arguments.join(", ")))
@@ -1071,8 +1106,9 @@ impl Walk<'_, '_> {
             ScalarType::Integer(_) | ScalarType::Bool => format!("__doria_display({text})"),
             ScalarType::Float(FloatType::Float64) => format!("__doria_float_text({text}, 64)"),
             ScalarType::Float(FloatType::Float32) => format!("__doria_float_text({text}, 32)"),
+            // MIR validation admits no display of these.
             ScalarType::Enum(_) | ScalarType::Inline(_) => {
-                return not_yet("displaying values of this kind");
+                return malformed("an enum case or inline value is displayed");
             }
         })
     }
@@ -1136,7 +1172,9 @@ impl Walk<'_, '_> {
                     _ => malformed("only int and float parse"),
                 }
             }
-            NullableScalarExpression::TryConvert { .. } => not_yet("C boundary conversions"),
+            NullableScalarExpression::TryConvert { .. } => {
+                super::rejections::foreign_code(self.function.source_span)
+            }
             NullableScalarExpression::TransferGroupKey { group, key } => Ok(format!(
                 "{}->__doriaHostedGroup()->observed({})",
                 self.local(*group)?,
@@ -1347,12 +1385,7 @@ impl Walk<'_, '_> {
                 object,
                 property,
                 transfer,
-            } => {
-                if *transfer && !self.context.destructor_free_program() {
-                    return not_yet("property takes of interface values");
-                }
-                self.property(*object, *property)
-            }
+            } => self.property_take(*object, *property, *transfer),
             mir::NullableInterfaceValue::Call {
                 function,
                 args,
@@ -1406,12 +1439,7 @@ impl Walk<'_, '_> {
                 object,
                 property,
                 transfer,
-            } => {
-                if *transfer && !self.context.destructor_free_program() {
-                    return not_yet("property takes of interface values");
-                }
-                self.property(*object, *property)
-            }
+            } => self.property_take(*object, *property, *transfer),
             InterfaceValue::Call {
                 function,
                 args,
@@ -1551,7 +1579,9 @@ impl Walk<'_, '_> {
             return Ok(self.sited(Callee::Named(format!("{class}::{name}")), arguments, span));
         }
         if !dispatched && method.name == "__construct" {
-            return not_yet("constructor calls on other objects");
+            // MIR validation calls a constructor only on the object its
+            // child's constructor is building.
+            return malformed("a constructor runs on an object other than the receiver");
         }
         if dispatched && self.context.names.adapted(callee.id) {
             // The family's method returns the adapted result.
@@ -1934,13 +1964,13 @@ impl Walk<'_, '_> {
         args: &[Rvalue],
         span: Span,
     ) -> Emit<String> {
+        let symbol = self.context.names.class_symbol(class)?;
         if properties
             .iter()
             .any(|value| !matches!(value.source, mir::PropertyValueSource::ConstructorBody))
         {
-            return not_yet("property values a construction supplies");
+            return self.construct_with_values(&symbol, properties, constructor, args, span);
         }
-        let symbol = self.context.names.class_symbol(class)?;
         let Some(constructor) = constructor else {
             if !args.is_empty() {
                 return malformed("a construction without a constructor has arguments");
@@ -1950,6 +1980,75 @@ impl Walk<'_, '_> {
         let constructor = self.context.function(constructor)?;
         let arguments = self.arguments(constructor, args, 0, 1)?;
         Ok(self.sited(Callee::New(symbol), arguments, span))
+    }
+
+    /// A construction that supplies property values before its constructor
+    /// runs, in MIR's order: the values the construction evaluates, then the
+    /// arguments, each argument a property takes stored as it is passed.
+    fn construct_with_values(
+        &mut self,
+        symbol: &str,
+        properties: &[mir::PropertyValue],
+        constructor: Option<FunctionId>,
+        args: &[Rvalue],
+        span: Span,
+    ) -> Emit<String> {
+        self.context.supplies_property_values.set(true);
+        let object = format!("${}", self.temporary("constructed"));
+        let mut values = Vec::new();
+        let mut forwarded = Vec::new();
+        for value in properties {
+            let name = emit_php_string_literal(&self.property_name(value.property)?);
+            match &value.source {
+                mir::PropertyValueSource::Expression(rvalue) => {
+                    values.push(format!("{name} => {}", self.rvalue(rvalue)?));
+                }
+                mir::PropertyValueSource::ConstructorArgument(index) => {
+                    forwarded.push((*index, name));
+                }
+                mir::PropertyValueSource::ConstructorBody => {}
+            }
+        }
+        let prepared = format!(
+            "({object} = __doria_prepare({symbol}::class, [{}]))",
+            values.join(", ")
+        );
+        let Some(constructor) = constructor.filter(|id| !self.context.calls_nothing(*id)) else {
+            if !args.is_empty() || !forwarded.is_empty() {
+                return malformed("a construction without a constructor has arguments");
+            }
+            return Ok(prepared);
+        };
+        let function = self.context.function(constructor)?;
+        let mut arguments = self.arguments(function, args, 0, 1)?;
+        for (index, name) in forwarded {
+            let Some(argument) = arguments.get_mut(index) else {
+                return malformed("a property takes a missing constructor argument");
+            };
+            if argument.by_reference {
+                return malformed("a property takes an argument passed by reference");
+            }
+            argument.text = format!("__doria_forward({object}, {name}, {})", argument.text);
+        }
+        let call = self.sited(
+            Callee::Method {
+                receiver: prepared,
+                name: "__construct".into(),
+                null_safe: false,
+            },
+            arguments,
+            span,
+        );
+        // The call runs first and assigns the object the result names.
+        Ok(format!("__doria_constructed({call}, {object})"))
+    }
+
+    fn property_name(&self, property: crate::class_layout::PropertyId) -> Emit<String> {
+        let class = self.context.class(property.class)?;
+        match class.properties.get(property.index) {
+            Some(definition) => Ok(definition.name.clone()),
+            None => malformed("MIR names a missing property"),
+        }
     }
 
     /// A checked I/O operation as a PHP expression: a call of the shared
@@ -2049,7 +2148,9 @@ impl Walk<'_, '_> {
                 let arguments = self.format(format)?;
                 Ok(format!("__doria_sprintf({})", arguments.join(", ")))
             }
-            mir::IoContents::Bytes(_) => not_yet("collections"),
+            mir::IoContents::Bytes(_) => {
+                unreachable!("byte contents are written as byte operations")
+            }
         }
     }
 }

@@ -42,8 +42,8 @@ impl Sites {
     }
 
     /// The forms of a companion this PHP host does not run yet: host
-    /// operations, callbacks, region edges other than fallthrough, `break`
-    /// and `continue`, and slots other than numbers, `bool` and strings.
+    /// operations, callbacks that take or return values other than numbers
+    /// and `bool`, and region slots other than numbers, `bool` and strings.
     fn check_supported(&self) -> Result<(), BackendError> {
         let companion = &self.program.companion;
         let mut diagnostics = Vec::new();
@@ -59,19 +59,6 @@ impl Sites {
                     keyword,
                     "Host Operations In Unsafe Code Cannot Be Built For PHP Output Yet",
                     "this unsafe code calls Doria code, writes output or uses a value that stays in PHP, which is part of Doria; PHP output does not run those operations inside unsafe code yet",
-                ));
-                continue;
-            }
-            if unsafe_region.exits.iter().any(|exit| {
-                !matches!(
-                    exit.kind,
-                    mir::UnsafeRegionExitKind::Break | mir::UnsafeRegionExitKind::Continue
-                )
-            }) {
-                diagnostics.push(crate::unsafe_code::companion_form(
-                    keyword,
-                    "Returns And Errors Leaving Unsafe Code Cannot Be Built For PHP Output Yet",
-                    "a `return` or a checked error that leaves unsafe code is part of Doria; PHP output does not build them yet",
                 ));
                 continue;
             }
@@ -95,13 +82,15 @@ impl Sites {
                 }
             }
         }
-        if !companion.callbacks.is_empty() {
-            let span = self.program.functions[companion.callbacks[0].function.0].source_span;
-            diagnostics.push(crate::unsafe_code::companion_form(
-                span,
-                "C-Callable Functions Cannot Be Built For PHP Output Yet",
-                "a C-callable function is part of Doria; PHP output does not build them yet",
-            ));
+        for callback in &companion.callbacks {
+            if callback_codecs(callback).is_none() {
+                let span = self.program.functions[callback.function.0].source_span;
+                diagnostics.push(crate::unsafe_code::companion_form(
+                    span,
+                    "C-Callable Functions Cannot Be Built For PHP Output Yet",
+                    "a C-callable function that takes or returns C values other than numbers and `bool` is part of Doria; PHP output does not build it yet",
+                ));
+            }
         }
         if diagnostics.is_empty() {
             Ok(())
@@ -143,6 +132,9 @@ fn native_codec(value: mir::UnsafeRegionValue, ty: mir::Type) -> Option<String> 
         mir::ScalarType::Float(FloatType::Float32) => ("f", 4, false),
         mir::ScalarType::Float(FloatType::Float64) => ("d", 8, false),
         mir::ScalarType::Bool => ("C", 1, true),
+        // A pointer and a C function pointer are a PHP `int` holding the
+        // address (Decision 0148, amendment of 2026-12-18).
+        mir::ScalarType::Inline(crate::inline_value::InlineValueType::Pointer) => ("q", 8, false),
         _ => return None,
     };
     let (slot_size, _) = crate::native_abi::companion_slot_layout(value, ty)?;
@@ -161,6 +153,61 @@ fn native_codec(value: mir::UnsafeRegionValue, ty: mir::Type) -> Option<String> 
         emit_php_string_literal(format),
         if is_bool { "true" } else { "false" }
     ))
+}
+
+/// A binding entry as PHP, `[symbol, arguments, result, inputSize,
+/// outputSize]`: its arguments in parameter order as `[[offset, codec],
+/// ...]` and its result as `[offset, codec]` or `null`. `None` when a value
+/// is not a number, `bool` or pointer.
+fn binding_entry(binding: &mir::CompanionBinding) -> Option<String> {
+    let entry = &binding.entry;
+    let codec = |slot: &mir::CompanionSlot| -> Option<String> {
+        (slot.value.kind == mir::UnsafeRegionValueKind::Native)
+            .then(|| native_codec(slot.value, entry.locals[slot.value.local.0].ty))
+            .flatten()
+            .map(|codec| format!("[{}, {codec}]", slot.offset))
+    };
+    let arguments = binding
+        .arguments
+        .slots
+        .iter()
+        .map(codec)
+        .collect::<Option<Vec<_>>>()?;
+    let result = match binding.results.slots.first() {
+        Some(slot) => codec(slot)?,
+        None => "null".to_string(),
+    };
+    Some(format!(
+        "[{}, [{}], {result}, {}, {}]",
+        emit_php_string_literal(&binding.entry_symbol()),
+        arguments.join(", "),
+        binding.arguments.size,
+        binding.results.size
+    ))
+}
+
+/// A callback as PHP: its arguments as `[[offset, codec], ...]` and its
+/// result as `[offset, codec]` or `null`. `None` when a value is not a
+/// number or `bool`.
+fn callback_codecs(callback: &mir::CompanionCallback) -> Option<(String, String)> {
+    let forwarder = &callback.forwarder;
+    let codec = |slot: &mir::CompanionSlot| -> Option<String> {
+        (slot.value.kind == mir::UnsafeRegionValueKind::Native)
+            .then(|| native_codec(slot.value, forwarder.locals[slot.value.local.0].ty))
+            .flatten()
+            .map(|codec| format!("[{}, {codec}]", slot.offset))
+    };
+    let arguments = callback
+        .arguments
+        .slots
+        .iter()
+        .map(codec)
+        .collect::<Option<Vec<_>>>()?;
+    let result = match callback.results.slots.first() {
+        Some(slot) => codec(slot)?,
+        None => "null".to_string(),
+    };
+    Some((format!("[{}]", arguments.join(", ")), result))
 }
 
 /// One slot record as PHP: `[[local, offset, kind, codec], ...]`.
@@ -200,17 +247,33 @@ fn declarations(program: &mir::Program) -> String {
     let mut declarations = String::from(
         "typedef struct DrStackFrameV2 {\n    const struct DrStackFrameV2 *parent;\n    const uint8_t *function_name; size_t function_name_length;\n    const uint8_t *source_path; size_t source_path_length;\n    const uint8_t *source_text; size_t source_text_length;\n    size_t function_span_start; size_t function_span_end;\n    size_t active_span_start; size_t active_span_end;\n} DrStackFrameV2;\ntypedef struct DrRuntimeFactV2 {\n    const uint8_t *name; size_t name_length; size_t kind; uint64_t value; size_t value_length;\n} DrRuntimeFactV2;\ntypedef struct DrRegionHostV1 {\n    int32_t (*call)(void *host, uint32_t operation, void *arguments, void *results);\n    void (*panic)(void *host, const DrStackFrameV2 *frame, const uint8_t *code, size_t code_length,\n        const uint8_t *message, size_t message_length, const DrRuntimeFactV2 *facts, size_t fact_count);\n} DrRegionHostV1;\n",
     );
-    for region in &program.companion.regions {
+    let entries = program
+        .companion
+        .regions
+        .iter()
+        .map(mir::CompanionRegion::entry_symbol)
+        .chain(
+            program
+                .companion
+                .bindings
+                .iter()
+                .map(mir::CompanionBinding::entry_symbol),
+        );
+    for entry in entries {
         declarations.push_str(&format!(
-            "int32_t {}(void *host, const void *caller_frame, void *inputs, void *outputs);\n",
-            region.entry_symbol()
+            "int32_t {entry}(void *host, const void *caller_frame, void *inputs, void *outputs);\n"
         ));
     }
     declarations
 }
 
 /// Emits the companion's loader and host after the shared runtime's.
-pub(super) fn emit_runtime(output: &mut String, sites: &Sites) -> Result<(), BackendError> {
+/// `callbacks` names the PHP function of each callback, in plan order.
+pub(super) fn emit_runtime(
+    output: &mut String,
+    sites: &Sites,
+    callbacks: &[String],
+) -> Result<(), BackendError> {
     let source = &sites.program().source;
     output.push_str("$__doria_native_failures += [\n");
     for (key, explanation) in [
@@ -255,6 +318,29 @@ pub(super) fn emit_runtime(output: &mut String, sites: &Sites) -> Result<(), Bac
                 .map_or_else(|| "-1".to_string(), |index| index.to_string()),
             slots(function, &region.inputs),
             slots(function, &region.outputs),
+        ));
+    }
+    output.push_str("];\n");
+    output.push_str("$__doria_companion_bindings = [\n");
+    for binding in &sites.program().companion.bindings {
+        // A binding PHP cannot pass values to is never called: the code
+        // that would call it is refused first.
+        if let Some(entry) = binding_entry(binding) {
+            output.push_str(&format!("    {} => {entry},\n", binding.index));
+        }
+    }
+    output.push_str("];\n");
+    output.push_str("$__doria_companion_callbacks = [\n");
+    for (callback, function) in sites.program().companion.callbacks.iter().zip(callbacks) {
+        let Some((arguments, result)) = callback_codecs(callback) else {
+            return Err(BackendError::new(
+                "a callback the PHP host runs takes numbers and `bool` values",
+            ));
+        };
+        output.push_str(&format!(
+            "    {} => [{}, {arguments}, {result}],\n",
+            callback.operation,
+            emit_php_string_literal(function)
         ));
     }
     output.push_str("];\n");
@@ -376,6 +462,37 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         return $frame;
     }
 
+    /**
+     * Calls the extern declaration's function of binding `$index` with
+     * `$values`, its arguments, through its binding entry in the companion
+     * (Decision 0148 section 23), and returns its result.
+     */
+    public static function binding(int $index, array $values): mixed
+    {
+        global $__doria_companion_bindings;
+        $library = self::get();
+        if (!isset($__doria_companion_bindings[$index])) {
+            self::end("binding " . $index . " passes values PHP output does not hold");
+        }
+        [$symbol, $slots, $result, $inputSize, $outputSize] = $__doria_companion_bindings[$index];
+        $record = $library->new("uint8_t[" . max($inputSize, 1) . "]");
+        $base = self::address($library, FFI::addr($record));
+        foreach ($slots as $position => [$offset, $codec]) {
+            $bytes = self::encode($codec, $values[$position]);
+            FFI::memcpy(self::pointer($library, $base + $offset), $bytes, strlen($bytes));
+        }
+        $output = $library->new("uint8_t[" . max($outputSize, 1) . "]");
+        $kept = [];
+        $caller = self::callerFrame($library, $kept);
+        // A callback the foreign function makes runs inside this call.
+        self::$calls[] = ["region" => -1, "outputs" => 0, "accepted" => [], "frame" => []];
+        $library->$symbol(FFI::addr(self::$host), $caller, FFI::addr($record), FFI::addr($output));
+        array_pop(self::$calls);
+        if ($result === null) { return null; }
+        [$offset, $codec] = $result;
+        return self::decode($codec, substr(FFI::string($output, max($outputSize, 1)), $offset, $codec[2]));
+    }
+
     /** The result of an expression region, after giving each output back to its place. */
     public static function value(array $frame, int $result, array $locals, mixed &...$places): mixed
     {
@@ -383,11 +500,30 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         return $frame[$result];
     }
 
-    /** `host->call`: operation 0 accepts an output the companion owns. */
+    /**
+     * `host->call`: operation 0 accepts an output the companion owns; a
+     * callback's operation runs its C-callable function with the arguments
+     * its C entry stored and stores the result.
+     */
     public static function call(int $operation, $arguments, $results): int
     {
-        global $__doria_companion_regions;
+        global $__doria_companion_regions, $__doria_companion_callbacks;
         $library = self::$library;
+        if (isset($__doria_companion_callbacks[$operation])) {
+            [$function, $slots, $result] = $__doria_companion_callbacks[$operation];
+            $base = self::address($library, $arguments);
+            $values = [];
+            foreach ($slots as [$offset, $codec]) {
+                $values[] = self::decode($codec, FFI::string(self::pointer($library, $base + $offset), $codec[2]));
+            }
+            $value = $function(...$values);
+            if ($result !== null) {
+                [$offset, $codec] = $result;
+                $bytes = self::encode($codec, $value);
+                FFI::memcpy(self::pointer($library, self::address($library, $results) + $offset), $bytes, strlen($bytes));
+            }
+            return 0;
+        }
         if ($operation === 0) {
             $top = count(self::$calls) - 1;
             $address = self::address($library, $arguments);

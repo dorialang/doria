@@ -149,17 +149,9 @@ impl Proofs<'_> {
                     edge(*failure, &facts);
                 }
                 mir::Terminator::ErrorSwitch {
-                    cases,
-                    catch_all,
-                    fallback,
-                    ..
+                    cases, fallback, ..
                 } => {
-                    for target in cases
-                        .iter()
-                        .map(|(_, target)| target)
-                        .chain(catch_all)
-                        .chain([fallback])
-                    {
+                    for target in cases.iter().map(|(_, target)| target).chain([fallback]) {
                         edge(*target, &facts);
                     }
                 }

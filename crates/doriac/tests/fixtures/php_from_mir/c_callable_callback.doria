@@ -1,0 +1,46 @@
+use Doria\Std\Ffi\{CSize, Opaque, Pointer, WritablePointer};
+
+extern "C" function compareIntegers(Pointer<Opaque> $left, Pointer<Opaque> $right): int32
+{
+    unsafe {
+        Pointer<int32> $first = Pointer::cast($left);
+        Pointer<int32> $second = Pointer::cast($right);
+        return $first->read() - $second->read();
+    }
+}
+
+extern "C"
+{
+    /** @safety `$base` holds `$count` elements of `$size` bytes each. */
+    function qsort(WritablePointer<Opaque> $base, CSize $count, CSize $size,
+        extern "C" function(Pointer<Opaque>, Pointer<Opaque>): int32 $compare): void;
+
+    /** @safety The memory is released once, with `free`. */
+    function malloc(CSize $size): ?WritablePointer<Opaque>;
+
+    /** @safety `$memory` is null, or came from `malloc` and is not used again. */
+    function free(?WritablePointer<Opaque> $memory): void;
+}
+
+function main(): void
+{
+    writable int32 $first = 0;
+    writable int32 $second = 0;
+    writable int32 $third = 0;
+    unsafe {
+        ?WritablePointer<Opaque> $memory = malloc(CSize::from(12));
+        if ($memory != null) {
+            let $block = $memory;
+            WritablePointer<int32> $numbers = WritablePointer::cast($block);
+            $numbers->write(9);
+            $numbers->offset(1)->write(-4);
+            $numbers->offset(2)->write(5);
+            qsort($block, CSize::from(3), CSize::from(4), compareIntegers);
+            $first = $numbers->read();
+            $second = $numbers->offset(1)->read();
+            $third = $numbers->offset(2)->read();
+        }
+        free($memory);
+    }
+    echo $first . " " . $second . " " . $third . "\n";
+}

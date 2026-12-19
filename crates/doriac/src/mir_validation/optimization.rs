@@ -461,9 +461,7 @@ fn root_effects(
                 mir::Statement::CallVoid { .. }
                 | mir::Statement::EchoString(_)
                 | mir::Statement::WriteStderr(_)
-                | mir::Statement::Printf(_)
-                | mir::Statement::WriteFile { .. }
-                | mir::Statement::AppendFile { .. } => {}
+                | mir::Statement::Printf(_) => {}
                 _ => result.include(Effects::UNKNOWN),
             }
         }
