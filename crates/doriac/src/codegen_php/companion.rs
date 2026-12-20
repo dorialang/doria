@@ -659,14 +659,24 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
     }
 
     /**
-     * The pointer `$count` elements of `$scale` bytes from `$pointer`,
-     * wrapping around the address space as native arithmetic does.
+     * The pointer `$count` elements of `$scale` bytes from `$pointer`. A
+     * step that overflows, wraps past either end of the address space or
+     * reaches zero, which no pointer holds, panics with P1703 at the
+     * operation (Decision 0148 section 4), as native code does.
      */
-    public static function offset(int $pointer, int $count, int $scale): int
+    public static function offset(int $pointer, int $count, int $scale,
+        int $start, int $end, string $callable): int
     {
-        $result = $pointer + $count * $scale;
-        if (is_int($result)) { return $result; }
-        return self::add($pointer, self::multiply($count, $scale));
+        $bytes = $count * $scale;
+        if (is_int($bytes)) {
+            $moved = self::add($pointer, $bytes);
+            // Unsigned order: flipping the sign bit orders addresses as
+            // signed integers.
+            $below = ($moved ^ PHP_INT_MIN) < ($pointer ^ PHP_INT_MIN);
+            $above = ($moved ^ PHP_INT_MIN) > ($pointer ^ PHP_INT_MIN);
+            if ($moved !== 0 && ($bytes < 0 ? !$above : !$below)) { return $moved; }
+        }
+        __doria_panic("P1703", $start, $end, null, $callable);
     }
 
     /** `$a + $b` modulo 2^64. */
@@ -675,20 +685,6 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         $low = ($a & 0xFFFFFFFF) + ($b & 0xFFFFFFFF);
         $high = (($a >> 32) & 0xFFFFFFFF) + (($b >> 32) & 0xFFFFFFFF) + ($low >> 32);
         return (($high & 0xFFFFFFFF) << 32) | ($low & 0xFFFFFFFF);
-    }
-
-    /** `$a * $b` modulo 2^64, sixteen bits of `$b` at a time. */
-    private static function multiply(int $a, int $b): int
-    {
-        $result = 0;
-        for ($shift = 0; $shift < 64; $shift += 16) {
-            $piece = ($b >> $shift) & 0xFFFF;
-            if ($piece === 0) { continue; }
-            $low = ($a & 0xFFFFFFFF) * $piece;
-            $high = ((($a >> 32) & 0xFFFFFFFF) * $piece) & 0xFFFFFFFF;
-            $result = self::add($result, self::add($low, $high << 32) << $shift);
-        }
-        return $result;
     }
 
     /**

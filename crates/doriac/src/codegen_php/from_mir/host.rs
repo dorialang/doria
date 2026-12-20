@@ -185,6 +185,7 @@ impl Walk<'_, '_> {
         &mut self,
         target: Option<LocalId>,
         operation: &mir::PointerOperation,
+        span: crate::source::Span,
     ) -> Emit<()> {
         let value = match operation {
             mir::PointerOperation::Address { pointer } => self.local(*pointer)?,
@@ -201,7 +202,12 @@ impl Walk<'_, '_> {
             } => {
                 let pointer = self.local(*pointer)?;
                 let count = self.integer(count)?;
-                format!("__DoriaCompanion::offset({pointer}, {count}, {scale})")
+                format!(
+                    "__DoriaCompanion::offset({pointer}, {count}, {scale}, {}, {}, {})",
+                    self.location(span, span.start),
+                    self.location(span, span.end),
+                    self.callable
+                )
             }
             mir::PointerOperation::AddressOf { place, offset } => {
                 let address = self.pinned_place(place)?;

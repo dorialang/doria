@@ -30,6 +30,22 @@ pub const POINTER_ALIGNMENT_PANIC_CODE: &str = "P1702";
 /// address space or reaches zero, which no `Pointer<T>` holds (section 4).
 pub const POINTER_ADDRESS_PANIC_CODE: &str = "P1703";
 
+/// The address `count` elements of `scale` bytes from `address`, as
+/// `offset` and `byteOffset` move a pointer on every target (section 4),
+/// or `None` when the step overflows, wraps past either end of the address
+/// space or reaches zero, which panics with P1703. Native code computes
+/// the same in each backend's lowering of `mir::PointerOperation::Offset`.
+pub fn pointer_offset(address: u64, count: i64, scale: u64) -> Option<u64> {
+    let bytes = count.checked_mul(i64::try_from(scale).ok()?)?;
+    let moved = address.wrapping_add(bytes as u64);
+    let wrapped = if bytes < 0 {
+        moved > address
+    } else {
+        moved < address
+    };
+    (!wrapped && moved != 0).then_some(moved)
+}
+
 /// The panic of a construction that supplies a fixed-length array field
 /// `T[N]` from a region whose length is not `N` (section 6).
 pub const ARRAY_FIELD_LENGTH_PANIC_CODE: &str = "P1704";

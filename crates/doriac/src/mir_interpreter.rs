@@ -2763,8 +2763,10 @@ impl<'a> Interpreter<'a> {
                     .push(EvaluationTask::DropFunction(local));
             }
             mir::Statement::Pointer {
-                target, operation, ..
-            } => return self.execute_host_pointer(target, operation),
+                target,
+                operation,
+                span,
+            } => return self.execute_host_pointer(target, operation, span),
             mir::Statement::ForeignCall { .. } => {
                 return Err(InterpreterError::new(
                     "the interpreter runs foreign calls through the native companion library",

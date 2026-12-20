@@ -341,8 +341,10 @@ impl Walk<'_, '_> {
             Statement::DropPayloadEnum { local, .. } => self.drop_payload_enum(*local)?,
             Statement::DropInlineValue { local, ty, .. } => self.drop_inline_value(*local, *ty)?,
             Statement::Pointer {
-                target, operation, ..
-            } => self.host_pointer(*target, operation)?,
+                target,
+                operation,
+                span,
+            } => self.host_pointer(*target, operation, *span)?,
             Statement::ForeignField {
                 aggregate,
                 offset,

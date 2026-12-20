@@ -544,6 +544,13 @@ fn an_offset_that_leaves_the_address_space_panics_with_p1703() {
     ] {
         let source = format!("{POINTER}function main(): void {{ unsafe {{ {body} }} }}");
         assert_panics_with_title(&source, "P1703", "Pointer Arithmetic Left The Address Space");
+        // A count a Doria call gives makes the offset an operation the
+        // interpreter and PHP output run on the host, with the same check.
+        let source = format!(
+            "{POINTER}function step(int $count): int {{ return $count; }}\nfunction main(): void {{ unsafe {{ {} }} }}",
+            body.replace("ffset(", "ffset(step(").replace(")->address", "))->address")
+        );
+        assert_panics_with_title(&source, "P1703", "Pointer Arithmetic Left The Address Space");
     }
 }
 

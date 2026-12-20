@@ -78,7 +78,10 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   `executable_effects`. PHP output builds every C value outside unsafe
   code (Decision 0148, amendment of 2026-12-18): a C boundary value is a
   PHP `int` whose conversion checks the target's range (P1701), a
-  pointer or C function pointer is a PHP `int` holding the address, a
+  pointer or C function pointer is a PHP `int` holding the address (an
+  `offset` or `byteOffset` PHP runs on the host checks the address as
+  native code does, through the rule `foreign::pointer_offset` states,
+  and panics with P1703; the interpreter's host uses the same rule), a
   handle is a token of the host handle table, a `CString` or
   `Utf16String` is a `__DoriaForeignString` owning one buffer the shared
   runtime allocates, and a foreign struct or union is a PHP string of

@@ -240,6 +240,7 @@ pub(super) enum PointerTask {
         target: Option<mir::LocalId>,
         pointer: u64,
         scale: u64,
+        span: Span,
     },
     CreateHandle {
         target: Option<mir::LocalId>,
@@ -490,6 +491,7 @@ impl<'program> Interpreter<'program> {
         &mut self,
         target: Option<mir::LocalId>,
         operation: mir::PointerOperation,
+        span: Span,
     ) -> Result<StepOutcome, InterpreterError> {
         let integer = |expression: mir::IntegerExpression| {
             EvaluationTask::Value(mir::ValueExpression::Integer(expression))
@@ -529,6 +531,7 @@ impl<'program> Interpreter<'program> {
                         target,
                         pointer,
                         scale,
+                        span,
                     }));
                 frame.tasks.push(integer(count));
             }
@@ -608,9 +611,13 @@ impl<'program> Interpreter<'program> {
                 target,
                 pointer,
                 scale,
+                span,
             } => {
-                let count = self.pop_integer()?.bits;
-                let bits = pointer.wrapping_add(count.wrapping_mul(scale));
+                let count = self.pop_integer()?.bits as i64;
+                let Some(bits) = crate::foreign::pointer_offset(pointer, count, scale) else {
+                    return self
+                        .runtime_panic_step_at(crate::foreign::POINTER_ADDRESS_PANIC_CODE, span);
+                };
                 self.queue_result(target, LocalValue::Scalar(pointer_value(bits)))?;
             }
             PointerTask::CreateHandle { target } => {
