@@ -132,7 +132,13 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   leave through the region's exits. PHP output flushes its standard
   streams before each region entry, each binding entry and each return
   from a host operation or callback to the companion (Decision 0148,
-  amendment of 2026-12-18). Foreign strings cross as their code units,
+  amendment of 2026-12-18). Those streams are descriptors 1 and 2
+  (`php://fd`): the command line's `STDOUT` and `STDERR` wrap C's own
+  `stdout` and `stderr`, and flushing them wrote what C had buffered. A
+  panic in a program that has loaded its companion ends through the
+  shared runtime's `dr_v1_exit_process`, so, as natively, what C buffered
+  leaves only when C flushes or the program returns from its entry.
+  Foreign strings cross as their code units,
   foreign structs and unions as their bytes, the name of a C-callable
   function is the address of its callback entry in the companion, and a
   pointer to a foreign struct or union pins the place as any other. A

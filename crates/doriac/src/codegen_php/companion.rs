@@ -190,10 +190,13 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         return FFI::cast("uintptr_t", self::get()->$symbol)->cdata;
     }
 
-    /** Whether a region call is in progress, so nothing may leave through PHP. */
-    public static function active(): bool
+    /**
+     * Whether the program has loaded the companion, whose C code may hold
+     * output it has not written yet.
+     */
+    public static function loaded(): bool
     {
-        return self::$calls !== [];
+        return self::$library !== null;
     }
 
     /**

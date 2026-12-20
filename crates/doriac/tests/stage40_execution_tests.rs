@@ -29,6 +29,11 @@ fn program(source: &str) -> doriac::mir::Program {
 /// PHP output of `source` published with its runtime and companion library
 /// and run, or `None` when PHP with FFI is unavailable outside CI.
 fn run_php(source: &str) -> Option<std::process::Output> {
+    run_php_with_input(source, None)
+}
+
+/// `run_php` with `input`, when given, on the program's standard input.
+fn run_php_with_input(source: &str, input: Option<&[u8]>) -> Option<std::process::Output> {
     let output =
         doriac::compile_source("stage40.doria", source, doriac::backend::BackendTarget::Php)
             .unwrap_or_else(|diagnostics| {
@@ -49,13 +54,23 @@ fn run_php(source: &str) -> Option<std::process::Output> {
     let directory = execution_directory::ExecutionDirectory::new();
     let script = directory.path().join("program.php");
     doriac::backend::publish_output(&script, output).expect("PHP output publishes");
-    Some(
-        std::process::Command::new("php")
-            .arg(&script)
-            .current_dir(directory.path())
-            .output()
-            .expect("PHP runs"),
-    )
+    let mut command = std::process::Command::new("php");
+    command.arg(&script).current_dir(directory.path());
+    let Some(input) = input else {
+        return Some(command.output().expect("PHP runs"));
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("PHP runs");
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("PHP has standard input");
+        stdin.write_all(input).expect("PHP takes the input");
+    }
+    Some(child.wait_with_output().expect("PHP runs"))
 }
 
 /// The program prints `stdout` and exits 0 in the interpreter, on every
@@ -2967,7 +2982,7 @@ function main(): void
 fn what_c_buffers_leaves_when_the_program_ends() {
     // Decision 0148, amendment of 2026-12-19 ("Own host process"): C's
     // buffered output reaches the stream when the process exits, after
-    // everything Doria wrote, in the interpreter as natively.
+    // everything Doria wrote, in the interpreter and PHP output as natively.
     let source = "extern \"C\"
 {
     /** @safety Writes one byte to standard output. */
@@ -3008,13 +3023,24 @@ function main(): void
             "{profile:?}: {run:?}"
         );
     }
+    if let Some(php) = run_php(source) {
+        assert_eq!(
+            (
+                php.status.code(),
+                String::from_utf8_lossy(&php.stdout).into_owned()
+            ),
+            (Some(0), "ac\nBD".to_string()),
+            "PHP output: {php:?}"
+        );
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn raw_c_writes_land_in_order_on_both_streams() {
     // C's unbuffered writes to descriptors 1 and 2 land between what Doria
-    // writes to the same streams, in the interpreter as natively.
+    // writes to the same streams, in the interpreter and PHP output as
+    // natively.
     let source = "use Doria\\Std\\Ffi\\{CChar, CPointerDifference, CSize, CString, Pointer};
 
 extern \"C\"
@@ -3058,6 +3084,17 @@ function main(): void
             ),
             (Some(0), "aBc".to_string(), "xYz".to_string()),
             "{profile:?}: {run:?}"
+        );
+    }
+    if let Some(php) = run_php(source) {
+        assert_eq!(
+            (
+                php.status.code(),
+                String::from_utf8_lossy(&php.stdout).into_owned(),
+                String::from_utf8_lossy(&php.stderr).into_owned()
+            ),
+            (Some(0), "aBc".to_string(), "xYz".to_string()),
+            "PHP output: {php:?}"
         );
     }
 }
@@ -3121,6 +3158,31 @@ function main(): void
             "{profile:?}: {run:?}"
         );
     }
+    assert_php_panics(
+        &source,
+        Some("a"),
+        "P1702",
+        Some("Pointer Access Is Misaligned"),
+    );
+
+    // A panic outside a region ends the program the same way: what C
+    // buffered before it is never written.
+    let after = "extern \"C\"
+{
+    /** @safety Writes one byte to standard output. */
+    function putchar(int32 $character): int32;
+}
+
+function main(): void
+{
+    echo \"a\";
+    unsafe {
+        putchar(66);
+    }
+    panic(\"after unsafe code\");
+}
+";
+    assert_panics_everywhere(after, "a", "P1000");
 }
 
 #[test]
@@ -3165,9 +3227,10 @@ fn the_debug_artifact_holds_what_c_writes() {
 #[test]
 fn a_program_with_unsafe_code_reads_its_input_as_it_runs() {
     // The host reads standard input as the program asks for it, so Doria
-    // and C share one input stream as natively: Doria's first line read
-    // takes everything the pipe holds, C's `getchar` finds the end of
-    // input, and Doria's next line read takes the line it read already.
+    // and C share one input stream as natively and in PHP output: Doria's
+    // first line read takes everything the pipe holds, C's `getchar` finds
+    // the end of input, and Doria's next line read takes the line it read
+    // already.
     let source = "extern \"C\"
 {
     /** @safety Reads one byte of standard input. */
@@ -3209,6 +3272,16 @@ function main(): void
             ),
             (Some(0), "one -1 two".to_string()),
             "{profile:?}: {run:?}"
+        );
+    }
+    if let Some(php) = run_php_with_input(source, Some(input)) {
+        assert_eq!(
+            (
+                php.status.code(),
+                String::from_utf8_lossy(&php.stdout).into_owned()
+            ),
+            (Some(0), "one -1 two".to_string()),
+            "PHP output: {php:?}"
         );
     }
 }
