@@ -13,6 +13,10 @@ use crate::diagnostics::Diagnostic;
 use crate::runtime_digest::sha256_hex;
 use crate::source::Span;
 
+mod file_digest;
+
+use file_digest::FileDigest;
+
 const RUNTIME_METADATA_SCHEMA_VERSION: u32 = 1;
 const EMBEDDED_RUNTIME_CACHE_DIRECTORY: &str = "doria-embedded-runtime-v1";
 
@@ -248,6 +252,7 @@ pub fn shared_runtime_dependency() -> Result<SharedRuntimeDependency, BackendErr
             Path::new("<compiler-bundled shared runtime>"),
             RuntimeOrigin::CompilerBundled,
             embedded.archive.to_vec(),
+            FileDigest::of(embedded.archive),
             embedded.metadata.to_string(),
             &RuntimeExpectation::current(NativeProfile::Release),
         );
@@ -262,7 +267,7 @@ fn read_shared_runtime(
     path: &Path,
     origin: RuntimeOrigin,
 ) -> Result<SharedRuntimeDependency, BackendError> {
-    let library = fs::read(path).map_err(|error| {
+    let (library, digest) = file_digest::read(path).map_err(|error| {
         invalid_metadata_error(
             path,
             origin,
@@ -280,6 +285,7 @@ fn read_shared_runtime(
         path,
         origin,
         library,
+        digest,
         document,
         &RuntimeExpectation::current(NativeProfile::Release),
     )
@@ -289,6 +295,7 @@ fn verify_shared_runtime(
     path: &Path,
     origin: RuntimeOrigin,
     library: Vec<u8>,
+    digest: FileDigest,
     document: String,
     expectation: &RuntimeExpectation,
 ) -> Result<SharedRuntimeDependency, BackendError> {
@@ -327,7 +334,7 @@ fn verify_shared_runtime(
             ));
         }
     }
-    mismatches.extend(integrity_mismatches(&library, &metadata));
+    mismatches.extend(integrity_mismatches(digest, &metadata));
     if !mismatches.is_empty() {
         return Err(incompatible_runtime_error(path, origin, &mismatches));
     }
@@ -417,12 +424,12 @@ impl RuntimeArtifact {
     /// Read the archive and describe it completely.
     ///
     /// Selection already verifies identified archives before linking. A
-    /// performance report reads the bytes again so it records the artifact that
-    /// exists at reporting time rather than copying the sidecar's claim.
+    /// performance report digests the file again so it records the artifact
+    /// that exists at reporting time rather than copying the sidecar's claim.
     pub fn provenance(&self) -> RuntimeProvenance {
-        let archive = std::fs::read(&self.path).ok();
-        let sha256 = archive.as_ref().map(|bytes| sha256_hex(bytes));
-        let bytes = archive.as_ref().map(|bytes| bytes.len() as u64);
+        let digest = file_digest::digest(&self.path).ok();
+        let bytes = digest.as_ref().map(|digest| digest.bytes);
+        let sha256 = digest.map(|digest| digest.sha256);
         let digest_matches_metadata = match (&self.metadata, &sha256) {
             (Some(metadata), Some(sha256)) => Some(&metadata.sha256 == sha256),
             _ => None,
@@ -915,37 +922,37 @@ fn incompatibility(
     (!mismatches.is_empty()).then_some(mismatches)
 }
 
+/// Checks the archive on disk against `metadata`. A process hashes an
+/// unchanged archive once, however many programs it links against it.
 fn archive_integrity_mismatches(
     path: &Path,
     origin: RuntimeOrigin,
     metadata: &RuntimeMetadata,
 ) -> Result<Vec<Mismatch>, BackendError> {
-    let archive = std::fs::read(path).map_err(|error| {
+    let digest = file_digest::digest(path).map_err(|error| {
         invalid_metadata_error(
             path,
             origin,
             &format!("failed to read archive bytes: {error}"),
         )
     })?;
-    Ok(integrity_mismatches(&archive, metadata))
+    Ok(integrity_mismatches(digest, metadata))
 }
 
-fn integrity_mismatches(archive: &[u8], metadata: &RuntimeMetadata) -> Vec<Mismatch> {
-    let actual_bytes = archive.len() as u64;
-    let actual_sha256 = sha256_hex(archive);
+fn integrity_mismatches(actual: FileDigest, metadata: &RuntimeMetadata) -> Vec<Mismatch> {
     let mut mismatches = Vec::new();
-    if metadata.bytes != actual_bytes {
+    if metadata.bytes != actual.bytes {
         mismatches.push(Mismatch {
             field: "archive bytes",
             expected: metadata.bytes.to_string(),
-            found: actual_bytes.to_string(),
+            found: actual.bytes.to_string(),
         });
     }
-    if metadata.sha256 != actual_sha256 {
+    if metadata.sha256 != actual.sha256 {
         mismatches.push(Mismatch {
             field: "archive SHA-256",
             expected: metadata.sha256.clone(),
-            found: actual_sha256,
+            found: actual.sha256,
         });
     }
     mismatches
@@ -1672,6 +1679,7 @@ mod tests {
             Path::new("fixture-library"),
             RuntimeOrigin::ExplicitOverride,
             bytes.to_vec(),
+            FileDigest::of(bytes),
             document.to_string(),
             &expectation(),
         )
