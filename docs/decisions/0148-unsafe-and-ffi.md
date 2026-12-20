@@ -1,6 +1,6 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
@@ -316,6 +316,69 @@ on 2026-12-18: "MIR keeps readable facts (Recommended)".
   file and line, its old text and its new check, and names the change
   plainly. Panic sites stay exact under PHP, proved by the panic-site
   tests.
+
+### Amendment: Own Host Process For The Interpreter (2026-12-19)
+
+The interpreter ran the companion in the compiler's own process. What C
+wrote in unsafe code went straight to the compiler's streams, while Doria
+output went to the interpreter's capture, so the order was lost: for Doria
+`echo "a"`, C `putchar('B')`, native code and PHP output print `aB` and
+the interpreter lost `B`. Andrew ruled on a card on 2026-12-19: "Own host
+process (Recommended)".
+
+- **Host process.** The interpreter runs a program that has a native
+  companion in a host process of its own: the `doriac` executable,
+  started with its internal `interpreter-host` command. A program without
+  unsafe code runs in the calling process, as before.
+- **Program transport.** The caller sends the host the validated MIR, the
+  interpreter limits and the I/O settings in a request file. The host runs
+  that MIR; it does not lower the source again, so it runs exactly what
+  the caller validated, including MIR a caller built or transformed. The
+  request names the compiler version, build commit and protocol version,
+  and a host of another build refuses it with B0001.
+- **Streams.** The host's standard input, output and error are pipes from
+  the caller. In the host, the interpreter writes Doria output to the
+  host's descriptors at the points native code writes it, so nothing is
+  buffered at a region entry or a return to foreign code, and the
+  2026-12-18 ordering rule holds. C writes to the same descriptors, so the
+  streams keep the native order. Configured I/O faults apply before a
+  write, as in the calling process. The host reads standard input as the
+  program asks for it, a line in the runtime line reader's 4096-byte
+  reads, so Doria and C share one input as natively.
+- **Ending.** When the entry returns, the host exits through the C
+  library's `exit`, which writes what C buffered, as a native `main`
+  returning does. A panic or a closed stream ends the host through the
+  shared runtime's `dr_v1_exit_process`, as native code ends: what C
+  buffered is not written. When C code ends the process itself, its exit
+  status and streams are the program's. A panic raised on a thread other
+  than the one running Doria code (P1706) is reported by the shared
+  runtime itself, as natively, since the interpreter runs only on its own
+  thread; the caller receives status 101 and the runtime's report on
+  standard error, and the interpreter output carries no diagnostic.
+- **Outcome.** The host writes a report file: a start record before the
+  program runs, then the exit status, the runtime diagnostic, the files
+  and the I/O trace when the program ends through the interpreter. The
+  caller builds the same interpreter output and `.debug` artifact from the
+  pipes and the report, with C output in native order. The report carries
+  the interpreter's structured diagnostic, files and trace, which the
+  native runtime-outcome records do not hold, so the host removes the
+  `DORIA_RUNTIME_OUTCOME_V2` to `V5` variables from its environment and
+  the shared runtime never writes one.
+- **One companion per process.** A host loads one companion and runs one
+  program, so interpretations no longer take turns on one shared runtime.
+  Runs on several threads each have their own host.
+- **Locating the host.** `doriac` names itself as the host. A program that
+  embeds the interpreter names a `doriac` of the same build with
+  `doriac::mir_interpreter::set_host_executable`; without one, a program
+  with unsafe code fails with B0001, whose help names that function.
+- **What this replaces in section 23.** "One shared runtime holds one
+  attached host, so the interpretations of one process that run a
+  companion take turns" and "Harnesses that embed the interpreter run
+  companion fixtures in a child process" no longer apply: the interpreter
+  starts the child process itself. A panic during a region call ends the
+  host process, and the caller receives its output and report, so
+  `doriac compile --target debug` writes a `.debug` artifact for a panic
+  inside a region as it does for any other panic.
 
 ## Context
 

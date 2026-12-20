@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum FloatType {
     Float32,
     Float64,
@@ -65,7 +67,7 @@ impl fmt::Display for FloatType {
 /// Binary32 values use the low 32 bits. Language equality is deliberately
 /// implemented by the comparison helpers rather than this type's structural
 /// equality so IEEE NaN and signed-zero rules are preserved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FloatValue {
     pub ty: FloatType,
     pub bits: u64,
@@ -308,7 +310,9 @@ impl fmt::Display for FloatValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum IntegerType {
     Int8,
     Int16,
@@ -446,7 +450,7 @@ impl fmt::Display for IntegerType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IntegerValue {
     pub ty: IntegerType,
     pub bits: u64,

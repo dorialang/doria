@@ -147,9 +147,10 @@ fn is_link_name(name: &str) -> bool {
 /// The link facts of one compilation: each package's logical libraries,
 /// or the direct flags' libraries for every source, and the Windows
 /// subsystem.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeLinking {
     /// By owning package (`None` for the direct flags) and logical name.
+    #[serde(with = "crate::map_entries")]
     libraries: BTreeMap<(Option<String>, String), NativeLibrary>,
     /// The package of each build-plan source. Empty for direct use, where
     /// every source shares the flags' libraries.

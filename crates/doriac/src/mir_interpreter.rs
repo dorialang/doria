@@ -21,11 +21,13 @@ mod child_process;
 mod companion_host;
 mod file_stream;
 mod foreign_aggregate;
+mod host;
 mod inline_value;
 mod readiness_set;
 mod standard_stream;
 mod terminal;
 use byte_region::ByteRegionValue;
+pub use host::{serve_host, set_host_executable, HOST_COMMAND};
 pub use terminal::MirTerminal;
 mod transfer_group;
 mod transfer_plan;
@@ -166,19 +168,25 @@ pub struct InterpreterOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub exit_status: i32,
+    /// The panic the interpreter reported. `None` when the program ended
+    /// outside the interpreter: C code ended the process, or the shared
+    /// runtime reported a panic raised on a thread other than the one
+    /// running Doria code, as native code does (P1706); the runtime's
+    /// report is then in `stderr`.
     pub runtime_diagnostic: Option<Diagnostic>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InterpreterLimits {
     pub max_executed_blocks: Option<usize>,
     pub max_call_frames: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InterpreterError {
     pub message: String,
-    runtime_panic: Option<&'static str>,
+    #[serde(deserialize_with = "crate::diagnostics::deserialize_optional_catalogued_code")]
+    runtime_panic: Option<crate::diagnostics::CatalogueCode>,
     /// The structured diagnostics of a failure to build what the program
     /// runs with, such as its native companion library.
     pub diagnostics: Vec<Diagnostic>,
@@ -1213,12 +1221,19 @@ impl EvaluationStack {
 struct Interpreter<'program> {
     program: &'program mir::Program,
     monotonic_clock: fn() -> Result<u64, doria_time::ClockFailure>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    /// Where the program's standard streams are: captured, or the host
+    /// process's own (`host`).
+    streams: host::Streams,
+    stdout: host::OutputSink,
+    stderr: host::OutputSink,
+    /// Standard input: everything supplied, or, in a host process, what
+    /// the program has read of the host's input so far.
     stdin: Vec<u8>,
     stdin_cursor: usize,
     stdin_buffered_end: usize,
     stdin_eof_observed: bool,
+    /// Whether a host process has read to the end of its standard input.
+    stdin_host_eof: bool,
     io_faults: MirIoFaults,
     io_trace: MirIoTrace,
     files: BTreeMap<String, Vec<u8>>,
@@ -1265,13 +1280,13 @@ struct Interpreter<'program> {
     handles: Vec<Option<LocalValue>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MirIoWriteFailure {
     BrokenPipe,
     Other,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MirIoFailureReason {
     NotFound,
     PermissionDenied,
@@ -1301,7 +1316,7 @@ impl MirIoFailureReason {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirIoFaults {
     pub prompt_write: Option<MirIoWriteFailure>,
     pub stdout_flush: Option<MirIoWriteFailure>,
@@ -1321,7 +1336,7 @@ pub struct MirIoFaults {
     pub transferred_byte_count: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirIoTrace {
     pub prompt_writes: usize,
     pub stdout_flushes: usize,
@@ -1333,11 +1348,12 @@ pub struct MirIoTrace {
     /// Every launch request, in order, whether or not the program exists.
     pub spawns: Vec<MirSpawn>,
     /// Children whose cleanup policy ran at destruction, by policy case name.
+    #[serde(deserialize_with = "child_process::deserialize_cleanup_policies")]
     pub cleanups: Vec<&'static str>,
 }
 
 /// One `Command::spawn` request seen by the interpreter.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirSpawn {
     pub program: String,
     pub shell: bool,
@@ -1349,7 +1365,7 @@ pub struct MirSpawn {
 
 /// A scripted child for the interpreter's sandbox. A spawn finds its program
 /// by the executable path, or by the script text for `Command::shell`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirProgram {
     pub output: Vec<u8>,
     pub errors: Vec<u8>,
@@ -1360,13 +1376,13 @@ pub struct MirProgram {
     pub exit: Option<MirExitStatus>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MirExitStatus {
     Exited(i64),
     Signaled(i64),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MirIo {
     pub stdin: Vec<u8>,
     pub files: BTreeMap<String, Vec<u8>>,
@@ -1450,6 +1466,11 @@ fn interpret_internal(
     limits: InterpreterLimits,
     io: MirIo,
 ) -> Result<InterpreterIoOutput, InterpreterError> {
+    // A program with unsafe code runs in a host process of its own, whose
+    // standard streams C code shares with the program.
+    if host::needs_host(program) {
+        return host::run_in_host(program, limits, io);
+    }
     Ok(interpret_internal_observed(program, limits, io)?.0)
 }
 
@@ -1467,6 +1488,30 @@ fn interpret_internal_with_clock(
     io: MirIo,
     monotonic_clock: fn() -> Result<u64, doria_time::ClockFailure>,
 ) -> Result<(InterpreterIoOutput, InterpreterMetrics), InterpreterError> {
+    let execution = execute(
+        program,
+        limits,
+        io,
+        monotonic_clock,
+        host::Streams::Captured,
+    )?;
+    Ok((execution.output, execution.metrics))
+}
+
+/// One interpretation, run in this process.
+struct Execution {
+    output: InterpreterIoOutput,
+    metrics: InterpreterMetrics,
+    ending: host::Ending,
+}
+
+fn execute(
+    program: &mir::Program,
+    limits: InterpreterLimits,
+    io: MirIo,
+    monotonic_clock: fn() -> Result<u64, doria_time::ClockFailure>,
+    streams: host::Streams,
+) -> Result<Execution, InterpreterError> {
     crate::mir_validation::validate_program(program)
         .map_err(|error| InterpreterError::new(error.message))?;
     let entry = function_in(program, program.entry)?;
@@ -1503,7 +1548,7 @@ fn interpret_internal_with_clock(
         ))
     });
 
-    let mut interpreter = Interpreter::new(program, limits, io, monotonic_clock)?;
+    let mut interpreter = Interpreter::new(program, limits, io, monotonic_clock, streams)?;
     let entry_frame_arguments: Vec<LocalValue> = entry_arguments.into_iter().collect();
     interpreter.push_frame(
         program.entry,
@@ -1518,61 +1563,31 @@ fn interpret_internal_with_clock(
             StepOutcome::Continue => {}
             StepOutcome::CleanExit => {
                 interpreter.terminal_ending();
-                let metrics = InterpreterMetrics {
-                    closure_environment_allocations: interpreter.closure_environment_allocations,
-                    live_closure_environments: interpreter.closure_environments.len(),
-                    borrowed_collection_sources: interpreter.borrowed_collections.len(),
-                    payload_projection_paths: interpreter.payload_projections.len(),
+                let output = InterpreterOutput {
+                    stdout: interpreter.stdout.captured(),
+                    stderr: interpreter.stderr.captured(),
+                    exit_status: 0,
+                    runtime_diagnostic: None,
                 };
-                return Ok((
-                    InterpreterIoOutput {
-                        output: InterpreterOutput {
-                            stdout: interpreter.stdout,
-                            stderr: interpreter.stderr,
-                            exit_status: 0,
-                            runtime_diagnostic: None,
-                        },
-                        files: interpreter.files,
-                        trace: interpreter.io_trace,
-                    },
-                    metrics,
-                ));
+                return Ok(interpreter.execution(output, host::Ending::Runtime));
             }
             StepOutcome::RuntimePanic(event) => {
                 interpreter.terminal_ending();
                 let output = interpreter.runtime_panic_output(event);
-                let metrics = InterpreterMetrics {
-                    closure_environment_allocations: interpreter.closure_environment_allocations,
-                    live_closure_environments: interpreter.closure_environments.len(),
-                    borrowed_collection_sources: interpreter.borrowed_collections.len(),
-                    payload_projection_paths: interpreter.payload_projections.len(),
-                };
-                return Ok((
-                    InterpreterIoOutput {
-                        output,
-                        files: interpreter.files,
-                        trace: interpreter.io_trace,
-                    },
-                    metrics,
-                ));
+                return Ok(interpreter.execution(output, host::Ending::Runtime));
             }
             StepOutcome::EntryReturned(outcome) => {
                 interpreter.terminal_ending();
                 let output = interpreter.finish_entry(entry, outcome)?;
-                let metrics = InterpreterMetrics {
-                    closure_environment_allocations: interpreter.closure_environment_allocations,
-                    live_closure_environments: interpreter.closure_environments.len(),
-                    borrowed_collection_sources: interpreter.borrowed_collections.len(),
-                    payload_projection_paths: interpreter.payload_projections.len(),
+                // The runtime reports a panic or an error that left the
+                // entry and ends the process itself; a returned status
+                // ends it as C's `main` returning does.
+                let ending = if output.runtime_diagnostic.is_some() {
+                    host::Ending::Runtime
+                } else {
+                    host::Ending::Returned
                 };
-                return Ok((
-                    InterpreterIoOutput {
-                        output,
-                        files: interpreter.files,
-                        trace: interpreter.io_trace,
-                    },
-                    metrics,
-                ));
+                return Ok(interpreter.execution(output, ending));
             }
         }
     }
@@ -1689,27 +1704,41 @@ impl<'a> Interpreter<'a> {
         limits: InterpreterLimits,
         io: MirIo,
         monotonic_clock: fn() -> Result<u64, doria_time::ClockFailure>,
+        streams: host::Streams,
     ) -> Result<Self, InterpreterError> {
         let statics = program
             .statics
             .iter()
             .map(|property| static_local_value(program, &property.initializer, property.ty))
             .collect::<Result<Vec<_>, _>>()?;
-        // A C-callable function's name is the address of its callback's C
-        // entry, so a program with one has a companion even without regions.
-        let companion = (!program.companion.regions.is_empty()
-            || !program.companion.callbacks.is_empty())
-        .then(|| companion_host::LoadedCompanion::load(program, &io.linking))
-        .transpose()?;
+        // The companion's C code writes to the standard streams of the
+        // process it runs in, so it runs only in a host process of the
+        // program's own. One host process runs one interpretation, which
+        // keeps the shared runtime's single attached host and Doria thread.
+        let companion = if program.companion.is_empty() {
+            None
+        } else if streams == host::Streams::Host {
+            Some(companion_host::LoadedCompanion::load(program, &io.linking)?)
+        } else {
+            return Err(InterpreterError::new(
+                "a program with unsafe code runs under the interpreter in a host process of its own",
+            ));
+        };
         Ok(Self {
             program,
             monotonic_clock,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            stdin: io.stdin,
+            streams,
+            stdout: host::OutputSink::new(streams, host::HostStream::Output),
+            stderr: host::OutputSink::new(streams, host::HostStream::Error),
+            stdin: match streams {
+                host::Streams::Captured => io.stdin,
+                // The host's own input, read as the program reads it.
+                host::Streams::Host => Vec::new(),
+            },
             stdin_cursor: 0,
             stdin_buffered_end: 0,
             stdin_eof_observed: false,
+            stdin_host_eof: false,
             io_faults: io.faults,
             io_trace: MirIoTrace::default(),
             files: io.files,
@@ -1751,16 +1780,60 @@ impl<'a> Interpreter<'a> {
         })
     }
 
+    /// What one finished interpretation leaves: its output, files, trace
+    /// and metrics, and how a host process ends with it.
+    fn execution(self, output: InterpreterOutput, ending: host::Ending) -> Execution {
+        Execution {
+            metrics: InterpreterMetrics {
+                closure_environment_allocations: self.closure_environment_allocations,
+                live_closure_environments: self.closure_environments.len(),
+                borrowed_collection_sources: self.borrowed_collections.len(),
+                payload_projection_paths: self.payload_projections.len(),
+            },
+            output: InterpreterIoOutput {
+                output,
+                files: self.files,
+                trace: self.io_trace,
+            },
+            ending,
+        }
+    }
+
     fn step(&mut self) -> Result<StepOutcome, InterpreterError> {
         // Nested value transport reports typed panics at the execution boundary;
         // malformed MIR remains an interpreter error instead of a language panic.
-        match self.step_inner() {
+        let outcome = match self.step_inner() {
             Err(InterpreterError {
                 runtime_panic: Some(code),
                 ..
             }) => self.runtime_panic_step(code),
             result => result,
+        }?;
+        // A write to a host stream that failed ends the program as the
+        // runtime ends a native one: a closed reader ends it cleanly, and
+        // any other failure panics on standard output (P1407) or aborts on
+        // standard error with status 101.
+        if let Some(failure) = self.stdout.take_failure() {
+            return match failure {
+                MirIoWriteFailure::BrokenPipe => Ok(StepOutcome::CleanExit),
+                MirIoWriteFailure::Other => self.runtime_panic_step("P1407"),
+            };
         }
+        if let Some(failure) = self.stderr.take_failure() {
+            if failure == MirIoWriteFailure::BrokenPipe {
+                return Ok(StepOutcome::CleanExit);
+            }
+            self.end_host_process(
+                InterpreterOutput {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    exit_status: 101,
+                    runtime_diagnostic: None,
+                },
+                host::Ending::Runtime,
+            );
+        }
+        Ok(outcome)
     }
 
     fn step_inner(&mut self) -> Result<StepOutcome, InterpreterError> {
@@ -6643,6 +6716,7 @@ impl<'a> Interpreter<'a> {
                 if self.io_faults.stdin_line_read {
                     return self.runtime_panic_step_at("P1403", prompt_span);
                 }
+                self.demand_input(host::InputDemand::Line);
                 if self.stdin_cursor == self.stdin.len() {
                     self.push_nullable_string(None)?;
                 } else {
@@ -11756,6 +11830,7 @@ impl<'a> Interpreter<'a> {
                 frame.tasks.push(EvaluationTask::String(*text));
             }
             mir::CollectionExpression::ReadStdinBytes { collection } => {
+                self.demand_input(host::InputDemand::All);
                 let remaining = self.stdin[self.stdin_cursor..].to_vec();
                 self.stdin_cursor = self.stdin.len();
                 self.push_byte_collection(collection, &remaining)?;
@@ -14871,6 +14946,7 @@ impl<'a> Interpreter<'a> {
                 if self.standard_claims[0].is_some() {
                     self.standard_access_error(mir::StandardIoStream::Input, IoOperation::Read)?
                 } else if self.io_faults.stdin_bytes_read {
+                    self.demand_input(host::InputDemand::All);
                     let transferred =
                         self.fault_transfer_length(self.stdin.len() - self.stdin_cursor)?;
                     self.stdin_cursor += transferred.unwrap_or(0);
@@ -14882,6 +14958,7 @@ impl<'a> Interpreter<'a> {
                         transferred,
                     )?)
                 } else {
+                    self.demand_input(host::InputDemand::All);
                     let contents = self.stdin[self.stdin_cursor..].to_vec();
                     self.stdin_cursor = self.stdin.len();
                     self.stdin_buffered_end = self.stdin.len();
@@ -15080,6 +15157,7 @@ impl<'a> Interpreter<'a> {
         }
 
         self.io_trace.stdin_line_reads += 1;
+        self.demand_input(host::InputDemand::Line);
         if self.io_faults.stdin_line_read {
             let transferred = self.fault_transfer_length(self.stdin.len() - self.stdin_cursor)?;
             self.stdin_cursor += transferred.unwrap_or(0);
@@ -18354,8 +18432,8 @@ impl<'a> Interpreter<'a> {
                 let value = value.signed_value();
                 if (0..=125).contains(&value) {
                     Ok(InterpreterOutput {
-                        stdout: self.stdout.clone(),
-                        stderr: self.stderr.clone(),
+                        stdout: self.stdout.captured(),
+                        stderr: self.stderr.captured(),
                         exit_status: value as i32,
                         runtime_diagnostic: None,
                     })
@@ -18376,8 +18454,8 @@ impl<'a> Interpreter<'a> {
                 }
             }
             (mir::ReturnType::Void, FunctionOutcome::Void) => Ok(InterpreterOutput {
-                stdout: self.stdout.clone(),
-                stderr: self.stderr.clone(),
+                stdout: self.stdout.captured(),
+                stderr: self.stderr.captured(),
                 exit_status: 0,
                 runtime_diagnostic: None,
             }),
@@ -18546,11 +18624,11 @@ impl<'a> Interpreter<'a> {
             Diagnostic::runtime_error(descriptor.type_name.clone(), message, span, outcome)
         };
         let rendered = render_runtime_diagnostic(self.program, &diagnostic);
-        let mut stderr = self.stderr.clone();
+        let mut stderr = self.stderr.captured();
         stderr.extend_from_slice(rendered.as_bytes());
         stderr.push(b'\n');
         Ok(InterpreterOutput {
-            stdout: self.stdout.clone(),
+            stdout: self.stdout.captured(),
             stderr,
             exit_status: 70,
             runtime_diagnostic: Some(diagnostic),
@@ -18772,11 +18850,11 @@ impl<'a> Interpreter<'a> {
         }
         let rendered = render_runtime_diagnostic(self.program, &diagnostic);
         let mut stderr = Vec::new();
-        stderr.extend_from_slice(&self.stderr);
+        stderr.extend_from_slice(&self.stderr.captured());
         stderr.extend_from_slice(rendered.as_bytes());
         stderr.push(b'\n');
         InterpreterOutput {
-            stdout: self.stdout.clone(),
+            stdout: self.stdout.captured(),
             stderr,
             exit_status: 101,
             runtime_diagnostic: Some(diagnostic),
@@ -20597,6 +20675,7 @@ mod tests {
             InterpreterLimits::default(),
             MirIo::default(),
             || Ok(0),
+            host::Streams::Captured,
         )
         .unwrap();
         let class = crate::class_layout::ClassId(0);

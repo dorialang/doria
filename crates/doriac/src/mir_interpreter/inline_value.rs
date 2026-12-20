@@ -283,6 +283,7 @@ function main(): void {
                 InterpreterLimits::default(),
                 MirIo::default(),
                 doria_time::monotonic_nanoseconds,
+                super::host::Streams::Captured,
             )
             .unwrap();
             interpreter
@@ -304,14 +305,14 @@ function main(): void {
             let code_text =
                 code.map_or_else(|| "absent\n".into(), |code| format!("code: {code}\n"));
             assert_eq!(
-                interpreter.stdout,
+                interpreter.stdout.captured(),
                 format!(
                     "{}\n{code_text}requested: true\n",
                     crate::compiler_known_concurrency::CANCELLATION_NOTIFICATION_FAILURE_MESSAGE
                 )
                 .as_bytes()
             );
-            assert!(interpreter.stderr.is_empty());
+            assert!(interpreter.stderr.captured().is_empty());
             assert!(interpreter.heap.is_empty());
             assert!(interpreter.cancellation_states.is_empty());
         }
@@ -370,6 +371,7 @@ function main(): void { let $source = new Source(); }
             InterpreterLimits::default(),
             MirIo::default(),
             doria_time::monotonic_nanoseconds,
+            super::host::Streams::Captured,
         )
         .unwrap();
         interpreter
@@ -648,6 +650,7 @@ function main(): void { let $source = new Source(); }
             InterpreterLimits::default(),
             MirIo::default(),
             doria_time::monotonic_nanoseconds,
+            super::host::Streams::Captured,
         )
         .unwrap();
         interpreter
@@ -706,6 +709,7 @@ function main(): void { let $source = new Source(); }
             InterpreterLimits::default(),
             MirIo::default(),
             doria_time::monotonic_nanoseconds,
+            super::host::Streams::Captured,
         )
         .unwrap();
         interpreter

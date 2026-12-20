@@ -1,7 +1,7 @@
 use crate::diagnostics::Diagnostic;
 use crate::source::Span;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatConversion {
     Display,
     Decimal,
@@ -26,7 +26,7 @@ impl FormatConversion {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatSpec {
     pub conversion: FormatConversion,
     pub width: Option<u32>,
@@ -35,7 +35,7 @@ pub struct FormatSpec {
     pub zero_pad: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum FormatPiece {
     Literal(String),
     Argument { index: u32, spec: FormatSpec },

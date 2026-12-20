@@ -1,21 +1,22 @@
 //! The interpreter as host of the native companion library (Decision 0148
 //! sections 22 and 23, entry ABI version 1).
 //!
-//! A program with unsafe regions runs each region as one call into its
-//! companion: the interpreter builds the library into the compiler cache,
-//! loads the shared runtime and then the library with the platform loader,
-//! and attaches its host record before the first region runs. A region
-//! entry receives the interpreter's frames as a native frame chain, so the
-//! Call Path matches the native one. Every host operation the companion
-//! calls back runs inside the frame suspended at the region entry, through
-//! the interpreter's own statement and terminator execution. A panic,
-//! whether the companion reports it to the panic sink or Doria code raises
-//! it during a host operation, renders as a native panic does and ends the
-//! process with status 101: neither side returns or runs cleanup.
+//! A program with unsafe regions runs in a host process of its own
+//! (`host`), where it runs each region as one call into its companion: the
+//! interpreter builds the library into the compiler cache, loads the shared
+//! runtime and then the library with the platform loader, and attaches its
+//! host record before the first region runs. A region entry receives the
+//! interpreter's frames as a native frame chain, so the Call Path matches
+//! the native one. Every host operation the companion calls back runs
+//! inside the frame suspended at the region entry, through the
+//! interpreter's own statement and terminator execution. A panic, whether
+//! the companion reports it to the panic sink or Doria code raises it
+//! during a host operation, renders as a native panic does and ends the
+//! host process with status 101 through the shared runtime's exit, as the
+//! runtime ends a native program: neither side returns or runs cleanup.
 
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard};
 
 use super::byte_region::RegionSource;
 use super::foreign_aggregate::InlineStorage;
@@ -29,10 +30,6 @@ use crate::diagnostics::{
 };
 use crate::mir;
 use crate::source::Span;
-
-/// One shared runtime holds one attached host and one Doria thread, so the
-/// interpretations of one process that run a companion take turns.
-static COMPANION_TURN: Mutex<()> = Mutex::new(());
 
 /// `DrStackFrameV2`, the native frame a region entry links to.
 #[repr(C)]
@@ -102,7 +99,6 @@ pub(super) struct LoadedCompanion {
     /// which the host reads and writes memory a foreign library owns.
     byte_copy: ByteCopy,
     foreign_call_record: *const *const StackFrame,
-    _turn: MutexGuard<'static, ()>,
 }
 
 /// A region call in progress: the companion region, the depth of the host
@@ -284,14 +280,14 @@ impl Record {
 
 impl LoadedCompanion {
     /// Builds the companion of `program` into the compiler cache, loads the
-    /// shared runtime and then the library, and attaches the host.
+    /// shared runtime and then the library, and attaches the host. The
+    /// shared runtime holds one attached host and one Doria thread, so a
+    /// process loads a companion once: only the host process of one
+    /// interpretation loads one.
     pub(super) fn load(
         program: &mir::Program,
         linking: &crate::native_link::NativeLinking,
     ) -> Result<Self, InterpreterError> {
-        let turn = COMPANION_TURN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let published = crate::native_companion::cached(
             program,
             crate::backend::NativeProfile::Fast,
@@ -347,6 +343,12 @@ impl LoadedCompanion {
                 .map_err(loading)?;
         let byte_copy = crate::native_loader::symbol(runtime, crate::native_abi::BYTE_REGION_COPY)
             .map_err(loading)?;
+        let exit = crate::native_loader::symbol(runtime, "dr_v1_exit_process").map_err(loading)?;
+        // SAFETY: the shared runtime exports its process exit with this
+        // signature.
+        super::host::record_runtime_exit(unsafe {
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> !>(exit)
+        });
         let mut host = Box::new(HostRecord {
             call: host_call,
             panic: host_panic,
@@ -354,7 +356,7 @@ impl LoadedCompanion {
         });
         // SAFETY: the shared runtime exports the attachment with this
         // signature; the record outlives every region call of this
-        // interpretation, which holds the process's companion turn.
+        // interpretation, the only one its host process runs.
         unsafe {
             let attach =
                 std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut HostRecord)>(attach);
@@ -372,7 +374,6 @@ impl LoadedCompanion {
             // SAFETY: the shared runtime exports it with this signature.
             byte_copy: unsafe { std::mem::transmute::<*mut c_void, ByteCopy>(byte_copy) },
             foreign_call_record: foreign_call_record.cast_const().cast(),
-            _turn: turn,
         })
     }
 
@@ -1610,7 +1611,8 @@ impl<'program> Interpreter<'program> {
 
     /// Steps the interpreter until the frame at `depth` has no tasks left
     /// and `done` holds for it. Nothing inside a region call can return to
-    /// the companion with a failure, so a panic or an exit ends the process.
+    /// the companion with a failure, so a panic or an exit ends the host
+    /// process.
     fn run_host_site(
         &mut self,
         depth: usize,
@@ -1626,17 +1628,19 @@ impl<'program> Interpreter<'program> {
             match self.step()? {
                 StepOutcome::Continue => {}
                 StepOutcome::RuntimePanic(event) => {
+                    self.terminal_ending();
                     let output = self.runtime_panic_output(event);
-                    end_process(output);
+                    self.end_host_process(output, super::host::Ending::Runtime);
                 }
                 StepOutcome::CleanExit => {
+                    self.terminal_ending();
                     let output = InterpreterOutput {
-                        stdout: self.stdout.clone(),
-                        stderr: self.stderr.clone(),
+                        stdout: self.stdout.captured(),
+                        stderr: self.stderr.captured(),
                         exit_status: 0,
                         runtime_diagnostic: None,
                     };
-                    end_process(output);
+                    self.end_host_process(output, super::host::Ending::Runtime);
                 }
                 StepOutcome::EntryReturned(_) => {
                     return Err(InterpreterError::new(
@@ -1725,25 +1729,18 @@ impl<'program> Interpreter<'program> {
     }
 }
 
-/// Writes the program's output, then its report, to the process's streams
-/// and ends the process with the output's status.
-fn end_process(output: InterpreterOutput) -> ! {
-    use std::io::Write;
-    let mut stdout = std::io::stdout();
-    let _ = stdout.write_all(&output.stdout);
-    let _ = stdout.flush();
-    let mut stderr = std::io::stderr();
-    let _ = stderr.write_all(&output.stderr);
-    let _ = stderr.flush();
-    std::process::exit(output.exit_status)
-}
-
-/// Ends the process after an interpreter failure inside a region call,
-/// which cannot return to the companion.
-fn end_with_failure(error: InterpreterError) -> ! {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "MIR interpreter failure: {error}");
-    std::process::abort()
+impl Interpreter<'_> {
+    /// Ends the host process from inside a region call, which cannot
+    /// return to the companion: writes what is left of the program's
+    /// output and the host's report with the interpreter's files and trace,
+    /// then exits as `ending` says.
+    pub(super) fn end_host_process(
+        &self,
+        output: InterpreterOutput,
+        ending: super::host::Ending,
+    ) -> ! {
+        super::host::end(output, self.files.clone(), self.io_trace.clone(), ending)
+    }
 }
 
 /// `host->call`: runs a host operation for the interpreter the record serves.
@@ -1757,7 +1754,8 @@ unsafe extern "C" fn host_call(
     // not touch it until the entry returns.
     let interpreter = &mut *(*host).interpreter.cast::<Interpreter<'static>>();
     if let Err(error) = interpreter.host_operation(operation, arguments, results) {
-        end_with_failure(error);
+        // An interpreter failure cannot return to the companion either.
+        super::host::fail(error);
     }
     0
 }
@@ -1773,7 +1771,7 @@ unsafe extern "C" fn host_panic(
     facts: *const RuntimeFactRecord,
     fact_count: usize,
 ) {
-    let interpreter = &*(*host).interpreter.cast::<Interpreter<'static>>();
+    let interpreter = &mut *(*host).interpreter.cast::<Interpreter<'static>>();
     let text = |data: *const u8, length: usize| {
         if data.is_null() || length == 0 {
             String::new()
@@ -1800,6 +1798,7 @@ unsafe extern "C" fn host_panic(
             }
         })
         .collect();
+    interpreter.terminal_ending();
     let output = interpreter.companion_panic_output(frame, &code, message, facts);
-    end_process(output)
+    interpreter.end_host_process(output, super::host::Ending::Runtime)
 }

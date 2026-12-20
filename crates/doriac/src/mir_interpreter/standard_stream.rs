@@ -125,6 +125,9 @@ impl Interpreter<'_> {
             }
             mir::StandardIoStream::Error => (IoTarget::StandardError, self.io_faults.stderr_write),
         };
+        if reading {
+            self.demand_input(host::InputDemand::Read(region.length));
+        }
         let queued =
             reading && (self.stdin_buffered_end > self.stdin_cursor || self.stdin_eof_observed);
         let requested = if reading {
@@ -154,9 +157,9 @@ impl Interpreter<'_> {
             } else {
                 let written = self.region_bytes(region, count)?;
                 if stream == mir::StandardIoStream::Error {
-                    self.stderr.extend(written);
+                    self.stderr.extend_from_slice(&written);
                 } else {
-                    self.stdout.extend(written);
+                    self.stdout.extend_from_slice(&written);
                 }
             }
         }

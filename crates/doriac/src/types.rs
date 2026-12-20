@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 /// Access retained by a promoted non-owning field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RetainedFieldAccess {
     Readonly,
     Writable,
@@ -777,7 +777,9 @@ pub struct SemanticFunctionType<T> {
     pub return_borrow: Option<FunctionReturnBorrow>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum RetainedLifetime {
     /// The source is observed only while the returned value is used.
     LastUse,
@@ -799,7 +801,9 @@ impl RetainedLifetime {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum ReturnBorrowKind {
     /// The returned value itself is lent by the source; callers do not own it.
     Value,
@@ -1044,7 +1048,9 @@ impl SharedHandleKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum ByteRegionKind {
     Readonly,
     Writable,

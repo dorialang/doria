@@ -149,7 +149,7 @@ impl CTarget {
 }
 
 /// A C scalar: what one FFI-safe value that is not an aggregate occupies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CScalar {
     Integer {
         bytes: u8,
@@ -210,7 +210,7 @@ impl CTarget {
 }
 
 /// The C layout of an FFI-safe type.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CType {
     Scalar(CScalar),
     Record(Arc<CRecord>),
@@ -266,7 +266,7 @@ impl CType {
 }
 
 /// A foreign struct or union laid out by the target C rules.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CRecord {
     pub kind: ForeignAggregateKind,
     pub fields: Vec<CField>,
@@ -274,7 +274,7 @@ pub struct CRecord {
     pub align: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CField {
     pub offset: u64,
     pub ty: CType,

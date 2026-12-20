@@ -5,10 +5,14 @@ use crate::numeric::IntegerValue;
 use crate::source::{SourceId, Span};
 use crate::types::{ClassType, ResolvedType, TypeId, TypeRef};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct BindingId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct ClosureId {
     pub source: SourceId,
     pub start: usize,
@@ -298,7 +302,7 @@ pub enum BorrowSource {
     Parameter(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReceiverMode {
     Readonly,
     Writable,

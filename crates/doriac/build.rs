@@ -121,7 +121,7 @@ fn main() {
     // Letting cargo resolve the runtime removes the guess rather than improving
     // it. Cargo knows the features `doria-rt` declares and the explicitly
     // requested profile, and it writes each archive to exactly one path.
-    let runtime_target_dir = runtime_target_dir(&out_dir);
+    let runtime_target_dir = nested_runtime_target(&out_dir, &repository_dir, "doria-rt");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     for profile in ["debug", "release"] {
         let output = out_dir.join("doria-rt").join(profile).join(filename);
@@ -149,7 +149,7 @@ fn main() {
     // CRT then provides. Its own target directory keeps the two feature
     // sets from rebuilding each other.
     if target.contains("windows") {
-        let crt_target_dir = runtime_target_dir.with_file_name("doria-rt-crt");
+        let crt_target_dir = nested_runtime_target(&out_dir, &repository_dir, "doria-rt-crt");
         for profile in ["debug", "release"] {
             let output = out_dir
                 .join("doria-rt")
@@ -207,7 +207,19 @@ fn main() {
 /// avoiding another complete target tree below Cargo's already-deep `OUT_DIR`.
 /// The latter reaches Windows' legacy 260-character boundary in ordinary
 /// source checkout paths before a dependency build script can be linked.
-fn runtime_target_dir(out_dir: &Path) -> PathBuf {
+///
+/// The directory belongs to one source tree. Cargo names the units of a
+/// workspace member by its path relative to the workspace root, so two
+/// checkouts of this repository that share a target directory produce
+/// identically named runtime units and decide freshness by comparing
+/// modification times. A shared nested target therefore let one checkout's
+/// build reuse rlibs compiled from another checkout's sources, carrying that
+/// checkout's source paths into the bundled archive. Keying the directory by
+/// the canonical source root gives every checkout its own runtime build, and a
+/// marker file names the source tree a directory was built from. Directories
+/// left behind by removed checkouts are ordinary build state below the target
+/// directory, which `cargo clean` reclaims with the rest of it.
+fn nested_runtime_target(out_dir: &Path, repository_dir: &Path, name: &str) -> PathBuf {
     let profile_dir = out_dir
         .parent()
         .and_then(Path::parent)
@@ -220,7 +232,32 @@ fn runtime_target_dir(out_dir: &Path) -> PathBuf {
         )
     });
 
-    target_or_triple_dir.join("doria-rt")
+    let source_root = std::fs::canonicalize(repository_dir).unwrap_or_else(|error| {
+        panic!(
+            "canonicalizing the source root {}: {error}",
+            repository_dir.display()
+        )
+    });
+    let source_identity = source_root.to_string_lossy();
+    let key = &sha256_hex(source_identity.as_bytes())[..16];
+    let directory = target_or_triple_dir.join(name).join(key);
+    std::fs::create_dir_all(&directory).unwrap_or_else(|error| {
+        panic!(
+            "creating the nested runtime target {}: {error}",
+            directory.display()
+        )
+    });
+    let marker = directory.join("source-root.txt");
+    let recorded = format!("{source_identity}\n");
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(recorded.as_str()) {
+        std::fs::write(&marker, recorded).unwrap_or_else(|error| {
+            panic!(
+                "recording the source root of {}: {error}",
+                directory.display()
+            )
+        });
+    }
+    directory
 }
 
 /// One kind of runtime artifact the compiler carries.

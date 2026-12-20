@@ -228,7 +228,7 @@ impl ReadinessFunction {
 
 /// Nominal callback capabilities follow compiler-owned declaration identity,
 /// including an inherited requirement redeclared by an authored interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamOperation {
     Read,
     Write,
@@ -334,7 +334,7 @@ pub fn transfer_group_function(declaration: crate::source::Span) -> Option<Trans
 /// Runtime operations of `Child`, a runtime-owned value (Decision 0110,
 /// Child Process Declarations). It holds the child's handle and its three
 /// pipe objects; the resolving methods are authored Doria over these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessFunction {
     Launch,
     /// Writable borrows of the owner's pipe objects.

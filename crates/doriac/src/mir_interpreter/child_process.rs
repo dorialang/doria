@@ -8,6 +8,30 @@ use super::*;
 use crate::compiler_known_io::{IoErrorReason, IoOperation, IoTarget};
 use crate::compiler_known_stream::ProcessFunction;
 
+/// The cleanup policy cases by index, as `MirIoTrace::cleanups` names them.
+const CLEANUP_POLICIES: [&str; 3] = ["Wait", "Terminate", "Detach"];
+
+/// `MirIoTrace::cleanups` read back from its serialized form.
+pub(super) fn deserialize_cleanup_policies<'de, D>(
+    deserializer: D,
+) -> Result<Vec<&'static str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Vec<std::borrow::Cow<'de, str>> as serde::Deserialize>::deserialize(deserializer)?
+        .into_iter()
+        .map(|name| {
+            CLEANUP_POLICIES
+                .iter()
+                .copied()
+                .find(|policy| *policy == name)
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!("`{name}` is not a cleanup policy"))
+                })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChildStream {
     Input,
@@ -410,11 +434,7 @@ impl Interpreter<'_> {
         if child.released || child.status.is_some() {
             return Ok(());
         }
-        let policy = match child.cleanup {
-            0 => "Wait",
-            1 => "Terminate",
-            _ => "Detach",
-        };
+        let policy = CLEANUP_POLICIES[child.cleanup.min(2)];
         match child.cleanup {
             0 if !child.exited() => {
                 return Err(InterpreterError::new(

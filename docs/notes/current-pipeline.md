@@ -13,6 +13,28 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Stage 40c, the interpreter's host process, 2026-12-19 (Decision 0148,
+  Amendment: Own Host Process For The Interpreter). The interpreter runs
+  a program with a native companion in a `doriac interpreter-host` child
+  process (`mir_interpreter::host`): the caller writes the validated MIR,
+  limits and I/O settings to a request file as JSON (every MIR type
+  derives `serde`; maps keyed by pairs and structs travel as entry lists
+  through `map_entries`), feeds standard input through a pipe and reads
+  the host's standard output and error, which carry Doria and C output
+  in native order. The host writes Doria output to its descriptors as the
+  program writes, reads standard input as the program asks for it, and
+  reports the exit status, runtime diagnostic, files and I/O trace in a
+  report file. A returning entry exits through C's `exit`; a panic or a
+  closed stream ends through the shared runtime's `dr_v1_exit_process`.
+  A panic raised on a thread other than the one running Doria code
+  (P1706) never reaches the host: the shared runtime reports it and ends
+  the process as natively, so the caller gets status 101 and the
+  runtime's report on standard error with no interpreter diagnostic.
+  Programs without unsafe code run in the calling process.
+  `Interpreter::new` loads a companion only in a host, so the companion
+  turn lock is gone. `doriac` registers itself as the host; tests
+  register `CARGO_BIN_EXE_doriac` through `tests/common/interpreter_host.rs`.
+  Spawn, pipes and the report file were run on Linux only.
 - Stage 40c slice 2, PHP output from validated MIR, 2026-12-18 (Decision
   0148, Amendment: PHP Output From Validated MIR). `codegen_php::from_mir`
   writes PHP from validated MIR, and `backend::emit_php` uses it:
