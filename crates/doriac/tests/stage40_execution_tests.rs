@@ -3633,12 +3633,10 @@ function main(): void
     }
 }
 
+/// A program whose C library starts a thread of its own with `work` as its
+/// entry, then waits for it. POSIX threads on Unix.
 #[cfg(unix)]
-#[test]
-fn a_callback_on_another_thread_panics_with_p1706() {
-    // Decision 0148 section 13: C may call a C-callable function only on the
-    // thread running Doria code.
-    let source = "use Doria\\Std\\Ffi\\{Opaque, Pointer, WritablePointer};
+const CALLBACK_ON_ANOTHER_THREAD: &str = "use Doria\\Std\\Ffi\\{Opaque, Pointer, WritablePointer};
 
 extern \"C\" function work(?WritablePointer<Opaque> $context): ?WritablePointer<Opaque>
 {
@@ -3667,8 +3665,50 @@ function main(): void
     echo \"joined\";
 }
 ";
+
+/// The same program on Windows, through the kernel's own threads.
+#[cfg(windows)]
+const CALLBACK_ON_ANOTHER_THREAD: &str = "use Doria\\Std\\Ffi\\{Opaque, Pointer, WritablePointer};
+
+extern \"C\" function work(?WritablePointer<Opaque> $context): uint32
+{
+    return 0;
+}
+
+extern \"C\"
+{
+    /** @safety `$start` stays callable while the thread runs. */
+    function CreateThread(?Pointer<Opaque> $attributes, uint64 $stackSize,
+        extern \"C\" function(?WritablePointer<Opaque>): uint32 $start,
+        ?WritablePointer<Opaque> $context, uint32 $flags,
+        ?WritablePointer<uint32> $threadId): ?WritablePointer<Opaque>;
+
+    /** @safety `$handle` is an open thread handle. */
+    function WaitForSingleObject(WritablePointer<Opaque> $handle, uint32 $milliseconds): uint32;
+
+    /** @safety `$handle` is open and is not used again. */
+    function CloseHandle(WritablePointer<Opaque> $handle): int32;
+}
+
+function main(): void
+{
+    unsafe {
+        ?WritablePointer<Opaque> $thread = CreateThread(null, 0, work, null, 0, null);
+        if ($thread is WritablePointer<Opaque>) {
+            WaitForSingleObject($thread, 4294967295);
+            CloseHandle($thread);
+        }
+    }
+    echo \"joined\";
+}
+";
+
+#[test]
+fn a_callback_on_another_thread_panics_with_p1706() {
+    // Decision 0148 section 13: C may call a C-callable function only on the
+    // thread running Doria code.
     assert_panics_reported_by(
-        source,
+        CALLBACK_ON_ANOTHER_THREAD,
         "P1706",
         "C Called Doria From Another Thread",
         PanicReporter::Runtime,
