@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -15,6 +16,8 @@ mod execution_directory;
 mod fixture_linking;
 #[path = "common/interpreter_host.rs"]
 mod interpreter_host;
+#[path = "common/worker_pool.rs"]
+mod worker_pool;
 use execution_directory::ExecutionDirectory;
 use fixture_linking::read_linking;
 
@@ -141,23 +144,36 @@ fn manifest_covers_every_native_example() {
     assert_eq!(covered, packages);
 }
 
-#[test]
-fn interpreter_matches_every_durable_io_fixture() {
-    let workspace = workspace_root();
-    for relative_path in manifest_paths() {
-        let fixture = IoFixture::load(&workspace, &relative_path);
-        if !fixture.runs_on_this_system() {
-            continue;
-        }
-        let mir = lower_manifest_entry(&workspace, &relative_path);
-        let interpreted = fixture.interpret(&mir, &relative_path);
-        fixture.assert_expected(&relative_path, &interpreted);
-    }
+/// Runs `check` on every case, a few at once, and fails naming every case
+/// whose check failed, with its failure.
+fn check_each(cases: &[String], check: impl Fn(&str) + Sync) {
+    let failures = worker_pool::map(cases, |case| {
+        panic::catch_unwind(AssertUnwindSafe(|| check(case)))
+            .err()
+            .map(|payload| {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("the check panicked without a message");
+                format!("{case}: {message}")
+            })
+    })
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases failed\n\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n\n")
+    );
 }
 
 /// `DORIA_PARITY_SHARD=index/count` keeps every `count`-th manifest entry
-/// starting at `index`, so a run under a time cap can split the matrix across
-/// invocations; unset keeps every entry.
+/// starting at `index`, so a run under a time cap can split the manifest
+/// across invocations; unset keeps every entry.
 fn shard(paths: impl IntoIterator<Item = String>) -> Vec<String> {
     let paths = paths.into_iter();
     let Some(value) = std::env::var_os("DORIA_PARITY_SHARD") else {
@@ -178,36 +194,43 @@ fn shard(paths: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// Every manifest entry lowers once. The interpreter's run must match the
+/// entry's fixture, and each enabled native profile's run must match the
+/// interpreter's. Without a host linker the interpreter's runs are still
+/// checked.
 #[test]
 fn interpreter_cranelift_and_enabled_llvm_match_for_the_durable_native_manifest() {
-    if !host_linker_is_available() {
+    let native_runs = host_linker_is_available();
+    if !native_runs {
         let message = format!("native parity requires host linker {}", host_linker());
         if std::env::var_os("CI").is_some() {
             panic!("{message}; CI must not skip the parity matrix");
         }
         eprintln!("{message}; skipping local executable parity");
-        return;
     }
 
     let workspace = workspace_root();
-    for relative_path in shard(manifest_paths()) {
-        let fixture = IoFixture::load(&workspace, &relative_path);
+    check_each(&shard(manifest_paths()), |relative_path| {
+        let fixture = IoFixture::load(&workspace, relative_path);
         if !fixture.runs_on_this_system() {
-            continue;
+            return;
         }
-        let mir = lower_manifest_entry(&workspace, &relative_path);
-        let interpreted = fixture.interpret(&mir, &relative_path);
-        fixture.assert_expected(&relative_path, &interpreted);
+        let mir = lower_manifest_entry(&workspace, relative_path);
+        let interpreted = fixture.interpret(&mir, relative_path);
+        fixture.assert_expected(relative_path, &interpreted);
+        if !native_runs {
+            return;
+        }
 
         for &profile in NativeProfile::AVAILABLE {
             let (backend, label) = match profile {
                 NativeProfile::Fast => ("Cranelift", "Cranelift fast"),
                 NativeProfile::Release => ("LLVM", "LLVM release"),
             };
-            let native = compile_and_run(&mir, profile, &relative_path, backend, &fixture);
-            assert_matches_interpreter(&relative_path, label, Some(profile), &interpreted, &native);
+            let native = compile_and_run(&mir, profile, relative_path, backend, &fixture);
+            assert_matches_interpreter(relative_path, label, Some(profile), &interpreted, &native);
         }
-    }
+    });
 }
 
 /// PHP output of every fixture whose `php_output` file states it (Decision
@@ -337,8 +360,8 @@ fn interpreter_cranelift_and_enabled_llvm_match_for_native_closures() {
     }
 
     let root = native_closure_fixture_root();
-    for name in native_closure_fixture_names() {
-        let fixture_root = root.join(&name);
+    check_each(&native_closure_fixture_names(), |name| {
+        let fixture_root = root.join(name);
         let source_path = fixture_root.join("source.doria");
         let source = fs::read_to_string(&source_path)
             .unwrap_or_else(|error| panic!("failed to read native closure {name}: {error}"));
@@ -352,7 +375,7 @@ fn interpreter_cranelift_and_enabled_llvm_match_for_native_closures() {
             doriac::mir_interpreter::MirIo::default(),
         )
         .unwrap_or_else(|error| panic!("interpreter rejected native closure {name}: {error}"));
-        fixture.assert_expected(&name, &interpreted);
+        fixture.assert_expected(name, &interpreted);
 
         for profile in native_closure_profiles(&fixture_root) {
             if !profile.is_available() {
@@ -362,10 +385,10 @@ fn interpreter_cranelift_and_enabled_llvm_match_for_native_closures() {
                 NativeProfile::Fast => "Cranelift",
                 NativeProfile::Release => "LLVM",
             };
-            let native = compile_and_run(&mir, profile, &name, backend, &fixture);
-            assert_matches_interpreter(&name, backend, Some(profile), &interpreted, &native);
+            let native = compile_and_run(&mir, profile, name, backend, &fixture);
+            assert_matches_interpreter(name, backend, Some(profile), &interpreted, &native);
         }
-    }
+    });
 }
 
 #[test]

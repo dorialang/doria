@@ -15,12 +15,12 @@
 
 #[path = "common/execution_directory.rs"]
 mod execution_directory;
+#[path = "common/worker_pool.rs"]
+mod worker_pool;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use doriac::backend::{self, BackendOutput, BackendTarget};
@@ -211,29 +211,8 @@ fn php_output_runs_every_program_as_native_output_does() {
         .collect::<Vec<_>>();
     // Building native output dominates the time; a few programs compile at
     // once.
-    let next = AtomicUsize::new(0);
-    let outcomes = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .clamp(1, 3);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some((path, display)) = programs.get(index) else {
-                    break;
-                };
-                let outcome = compare(path);
-                outcomes
-                    .lock()
-                    .expect("outcomes")
-                    .push((display.clone(), outcome));
-            });
-        }
-    });
-    let mut outcomes = outcomes.into_inner().expect("outcomes");
-    outcomes.sort_by(|left, right| left.0.cmp(&right.0));
-    for (display, outcome) in outcomes {
+    let outcomes = worker_pool::map(&programs, |(path, _)| compare(path));
+    for ((_, display), outcome) in programs.into_iter().zip(outcomes) {
         match outcome {
             Outcome::Skipped(reason) => skipped.push(format!("{display}: {reason}")),
             Outcome::Same => same.push(display),

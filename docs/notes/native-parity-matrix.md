@@ -3,6 +3,10 @@
 Documentation role: working note.
 
 Source of truth for sequencing remains `docs/doria-end-to-end-plan.md`. The durable executable manifest is `crates/doriac/tests/fixtures/native_parity_examples.txt`. The differential test reads that manifest, executes each finite source through the MIR interpreter, Cranelift fast profile, and LLVM release profile, and compares exact stdout bytes, stderr bytes, and process status.
+It lowers each entry once for all of them and runs up to three entries at a
+time; a failing run names every entry that failed with its failure.
+`DORIA_PARITY_SHARD=index/count` keeps every `count`-th entry from `index`, to
+split the manifest across runs.
 
 The manifest also runs the entry source of every package under
 `examples/ffi`. A fixture's `link` file in `crates/doriac/tests/fixtures/native_io/`
