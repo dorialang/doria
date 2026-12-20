@@ -7,6 +7,16 @@ mod interpreter_host;
 use doria_diagnostic_catalogue::explanations::ENTRY_SOURCES;
 use doriac::diagnostic_entries::{self, LookupError};
 
+/// Runtime codes the shared runtime reports itself, as native code does,
+/// because they are raised on a thread other than the one running Doria
+/// code, where no host runs (Decision 0148 section 23). The interpreter's
+/// run of such an example ends with status 101 and the runtime's report on
+/// standard error, and carries no diagnostic of its own.
+const RUNTIME_REPORTED_CODES: &[&str] = &[
+    // C called a C-callable function on a thread of its own.
+    "P1706",
+];
+
 /// Language codes that no single file can show as its first error. Each is
 /// here for a stated reason; any other language, lexical or syntax code must
 /// have an example program.
@@ -160,6 +170,22 @@ fn check_entry(entry: &doria_diagnostic_catalogue::explanations::DiagnosticEntry
         interpreter_host::register();
         let output = doriac::mir_interpreter::interpret(&program)
             .unwrap_or_else(|error| panic!("{code}: its example could not be run: {error}"));
+        if RUNTIME_REPORTED_CODES.contains(&code) {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.exit_status == 101 && output.runtime_diagnostic.is_none(),
+                "{code}: the runtime reports this panic itself: {output:?}"
+            );
+            assert!(
+                stderr.contains(&format!("[{code}]")),
+                "{code}: its example ends with {stderr}"
+            );
+            assert!(
+                stderr.contains(entry.title) == entry.title_is_fixed,
+                "{code}: the entry's `Title:` line does not match the report: {stderr}"
+            );
+            return;
+        }
         let raised = output.runtime_diagnostic.unwrap_or_else(|| {
             panic!("{code}: its example runs to the end without a runtime diagnostic")
         });
