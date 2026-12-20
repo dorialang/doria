@@ -435,6 +435,9 @@ examples/native/main_unsafe_host_places.doria
 examples/native/main_ffi_boundary_conversion_panic.doria
 examples/native/main_ffi_array_field_length_panic.doria
 examples/native/main_ffi_string_nul_panic.doria
+examples/native/main_ffi_misaligned_pointer_panic.doria
+examples/native/main_ffi_pointer_offset_panic.doria
+examples/native/main_ffi_callback_thread_panic.doria
 # Foreign function interface example packages run through their entry
 # source, linking the native libraries their fixture's `link` file names.
 examples/ffi/zlib/src/main.doria

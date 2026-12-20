@@ -1,0 +1,22 @@
+Panic[P1706]: C Called Doria From Another Thread
+
+Where
+examples/native/main_ffi_callback_thread_panic.doria · line 9 · work
+
+  9      extern "C" function work(?WritablePointer<Opaque> $context): ?WritablePointer<Opaque>
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+         Called From Another Thread
+ 10      {
+         ^
+ 11          return $context;
+         ^^^^^^^^^^^^^^^^^^^^
+ 12      }
+         ^
+
+Why
+C called this `extern "C"` function on a thread that is not running the program's Doria code. Doria values are not shared between threads, so the function cannot run there.
+
+Call Path
+work · examples/native/main_ffi_callback_thread_panic.doria:9
+
+Process Exited With Status 101

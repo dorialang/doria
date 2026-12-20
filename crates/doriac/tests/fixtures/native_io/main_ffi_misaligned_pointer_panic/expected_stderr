@@ -1,0 +1,16 @@
+Panic[P1702]: Pointer Access Is Misaligned
+
+Where
+examples/native/main_ffi_misaligned_pointer_panic.doria · line 19 · main
+
+ 19                  echo $pointer->read();
+                          ^^^^^^^^^^^^^^^^
+                          Misaligned Access Here
+
+Why
+An aligned pointer read or write needs an address that is a multiple of the pointee's alignment.
+
+Call Path
+main · examples/native/main_ffi_misaligned_pointer_panic.doria:19
+
+Process Exited With Status 101

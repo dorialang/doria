@@ -1,0 +1,16 @@
+Panic[P1703]: Pointer Arithmetic Left The Address Space
+
+Where
+examples/native/main_ffi_pointer_offset_panic.doria · line 19 · main
+
+ 19                  echo $pointer->offset(steps())->address;
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+                          Address Out Of Range Here
+
+Why
+The offset moves the address past either end of the address space or to zero, which no pointer holds.
+
+Call Path
+main · examples/native/main_ffi_pointer_offset_panic.doria:19
+
+Process Exited With Status 101

@@ -1,0 +1,22 @@
+// Pointer arithmetic stays inside the address space and never reaches
+// address zero, which no `Pointer<T>` holds. Stepping two `int64`
+// elements back from address 16 lands on zero, so the offset panics with
+// P1703 inside the unsafe region.
+
+use Doria\Std\Ffi\Pointer;
+
+function steps(): int
+{
+    return -2;
+}
+
+function main(): void
+{
+    echo "before\n";
+    unsafe {
+        ?Pointer<int64> $pointer = Pointer::fromAddress(16);
+        if ($pointer != null) {
+            echo $pointer->offset(steps())->address;
+        }
+    }
+}

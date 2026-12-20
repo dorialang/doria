@@ -1,0 +1,3 @@
+# The program starts a thread through POSIX threads, which Windows lacks.
+linux
+macos

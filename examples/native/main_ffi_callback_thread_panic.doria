@@ -1,0 +1,35 @@
+// C may call a C-callable function only on the thread running Doria code.
+// Here a C library starts a thread of its own whose entry is `work`, so
+// the call panics with P1706 before `work` runs, and the shared runtime
+// reports it. The program uses POSIX threads, so it runs on Linux and
+// macOS.
+
+use Doria\Std\Ffi\{Opaque, Pointer, WritablePointer};
+
+extern "C" function work(?WritablePointer<Opaque> $context): ?WritablePointer<Opaque>
+{
+    return $context;
+}
+
+extern "C"
+{
+    /** @safety `$thread` is writable for one `pthread_t`. */
+    function pthread_create(WritablePointer<uint64> $thread, ?Pointer<Opaque> $attributes,
+        extern "C" function(?WritablePointer<Opaque>): ?WritablePointer<Opaque> $start,
+        ?WritablePointer<Opaque> $context): int32;
+
+    /** @safety `$thread` came from `pthread_create` and was not joined. */
+    function pthread_join(uint64 $thread, ?WritablePointer<Opaque> $result): int32;
+}
+
+function main(): void
+{
+    echo "before\n";
+    writable uint64 $thread = 0;
+    unsafe {
+        if (pthread_create(WritablePointer::to($thread), null, work, null) == 0) {
+            pthread_join($thread, null);
+        }
+    }
+    echo "joined\n";
+}

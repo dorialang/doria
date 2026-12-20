@@ -145,8 +145,11 @@ fn manifest_covers_every_native_example() {
 fn interpreter_matches_every_durable_io_fixture() {
     let workspace = workspace_root();
     for relative_path in manifest_paths() {
-        let mir = lower_manifest_entry(&workspace, &relative_path);
         let fixture = IoFixture::load(&workspace, &relative_path);
+        if !fixture.runs_on_this_system() {
+            continue;
+        }
+        let mir = lower_manifest_entry(&workspace, &relative_path);
         let interpreted = fixture.interpret(&mir, &relative_path);
         fixture.assert_expected(&relative_path, &interpreted);
     }
@@ -188,8 +191,11 @@ fn interpreter_cranelift_and_enabled_llvm_match_for_the_durable_native_manifest(
 
     let workspace = workspace_root();
     for relative_path in shard(manifest_paths()) {
-        let mir = lower_manifest_entry(&workspace, &relative_path);
         let fixture = IoFixture::load(&workspace, &relative_path);
+        if !fixture.runs_on_this_system() {
+            continue;
+        }
+        let mir = lower_manifest_entry(&workspace, &relative_path);
         let interpreted = fixture.interpret(&mir, &relative_path);
         fixture.assert_expected(&relative_path, &interpreted);
 
@@ -217,6 +223,9 @@ fn php_output_runs_or_reports_the_fixtures_that_state_it() {
         let Some(expected) = fixture.php_output.clone() else {
             continue;
         };
+        if !fixture.runs_on_this_system() {
+            continue;
+        }
         let source = fs::read_to_string(workspace.join(&relative_path)).unwrap_or_else(|error| {
             panic!("failed to read parity source {relative_path}: {error}")
         });
@@ -715,6 +724,35 @@ fn read_php_output(path: &Path) -> Option<PhpOutput> {
     })
 }
 
+/// A fixture's `systems` file: the systems its program runs on, one of
+/// `linux`, `macos` or `windows` per line, named as `link` files name them,
+/// for a program that uses a system interface the others lack. `None` when
+/// the fixture has no such file.
+fn read_systems(path: &Path) -> Option<BTreeSet<String>> {
+    let bytes = read_optional(path)?;
+    let text = std::str::from_utf8(&bytes)
+        .unwrap_or_else(|_| panic!("{} should be UTF-8", path.display()));
+    let systems = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|system| {
+            assert!(
+                matches!(system, "linux" | "macos" | "windows"),
+                "{}: `{system}` should be `linux`, `macos` or `windows`",
+                path.display()
+            );
+            system.to_string()
+        })
+        .collect::<BTreeSet<_>>();
+    assert!(
+        !systems.is_empty(),
+        "{} should name at least one system",
+        path.display()
+    );
+    Some(systems)
+}
+
 fn native_closure_fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_closures")
 }
@@ -855,6 +893,9 @@ struct IoFixture {
     /// What PHP output does with the program, from the fixture's
     /// `php_output` file; a fixture without one is not built for PHP here.
     php_output: Option<PhpOutput>,
+    /// The systems the program runs on, from the fixture's `systems` file;
+    /// a fixture without one runs on every system.
+    systems: Option<BTreeSet<String>>,
 }
 
 /// What PHP output does with a fixture's program.
@@ -892,8 +933,18 @@ impl IoFixture {
         Self {
             linking: read_linking(&root.join("link"), &directory),
             php_output: read_php_output(&root.join("php_output")),
+            systems: read_systems(&root.join("systems")),
             ..Self::load_root(&root)
         }
+    }
+
+    /// Whether the fixture's program runs on the system running the tests,
+    /// as its `systems` file states. Every other run of the manifest skips
+    /// it; `manifest_covers_every_native_example` still requires it.
+    fn runs_on_this_system(&self) -> bool {
+        self.systems
+            .as_ref()
+            .is_none_or(|systems| systems.contains(std::env::consts::OS))
     }
 
     /// Runs `mir` in the interpreter with the fixture's input, files,

@@ -10,6 +10,10 @@ gives each host's `--link-*` flags for the native libraries its source names,
 and the interpreter's companion library and both native profiles link with
 them. A fixture's `php_output` file states whether PHP output builds and runs
 the source as the interpreter does (`runs`) or the first diagnostic code it reports.
+A fixture's `systems` file names the systems (`linux`, `macos`, `windows`) its
+source runs on, for a source that uses a system interface the others lack, such
+as POSIX threads in `main_ffi_callback_thread_panic`; the matrix skips it
+elsewhere, and the manifest still lists it.
 
 Stage 30e adds the focused closure manifest at
 `crates/doriac/tests/fixtures/native_closures/manifest.txt`. Its fixtures declare

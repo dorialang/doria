@@ -1,0 +1,22 @@
+// An aligned read needs an address that is a multiple of the pointee's
+// alignment. Unsafe code that reads an `int32` at an odd address panics
+// with P1702 at the read, inside the unsafe region, after the program's
+// earlier output.
+
+use Doria\Std\Ffi\Pointer;
+
+function address(): uint64
+{
+    return 4098;
+}
+
+function main(): void
+{
+    echo "before\n";
+    unsafe {
+        ?Pointer<int32> $pointer = Pointer::fromAddress(address());
+        if ($pointer != null) {
+            echo $pointer->read();
+        }
+    }
+}
