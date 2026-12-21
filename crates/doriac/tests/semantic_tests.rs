@@ -4523,6 +4523,35 @@ function main(): void
 }
 
 #[test]
+fn an_indexed_value_is_as_nullable_as_its_element_type() {
+    for body in [
+        "(?int)[] $values = [1, null]; ?int $value = $values[0]; int $narrowed = $value;",
+        "List<?int> $values = [1, null]; ?int $value = $values[0]; int $narrowed = $value;",
+        "Dictionary<string, ?int> $values = [\"a\" => null]; ?int $value = $values[\"a\"]; int $narrowed = $value;",
+    ] {
+        assert_type_mismatch(&format!("function main(): void {{ {body} }}"));
+    }
+    // A supplied type can be nullable itself.
+    assert_diagnostic_code(
+        "function first<T>(T[] $values): T { ?T $value = $values[0]; return $value; } function main(): void {}",
+        "E0404",
+    );
+    doriac::check_source(
+        "test.doria",
+        "function main(): void { List<int> $values = [1]; ?int $value = $values[0]; int $present = $value; Bytes $bytes = Bytes::allocate(1); ?uint8 $byte = $bytes[0]; uint8 $read = $byte; }",
+    )
+    .expect("an element of a non-null type is present");
+
+    let program = doriac::lower_source_to_mir(
+        "test.doria",
+        "function main(): void { (?int)[] $values = [1, null]; ?int $first = $values[0]; ?int $second = $values[1]; echo \"{$first ?? 0} {$second ?? 0}\"; }",
+    )
+    .expect("a nullable element initializes a nullable local");
+    let output = doriac::mir_interpreter::interpret(&program).expect("the program runs");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1 0");
+}
+
+#[test]
 fn constructor_finalizers_participate_in_definite_initialization() {
     doriac::check_source(
         "test.doria",

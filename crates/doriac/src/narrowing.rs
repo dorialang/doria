@@ -142,6 +142,10 @@ struct NullabilityCatalog {
     qualified_methods: HashMap<(String, String), bool>,
     properties: HashMap<String, bool>,
     qualified_properties: HashMap<(String, String), bool>,
+    /// The type parameters of the program's functions and classes. A
+    /// declared type can name one, and a use outside the declaration cannot
+    /// tell whether it is specialized to a nullable type.
+    type_params: BTreeSet<String>,
 }
 
 #[derive(Default, Clone)]
@@ -224,14 +228,17 @@ impl NullabilityCatalog {
         for item in &program.items {
             match item {
                 Item::Function(function) => {
+                    catalog.record_type_params(&function.type_params);
                     if let Some(non_null) = declared_return_is_non_null(function, &[]) {
                         catalog.functions.insert(function.name.clone(), non_null);
                     }
                 }
                 Item::Class(class) => {
+                    catalog.record_type_params(&class.type_params);
                     for member in &class.members {
                         match member {
                             crate::ast::ClassMember::Method(method) => {
+                                catalog.record_type_params(&method.type_params);
                                 if let Some(non_null) =
                                     declared_return_is_non_null(method, &class.type_params)
                                 {
@@ -287,6 +294,11 @@ impl NullabilityCatalog {
             }
         }
         catalog
+    }
+
+    fn record_type_params(&mut self, params: &[crate::ast::TypeParamDecl]) {
+        self.type_params
+            .extend(params.iter().map(|param| param.name.clone()));
     }
 
     fn record_property(&mut self, class: &str, property: &str, non_null: bool) {
@@ -1475,7 +1487,6 @@ fn expression_fact(
         | Expr::Bool { .. }
         | Expr::Array { .. }
         | Expr::ArrayRepeat { .. }
-        | Expr::Index { .. }
         | Expr::Range { .. }
         | Expr::This { .. }
         | Expr::Unary { .. }
@@ -1485,6 +1496,18 @@ fn expression_fact(
             tested: None,
         }),
         Expr::Closure(_) | Expr::CallableCall { .. } | Expr::Match { .. } | Expr::When(_) => None,
+        Expr::Index { collection, .. } => element_type(collection, resolution, state)
+            .filter(|element| {
+                declared_type_is_non_null(
+                    element,
+                    resolution
+                        .type_params
+                        .iter()
+                        .chain(&nullability.type_params)
+                        .map(String::as_str),
+                )
+            })
+            .map(|_| Fact::NonNull),
         Expr::Variable { .. } => variable_binding(value, resolution).and_then(|binding| {
             state.facts.get(&binding).cloned().or_else(|| {
                 resolution
@@ -2272,6 +2295,28 @@ fn expression_member_type(
                 .cloned()
         }
         _ => None,
+    }
+}
+
+/// The declared type of the elements an index into `collection` reads, when
+/// the collection's own declared type is known.
+fn element_type(collection: &Expr, resolution: &Resolution, state: &State) -> Option<TypeRef> {
+    let mut collection = match ungroup(collection) {
+        Expr::Index { collection, .. } => element_type(collection, resolution, state)?,
+        collection => expression_member_type(collection, resolution, Some(state))?,
+    };
+    while let Some(grouped) = collection.grouped {
+        collection = grouped.inner;
+    }
+    let position = match collection.name.as_str() {
+        "[]" | "List" | "ArrayRegion" | "WritableArrayRegion" => 0,
+        "Dictionary" | "SortedDictionary" => 1,
+        "Bytes" | "ByteRegion" | "WritableByteRegion" => return Some(TypeRef::named("uint8")),
+        _ => return None,
+    };
+    match collection.arguments.into_iter().nth(position)? {
+        crate::types::TypeArgumentRef::Type(element) => Some(element),
+        crate::types::TypeArgumentRef::Value(_) => None,
     }
 }
 
