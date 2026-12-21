@@ -451,6 +451,7 @@ unsafe extern "system" {
     pub(crate) fn DeleteProcThreadAttributeList(list: *mut c_void);
     pub(crate) fn GetExitCodeProcess(process: NativeHandle, code: *mut u32) -> i32;
     pub(crate) fn TerminateProcess(process: NativeHandle, code: u32) -> i32;
+    pub(crate) fn GetCurrentProcess() -> NativeHandle;
     pub(crate) fn ExitProcess(code: u32) -> !;
 
     // Environment and command line.

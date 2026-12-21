@@ -4608,6 +4608,11 @@ unsafe fn abort_process(status: i32) -> ! {
 #[cfg(windows)]
 unsafe fn abort_process(status: i32) -> ! {
     terminal::process_ending();
+    // The Windows form of `_exit`. `ExitProcess` would detach every DLL
+    // first, and the C runtime's detach flushes what C code buffered, which
+    // native code on Unix never writes. Ending the current process does not
+    // return; `ExitProcess` only backs a failed call.
+    TerminateProcess(GetCurrentProcess(), status as u32);
     ExitProcess(status as u32)
 }
 
@@ -4836,7 +4841,9 @@ pub unsafe extern "C" fn memset(destination: *mut c_void, value: i32, count: usi
 }
 
 #[cfg(windows)]
-use win32::{ExitProcess, GetProcessHeap, HeapAlloc, HeapFree};
+use win32::{
+    ExitProcess, GetCurrentProcess, GetProcessHeap, HeapAlloc, HeapFree, TerminateProcess,
+};
 
 #[cfg(all(not(test), panic = "abort"))]
 #[panic_handler]
