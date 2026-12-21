@@ -299,8 +299,10 @@ pub(crate) unsafe fn remove_file(path: &[u8]) -> Result<(), FileError> {
     }
 }
 
+/// The UTF-8 `path` as a NUL-terminated UTF-16 path for a wide Win32
+/// call. A path with a NUL byte or invalid UTF-8 names no file.
 #[cfg(windows)]
-unsafe fn windows_path(path: &[u8]) -> Result<OwnedBytes, FileError> {
+pub(crate) unsafe fn windows_path(path: &[u8]) -> Result<OwnedBytes, FileError> {
     if has_nul(path) {
         return Err(FileError::PathNul);
     }
