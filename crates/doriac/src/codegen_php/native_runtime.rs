@@ -273,6 +273,7 @@ int64_t dr_v1_terminal_await_event(uint32_t generation, uint8_t wait_kind, uint6
     int64_t wait_high, DrCancellationV1 *cancellation);
 void dr_v1_terminal_process_ending(void);
 void dr_v1_provide_absent_streams(uint32_t absent_at_start);
+uint8_t dr_v1_load_library_with_folder_dependencies(const char *path, size_t length);
 void dr_v1_attach_region_host(void *host);
 void dr_v1_exit_process(int32_t status);
 int64_t dr_v1_last_system_code(void);

@@ -4,8 +4,9 @@
 //! A program with unsafe regions runs each region as one call into its
 //! companion, `<stem>.native.<ext>` beside the generated PHP. The PHP
 //! checks the companion's sidecar against the plan it was generated for,
-//! loads the library with `FFI::cdef` after the shared runtime, and
-//! attaches its host record before the first region runs. Each region call
+//! has the shared runtime load the library with its own folder searched
+//! for its dependencies, binds it with `FFI::cdef`, and attaches its host
+//! record before the first region runs. Each region call
 //! keeps a frame of the region function's MIR locals: a local that lowers a
 //! source binding takes that binding's PHP value before the call and gives
 //! it back after, and the exit the region took continues as the source
@@ -160,6 +161,13 @@ final class __DoriaCompanion
         if (@filesize($path) !== ($metadata["bytes"] ?? null) ||
             @hash_file("sha256", $path) !== ($metadata["sha256"] ?? null)) {
             __DoriaNativeIo::fail("companionIdentity");
+        }
+        // Windows searches the companion's folder for the libraries it
+        // links (Decision 0148 section 19) only when the load asks for it,
+        // which `FFI::cdef` cannot. The shared runtime loads the companion
+        // that way first, and `FFI::cdef` receives the loaded module.
+        if ($runtime->dr_v1_load_library_with_folder_dependencies($path, strlen($path)) !== 1) {
+            __DoriaNativeIo::fail("companionLoad");
         }
         try {
             $library = FFI::cdef(<<<'DORIA_COMPANION_ABI'
