@@ -1,4 +1,8 @@
-//! Launch freshly emitted executables with one bounded, platform-aware policy.
+//! Launch freshly linked executables with one bounded, platform-aware policy.
+//!
+//! Every Doria tool that starts a program it has just linked uses this
+//! crate: the compiler (`doriac::native_process`), its tests, and the
+//! pseudo-terminal the terminal tests run programs in.
 
 use std::io;
 use std::process::{Child, Command};

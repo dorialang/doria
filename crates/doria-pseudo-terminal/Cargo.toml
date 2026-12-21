@@ -11,4 +11,5 @@ publish = false
 # ships depends on this crate.
 
 [target.'cfg(unix)'.dependencies]
+doria-process-launch = { path = "../doria-process-launch" }
 libc = { version = "=0.2.191", default-features = false }

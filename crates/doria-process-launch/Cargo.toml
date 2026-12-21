@@ -1,0 +1,11 @@
+[package]
+name = "doria-process-launch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Starts freshly linked programs. The compiler and the pseudo-terminal test
+# crate both launch programs that were linked a moment earlier, and both
+# follow this one policy for the transient errors that brings.

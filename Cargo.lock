@@ -240,9 +240,14 @@ name = "doria-diagnostic-catalogue"
 version = "2026.3.1-canary"
 
 [[package]]
+name = "doria-process-launch"
+version = "2026.3.1-canary"
+
+[[package]]
 name = "doria-pseudo-terminal"
 version = "2026.3.1-canary"
 dependencies = [
+ "doria-process-launch",
  "libc",
 ]
 
@@ -291,6 +296,7 @@ dependencies = [
  "cranelift-native",
  "cranelift-object",
  "doria-diagnostic-catalogue",
+ "doria-process-launch",
  "doria-pseudo-terminal",
  "doria-rt",
  "doria-terminal",

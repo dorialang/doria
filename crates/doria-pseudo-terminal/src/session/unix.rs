@@ -92,7 +92,9 @@ impl Session {
                 Ok(())
             });
         }
-        let child = command.spawn().unwrap();
+        // The program was linked a moment ago, so its start follows the
+        // shared launch policy.
+        let child = doria_process_launch::spawn(&mut command).unwrap();
         Self { master, child }
     }
 
