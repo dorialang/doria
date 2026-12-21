@@ -596,10 +596,18 @@ fn assert_matches_interpreter(
     native: &NativeRun,
 ) {
     let native_status = native.output.status.code();
+    // A status mismatch shows both runs' streams: a program that ended
+    // early usually says why on standard error.
     assert_eq!(
         native_status,
         Some(interpreted.output.exit_status),
-        "status mismatch for {relative_path} ({backend})"
+        "status mismatch for {relative_path} ({backend})\n\
+         {backend} stdout:\n{}\n{backend} stderr:\n{}\n\
+         interpreter stdout:\n{}\ninterpreter stderr:\n{}",
+        String::from_utf8_lossy(&native.output.stdout),
+        String::from_utf8_lossy(&native.output.stderr),
+        String::from_utf8_lossy(&interpreted.output.stdout),
+        String::from_utf8_lossy(&interpreted.output.stderr),
     );
     assert_eq!(
         native.output.stdout, interpreted.output.stdout,
