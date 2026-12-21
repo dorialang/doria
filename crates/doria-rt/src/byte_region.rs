@@ -245,10 +245,10 @@ unsafe fn region_panic(
     );
 }
 
-/// A typed array region over `length` elements of `collection` from
-/// `offset` (Decision 0148 section 8): the address of its first element.
-/// Bounds count elements; failure is P1305. An empty array may have no
-/// storage, so its region's address may be null.
+/// A readonly typed array region over `length` elements of `collection`
+/// from `offset` (Decision 0148 section 8): the address of its first
+/// element. Bounds count elements; failure is P1305. An empty array may
+/// have no storage, so its region's address may be null.
 ///
 /// # Safety
 ///
@@ -260,15 +260,47 @@ pub unsafe extern "C" fn dr_v2_array_region(
     offset: i64,
     length: i64,
 ) -> *mut u8 {
-    let (data, stride) = collection::element_storage(collection);
-    dr_v2_array_region_subregion(
+    let storage = collection::element_storage(collection);
+    array_region(
         frame,
-        data,
+        storage,
         collection::length(collection),
         offset,
         length,
-        stride,
     )
+}
+
+/// `dr_v2_array_region` for a writable region.
+///
+/// # Safety
+///
+/// `collection` is a live typed array the region borrows exclusively, and
+/// `frame` the caller's frame.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_writable_array_region(
+    frame: *const DrStackFrameV2,
+    collection: *mut collection::DrCollectionV1,
+    offset: i64,
+    length: i64,
+) -> *mut u8 {
+    let storage = collection::writable_element_storage(collection);
+    array_region(
+        frame,
+        storage,
+        collection::length(collection),
+        offset,
+        length,
+    )
+}
+
+unsafe fn array_region(
+    frame: *const DrStackFrameV2,
+    (data, stride): (*mut u8, usize),
+    source_length: usize,
+    offset: i64,
+    length: i64,
+) -> *mut u8 {
+    dr_v2_array_region_subregion(frame, data, source_length, offset, length, stride)
 }
 
 /// A subregion of a typed array region of `source_length` elements of
@@ -296,24 +328,39 @@ pub unsafe extern "C" fn dr_v2_array_region_subregion(
     }
 }
 
-/// The address of element `index` of a typed array region, which panics
-/// as `T[]` indexing does (P1310) when the region has no such element.
+/// Writes into `view` the header of the typed array whose elements are the
+/// region's: `length` elements at `data`. The element operations of `T[]`
+/// take that header, so a region reads, borrows and replaces an element
+/// exactly as the array does, and an index the region has no element for
+/// panics as `T[]` indexing does (P1310). `value_width` is the element's
+/// scalar transport width, or zero for an element stored by address.
+///
+/// Generated code may describe the elements once, over no elements, and
+/// then store the address, length and capacity of each use.
 ///
 /// # Safety
 ///
-/// `data` addresses `length` elements of `stride` bytes.
+/// `view` is writable storage for one collection header. `data` addresses
+/// `length` elements of the described layout for as long as the header is
+/// used, and nothing frees, grows or drops the header.
 #[no_mangle]
-pub unsafe extern "C" fn dr_v2_array_region_element(
-    frame: *const DrStackFrameV2,
+pub unsafe extern "C" fn dr_v1_array_region_view(
+    view: *mut collection::DrCollectionV1,
     data: *mut u8,
     length: usize,
-    index: i64,
-    stride: usize,
-) -> *mut u8 {
-    let Some(index) = checked_offset(length, index, 1) else {
-        dr_v2_panic_index_out_of_bounds(frame, b"P1310".as_ptr(), 5, index, length);
-    };
-    data.add(index * stride)
+    value_width: u8,
+    value_size: usize,
+    value_alignment: usize,
+    value_nullable: u8,
+) {
+    view.write(collection::element_view(
+        data,
+        length,
+        value_width,
+        value_size,
+        value_alignment,
+        value_nullable != 0,
+    ));
 }
 
 /// `copyFrom` between typed array regions of trivially copied elements:

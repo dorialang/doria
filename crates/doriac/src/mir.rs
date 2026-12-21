@@ -1725,6 +1725,15 @@ pub struct Local {
     pub binding: Option<BindingId>,
 }
 
+impl Local {
+    /// Whether an element of the collection or typed array region this
+    /// local holds may be replaced or borrowed writably through it. A
+    /// writable binding of a readonly region gives no writable access.
+    pub fn writes_elements(&self) -> bool {
+        self.writable && !matches!(self.ty, Type::Region(region) if !region.is_writable())
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     Scalar(ScalarType),
@@ -2000,6 +2009,20 @@ impl Type {
         matches!(self, Self::Region(region) if region.is_writable())
     }
 
+    /// The collection definition whose elements an element operation reads
+    /// or replaces through a value of this type: a collection's own, or the
+    /// `T[]` a typed array region views (Decision 0148 section 8). A region
+    /// is a view of the array's storage, so `CollectionIndex`,
+    /// `DictionaryGet` by position, `CollectionElement` places and
+    /// `AssignCollectionIndex` take either as their collection.
+    pub const fn element_collection(self) -> Option<CollectionTypeId> {
+        match self {
+            Self::Collection(collection) => Some(collection),
+            Self::Region(region) => region.array,
+            _ => None,
+        }
+    }
+
     pub const ERROR: Self = Self::Interface(InterfaceTypeId::ERROR);
     pub const NULLABLE_ERROR: Self = Self::NullableInterface(InterfaceTypeId::ERROR);
 
@@ -2191,7 +2214,12 @@ pub struct BasicBlock {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum Operand {
+    /// The length of a region local: bytes of a byte region, elements of a
+    /// typed array region.
     RegionLength(LocalId),
+    /// Byte `index` of the byte region `region`. An element of a typed
+    /// array region is read as an element of its `T[]`
+    /// ([`Type::element_collection`]).
     RegionIndex {
         region: LocalId,
         index: Box<Rvalue>,
@@ -2570,14 +2598,6 @@ pub enum ForeignAggregateExpression {
         positional: bool,
         remove: bool,
     },
-    /// A copy of element `index` of the typed array region `region`
-    /// (Decision 0148 section 8), bounds-checked as `Name[]` indexing is.
-    RegionIndex {
-        ty: ForeignAggregateType,
-        region: LocalId,
-        index: Box<Rvalue>,
-        index_span: Span,
-    },
     /// A copy of the payload of the `mixed` local `mixed`, which a
     /// dominating exact `is` proved holds a `ty` value.
     MixedPayload {
@@ -2596,7 +2616,6 @@ impl ForeignAggregateExpression {
             | Self::Call { ty, .. }
             | Self::NullableLocalAssumeNonNull { ty, .. }
             | Self::CollectionIndex { ty, .. }
-            | Self::RegionIndex { ty, .. }
             | Self::MixedPayload { ty, .. } => *ty,
         }
     }
@@ -2712,13 +2731,6 @@ pub enum InlinePlace {
         positional: bool,
         index_span: Span,
     },
-    /// Element `index` of the typed array region `region`, in the viewed
-    /// storage.
-    RegionElement {
-        region: LocalId,
-        index: LocalId,
-        index_span: Span,
-    },
 }
 
 impl fmt::Display for ForeignAggregateExpression {
@@ -2762,9 +2774,6 @@ impl fmt::Display for ForeignAggregateExpression {
                 remove,
                 ..
             } => write_collection_index(formatter, *collection, index, *remove),
-            Self::RegionIndex { region, index, .. } => {
-                write!(formatter, "copy local{}[{index}]", region.0)
-            }
             Self::MixedPayload { mixed, .. } => {
                 write!(formatter, "copy payload(local{})", mixed.0)
             }
@@ -2847,8 +2856,7 @@ impl InlinePlace {
             Self::Local(_)
             | Self::Property { .. }
             | Self::Static(_)
-            | Self::CollectionElement { .. }
-            | Self::RegionElement { .. } => None,
+            | Self::CollectionElement { .. } => None,
         }
     }
 
@@ -2891,9 +2899,6 @@ impl fmt::Display for InlinePlace {
                 "assume_non_null(local{}[local{}])",
                 collection.0, index.0
             ),
-            Self::RegionElement { region, index, .. } => {
-                write!(formatter, "local{}[local{}]", region.0, index.0)
-            }
         }
     }
 }
@@ -3905,6 +3910,33 @@ impl Rvalue {
                     ..
                 },
             ) => ElementPlace::new(*collection, index, *positional, *index_span),
+            Self::NullableScalar(NullableScalarExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access: NullableCollectionAccess::Index,
+                ..
+            })
+            | Self::NullableString(NullableStringExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access: NullableCollectionAccess::Index,
+            })
+            | Self::NullableClass(NullableClassExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access: NullableCollectionAccess::Index,
+                ..
+            })
+            | Self::NullableFunction(NullableFunctionExpression::DictionaryGet {
+                index_span,
+                collection,
+                key,
+                access: NullableCollectionAccess::Index,
+                ..
+            }) => ElementPlace::new(*collection, key, false, *index_span),
             _ => None,
         }
     }
@@ -6259,15 +6291,6 @@ pub enum NullableScalarExpression {
         collection: LocalId,
         value: Box<Rvalue>,
     },
-    /// Element `index` of the typed array region `region`, whose elements
-    /// are `?ty`: a nullable pointer stored as its word, absent at address
-    /// zero (Decision 0148 sections 3 and 8).
-    RegionIndex {
-        ty: ScalarType,
-        region: LocalId,
-        index: Box<Rvalue>,
-        index_span: Span,
-    },
     /// `Int::parse(string)` / `Float::parse(string)`: parses the string and yields
     /// `?ty`, producing the absent value when the text is not a valid number.
     Parse {
@@ -6297,7 +6320,6 @@ impl NullableScalarExpression {
             | Self::NullSafeCall { ty, .. }
             | Self::Coalesce { ty, .. }
             | Self::DictionaryGet { ty, .. }
-            | Self::RegionIndex { ty, .. }
             | Self::Parse { ty, .. } => *ty,
             Self::EnumBacking { .. } => ScalarType::Integer(IntegerType::Int64),
             Self::CollectionIndexOf { .. } => ScalarType::Integer(IntegerType::Int64),
@@ -7505,6 +7527,8 @@ pub enum Statement {
     EndBorrow {
         local: LocalId,
     },
+    /// Writes byte `index` of the writable byte region `region`. An element
+    /// of a typed array region is written with `AssignCollectionIndex`.
     AssignRegionIndex {
         region: LocalId,
         index: Rvalue,
@@ -7675,6 +7699,10 @@ pub enum Statement {
         key: Rvalue,
         value: Rvalue,
     },
+    /// Replaces the element of `collection` at `index` with `value`, which
+    /// the collection then owns, and drops the element it held.
+    /// `collection` may be a writable typed array region
+    /// ([`Type::element_collection`]).
     AssignCollectionIndex {
         index_span: Span,
         collection: LocalId,
@@ -8344,7 +8372,11 @@ impl RetainedSourcesPlan {
             return;
         };
         let local = source(borrow.source);
-        if !self.returns.iter().any(|source| source.local == local) {
+        if !self
+            .returns
+            .iter()
+            .any(|source| source.local == local && source.satisfies(&borrow))
+        {
             self.returns.push(RetainedSource {
                 local,
                 inherited: false,
@@ -8490,6 +8522,14 @@ pub struct RetainedSource {
     pub writable: bool,
     pub lifetime: RetainedLifetime,
     pub owned_path: Vec<PropertyId>,
+}
+
+impl RetainedSource {
+    /// Whether retaining this source keeps what `contract` promises: no more
+    /// access than it grants, and a loan that ends as it says.
+    pub(crate) fn satisfies(&self, contract: &ReturnBorrow) -> bool {
+        (!self.writable || contract.writable) && contract.lifetime.accepts(self.lifetime)
+    }
 }
 
 /// Selection evidence for an implicit core-contract call. Execution still uses
@@ -9316,14 +9356,15 @@ pub enum UnsafeRegionValueKind {
     /// array addresses): copied into a native buffer, and copied back at
     /// every exit when the region writes it.
     Buffer,
-    /// A byte or typed array region: over host storage it crosses as a
-    /// buffer does; over foreign memory, as address and length.
+    /// A byte region, or a typed array region over C-layout elements: over
+    /// host storage it crosses as a buffer does; over foreign memory, as
+    /// address and length.
     Region,
     /// `CString` or `Utf16String`, re-materialized natively.
     ForeignString,
     /// Every other value stays on the host as an opaque token: class
-    /// instances, interfaces, other collections, closures, `mixed`, shared
-    /// references and nullable Move values.
+    /// instances, interfaces, other collections and the regions over them,
+    /// closures, `mixed`, shared references and nullable Move values.
     HostToken,
 }
 
@@ -9331,16 +9372,29 @@ impl UnsafeRegionValueKind {
     /// The crossing of `ty`. A nullable Copy value has the kind of its
     /// non-null form; `UnsafeRegionValue::nullable` records its presence.
     pub fn of(ty: Type, collections: &[CollectionType]) -> Self {
+        let definition = |id: CollectionTypeId| {
+            collections
+                .get(id.0)
+                .filter(|collection| collection.id == id)
+                .expect("a lowered collection type has its registry slot")
+        };
         match ty {
             Type::Scalar(scalar) | Type::NullableScalar(scalar) => Self::of_scalar(scalar),
             Type::ForeignAggregate(_) | Type::NullableForeignAggregate(_) => Self::Native,
             Type::String | Type::NullableString => Self::Text,
-            Type::Region(_) | Type::NullableRegion(_) => Self::Region,
+            // A region over elements only Doria reads stays on the host, as
+            // the array it views does.
+            Type::Region(region) | Type::NullableRegion(region) => match region.array {
+                Some(array)
+                    if crate::native_abi::foreign_element_layout(definition(array).value)
+                        .is_none() =>
+                {
+                    Self::HostToken
+                }
+                _ => Self::Region,
+            },
             Type::Collection(id) => {
-                let collection = collections
-                    .get(id.0)
-                    .filter(|collection| collection.id == id)
-                    .expect("a lowered collection type has its registry slot");
+                let collection = definition(id);
                 match collection.kind {
                     CollectionKind::Bytes => Self::Buffer,
                     CollectionKind::ForeignString(_) => Self::ForeignString,
@@ -9750,8 +9804,7 @@ fn foreign_aggregate_class_temporary_capacity(value: &ForeignAggregateExpression
         ForeignAggregateExpression::Call { args, .. } => {
             args.iter().map(rvalue_class_temporary_capacity).sum()
         }
-        ForeignAggregateExpression::CollectionIndex { index, .. }
-        | ForeignAggregateExpression::RegionIndex { index, .. } => {
+        ForeignAggregateExpression::CollectionIndex { index, .. } => {
             rvalue_class_temporary_capacity(index)
         }
         ForeignAggregateExpression::Local { .. }
@@ -10474,9 +10527,6 @@ fn nullable_scalar_class_temporary_capacity(value: &NullableScalarExpression) ->
                 + nullable_scalar_class_temporary_capacity(right)
         }
         NullableScalarExpression::DictionaryGet { key, .. } => rvalue_class_temporary_capacity(key),
-        NullableScalarExpression::RegionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
         NullableScalarExpression::CollectionIndexOf { value, .. } => {
             rvalue_class_temporary_capacity(value)
         }
@@ -12569,9 +12619,6 @@ impl fmt::Display for NullableScalarExpression {
             }
             Self::CollectionIndexOf { collection, value } => {
                 write!(formatter, "local{}.indexOf({value})", collection.0)
-            }
-            Self::RegionIndex { region, index, .. } => {
-                write!(formatter, "region local{}[{index}]", region.0)
             }
             Self::Parse { ty, value } => write!(formatter, "parse::<{ty}>({value})"),
             Self::StringIntrinsic(call) => write!(formatter, "{call}"),

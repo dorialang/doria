@@ -4050,11 +4050,14 @@ fn return_borrow_applies(
 ) -> bool {
     // A Copy parameter has independent value storage. Value loans cannot
     // survive that call, even when erasure makes its result a Move carrier.
+    // A region is a Copy value whose elements stay in the storage it views,
+    // so a borrow of one survives the call as a borrow of an array element does.
     // Retained-source contracts remain independent of the result carrier.
     kind.applies_to_move_type(
         matches!(return_type, mir::ReturnType::Value(ty) if ty.has_move_ownership()),
     ) && (kind != crate::types::ReturnBorrowKind::Value
-        || source_type.is_none_or(mir::Type::has_move_ownership))
+        || source_type
+            .is_none_or(|ty| ty.has_move_ownership() || matches!(ty, mir::Type::Region(_))))
 }
 
 fn mir_return_borrow(borrow: crate::symbols::ReturnBorrow) -> mir::ReturnBorrow {
@@ -4560,9 +4563,13 @@ fn lower_function(
         &mut blocks,
         retained,
         source_parameter,
+        RetainedPlanBody {
+            classes: &inputs.semantic_info.classes,
+            locals: &locals,
+            return_type: signature.return_type,
+            return_borrow: signature.return_borrow,
+        },
         promotions,
-        signature.return_type,
-        signature.return_borrow,
         &[],
     );
     let membership_plan = match crate::compiler_known_stream::readiness_function(function.span) {
@@ -4718,38 +4725,104 @@ fn entry_process_body(function: &hir::FunctionDecl, prelude: &[hir::Stmt]) -> hi
     }
 }
 
+/// The path `path` names in this specialization, from a value of `root`.
+///
+/// Ownership analyzes one declaration for every specialization of a generic
+/// class, so its paths name one specialization's properties. Each step here
+/// is the property of the same declaration in the class the value has.
+fn specialized_owned_path(
+    classes: &[crate::semantics::ClassSemanticInfo],
+    root: mir::Type,
+    path: &[PropertyId],
+) -> Vec<PropertyId> {
+    use crate::types::ResolvedType;
+    let class_with = |id: ClassId| classes.iter().find(|class| class.id == id);
+    let mut owner = match root {
+        mir::Type::Class(class) | mir::Type::NullableClass(class) => class_with(class),
+        _ => None,
+    };
+    path.iter()
+        .map(|field| {
+            let Some(analyzed) = class_with(field.class) else {
+                owner = None;
+                return *field;
+            };
+            let named = analyzed
+                .properties
+                .iter()
+                .find(|property| property.id == *field);
+            let property = match (owner, named) {
+                (Some(owner), Some(named)) => owner.properties.iter().rev().find(|property| {
+                    property.name == named.name && property.declaring_class == named.declaring_class
+                }),
+                _ => None,
+            }
+            .or(named);
+            owner = property.and_then(|property| {
+                let mut ty = &property.ty;
+                while let ResolvedType::Nullable(inner) = ty {
+                    ty = inner;
+                }
+                let ResolvedType::Class(ty) = ty else {
+                    return None;
+                };
+                classes.iter().find(|class| {
+                    class.declaration_name == ty.name && class.arguments == ty.arguments
+                })
+            });
+            property.map_or(*field, |property| property.id)
+        })
+        .collect()
+}
+
+/// The lowered body a retained source plan is stated for.
+struct RetainedPlanBody<'a> {
+    classes: &'a [crate::semantics::ClassSemanticInfo],
+    locals: &'a [mir::Local],
+    return_type: mir::ReturnType,
+    return_borrow: Option<mir::ReturnBorrow>,
+}
+
 fn insert_retained_sources_plan(
     blocks: &mut [mir::BasicBlock],
     retained: Option<&crate::ownership::RetainedCallableInfo>,
     source_parameter: impl Fn(crate::symbols::BorrowSource) -> mir::LocalId,
+    body: RetainedPlanBody<'_>,
     promotions: Vec<(PropertyId, mir::LocalId)>,
-    return_type: mir::ReturnType,
-    contract: Option<mir::ReturnBorrow>,
     captures: &[(crate::symbols::BindingId, mir::LocalId)],
 ) {
+    let owned_path = |local: mir::LocalId, path: &[PropertyId]| {
+        specialized_owned_path(body.classes, body.locals[local.0].ty, path)
+    };
     let sources = |sources: &[crate::ownership::RetainedSource]| {
         sources
             .iter()
-            .map(|source| mir::RetainedSource {
-                local: source_parameter(source.source),
-                inherited: source.inherited,
-                writable: source.writable,
-                lifetime: source.lifetime,
-                owned_path: source.owned_path.clone(),
+            .map(|source| {
+                let local = source_parameter(source.source);
+                mir::RetainedSource {
+                    local,
+                    inherited: source.inherited,
+                    writable: source.writable,
+                    lifetime: source.lifetime,
+                    owned_path: owned_path(local, &source.owned_path),
+                }
             })
             .collect()
     };
     let stores = |stores: &[crate::ownership::owned_storage::Store]| {
         stores
             .iter()
-            .map(|store| mir::RetainedStore {
-                destination: source_parameter(store.destination),
-                path: store.path.clone(),
-                identity: mir::RetainedStorageIdentity {
-                    origin: store.identity.origin,
-                    callers: store.identity.callers.clone(),
-                },
-                sources: sources(&store.sources),
+            .map(|store| {
+                let destination = source_parameter(store.destination);
+                mir::RetainedStore {
+                    destination,
+                    path: owned_path(destination, &store.path),
+                    identity: mir::RetainedStorageIdentity {
+                        origin: store.identity.origin,
+                        callers: store.identity.callers.clone(),
+                    },
+                    sources: sources(&store.sources),
+                }
             })
             .collect()
     };
@@ -4784,9 +4857,10 @@ fn insert_retained_sources_plan(
                     .map(&selector)
                     .collect::<Vec<_>>();
                 selectors.sort();
+                let destination = source_parameter(selection.destination);
                 mir::RetainedStorageSelection {
-                    destination: source_parameter(selection.destination),
-                    path: selection.path.clone(),
+                    destination,
+                    path: owned_path(destination, &selection.path),
                     selectors,
                 }
             })
@@ -4840,7 +4914,12 @@ fn insert_retained_sources_plan(
                             origin: member.identity.origin,
                             callers: member.identity.callers.clone(),
                         },
-                        path: member.path.clone(),
+                        path: match body.return_type {
+                            mir::ReturnType::Value(returned) => {
+                                specialized_owned_path(body.classes, returned, &member.path)
+                            }
+                            mir::ReturnType::Void => member.path.clone(),
+                        },
                         sources: sources(&member.sources),
                         repeated: member.repeated,
                     })
@@ -4850,7 +4929,7 @@ fn insert_retained_sources_plan(
             .into_iter()
             .filter(|_| {
                 matches!(
-                    return_type,
+                    body.return_type,
                     mir::ReturnType::Value(mir::Type::Scalar(mir::ScalarType::Inline(
                         crate::inline_value::InlineValueType::RegistrationKey(_)
                     ))) | mir::ReturnType::Value(mir::Type::NullableScalar(
@@ -4864,7 +4943,7 @@ fn insert_retained_sources_plan(
             .map(selector)
             .collect(),
     };
-    plan.state_region_contract(return_type, contract, |source| {
+    plan.state_region_contract(body.return_type, body.return_borrow, |source| {
         source_parameter(match source {
             mir::BorrowSource::Receiver => crate::symbols::BorrowSource::Receiver,
             mir::BorrowSource::Parameter(index) => crate::symbols::BorrowSource::Parameter(index),
@@ -5054,9 +5133,13 @@ fn lower_closure_function(
                 unreachable!("closure retained contracts have parameters, not method receivers")
             }
         },
+        RetainedPlanBody {
+            classes: &inputs.semantic_info.classes,
+            locals: &locals,
+            return_type: definition.return_type,
+            return_borrow: definition.return_borrow,
+        },
         Vec::new(),
-        definition.return_type,
-        definition.return_borrow,
         &selector_captures,
     );
     Ok(mir::Function {
@@ -9227,7 +9310,11 @@ fn lower_region_foreach_in_scope(
             "a checked region foreach walks a present region",
         )]);
     };
-    let element = byte_region::element_type(region_type, foreach.iterable.span(), context)?;
+    let element = region_type
+        .array
+        .map_or(mir::Type::Scalar(byte_region::BYTE), |array| {
+            context.collection_type(array).value
+        });
     let writable = foreach.value_binding.writable;
     let region = byte_region::local(&foreach.iterable, writable, context)?;
     let index_type = IntegerType::Int64;
@@ -9296,37 +9383,17 @@ fn lower_region_foreach_in_scope(
             value: offset.clone(),
         });
     }
-    let read = match element {
-        mir::Type::Scalar(scalar) => mir::Rvalue::Value(value_expression_from_operand(
-            scalar,
+    let read = if region_type.array.is_some() {
+        core_collection::value_at(region, index_local, element, foreach.span, context)?
+    } else {
+        mir::Rvalue::Value(value_expression_from_operand(
+            byte_region::BYTE,
             mir::Operand::RegionIndex {
                 region,
-                index: Box::new(offset.clone()),
+                index: Box::new(offset),
                 index_span: foreach.span,
             },
-        )),
-        mir::Type::NullableScalar(scalar) => {
-            mir::Rvalue::NullableScalar(mir::NullableScalarExpression::RegionIndex {
-                ty: scalar,
-                region,
-                index: Box::new(offset.clone()),
-                index_span: foreach.span,
-            })
-        }
-        mir::Type::ForeignAggregate(ty) => {
-            mir::Rvalue::ForeignAggregate(mir::ForeignAggregateExpression::RegionIndex {
-                ty,
-                region,
-                index: Box::new(offset.clone()),
-                index_span: foreach.span,
-            })
-        }
-        _ => {
-            return Err(vec![unsupported(
-                foreach.span,
-                "a built region element is a scalar, a nullable pointer or a foreign aggregate",
-            )])
-        }
+        ))
     };
     context.push_statement(mir::Statement::AssignLocal {
         target: value_local,
@@ -9347,7 +9414,11 @@ fn lower_region_foreach_in_scope(
             foreach,
             value_local,
             element,
-            WriteBackSlot::Region(region),
+            if region_type.array.is_some() {
+                WriteBackSlot::Collection(region)
+            } else {
+                WriteBackSlot::ByteRegion(region)
+            },
             index_local,
         )?
     } else {
@@ -9404,6 +9475,18 @@ fn element_write_back(
     position: mir::LocalId,
 ) -> DiagnosticResult<Option<ElementWriteBack>> {
     match ty {
+        // A payload enum with a move payload, an interface value over a class
+        // and a closure are borrowed as the class itself is.
+        mir::Type::Interface(_)
+        | mir::Type::NullableInterface(_)
+        | mir::Type::PayloadEnum(_)
+        | mir::Type::NullablePayloadEnum(_)
+        | mir::Type::Function(_)
+        | mir::Type::NullableFunction(_)
+            if ty.has_move_ownership() =>
+        {
+            Ok(None)
+        }
         mir::Type::Region(_)
         | mir::Type::NullableRegion(_)
         | mir::Type::Scalar(_)
@@ -9440,20 +9523,17 @@ fn element_write_back(
         | mir::Type::NullableReadonlySharedReferenceAccess(_)
         | mir::Type::NullableWritableSharedReferenceAccess(_)
         | mir::Type::Mixed
+        | mir::Type::NullableMixed
+        | mir::Type::NullableClass(_)
+        | mir::Type::NullableSharedReference(_)
+        | mir::Type::NullableWeakReference(_)
+        | mir::Type::NullableWritableSharedReference(_)
+        | mir::Type::NullableWritableWeakReference(_)
         | mir::Type::Collection(_)
         | mir::Type::NullableCollection(_) => Ok(None),
         mir::Type::ClosureEnvironment(_) => {
             unreachable!("closure environments are not source collection elements")
         }
-        mir::Type::NullableMixed
-        | mir::Type::NullableClass(_)
-        | mir::Type::NullableSharedReference(_)
-        | mir::Type::NullableWeakReference(_)
-        | mir::Type::NullableWritableSharedReference(_)
-        | mir::Type::NullableWritableWeakReference(_) => Err(vec![unsupported(
-            foreach.span,
-            "nullable collection elements are deferred beyond Stage 23 Slice 1",
-        )]),
     }
 }
 
@@ -9850,6 +9930,20 @@ fn foreach_local_rvalue(local: mir::LocalId, ty: mir::Type) -> DiagnosticResult<
         mir::Type::ForeignAggregate(_) | mir::Type::NullableForeignAggregate(_) => {
             Ok(local_rvalue(local, ty, false))
         }
+        mir::Type::PayloadEnum(ty) => {
+            Ok(mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Use {
+                ty,
+                place: mir::PayloadEnumPlace::Local(local),
+                mode: mir::PayloadEnumUseMode::Copy,
+            }))
+        }
+        mir::Type::NullablePayloadEnum(ty) => Ok(mir::Rvalue::NullablePayloadEnum(
+            mir::NullablePayloadEnumExpression::Use {
+                ty,
+                place: mir::PayloadEnumPlace::Local(local),
+                mode: mir::PayloadEnumUseMode::Copy,
+            },
+        )),
         _ => Err(vec![unsupported(
             Span::new(0, 0),
             "this foreach binding cannot be written back in Stage 23 Slice 3",
@@ -10306,12 +10400,13 @@ struct ElementWriteBack {
     span: Span,
 }
 
-/// What a writable foreach walks: a collection, or a byte or typed array
-/// region (Decision 0148 section 8).
+/// What a writable foreach walks: a collection or a typed array region,
+/// which share their element writes, or a byte region (Decision 0148
+/// section 8).
 #[derive(Clone, Copy)]
 enum WriteBackSlot {
     Collection(mir::LocalId),
-    Region(mir::LocalId),
+    ByteRegion(mir::LocalId),
 }
 
 impl ElementWriteBack {
@@ -10329,7 +10424,7 @@ impl ElementWriteBack {
                 index,
                 value,
             },
-            WriteBackSlot::Region(region) => mir::Statement::AssignRegionIndex {
+            WriteBackSlot::ByteRegion(region) => mir::Statement::AssignRegionIndex {
                 region,
                 index,
                 value,
@@ -12658,7 +12753,16 @@ fn finish_finalizer_region_block(
 }
 
 fn lower_var_decl(decl: &hir::VarDecl, context: &mut LoweringContext) -> DiagnosticResult<()> {
-    materialize_nested_collection_places(&decl.initializer, false, context)?;
+    let bindings = &context.semantic_info.binding_resolution;
+    let ownership = decl
+        .bindings
+        .first()
+        .and_then(|binding| bindings.declaration_by_span.get(&binding.span))
+        .and_then(|id| bindings.declarations_by_id.get(id))
+        .map(|binding| binding.ownership);
+    // A writable alias of an element needs a writable place to borrow it from.
+    let writable_alias = ownership == Some(crate::symbols::BindingOwnership::WritableBorrow);
+    materialize_nested_collection_places(&decl.initializer, writable_alias, context)?;
     let ty = match &decl.ty {
         Some(ty) if context.native_type_ref(ty).is_some() => {
             context.native_type_ref(ty).expect("guarded native type")
@@ -12686,12 +12790,8 @@ fn lower_var_decl(decl: &hir::VarDecl, context: &mut LoweringContext) -> Diagnos
         return lower_string_var_decl(decl, context);
     }
 
-    let bindings = &context.semantic_info.binding_resolution;
-    let borrowed = bindings
-        .declaration_by_span
-        .get(&decl.bindings[0].span)
-        .and_then(|id| bindings.declarations_by_id.get(id))
-        .is_some_and(|binding| binding.ownership != crate::symbols::BindingOwnership::Owned);
+    let borrowed =
+        ownership.is_some_and(|ownership| ownership != crate::symbols::BindingOwnership::Owned);
     // Ownership analysis has already distinguished loan aliases from moves.
     let value = if borrowed && ty.has_move_ownership() {
         lower_rvalue_as_borrowed(&decl.initializer, ty, context)?
@@ -13189,8 +13289,7 @@ fn lower_scalar_place(
             index,
             span,
         } => {
-            if let mir::Type::Region(region_type) = context.expression_type(collection)? {
-                let element = byte_region::element_scalar(region_type, *span, context)?;
+            if byte_region::is_byte_region(context.expression_type(collection)?) {
                 let region = byte_region::local(collection, true, context)?;
                 let index_type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64));
                 let index = lower_rvalue_as_expected(index, index_type, context)?;
@@ -13201,7 +13300,7 @@ fn lower_scalar_place(
                         index: local_rvalue(index, index_type, false),
                         index_span: *span,
                     },
-                    element,
+                    byte_region::BYTE,
                 ));
             }
             let (collection, collection_type) = lower_collection_local(collection, context)?;
@@ -13308,13 +13407,16 @@ fn lower_assignment(
         span,
     } = target
     {
-        if let mir::Type::Region(region_type) = context.expression_type(collection)? {
-            let element = byte_region::element_type(region_type, *span, context)?;
+        if byte_region::is_byte_region(context.expression_type(collection)?) {
             let region = byte_region::local(collection, true, context)?;
             let index_type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64));
             let index = lower_rvalue_as_expected(index, index_type, context)?;
             let (index, index_type) = core_value::materialize_value(index, context);
-            let value = lower_rvalue_as_expected(&assignment.value, element, context)?;
+            let value = lower_rvalue_as_expected(
+                &assignment.value,
+                mir::Type::Scalar(byte_region::BYTE),
+                context,
+            )?;
             context.push_statement(mir::Statement::AssignRegionIndex {
                 region,
                 index: local_rvalue(index, index_type, false),
@@ -14417,16 +14519,6 @@ fn lower_nullable_scalar_expression(
         hir::Expr::Index {
             collection, index, ..
         } => {
-            if let mir::Type::Region(region_type) = context.expression_type(collection)? {
-                return byte_region::nullable_element_read(
-                    expr,
-                    collection,
-                    index,
-                    region_type,
-                    expected,
-                    context,
-                );
-            }
             let (collection, key) = lower_collection_index_operand(
                 collection,
                 index,
@@ -25794,6 +25886,10 @@ fn lower_collection_receiver(
     lower_collection_local(expr, context).map(Some)
 }
 
+/// The local that holds the collection place `expr` and the definition of
+/// its elements. A typed array region is a collection place too: its
+/// elements are those of the `T[]` it views, and the element operations take
+/// the region's local (`mir::Type::element_collection`).
 fn lower_collection_local(
     expr: &hir::Expr,
     context: &mut LoweringContext,
@@ -25802,7 +25898,7 @@ fn lower_collection_local(
     if let Some(place) = materialized_collection_local(expr, false, context)? {
         return Ok(place);
     }
-    let mir::Type::Collection(collection) = context.expression_type(expr)? else {
+    let Some(collection) = context.expression_type(expr)?.element_collection() else {
         return Err(vec![unsupported(
             expr.span(),
             "indexed value is not a collection",
@@ -25831,7 +25927,7 @@ fn materialized_collection_local(
         .get(&expr.span())
         .copied()
     {
-        let mir::Type::Collection(collection) = context.local_type(local) else {
+        let Some(collection) = context.local_type(local).element_collection() else {
             unreachable!("materialized collection place must have collection type");
         };
         context.locals[local.0].writable |= writable;
@@ -25892,7 +25988,7 @@ fn materialized_collection_local(
                     return Ok(Some((narrowed, collection)));
                 }
             }
-            let mir::Type::Collection(collection) = context.local_type(local) else {
+            let Some(collection) = context.local_type(local).element_collection() else {
                 return Ok(None);
             };
             Ok(Some((local, collection)))
@@ -26356,7 +26452,7 @@ fn materialize_collection_place(
     if materialized_collection_local(expr, writable, context)?.is_some() {
         return Ok(());
     }
-    let mir::Type::Collection(collection) = context.expression_type(expr)? else {
+    let Some(collection) = context.expression_type(expr)?.element_collection() else {
         return Ok(());
     };
     materialize_collection_place_as(expr, collection, writable, context)
@@ -26376,6 +26472,13 @@ fn materialize_collection_place_as(
                 "materialized collection place has another checked storage type",
             )]);
         }
+        return Ok(());
+    }
+    if matches!(context.expression_type(expr)?, mir::Type::Region(_)) {
+        let local = byte_region::local(expr, writable, context)?;
+        context
+            .materialized_collection_places
+            .insert(expr.span(), local);
         return Ok(());
     }
     if let Some((local, ty, _)) = materialize_checked_call(expr, false, context)? {
@@ -26466,8 +26569,8 @@ fn expression_is_bytes(expr: &hir::Expr, context: &mut LoweringContext) -> bool 
 }
 
 /// The operand that reads element `index` of `collection` in the indexed
-/// expression `expr` as `expected`: an element of a typed array region or
-/// byte region (Decision 0148 section 8), or an element of a collection.
+/// expression `expr` as `expected`: a byte of a byte region (Decision
+/// 0110), or an element of a collection or typed array region.
 /// Every scalar family reads indexed elements through this one place.
 fn lower_scalar_index_operand(
     expr: &hir::Expr,
@@ -26476,11 +26579,11 @@ fn lower_scalar_index_operand(
     expected: mir::ScalarType,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Operand> {
-    if let mir::Type::Region(region_type) = context.expression_type(collection)? {
-        if byte_region::element_scalar(region_type, expr.span(), context)? != expected {
+    if byte_region::is_byte_region(context.expression_type(collection)?) {
+        if expected != byte_region::BYTE {
             return Err(vec![unsupported(
                 expr.span(),
-                "a region element read has the element's type",
+                "a byte region element read is uint8",
             )]);
         }
         let region = byte_region::local(collection, false, context)?;

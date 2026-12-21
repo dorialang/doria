@@ -20,7 +20,7 @@ pub(super) fn value_at(
     index_span: Span,
     context: &mut LoweringContext<'_>,
 ) -> DiagnosticResult<mir::Rvalue> {
-    let mir::Type::Collection(id) = context.local_type(collection) else {
+    let Some(id) = context.local_type(collection).element_collection() else {
         unreachable!()
     };
     if !context.collection_type(id).uses_core_operations() {
@@ -119,21 +119,61 @@ pub(super) fn literal(
     })
 }
 
+/// Visits every position of `source` in order.
 pub(super) fn walk(
     source: mir::LocalId,
     span: Span,
     context: &mut LoweringContext<'_>,
-    mut body: impl FnMut(mir::LocalId, &mut LoweringContext<'_>) -> DiagnosticResult<()>,
+    body: impl FnMut(mir::LocalId, &mut LoweringContext<'_>) -> DiagnosticResult<()>,
 ) -> DiagnosticResult<()> {
-    let index = int_slot(0, context);
-    let count = core_value::materialize_value(
-        mir::Rvalue::Value(value_expression_from_operand(
-            mir::ScalarType::Integer(IntegerType::Int64),
-            mir::Operand::CollectionLength(source),
-        )),
+    walk_shared_positions(
+        [mir::Operand::CollectionLength(source)],
+        span,
         context,
+        body,
     )
-    .0;
+    .map(|_| ())
+}
+
+/// Visits in order every position below each of `lengths`, which are read
+/// once before the first visit, and returns the local holding the number of
+/// positions visited.
+pub(super) fn walk_shared_positions(
+    lengths: impl IntoIterator<Item = mir::Operand>,
+    span: Span,
+    context: &mut LoweringContext<'_>,
+    mut body: impl FnMut(mir::LocalId, &mut LoweringContext<'_>) -> DiagnosticResult<()>,
+) -> DiagnosticResult<mir::LocalId> {
+    let index = int_slot(0, context);
+    let within = lengths
+        .into_iter()
+        .map(|length| {
+            let count = core_value::materialize_value(
+                mir::Rvalue::Value(value_expression_from_operand(
+                    mir::ScalarType::Integer(IntegerType::Int64),
+                    length,
+                )),
+                context,
+            )
+            .0;
+            mir::BoolExpression::Compare {
+                op: mir::CompareOp::Less,
+                left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
+                    index,
+                    IntegerType::Int64,
+                ))),
+                right: Box::new(mir::ValueExpression::Integer(local_integer_expression(
+                    count,
+                    IntegerType::Int64,
+                ))),
+            }
+        })
+        .reduce(|left, right| mir::BoolExpression::Binary {
+            op: mir::BoolBinaryOp::And,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
+        .expect("a walk is bounded by at least one length");
     let header = context.create_block();
     let visit = context.create_block();
     let exit = context.create_block();
@@ -149,17 +189,7 @@ pub(super) fn walk(
     context.terminate_choice(
         mir::StructureOrigin::Operation(mir::StructureOperation::CollectionBuild),
         span,
-        mir::BoolExpression::Compare {
-            op: mir::CompareOp::Less,
-            left: Box::new(mir::ValueExpression::Integer(local_integer_expression(
-                index,
-                IntegerType::Int64,
-            ))),
-            right: Box::new(mir::ValueExpression::Integer(local_integer_expression(
-                count,
-                IntegerType::Int64,
-            ))),
-        },
+        within,
         visit,
         exit,
         None,
@@ -186,7 +216,7 @@ pub(super) fn walk(
     });
     context.terminate_current(mir::Terminator::Jump(header));
     context.current_block = Some(exit);
-    Ok(())
+    Ok(index)
 }
 
 fn append_duplicate(

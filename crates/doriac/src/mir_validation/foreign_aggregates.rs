@@ -76,8 +76,8 @@ fn validate_array_field(
             "a fixed-length array field is viewed through a region",
         ));
     };
-    let (element, _) = crate::native_abi::array_region_element(program, region)
-        .ok_or_else(|| malformed_mir("a fixed-length array field region views built elements"))?;
+    let element = crate::native_abi::array_region_element(program, region)
+        .ok_or_else(|| malformed_mir("a fixed-length array field region views an array"))?;
     let element = mir::foreign_c_type(element, &program.foreign_aggregates, CTarget::host())
         .ok_or_else(|| malformed_mir("a fixed-length array element has a C layout"))?;
     let expected = crate::c_layout::CType::Array {
@@ -194,7 +194,7 @@ pub(super) fn place_value(
             (property.ty, property.writable)
         }
         // An element is written through a writable collection, which
-        // checking proves of the collection's place.
+        // checking proves of the collection's place, or a writable region.
         mir::InlinePlace::CollectionElement {
             collection,
             index,
@@ -202,7 +202,7 @@ pub(super) fn place_value(
             ..
         } => {
             let local = local_in(function, collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "a foreign field access names an element of a local without a collection",
                 ));
@@ -212,14 +212,7 @@ pub(super) fn place_value(
             validate_collection_element_access(
                 program, function, local, definition, &index, false, positional,
             )?;
-            (definition.value, local.writable)
-        }
-        // An element is written through a writable region.
-        mir::InlinePlace::RegionElement { region, index, .. } => {
-            let index = index_rvalue(function, index)?;
-            let writable = local_in(function, region)?.ty.is_writable_region();
-            byte_regions::validate_index(program, function, region, &index, writable)?;
-            (byte_regions::element(program, function, region)?, writable)
+            (definition.value, local.writes_elements())
         }
     })
 }
@@ -382,15 +375,6 @@ pub(super) fn validate_expression(
             *positional,
             *remove,
         ),
-        mir::ForeignAggregateExpression::RegionIndex { region, index, .. } => {
-            byte_regions::validate_element_read(
-                program,
-                function,
-                *region,
-                index,
-                mir::Type::ForeignAggregate(ty),
-            )
-        }
         mir::ForeignAggregateExpression::MixedPayload { mixed, .. } => {
             validate_mixed_payload_operand(
                 function,
@@ -415,7 +399,7 @@ fn validate_collection_element(
     remove: bool,
 ) -> Result<(), BackendError> {
     let local = local_in(function, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "a foreign aggregate element names a local that holds no collection",
         ));
@@ -504,7 +488,7 @@ pub(super) fn validate_nullable_expression(
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "a `?Name` collection access names a local that holds no collection",
                 ));

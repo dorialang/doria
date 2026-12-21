@@ -3,6 +3,7 @@
 use super::*;
 
 const INT: mir::Type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64));
+pub(super) const BYTE: mir::Type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8));
 
 pub(super) fn kind(ty: mir::Type) -> Option<mir::RegionType> {
     match ty {
@@ -120,9 +121,13 @@ pub(super) fn validate_expression(
                     "a region over foreign memory has a pointer and an int length",
                 ));
             }
-            if crate::native_abi::region_stride(program, *kind).is_none() {
+            if kind.array.is_some()
+                && crate::native_abi::array_region_element(program, *kind)
+                    .and_then(crate::native_abi::foreign_element_layout)
+                    .is_none()
+            {
                 return Err(malformed_mir(
-                    "a region over foreign memory views elements the targets build",
+                    "a region over foreign memory views elements with a C layout",
                 ));
             }
             Ok(())
@@ -239,7 +244,7 @@ fn validate_collection_projection(
     remove: bool,
 ) -> Result<(), BackendError> {
     let local = local_in(function, collection)?;
-    let mir::Type::Collection(id) = local.ty else {
+    let Some(id) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "byte region projection uses a non-collection local",
         ));
@@ -313,7 +318,7 @@ pub(super) fn require_writable(
     value: &mir::Rvalue,
 ) -> Result<(), BackendError> {
     if let Some(collection) = retained::collection_element_source(value) {
-        if !local_in(function, collection)?.writable {
+        if !local_in(function, collection)?.writes_elements() {
             return Err(malformed_mir(
                 "writable byte region projection uses a readonly collection",
             ));
@@ -362,43 +367,8 @@ pub(super) fn validate_assignment(
     Ok(())
 }
 
-/// The element type of the region local `local`: `uint8` for a byte
-/// region, the element of a typed array region the targets build.
-pub(super) fn element(
-    program: &mir::Program,
-    function: &mir::Function,
-    local: mir::LocalId,
-) -> Result<mir::Type, BackendError> {
-    match local_in(function, local)?.ty {
-        mir::Type::Region(region) if region.array.is_none() => Ok(mir::Type::Scalar(
-            mir::ScalarType::Integer(IntegerType::UInt8),
-        )),
-        mir::Type::Region(region) => crate::native_abi::array_region_element(program, region)
-            .map(|(element, _)| element)
-            .ok_or_else(|| malformed_mir("a typed array region views elements the targets build")),
-        _ => Err(malformed_mir(
-            "a region element access names a present region",
-        )),
-    }
-}
-
-/// A read of element `index` of the region local `region` as `expected`,
-/// which every scalar family's operand shares (Decision 0148 section 8).
-pub(super) fn validate_element_read(
-    program: &mir::Program,
-    function: &mir::Function,
-    region: mir::LocalId,
-    index: &mir::Rvalue,
-    expected: mir::Type,
-) -> Result<(), BackendError> {
-    if element(program, function, region)? != expected {
-        return Err(malformed_mir(
-            "a region element read has the region's element type",
-        ));
-    }
-    validate_index(program, function, region, index, false)
-}
-
+/// Byte `index` of the byte region local `local` (Decision 0110). An
+/// element of a typed array region is an element of its `T[]` instead.
 pub(super) fn validate_index(
     program: &mir::Program,
     function: &mir::Function,
@@ -412,6 +382,11 @@ pub(super) fn validate_index(
             "byte region index requires a non-null region",
         ));
     };
+    if kind.array.is_some() {
+        return Err(malformed_mir(
+            "a typed array region element is an element of its array",
+        ));
+    }
     if writing && (!kind.is_writable() || !definition.writable) {
         return Err(malformed_mir(
             "byte region index write requires writable region access",
@@ -767,11 +742,10 @@ pub(super) fn return_contract(
         .get(index)
         .ok_or_else(|| malformed_mir("byte region return source parameter is missing"))?;
     if retained::contract(function).is_none_or(|plan| {
-        !plan.returns.iter().any(|source| {
-            source.local == *local
-                && (!source.writable || borrow.writable)
-                && borrow.lifetime.accepts(source.lifetime)
-        })
+        !plan
+            .returns
+            .iter()
+            .any(|source| source.local == *local && source.satisfies(&borrow))
     }) {
         return Err(malformed_mir(
             "byte region return signature loses its retained source plan",

@@ -238,44 +238,10 @@ impl Interpreter<'_> {
                             .map(Err)
                     }
                 };
-                at_place(self.place_for_collection_element(collection, position)?)
-            }
-            mir::InlinePlace::RegionElement {
-                region,
-                index,
-                index_span,
-            } => {
-                let region = self.region_local(region)?;
-                let LocalValue::Scalar(mir::ScalarValue::Integer(index)) =
-                    self.read_local_value(index)?
-                else {
-                    return Err(InterpreterError::new("a region index is an integer"));
-                };
-                let index = index.signed_value();
-                if index < 0 || index as u128 >= region.length as u128 {
-                    return self
-                        .collection_access_panic_step_at(
-                            CollectionAccessError::Bounds {
-                                code: "P1310",
-                                index: index as i64,
-                                length: region.length,
-                            },
-                            index_span,
-                        )
-                        .map(Err);
-                }
-                let (_, stride) = self.region_element(region.kind)?;
-                match region
-                    .source
-                    .expect("present region")
-                    .advance(index as usize, stride)
-                {
-                    RegionSource::Elements(element) => at_place(InterpreterPlace {
-                        storage: InterpreterPlaceStorage::CollectionElement(element),
-                        ty: element.ty,
-                        payload_projection: None,
-                    }),
-                    RegionSource::Inline(storage) => storage,
+                match self.place_for_collection_element(collection, position)? {
+                    Some(place) => at_place(place),
+                    // The element lies in its C layout already.
+                    None => self.region_element_storage(collection, position)?,
                 }
             }
         }))
@@ -507,22 +473,6 @@ impl Interpreter<'_> {
                     positional,
                 });
                 frame.tasks.push(EvaluationTask::SetPanicSite(index_span));
-                frame.tasks.push(EvaluationTask::Rvalue(*index));
-                return Ok(());
-            }
-            mir::ForeignAggregateExpression::RegionIndex {
-                region,
-                index,
-                index_span,
-                ..
-            } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::ByteRegion(byte_region::Task::Index {
-                        region,
-                        span: index_span,
-                    }));
                 frame.tasks.push(EvaluationTask::Rvalue(*index));
                 return Ok(());
             }

@@ -2023,6 +2023,7 @@ fn define_function(
             closure_bound_fields: HashMap::new(),
             stack_collection_iterators: HashMap::new(),
             stack_classes: HashMap::new(),
+            region_views: HashMap::new(),
             borrow_home_addresses,
             evaluated_borrow_homes: HashMap::new(),
             writable_parameter_addresses,
@@ -2151,6 +2152,7 @@ fn define_class_drop_function(
             closure_bound_fields: HashMap::new(),
             stack_collection_iterators: HashMap::new(),
             stack_classes: HashMap::new(),
+            region_views: HashMap::new(),
             borrow_home_addresses: HashMap::new(),
             evaluated_borrow_homes: HashMap::new(),
             writable_parameter_addresses: HashMap::new(),
@@ -2239,6 +2241,7 @@ fn define_collection_drop_function(
             closure_bound_fields: HashMap::new(),
             stack_collection_iterators: HashMap::new(),
             stack_classes: HashMap::new(),
+            region_views: HashMap::new(),
             borrow_home_addresses: HashMap::new(),
             evaluated_borrow_homes: HashMap::new(),
             writable_parameter_addresses: HashMap::new(),
@@ -2326,6 +2329,7 @@ fn define_closure_drop_function(
             closure_bound_fields: HashMap::new(),
             stack_collection_iterators: HashMap::new(),
             stack_classes: HashMap::new(),
+            region_views: HashMap::new(),
             borrow_home_addresses: HashMap::new(),
             evaluated_borrow_homes: HashMap::new(),
             writable_parameter_addresses: HashMap::new(),
@@ -3382,6 +3386,8 @@ struct LoweringResources<'module, 'program> {
     closure_bound_fields: HashMap<mir::LocalId, BoundClosureField>,
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, StackSlot)>,
     stack_classes: HashMap<mir::LocalId, StackSlot>,
+    /// The `T[]` header that views each typed array region local's elements.
+    region_views: HashMap<mir::LocalId, StackSlot>,
     borrow_home_addresses: HashMap<mir::LocalId, Value>,
     /// SSA results keep their own descriptors; evaluating a nested call cannot
     /// replace an earlier result's exact source place.
@@ -3577,6 +3583,10 @@ fn project_stored_value(
     }
     let source = source_storage.ty();
     let target = target_storage.ty();
+    if source == target && source == mir::Type::NullableString {
+        // Loads and stores convert the element layout.
+        return Ok(value);
+    }
     let pointer = resources.module.target_config().pointer_type();
     if let (
         mir::Type::Scalar(mir::ScalarType::Inline(ty))
@@ -3865,13 +3875,7 @@ fn load_borrow_home_into(
                     ),
                 }
             } else {
-                load_lowered_from_address(
-                    builder,
-                    resources.program,
-                    source.ty(),
-                    home.address,
-                    pointer,
-                )
+                load_borrow_home_storage(builder, resources.program, source, home.address, pointer)
             };
             let value = if native_closure_abi::borrow_home_type_key(target) != 0 {
                 project_stored_value(
@@ -3957,13 +3961,8 @@ fn sync_borrowed_string_capture(
         ty,
         resources,
         |builder, stored, resources| {
-            let old = load_lowered_from_address(
-                builder,
-                resources.program,
-                stored.ty(),
-                home.address,
-                pointer,
-            );
+            let old =
+                load_borrow_home_storage(builder, resources.program, stored, home.address, pointer);
             let replacement = project_stored_value(
                 builder,
                 value,
@@ -3971,10 +3970,10 @@ fn sync_borrowed_string_capture(
                 stored,
                 resources,
             )?;
-            store_lowered_to_address(
+            store_borrow_home_storage(
                 builder,
                 resources.program,
-                stored.ty(),
+                stored,
                 home.address,
                 replacement,
                 pointer,
@@ -4038,16 +4037,64 @@ fn restore_nominal_borrow_home(
                 );
                 return Ok(());
             }
-            store_lowered_to_address(
+            store_borrow_home_storage(
                 builder,
                 resources.program,
-                storage.ty(),
+                storage,
                 home.address,
                 value,
                 pointer,
             )
         },
     )
+}
+
+/// The value a borrow home's place holds, read in the place's own layout.
+fn load_borrow_home_storage(
+    builder: &mut FunctionBuilder,
+    program: &mir::Program,
+    storage: native_closure_abi::BorrowHomeStorage,
+    address: Value,
+    pointer: ClifType,
+) -> LoweredValue {
+    if storage != native_closure_abi::BorrowHomeStorage::NullableStringElement {
+        return load_lowered_from_address(builder, program, storage.ty(), address, pointer);
+    }
+    let word = builder.ins().load(
+        pointer,
+        cranelift_codegen::ir::MachMemFlags::trusted(),
+        address,
+        0,
+    );
+    let present = builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
+    LoweredValue::Nullable {
+        present: builder.ins().uextend(pointer, present),
+        payload: word,
+    }
+}
+
+/// Writes a value to a borrow home's place in the place's own layout.
+fn store_borrow_home_storage(
+    builder: &mut FunctionBuilder,
+    program: &mir::Program,
+    storage: native_closure_abi::BorrowHomeStorage,
+    address: Value,
+    value: LoweredValue,
+    pointer: ClifType,
+) -> Result<(), BackendError> {
+    if storage != native_closure_abi::BorrowHomeStorage::NullableStringElement {
+        return store_lowered_to_address(builder, program, storage.ty(), address, value, pointer);
+    }
+    let (present, payload) = value.nullable()?;
+    let absent = builder.ins().iconst(pointer, 0);
+    let word = builder.ins().select(present, payload, absent);
+    builder.ins().store(
+        cranelift_codegen::ir::MachMemFlags::trusted(),
+        word,
+        address,
+        0,
+    );
+    Ok(())
 }
 
 fn lower_bind_closure_environment(
@@ -4466,34 +4513,19 @@ fn lower_statement(
             index_span,
         } => {
             let index = lower_rvalue(builder, index, resources)?.single()?;
-            let value = lower_rvalue(builder, value, resources)?;
-            if let Some((element, address)) =
-                typed_region_element(builder, *region, index, *index_span, resources)?
-            {
-                let pointer = resources.module.target_config().pointer_type();
-                store_lowered_to_address(
-                    builder,
-                    resources.program,
-                    element,
-                    address,
-                    value,
-                    pointer,
-                )?;
-            } else {
-                let value = value.single()?;
-                let (data, length) =
-                    lower_byte_region_local(builder, *region, false, resources)?.byte_region()?;
-                set_active_panic_site(builder, *index_span, resources);
-                let pointer = resources.module.target_config().pointer_type();
-                runtime_call(
-                    builder,
-                    BYTE_REGION_SET,
-                    &[pointer, pointer, pointer, types::I64, types::I8],
-                    None,
-                    &[resources.current_frame, data, length, index, value],
-                    resources,
-                )?;
-            }
+            let value = lower_rvalue(builder, value, resources)?.single()?;
+            let (data, length) =
+                lower_byte_region_local(builder, *region, false, resources)?.byte_region()?;
+            set_active_panic_site(builder, *index_span, resources);
+            let pointer = resources.module.target_config().pointer_type();
+            runtime_call(
+                builder,
+                BYTE_REGION_SET,
+                &[pointer, pointer, pointer, types::I64, types::I8],
+                None,
+                &[resources.current_frame, data, length, index, value],
+                resources,
+            )?;
         }
         mir::Statement::CopyWithinByteRegion {
             region,
@@ -9150,91 +9182,65 @@ fn lower_byte_region_local(
     Ok(value)
 }
 
-/// The element type of a typed array region local and the bounds-checked
-/// address of its element `index` (Decision 0148 section 8); `None` for a
-/// byte region, whose elements the byte runtime entries read and write.
-fn typed_region_element(
+/// The header the element operations of `T[]` take, over the elements the
+/// typed array region `local` views (Decision 0148 section 8). The region
+/// is a view of the array's own storage, so reads, borrows and writes of
+/// an element are the array's. Each region local keeps one header in the
+/// frame, filled from the region's address and length where it is used.
+fn lower_array_region_view(
     builder: &mut FunctionBuilder,
-    region: mir::LocalId,
-    index: Value,
-    span: crate::source::Span,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<Option<(mir::Type, Value)>, BackendError> {
-    let mir::Type::Region(region_type) =
-        local_definition(resources.program, resources.function_id, region)?.ty
-    else {
-        return Err(malformed_mir(
-            "a region element access names a present region",
-        ));
-    };
-    if region_type.array.is_none() {
-        return Ok(None);
-    }
-    let (element, stride) = crate::native_abi::array_region_element(resources.program, region_type)
-        .ok_or_else(|| malformed_mir("a typed array region views elements the targets build"))?;
-    let (data, length) =
-        lower_byte_region_local(builder, region, false, resources)?.byte_region()?;
-    set_active_panic_site(builder, span, resources);
-    let pointer = resources.module.target_config().pointer_type();
-    let stride = builder.ins().iconst(pointer, stride as i64);
-    let address = runtime_call(
-        builder,
-        crate::native_abi::ARRAY_REGION_ELEMENT,
-        &[pointer, pointer, pointer, types::I64, pointer],
-        Some(pointer),
-        &[resources.current_frame, data, length, index, stride],
-        resources,
-    )?
-    .ok_or_else(|| backend_failure("an array region element produced no address"))?;
-    Ok(Some((element, address)))
-}
-
-/// Element `index` of the typed array region `region`, read as `scalar`
-/// (Decision 0148 section 8). Every scalar family's operand reads region
-/// elements here. A `bool` element is true for any nonzero byte, as a
-/// `_Bool` read from C memory is, because a region may view a foreign
-/// aggregate's field.
-fn lower_typed_region_read(
-    builder: &mut FunctionBuilder,
-    region: mir::LocalId,
-    index: &mir::Rvalue,
-    index_span: crate::source::Span,
-    scalar: mir::ScalarType,
+    local: mir::LocalId,
+    region: mir::RegionType,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
-    lower_typed_region_element_value(
+    let pointer = resources.module.target_config().pointer_type();
+    let storage = array_region_storage(region, resources)?;
+    let (data, length) =
+        lower_byte_region_local(builder, local, false, resources)?.byte_region()?;
+    let slot = *resources.region_views.entry(local).or_insert_with(|| {
+        builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            collection_header_size(pointer.bytes()),
+            pointer.bytes().trailing_zeros() as u8,
+        ))
+    });
+    let view = builder.ins().stack_addr(pointer, slot, 0);
+    let width = builder.ins().iconst(types::I8, i64::from(storage.width));
+    let size = builder.ins().iconst(pointer, i64::from(storage.size));
+    let alignment = builder.ins().iconst(pointer, i64::from(storage.align));
+    let nullable = builder.ins().iconst(types::I8, i64::from(storage.nullable));
+    runtime_call(
         builder,
-        region,
-        index,
-        index_span,
-        mir::Type::Scalar(scalar),
+        crate::native_abi::ARRAY_REGION_VIEW,
+        &[
+            pointer,
+            pointer,
+            pointer,
+            types::I8,
+            pointer,
+            pointer,
+            types::I8,
+        ],
+        None,
+        &[view, data, length, width, size, alignment, nullable],
         resources,
-    )?
-    .single()
+    )?;
+    Ok(view)
 }
 
-/// Element `index` of the typed array region `region`, read as
-/// `expected`: a scalar, or a nullable pointer, which loads from its word
-/// as absent at address zero.
-fn lower_typed_region_element_value(
-    builder: &mut FunctionBuilder,
-    region: mir::LocalId,
-    index: &mir::Rvalue,
-    index_span: crate::source::Span,
-    expected: mir::Type,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<LoweredValue, BackendError> {
-    let index = lower_rvalue(builder, index, resources)?.single()?;
-    let (element, address) = typed_region_element(builder, region, index, index_span, resources)?
-        .ok_or_else(|| malformed_mir("a typed array region has elements"))?;
-    if element != expected {
-        return Err(malformed_mir(
-            "a region element read has the element's type",
-        ));
-    }
-    let pointer = resources.module.target_config().pointer_type();
-    let value = load_lowered_from_address(builder, resources.program, element, address, pointer);
-    normalize_foreign_bool(builder, element, value)
+/// How the `T[]` a typed array region views stores its elements.
+fn array_region_storage(
+    region: mir::RegionType,
+    resources: &LoweringResources<'_, '_>,
+) -> Result<crate::native_abi::ArrayElementStorage, BackendError> {
+    let element = crate::native_abi::array_region_element(resources.program, region)
+        .ok_or_else(|| malformed_mir("a typed array region views no `T[]`"))?;
+    crate::native_abi::ArrayElementStorage::of(
+        resources.program,
+        element,
+        resources.module.target_config().pointer_type().bytes(),
+    )
+    .ok_or_else(|| malformed_mir("a typed array stores no such element"))
 }
 
 fn lower_byte_region_expression(
@@ -9272,19 +9278,11 @@ fn lower_byte_region_expression(
             let offset = lower_rvalue(builder, offset, resources)?.single()?;
             let length = lower_rvalue(builder, length, resources)?.single()?;
             set_active_panic_site(builder, *span, resources);
-            let typed_stride = match expression.kind() {
-                region if region.array.is_some() => Some(
-                    crate::native_abi::array_region_element(resources.program, region)
-                        .ok_or_else(|| {
-                            malformed_mir("a typed array region views elements the targets build")
-                        })?
-                        .1,
-                ),
-                _ => None,
-            };
-            let data = if let (Some(stride), mir::Type::Region(_)) = (typed_stride, source_ty) {
+            let kind = expression.kind();
+            let data = if let (Some(_), mir::Type::Region(_)) = (kind.array, source_ty) {
                 let (data, source_length) = source.byte_region()?;
-                let stride = builder.ins().iconst(pointer, stride as i64);
+                let stride = array_region_storage(kind, resources)?.stride();
+                let stride = builder.ins().iconst(pointer, i64::from(stride));
                 runtime_call(
                     builder,
                     crate::native_abi::ARRAY_REGION_SUBREGION,
@@ -9300,11 +9298,15 @@ fn lower_byte_region_expression(
                     ],
                     resources,
                 )?
-            } else if typed_stride.is_some() {
+            } else if kind.array.is_some() {
                 // A `T[]`: the runtime knows its element storage.
                 runtime_call(
                     builder,
-                    crate::native_abi::ARRAY_REGION,
+                    if kind.is_writable() {
+                        crate::native_abi::WRITABLE_ARRAY_REGION
+                    } else {
+                        crate::native_abi::ARRAY_REGION
+                    },
                     &[pointer, pointer, types::I64, types::I64],
                     Some(pointer),
                     &[resources.current_frame, source.single()?, offset, length],
@@ -10867,23 +10869,6 @@ fn lower_foreign_aggregate_expression(
             mir::Type::ForeignAggregate(*ty),
             resources,
         ),
-        // The element is copied out at once, so a later change to the
-        // viewed storage cannot reach the value.
-        mir::ForeignAggregateExpression::RegionIndex {
-            ty,
-            region,
-            index,
-            index_span,
-        } => {
-            let index = lower_rvalue(builder, index, resources)?.single()?;
-            let (_, address) =
-                typed_region_element(builder, *region, index, *index_span, resources)?
-                    .ok_or_else(|| malformed_mir("a typed array region has elements"))?;
-            let destination =
-                create_call_storage(builder, mir::Type::ForeignAggregate(*ty), resources)?;
-            copy_foreign_storage(builder, destination, address, *ty, false, pointer);
-            Ok(destination)
-        }
         // The payload is copied out of the box, which a later replacement
         // of the `mixed` local releases.
         mir::ForeignAggregateExpression::MixedPayload { ty, mixed } => {
@@ -10930,8 +10915,10 @@ fn collection_element_key(
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<(Value, mir::Type, Value), BackendError> {
     let pointer = resources.module.target_config().pointer_type();
-    let mir::Type::Collection(collection_type) =
-        local_definition(resources.program, resources.function_id, collection)?.ty
+    let Some(collection_type) =
+        local_definition(resources.program, resources.function_id, collection)?
+            .ty
+            .element_collection()
     else {
         return Err(malformed_mir(
             "an inline collection element names a non-collection local",
@@ -11114,8 +11101,7 @@ fn store_field_value(
     let mir::Type::Region(region) = source.ty() else {
         return Err(malformed_mir("a copied field is supplied from a region"));
     };
-    let (_, stride) = crate::native_abi::array_region_element(resources.program, region)
-        .ok_or_else(|| malformed_mir("a copied field views built elements"))?;
+    let stride = array_region_storage(region, resources)?.stride();
     let (data, length) = value.byte_region()?;
     let mismatch = builder
         .ins()
@@ -11127,7 +11113,7 @@ fn store_field_value(
         span,
         resources,
     )?;
-    let stride = builder.ins().iconst(pointer, stride as i64);
+    let stride = builder.ins().iconst(pointer, i64::from(stride));
     runtime_call(
         builder,
         crate::native_abi::ARRAY_REGION_COPY,
@@ -11237,7 +11223,7 @@ fn inline_place_address(
                 resources,
             )?;
             if place.nullable_holder().is_some() {
-                let mir::Type::Collection(id) = collection_type else {
+                let Some(id) = collection_type.element_collection() else {
                     return Err(malformed_mir("an element place names no collection"));
                 };
                 let element = collection_definition(resources.program, id)?.value;
@@ -11245,17 +11231,6 @@ fn inline_place_address(
             } else {
                 slot
             }
-        }
-        mir::InlinePlace::RegionElement {
-            region,
-            index,
-            index_span,
-        } => {
-            let index_slot = local_slot(resources.local_slots, index)?;
-            let index = builder.ins().stack_load(pointer, types::I64, index_slot, 0);
-            typed_region_element(builder, region, index, index_span, resources)?
-                .ok_or_else(|| malformed_mir("a typed array region has elements"))?
-                .1
         }
     })
 }
@@ -11804,7 +11779,7 @@ fn lower_aggregate_collection_index(
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "aggregate collection place uses a non-collection local",
         ));
@@ -11883,7 +11858,7 @@ fn lower_nullable_aggregate_collection_get(
     }
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "aggregate nullable access uses a non-collection local",
         ));
@@ -12358,7 +12333,7 @@ fn lower_nullable_inline_collection_get(
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "an inline element nullable access uses a non-collection local",
         ));
@@ -12600,7 +12575,7 @@ fn lower_payload_enum_place(
         } => {
             let collection_local =
                 local_definition(resources.program, resources.function_id, *collection)?;
-            let mir::Type::Collection(collection_type) = collection_local.ty else {
+            let Some(collection_type) = collection_local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "payload enum collection place uses a non-collection local",
                 ));
@@ -14899,11 +14874,18 @@ fn lower_nullable_collection_expression(
     }
 }
 
+/// The header of the collection `local` holds, or of the `T[]` elements the
+/// typed array region `local` views.
 fn lower_collection_pointer(
     builder: &mut FunctionBuilder,
     local: mir::LocalId,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
+    if let mir::Type::Region(region) =
+        local_definition(resources.program, resources.function_id, local)?.ty
+    {
+        return lower_array_region_view(builder, local, region, resources);
+    }
     refresh_borrowed_local(builder, local, resources)?;
     let pointer = resources.module.target_config().pointer_type();
     Ok(builder.ins().stack_load(
@@ -14967,7 +14949,7 @@ fn remember_collection_borrow_home(
     let pointer = resources.module.target_config().pointer_type();
     let source_type = builder.ins().iconst(
         pointer,
-        native_closure_abi::borrow_home_type_key(stored) as i64,
+        native_closure_abi::BorrowHomeStorage::element(stored).key() as i64,
     );
     let descriptor = borrow_home_descriptor(
         builder,
@@ -14992,6 +14974,7 @@ fn load_optional_collection_borrow(
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
+    let storage = native_closure_abi::BorrowHomeStorage::element(stored);
     let layout = native_closure_abi::value_layout(resources.program, expected, pointer.bytes());
     let slot = builder.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
@@ -15005,11 +14988,11 @@ fn load_optional_collection_borrow(
     let found = builder.ins().icmp_imm_u(IntCC::NotEqual, address, 0);
     builder.ins().brif(found, present, &[], done, &[]);
     builder.switch_to_block(present);
-    let value = load_lowered_from_address(builder, resources.program, stored, address, pointer);
+    let value = load_borrow_home_storage(builder, resources.program, storage, address, pointer);
     let value = project_stored_value(
         builder,
         value,
-        native_closure_abi::BorrowHomeStorage::Value(stored),
+        storage,
         native_closure_abi::BorrowHomeStorage::Value(expected),
         resources,
     )?;
@@ -15032,7 +15015,7 @@ fn lower_collection_index(
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir("collection index uses non-collection local"));
     };
     let definition = collection_definition(resources.program, collection_type)?.clone();
@@ -15102,13 +15085,17 @@ fn lower_collection_index(
         if index_type == mir::Type::String {
             release_string(builder, index_value, resources)?;
         }
-        let value = load_lowered_from_address(
+        let mut value = load_lowered_from_address(
             builder,
             resources.program,
             definition.value,
             address,
             pointer,
         );
+        if matches!(local.ty, mir::Type::Region(_)) {
+            // The region may view memory C wrote.
+            value = normalize_foreign_bool(builder, definition.value, value)?;
+        }
         remember_collection_borrow_home(builder, value, address, definition.value, resources);
         return value.single();
     }
@@ -15174,7 +15161,7 @@ fn lower_dictionary_get(
 ) -> Result<(Value, Value), BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir("Dictionary::get uses a non-collection local"));
     };
     let definition = collection_definition(resources.program, collection_type)?.clone();
@@ -15954,7 +15941,7 @@ fn lower_collection_set(
 ) -> Result<(), BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let local = local_definition(resources.program, resources.function_id, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir("collection write uses non-collection local"));
     };
     let definition = collection_definition(resources.program, collection_type)?.clone();
@@ -20950,19 +20937,6 @@ fn lower_nullable_scalar_expression(
             )?;
             Ok(LoweredValue::Nullable { present, payload })
         }
-        mir::NullableScalarExpression::RegionIndex {
-            region,
-            index,
-            index_span,
-            ..
-        } => lower_typed_region_element_value(
-            builder,
-            *region,
-            index,
-            *index_span,
-            mir::Type::NullableScalar(ty),
-            resources,
-        ),
         mir::NullableScalarExpression::CollectionIndexOf { collection, value } => {
             let local = local_definition(resources.program, resources.function_id, *collection)?;
             let mir::Type::Collection(collection_type) = local.ty else {
@@ -21541,17 +21515,13 @@ fn lower_integer_expression(
             let (source_data, source_length) =
                 lower_rvalue(builder, source, resources)?.byte_region()?;
             let typed = match destination.ty() {
-                mir::Type::Region(region) if region.array.is_some() => Some(
-                    crate::native_abi::array_region_element(resources.program, region)
-                        .ok_or_else(|| {
-                            malformed_mir("a typed array region views elements the targets build")
-                        })?
-                        .1,
-                ),
+                mir::Type::Region(region) if region.array.is_some() => {
+                    Some(array_region_storage(region, resources)?.stride())
+                }
                 _ => None,
             };
             let count = if let Some(stride) = typed {
-                let stride = builder.ins().iconst(pointer, stride as i64);
+                let stride = builder.ins().iconst(pointer, i64::from(stride));
                 runtime_call(
                     builder,
                     crate::native_abi::ARRAY_REGION_COPY,
@@ -23062,24 +23032,6 @@ fn lower_integer_operand(
             region,
             index,
             index_span,
-        } if matches!(
-            local_definition(resources.program, resources.function_id, *region)?.ty,
-            mir::Type::Region(mir::RegionType { array: Some(_), .. })
-        ) =>
-        {
-            lower_typed_region_read(
-                builder,
-                *region,
-                index,
-                *index_span,
-                mir::ScalarType::Integer(ty),
-                resources,
-            )
-        }
-        mir::Operand::RegionIndex {
-            region,
-            index,
-            index_span,
         } if ty == IntegerType::UInt8 => {
             let (data, length) =
                 lower_byte_region_local(builder, *region, false, resources)?.byte_region()?;
@@ -23352,18 +23304,6 @@ fn lower_float_expression(
                 *collection,
                 offset,
                 mir::Type::Scalar(mir::ScalarType::Float(*ty)),
-                resources,
-            ),
-            mir::Operand::RegionIndex {
-                region,
-                index,
-                index_span,
-            } => lower_typed_region_read(
-                builder,
-                *region,
-                index,
-                *index_span,
-                mir::ScalarType::Float(*ty),
                 resources,
             ),
             mir::Operand::MixedPayload { mixed, tag } => {
@@ -25663,18 +25603,6 @@ fn lower_bool_operand(
             mir::Type::Scalar(mir::ScalarType::Bool),
             resources,
         ),
-        mir::Operand::RegionIndex {
-            region,
-            index,
-            index_span,
-        } => lower_typed_region_read(
-            builder,
-            *region,
-            index,
-            *index_span,
-            mir::ScalarType::Bool,
-            resources,
-        ),
         mir::Operand::MixedPayload { mixed, tag } => {
             lower_mixed_payload(builder, *mixed, *tag, resources)
         }
@@ -25700,18 +25628,6 @@ fn lower_inline_operand(
             builder,
             mir::ScalarValue::Inline(*value),
         )),
-        mir::Operand::RegionIndex {
-            region,
-            index,
-            index_span,
-        } => lower_typed_region_read(
-            builder,
-            *region,
-            index,
-            *index_span,
-            mir::ScalarType::Inline(ty),
-            resources,
-        ),
         mir::Operand::Local(local) => {
             if local_definition(resources.program, resources.function_id, *local)?.ty != expected {
                 return Err(malformed_mir(
@@ -25771,8 +25687,10 @@ fn lower_inline_operand(
             positional,
             remove,
         } => {
-            let mir::Type::Collection(collection_type) =
-                local_definition(resources.program, resources.function_id, *collection)?.ty
+            let Some(collection_type) =
+                local_definition(resources.program, resources.function_id, *collection)?
+                    .ty
+                    .element_collection()
             else {
                 return Err(malformed_mir(
                     "inline indexed operand uses a non-collection local",
@@ -25920,18 +25838,6 @@ fn lower_enum_operand(
             *collection,
             offset,
             expected,
-            resources,
-        ),
-        mir::Operand::RegionIndex {
-            region,
-            index,
-            index_span,
-        } => lower_typed_region_read(
-            builder,
-            *region,
-            index,
-            *index_span,
-            mir::ScalarType::Enum(enum_id),
             resources,
         ),
         mir::Operand::MixedPayload { mixed, tag } => {

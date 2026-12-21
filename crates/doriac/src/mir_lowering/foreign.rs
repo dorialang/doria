@@ -1070,30 +1070,10 @@ fn element_place(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::InlinePlace> {
     let position = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64));
-    if let mir::Type::Region(region) = context.expression_type(collection)? {
-        if super::byte_region::element_type(region, index_span, context)? != element {
-            return Err(vec![unsupported(
-                index_span,
-                "a region element place names a region of another element type",
-            )]);
-        }
-        let region = super::byte_region::local(collection, writable, context)?;
-        let index = lower_rvalue_as_expected(index, position, context)?;
-        let (index, _) = core_value::materialize_value(index, context);
-        return Ok(mir::InlinePlace::RegionElement {
-            region,
-            index,
-            index_span,
-        });
+    if writable {
+        materialize_collection_place(collection, true, context)?;
     }
-    let Some((collection, collection_type)) =
-        lower_collection_receiver(collection, writable, context)?
-    else {
-        return Err(vec![unsupported(
-            index_span,
-            "an element place names a value that is not a collection",
-        )]);
-    };
+    let (collection, collection_type) = lower_collection_local(collection, context)?;
     let info = context.collection_type(collection_type).clone();
     if info.value != element {
         return Err(vec![unsupported(
@@ -1196,34 +1176,6 @@ fn element_rvalue(
         return Ok(None);
     };
     let index_span = expr.span();
-    if let mir::Type::Region(region) = context.expression_type(collection)? {
-        let mir::Type::ForeignAggregate(ty) = element else {
-            return Err(vec![unsupported(
-                index_span,
-                "a region of `?Name` elements reached foreign aggregate lowering",
-            )]);
-        };
-        if super::byte_region::element_type(region, index_span, context)? != element {
-            return Err(vec![unsupported(
-                index_span,
-                "a region element read names a region of another element type",
-            )]);
-        }
-        let region = super::byte_region::local(collection, false, context)?;
-        let index = lower_rvalue_as_expected(
-            index,
-            mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64)),
-            context,
-        )?;
-        return Ok(Some(mir::Rvalue::ForeignAggregate(
-            mir::ForeignAggregateExpression::RegionIndex {
-                ty,
-                region,
-                index: Box::new(index),
-                index_span,
-            },
-        )));
-    }
     let (collection, index) = lower_collection_index_operand(collection, index, element, context)?;
     collection_value_rvalue(collection, index.clone(), index, element, false, index_span).map(Some)
 }
@@ -1291,7 +1243,6 @@ pub(super) fn field_read(
                     "a fixed-length array field reads as a region",
                 )]);
             };
-            byte_region::built_element(region, expr.span(), context)?;
             let target = context.declare_return_temp(ty, false);
             // A writable field region is the writable place its elements
             // are written through.
@@ -1539,7 +1490,6 @@ fn present_field(
             let mir::Type::Region(region) = ty else {
                 return Err(mismatch());
             };
-            byte_region::built_element(region, span, context)?;
             context.locals[target.0].writable = region.is_writable();
             mir::ForeignFieldAccess::Region { target, length }
         }
@@ -2091,7 +2041,6 @@ fn copied_region(
             "a fixed-length array field's region type has no MIR type",
         )]);
     };
-    byte_region::built_element(region, span, context)?;
     Ok(mir::Type::Region(region))
 }
 

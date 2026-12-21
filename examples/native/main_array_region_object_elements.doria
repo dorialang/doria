@@ -1,0 +1,55 @@
+// Typed array regions of class objects. Reading an element borrows the
+// object from the array. Writing one releases the object it replaces, and
+// `copyFrom` clones each object of the source region. The program prints
+// when every object is made and released.
+
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Token implements Cloneable
+{
+    function __construct(writable string $label) { note("+{$label} "); }
+    function clone(): self { return new Token("{$this->label}'"); }
+    writable function rename(string $label): void { $this->label = $label; }
+    function describe(): string { return "<{$this->label}>"; }
+    function __destruct() { note("-{$this->label} "); }
+}
+function describeAll(ArrayRegion<Token> $tokens): void
+{
+    foreach ($tokens as int $index => Token $token) { note("{$index}{$token->describe()}"); }
+    note("\n");
+}
+function show(Token $token): string { return $token->describe(); }
+function change(writable Token $token): void { let $label = "{$token->label}*"; $token->rename($label); }
+function main(): void
+{
+    writable Token[] $tokens = [new Token("a"), new Token("b"), new Token("c")];
+    describeAll($tokens->getRegion(0, 3));
+    {
+        writable WritableArrayRegion<Token> $region = $tokens->getWritableRegion(1, 2);
+        $region[0] = new Token("d");
+        note("wrote ");
+        $region[0]->rename("e");
+        note($region[0]->label . show($region[1]) . "\n");
+        change($region[1]);
+        describeAll($region->getRegion(0, 2));
+        foreach ($region as writable Token $token) { change($token); }
+        foreach ($region as int $index => writable Token $token) { if ($index == 0) { change($token); } }
+        note("\n");
+        Token[] $source = [new Token("s"), new Token("t"), new Token("u")];
+        note("copy {$region->copyFrom($source->getRegion(1, 2))}\n");
+    }
+    describeAll($tokens->getRegion(0, 3));
+    writable (?Token)[] $maybe = [new Token("m"), null];
+    {
+        let writable $region = $maybe->getWritableRegion(0, 2);
+        $region[1] = new Token("n");
+        $region[0] = null;
+        note(($region[0]?->label ?? "gone") . ($region[1]?->describe() ?? "gone"));
+        if ($region[0] == null) { note(" null "); }
+        (?Token)[] $source = [new Token("o"), null];
+        note("copy {$region->copyFrom($source->getRegion(0, 2))}\n");
+    }
+    foreach ($maybe->getRegion(0, 2) as ?Token $token) { note(($token?->label ?? "null") . " "); }
+    note("end\n");
+    echo Events::text;
+}

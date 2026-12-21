@@ -2507,21 +2507,584 @@ function main(): void
 }
 
 #[test]
-fn array_regions_report_the_element_types_they_cannot_build_yet() {
-    let strings = "function main(): void { string[] $names = [\"Ada\"]; let $region = $names->getRegion(0, 1); echo $region->length; }";
-    let diagnostics = doriac::lower_source_to_mir("stage40.doria", strings.to_string())
-        .expect_err("array regions of strings are not built yet");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "E0784"
-                && diagnostic.title == "Array Regions Of This Element Type Cannot Be Built Yet"),
-        "{diagnostics:#?}"
+fn array_regions_view_enum_elements() {
+    assert_runs_everywhere(
+        r#"
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Leaf { function __construct(int $value) {} function __destruct() { note("~{$this->value} "); } }
+enum Shape { case Dot; case Circle(float $radius); case Label(string $text); }
+enum Item { case Empty; case Full(Leaf $leaf); }
+function shape(Shape $shape): string
+{
+    return match ($shape) { Shape::Dot => "dot", Shape::Circle($radius) => "circle {$radius}", Shape::Label($text) => "label {$text}" };
+}
+function item(Item $item): string { return match ($item) { Item::Empty => "empty", Item::Full($leaf) => "full {$leaf->value}" }; }
+function main(): void
+{
+    writable Shape[] $shapes = [Shape::Dot, Shape::Circle(radius: 1.5), Shape::Label(text: "a{1}")];
+    {
+        writable WritableArrayRegion<Shape> $region = $shapes->getWritableRegion(1, 2);
+        $region[0] = Shape::Label(text: "b{2}");
+        note("{shape($region[0])} {shape($region[1])};");
+        Shape[] $source = [Shape::Label(text: "c{3}")];
+        note("{$region->copyFrom($source->getRegion(0, 1))};");
+    }
+    foreach ($shapes->getRegion(0, 3) as int $index => Shape $shape) { note("{$index}:{shape($shape)};"); }
+    writable (?Shape)[] $optional = [null, Shape::Dot];
+    {
+        let writable $region = $optional->getWritableRegion(0, 2);
+        $region[0] = Shape::Label(text: "d{4}");
+        $region[1] = null;
+        let $value = $region[0];
+        if ($value != null) { note("{shape($value)};"); }
+        note("{$region[1] == null};");
+    }
+    writable Item[] $items = [Item::Full(leaf: new Leaf(1)), Item::Empty, Item::Full(leaf: new Leaf(2))];
+    {
+        let writable $region = $items->getWritableRegion(0, 3);
+        $region[1] = Item::Full(leaf: new Leaf(3));
+        note("wrote;");
+        $region[0] = Item::Empty;
+        foreach ($region as Item $item) { note("{item($item)};"); }
+        note("{item($region[2])};");
+    }
+    writable (?Item)[] $maybe = [null, Item::Full(leaf: new Leaf(4))];
+    {
+        let writable $region = $maybe->getWritableRegion(0, 2);
+        $region[0] = Item::Full(leaf: new Leaf(5));
+        $region[1] = null;
+        note("{$region[1] == null};");
+    }
+    echo Events::text . "\n";
+}
+"#,
+        "label b2 label a1;1;0:dot;1:label c3;2:label a1;label d4;true;wrote;~1 empty;full 3;full 2;full 2;~4 true;\n",
     );
-    // PHP output builds typed array regions of the element types the
-    // other targets build.
-    let source = format!("{ARRAY_REGIONS}function main(): void {{ int32[] $numbers = [1]; echo total($numbers->getRegion(0, 1)); }}");
-    assert_php_prints(&source, "1");
+}
+
+#[test]
+fn array_regions_view_shared_reference_elements() {
+    assert_runs_everywhere(
+        r#"
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Node { function __construct(writable int $value) {} writable function set(int $value): void { $this->value = $value; } function __destruct() { note("~{$this->value} "); } }
+function main(): void
+{
+    let $first = shared new Node(1);
+    {
+        writable SharedReference<Node>[] $nodes = [$first->share(), shared new Node(2)];
+        {
+            writable WritableArrayRegion<SharedReference<Node>> $region = $nodes->getWritableRegion(0, 2);
+            note("{$region[0]->value} {$region[1]->value};");
+            let $again = $region[0]->share();
+            $region[1] = $again;
+            note("wrote {$region[1]->value};");
+        }
+        foreach ($nodes->getRegion(0, 2) as SharedReference<Node> $node) { note("{$node->value},"); }
+        writable WeakReference<Node>[] $weak = [$first->createWeakReference(), $nodes[0]->createWeakReference()];
+        {
+            let writable $region = $weak->getWritableRegion(0, 2);
+            note("{$region[0]->acquire()?->value ?? 0};");
+        }
+        writable (?SharedReference<Node>)[] $maybe = [null, $first->share()];
+        {
+            let writable $region = $maybe->getWritableRegion(0, 2);
+            $region[0] = shared new Node(5);
+            $region[1] = null;
+            note("{$region[0]?->value ?? 0} {$region[1]?->value ?? 0};");
+        }
+    }
+    note("end {$first->value};");
+    echo Events::text . "\n";
+}
+"#,
+        "1 2;~2 wrote 1;1,1,1;5 0;~5 end 1;\n",
+    );
+}
+
+#[test]
+fn array_regions_view_closure_mixed_interface_error_and_bytes_elements() {
+    assert_runs_everywhere(
+        r#"
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Leaf { function __construct(int $value) {} function __destruct() { note("~{$this->value} "); } }
+interface Named { function name(): string; }
+class Cat implements Named { function __construct(string $label) {} function name(): string { return "cat {$this->label}"; } function __destruct() { note("~{$this->label} "); } }
+class Dog implements Named { function name(): string { return "dog"; } }
+class Fault implements Error { function __construct(string $message) {} }
+function kind(mixed $value): string { if ($value is int) { return "int"; } else if ($value is string) { return "string {$value}"; } return "other"; }
+function main(): void
+{
+    int $base = 10;
+    writable (function(int): int)[] $steps = [fn(int $x) => $x + 1, fn(int $x) => $x * 2];
+    {
+        writable WritableArrayRegion<function(int): int> $region = $steps->getWritableRegion(0, 2);
+        $region[0] = fn(int $x) with (take $base) => $x - $base;
+        note("{$region[0](5)} {$region[1](5)};");
+    }
+    foreach ($steps->getRegion(0, 2) as function(int): int $step) { note("{$step(1)},"); }
+    writable mixed[] $values = [1, "a{1}", new Leaf(1)];
+    {
+        let writable $region = $values->getWritableRegion(0, 3);
+        $region[0] = "b{2}";
+        $region[2] = 3;
+        note("{kind($region[0])} {kind($region[2])};");
+        foreach ($region as mixed $value) { note("{kind($value)},"); }
+    }
+    writable Named[] $named = [new Cat("a"), new Dog()];
+    {
+        let writable $region = $named->getWritableRegion(0, 2);
+        $region[1] = new Cat("b");
+        note("{$region[0]->name()} {$region[1]->name()};");
+        $region[0] = new Dog();
+        foreach ($region as Named $value) { note("{$value->name()},"); }
+    }
+    writable (?Named)[] $perhaps = [null, new Cat("c")];
+    {
+        let writable $region = $perhaps->getWritableRegion(0, 2);
+        $region[0] = new Cat("d");
+        $region[1] = null;
+        note("{$region[0]?->name() ?? "none"} {$region[1]?->name() ?? "none"};");
+    }
+    writable Error[] $errors = [new Fault("first{1}")];
+    {
+        let writable $region = $errors->getWritableRegion(0, 1);
+        note("{$region[0]->message};");
+        $region[0] = new Fault("second");
+        note("{$region[0]->message};");
+    }
+    writable Bytes[] $buffers = [Bytes::allocate(2), Bytes::allocate(3)];
+    {
+        let writable $region = $buffers->getWritableRegion(0, 2);
+        $region[0][1] = 65;
+        $region[1] = Bytes::allocate(4);
+        note("{$region[0][1]} {$region[1]->length};");
+    }
+    writable (?int)[] $numbers = [1, null, 3];
+    {
+        let writable $region = $numbers->getWritableRegion(0, 3);
+        $region[1] = 7;
+        $region[0] = null;
+        note("{$region[0] ?? -1} {$region[1] ?? -1};");
+        foreach ($region as writable ?int $value) { $value = ($value ?? 100) + 1; }
+        (?int)[] $source = [null, 9];
+        note("{$region->copyFrom($source->getRegion(0, 2))};");
+    }
+    foreach ($numbers->getRegion(0, 3) as ?int $value) { note("{$value ?? -1},"); }
+    echo Events::text . "\n";
+}
+"#,
+        "-5 10;-9,2,~1 string b2 int;string b2,string a1,int,cat a cat b;~a dog,cat b,~c cat d none;first1;second;65 4;-1 7;2;-1,9,4,\n",
+    );
+}
+
+#[test]
+fn writes_through_array_regions_release_each_element_once() {
+    assert_runs_everywhere(
+        r#"
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Leaf implements Cloneable
+{
+    function __construct(writable int $value) {}
+    function clone(): self { note("+{$this->value} "); return new Leaf($this->value * 10); }
+    function __destruct() { note("~{$this->value} "); }
+}
+function main(): void
+{
+    writable Leaf[] $target = [new Leaf(1), new Leaf(2), new Leaf(3)];
+    {
+        Leaf[] $source = [new Leaf(4), new Leaf(5)];
+        let writable $region = $target->getWritableRegion(1, 2);
+        note("[{$region->copyFrom($source->getRegion(0, 2))}] ");
+        $region[0] = new Leaf(6);
+        note("; ");
+        foreach ($region as int $index => writable Leaf $leaf) { $leaf->value += $index; note("| "); }
+    }
+    note("target ");
+    writable (?Leaf)[] $maybe = [new Leaf(11), null];
+    {
+        (?Leaf)[] $from = [null, new Leaf(12)];
+        let writable $region = $maybe->getWritableRegion(0, 2);
+        note("[{$region->copyFrom($from->getRegion(0, 2))}] ");
+        $region[1] = null;
+        note("; ");
+    }
+    writable List<int>[] $lists = [[1], [2, 3]];
+    {
+        let writable $region = $lists->getWritableRegion(0, 2);
+        $region[0]->add(9);
+        $region[1] = [5];
+        note("{$region[0]->count} {$region[1][0]} ");
+    }
+    writable Dictionary<string, int>[] $maps = [["a" => 1], ["b" => 2]];
+    {
+        let writable $region = $maps->getWritableRegion(0, 2);
+        $region[0]->set("c", 3);
+        note("{$region[0]->count} {$region[1]->get("b") ?? 0} ");
+    }
+    echo Events::text . "\n";
+}
+"#,
+        "+4 ~2 +5 ~3 [2] ~40 ; | | ~5 ~4 target ~11 +12 [2] ~120 ; ~12 2 5 2 2 \n",
+    );
+}
+
+#[test]
+fn array_regions_are_generic_over_their_element() {
+    assert_runs_everywhere(
+        r#"
+class Item implements Cloneable { function __construct(int $id) {} function clone(): self { echo "clone {$this->id}\n"; return new Item($this->id); } }
+class Box<T>
+{
+    function __construct(take writable T[] $values) {}
+    function part(int $offset, int $length): ArrayRegion<T> { return $this->values->getRegion($offset, $length); }
+    writable function replace(int $index, take T $value): void
+    {
+        let $length = $this->values->length;
+        let writable $region = $this->values->getWritableRegion(0, $length);
+        $region[$index] = $value;
+    }
+}
+function size<T>(ArrayRegion<T> $values): int { return $values->length; }
+function visit<T>(ArrayRegion<T> $values, function(T): void $action): void
+{
+    foreach ($values as T $value) { $action($value); }
+}
+function copy<T implements Cloneable>(writable T[] $target, T[] $source): int
+{
+    let $length = $target->length;
+    let writable $region = $target->getWritableRegion(0, $length);
+    return $region->copyFrom($source->getRegion(0, $source->length));
+}
+function main(): void
+{
+    writable Box<string> $names = new Box<string>(["a{1}", "b{2}"]);
+    $names->replace(1, "c{3}");
+    echo "{$names->part(1, 1)[0]} {size($names->part(0, 2))}\n";
+    writable Box<Item> $items = new Box<Item>([new Item(1), new Item(2)]);
+    $items->replace(0, new Item(3));
+    echo "{$items->part(0, 1)[0]->id}\n";
+    writable Item[] $target = [new Item(7), new Item(8)];
+    Item[] $source = [new Item(9)];
+    let $copied = copy($target, $source);
+    echo "{$copied} {$target[0]->id} {$target[1]->id} {$source[0]->id}\n";
+}
+"#,
+        "c3 2\n3\nclone 9\n1 9 8 9\n",
+    );
+}
+
+#[test]
+fn array_region_elements_cross_into_unsafe_code() {
+    assert_runs_everywhere(
+        r#"
+use Doria\Std\Ffi\{Pointer, WritablePointer};
+extern "C" struct Tip { int32 $id; int64 $value = 2; }
+extern "C" { function strlen(Pointer<uint8> $text): uint64; }
+class Leaf { function __construct(int $value) {} }
+function main(): void
+{
+    writable (?Tip)[] $tips = [null, new Tip(id: 1)];
+    {
+        let writable $region = $tips->getWritableRegion(0, 2);
+        $region[0] = new Tip(id: 5);
+        $region[1] = null;
+        echo "{$region[0]?->id ?? 0} {$region[1] == null}\n";
+    }
+    foreach ($tips->getRegion(0, 2) as ?Tip $tip) { echo "{$tip?->value ?? 0}\n"; }
+    writable string[] $names = ["a{1}", "b{2}"];
+    writable Leaf[] $leaves = [new Leaf(1), new Leaf(2)];
+    writable (?int)[] $numbers = [1, null];
+    uint8[] $bytes = [65, 66, 0];
+    {
+        let writable $region = $names->getWritableRegion(0, 2);
+        let writable $objects = $leaves->getWritableRegion(0, 2);
+        let writable $nullable = $numbers->getWritableRegion(0, 2);
+        unsafe {
+            let $size = strlen($bytes->getRegion(0, 3)->pointer);
+            $region[0] = "c{$size}";
+            echo "{$region->length} {$region[0]} {$region[1]}\n";
+            $objects[1] = new Leaf(3);
+            echo "{$objects[0]->value} {$objects[1]->value}\n";
+            $nullable[1] = 4;
+            echo "{$nullable[0] ?? -1} {$nullable[1] ?? -1}\n";
+        }
+        echo "{$region[0]} {$objects[1]->value} {$nullable[1] ?? 0}\n";
+    }
+    echo "{$names[0]} {$leaves[1]->value} {$numbers[1] ?? 0}\n";
+}
+"#,
+        "5 true\n2\n0\n2 c2 b2\n1 3\n1 4\nc2 3 4\nc2 3 4\n",
+    );
+}
+
+#[test]
+fn writes_through_an_array_region_reach_membership_tests() {
+    // `contains` on the array keeps an index that a write must refresh.
+    assert_runs_everywhere(
+        r#"
+function main(): void
+{
+    writable string[] $names = ["a{1}", "b{2}"];
+    echo $names->contains("a1") . " " . $names->contains("c3") . "\n";
+    {
+        writable WritableArrayRegion<string> $region = $names->getWritableRegion(0, 1);
+        $region[0] = "c{3}";
+    }
+    echo $names->contains("a1") . " " . $names->contains("c3") . "\n";
+    writable int[] $numbers = [1, 2];
+    echo $numbers->contains(1) . " " . $numbers->contains(3) . "\n";
+    {
+        writable WritableArrayRegion<int> $region = $numbers->getWritableRegion(0, 1);
+        $region[0] = 3;
+    }
+    echo $numbers->contains(1) . " " . $numbers->contains(3) . "\n";
+}
+"#,
+        "true false\nfalse true\ntrue false\nfalse true\n",
+    );
+}
+
+#[test]
+fn nullable_array_regions_are_reached_null_safe_and_by_narrowing() {
+    assert_runs_everywhere(
+        r#"
+class Leaf
+{
+    function __construct(writable int $value) {}
+    writable function grow(): void { $this->value += 1; }
+}
+function part(?ArrayRegion<string> $names, int $offset): string
+{
+    let $region = $names?->getRegion($offset, 1);
+    let $length = $region?->length ?? -1;
+    if ($region == null) { return "none {$length}"; }
+    return "{$region[0]} {$length}";
+}
+function grow(writable ?WritableArrayRegion<Leaf> $region): void
+{
+    if ($region != null) {
+        $region[0]->grow();
+        let writable $leaf = $region[1];
+        $leaf->value = 9;
+    }
+}
+function duplicate(writable ?WritableArrayRegion<string> $target, ArrayRegion<string> $source): int
+{
+    return $target?->copyFrom($source) ?? -1;
+}
+function choose(ArrayRegion<Leaf> $region, int $index): Leaf { return $region[$index]; }
+function main(): void
+{
+    writable string[] $names = ["a{1}", "b{2}"];
+    echo "{part($names->getRegion(0, 2), 1)} {part(null, 1)}\n";
+    writable Leaf[] $leaves = [new Leaf(1), new Leaf(2)];
+    {
+        writable ?WritableArrayRegion<Leaf> $region = $leaves->getWritableRegion(0, 2);
+        grow($region);
+    }
+    echo "{$leaves[0]->value} {$leaves[1]->value} {choose($leaves->getRegion(0, 2), 1)->value}\n";
+    string[] $source = ["c{3}"];
+    {
+        writable ?WritableArrayRegion<string> $region = $names->getWritableRegion(1, 1);
+        echo duplicate($region, $source->getRegion(0, 1));
+    }
+    writable ?WritableArrayRegion<string> $missing = null;
+    echo " {duplicate($missing, $source->getRegion(0, 1))} {$names[1]}\n";
+    writable WritableSharedReference<Leaf>[] $cells = [new WritableSharedReference(new Leaf(5))];
+    {
+        let writable $region = $cells->getWritableRegion(0, 1);
+        { let writable $access = $region[0]->acquireWritableAccess(); $access->grow(); }
+        echo "{$region[0]->acquireReadonlyAccess()->value}\n";
+    }
+}
+"#,
+        "b2 1 none -1\n2 9 9\n1 -1 c3\n6\n",
+    );
+}
+
+#[test]
+fn elements_that_borrow_are_stored_through_the_array_a_region_views() {
+    assert_runs_everywhere(
+        r#"
+function replaceFirst(writable WritableArrayRegion<function(): int> $steps, take function(): int $step): void
+{
+    $steps[0] = $step;
+}
+function whole((function(): int)[] $steps): ArrayRegion<function(): int>
+{
+    let $length = $steps->length;
+    return $steps->getRegion(0, $length);
+}
+function main(): void
+{
+    int[] $first = [1, 2, 3];
+    int[] $second = [4, 5];
+    writable (function(): int)[] $steps = [fn() => 0];
+    {
+        let writable $region = $steps->getWritableRegion(0, 1);
+        replaceFirst($region, fn() with ($second) => $second[1]);
+        echo $region[0]();
+    }
+    foreach (whole($steps) as function(): int $step) { echo $step(); }
+    writable ArrayRegion<int>[] $parts = [$first->getRegion(0, 1), $first->getRegion(1, 2)];
+    {
+        let writable $region = $parts->getWritableRegion(0, 2);
+        $region[0] = $second->getRegion(0, 2);
+        ArrayRegion<int>[] $others = [$first->getRegion(2, 1)];
+        echo $region->copyFrom($others->getRegion(0, 1));
+    }
+    echo " {$parts[0]->length} {$parts[0][0]} {$parts[1]->length}";
+    writable ArrayRegion<int> $kept = $first->getRegion(0, 0);
+    {
+        ArrayRegion<int>[] $others = [$second->getRegion(1, 1)];
+        let $region = $others->getRegion(0, 1);
+        $kept = $region[0];
+    }
+    echo " {$kept[0]}\n";
+}
+"#,
+        "551 1 3 2 5\n",
+    );
+}
+
+#[test]
+fn nullable_elements_change_through_writable_parameters_and_aliases() {
+    assert_runs_everywhere(
+        r#"
+class Leaf { function __construct(writable int $value) {} }
+function change(writable ?string $text): void { $text = "changed {$text ?? "null"}"; }
+function count(writable ?int $value): void { $value = ($value ?? 5) + 1; }
+function turnOn(writable ?bool $value): void { $value = true; }
+function replace(writable ?Leaf $leaf): void { $leaf = new Leaf(9); }
+function fill(writable ?List<int> $values): void { $values = [7, 8]; }
+function set(writable ?List<Leaf> $leaves): void
+{
+    if ($leaves != null) { let writable $leaf = $leaves[1]; $leaf->value = 6; }
+}
+function main(): void
+{
+    writable (?string)[] $names = ["m{1}", null, "n{3}"];
+    $names[0] = null;
+    $names[1] = "p{2}";
+    ?string $third = $names[2];
+    echo ($names[0] ?? "none") . " " . ($names[1] ?? "none") . " " . ($third ?? "none") . "\n";
+    change($names[0]);
+    change($names[1]);
+    echo ($names[0] ?? "none") . ", " . ($names[1] ?? "none") . "\n";
+    writable (?int)[] $numbers = [1, null];
+    count($numbers[0]);
+    count($numbers[1]);
+    writable (?bool)[] $flags = [null, false];
+    turnOn($flags[0]);
+    turnOn($flags[1]);
+    echo "{$numbers[0] ?? 0} {$numbers[1] ?? 0} {$flags[0] ?? false} {$flags[1] ?? false}\n";
+    writable (?Leaf)[] $leaves = [new Leaf(1), null];
+    replace($leaves[0]);
+    replace($leaves[1]);
+    writable (?List<int>)[] $lists = [null, [1]];
+    fill($lists[0]);
+    echo "{$leaves[0]?->value ?? 0} {$leaves[1]?->value ?? 0} {$lists[0] == null}\n";
+    writable ?List<Leaf> $list = [new Leaf(1), new Leaf(2)];
+    set($list);
+    if ($list != null) { echo "{$list[0]->value} {$list[1]->value}\n"; }
+}
+"#,
+        "none p2 n3\nchanged null, changed p2\n2 6 true true\n9 9 false\n1 6\n",
+    );
+}
+
+#[test]
+fn a_writable_foreach_borrows_owned_elements_in_place() {
+    assert_runs_everywhere(
+        r#"
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+interface Named { function name(): string; }
+class Leaf implements Named
+{
+    function __construct(writable int $value) {}
+    writable function grow(): void { $this->value += 1; }
+    function name(): string { return "leaf {$this->value}"; }
+    function __destruct() { note("~{$this->value} "); }
+}
+enum Tree { case Empty; case Node(Leaf $leaf); }
+function describe(Tree $tree): string
+{
+    return match ($tree) { Tree::Empty => "empty", Tree::Node($leaf) => $leaf->name() };
+}
+function main(): void
+{
+    writable (?Leaf)[] $leaves = [new Leaf(1), null];
+    foreach ($leaves as writable ?Leaf $leaf) { if ($leaf != null) { $leaf->grow(); } }
+    foreach ($leaves->getWritableRegion(0, 2) as writable ?Leaf $leaf) { if ($leaf != null) { $leaf->grow(); } }
+    foreach ($leaves as ?Leaf $leaf) { note("{$leaf?->value ?? 0} "); }
+    writable Tree[] $trees = [Tree::Empty, Tree::Node(new Leaf(4))];
+    foreach ($trees as writable Tree $tree) { note("{describe($tree)} "); }
+    foreach ($trees->getWritableRegion(1, 1) as writable Tree $tree) { note("{describe($tree)} "); }
+    writable Named[] $named = [new Leaf(5), new Leaf(6)];
+    foreach ($named as int $index => writable Named $value) { note("{$index} {$value->name()} "); }
+    foreach ($named->getWritableRegion(1, 1) as writable Named $value) { note("{$value->name()} "); }
+    writable (function(int): int)[] $steps = [fn(int $x) => $x + 1, fn(int $x) => $x * 5];
+    foreach ($steps as writable function(int): int $step) { note("{$step(2)} "); }
+    foreach ($steps->getWritableRegion(0, 2) as writable function(int): int $step) { note("{$step(3)} "); break; }
+    note("end ");
+    echo Events::text;
+}
+"#,
+        "3 0 empty leaf 4 leaf 4 0 leaf 5 1 leaf 6 leaf 6 3 10 4 end ",
+    );
+}
+
+#[test]
+fn array_region_element_bounds_panic_for_every_element_type() {
+    assert_panics_everywhere(
+        r#"
+function main(): void
+{
+    writable string[] $names = ["a", "b"];
+    let writable $region = $names->getWritableRegion(0, 1);
+    echo $region[0];
+    let $next = $region->length;
+    $region[$next] = "c";
+}
+"#,
+        "a",
+        "P1310",
+    );
+    assert_panics_everywhere(
+        r#"
+class Leaf { function __construct(writable int $value) {} }
+function main(): void
+{
+    writable (?Leaf)[] $leaves = [new Leaf(1), null];
+    let writable $region = $leaves->getWritableRegion(0, 2);
+    let $before = 0 - $region->length;
+    echo $region[1] == null;
+    $region[$before] = null;
+}
+"#,
+        "true",
+        "P1310",
+    );
+    assert_panics_everywhere(
+        r#"
+function main(): void
+{
+    string[] $names = ["a", "b"];
+    let $region = $names->getRegion(1, 1);
+    echo $region[0];
+    let $length = $names->length;
+    echo $region->getRegion(0, $length)->length;
+}
+"#,
+        "b",
+        "P1305",
+    );
 }
 
 #[test]

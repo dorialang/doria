@@ -11,6 +11,7 @@
 //! the host handle table, which gives handle `n` to its `n`th entry.
 
 use super::body::Walk;
+use super::collections::Storage;
 use super::host::{c_codec, element_codec};
 use super::{malformed, Context, Emit};
 use crate::mir::{
@@ -92,12 +93,6 @@ impl Walk<'_, '_> {
                 remove,
                 ..
             } => self.element(*collection, index, *positional, *remove, *index_span),
-            ForeignAggregateExpression::RegionIndex {
-                region,
-                index,
-                index_span,
-                ..
-            } => self.region_index(*region, index, *index_span),
             ForeignAggregateExpression::MixedPayload { mixed, .. } => {
                 self.mixed_payload(*mixed, false)
             }
@@ -290,19 +285,16 @@ impl Walk<'_, '_> {
                 self.materialize(collection)?;
                 self.materialize(index)?;
                 let index = self.local(index)?;
-                Place::Variable(self.element_place_at(collection, index, positional, index_span)?)
-            }
-            InlinePlace::RegionElement {
-                region,
-                index,
-                index_span,
-            } => {
-                self.materialize(region)?;
-                self.materialize(index)?;
-                Place::RegionElement {
-                    region: self.local(region)?,
-                    index: self.local(index)?,
-                    site: self.region_site(index_span),
+                if self.storage_of(collection)?.0 == Storage::Region {
+                    Place::RegionElement {
+                        region: self.local(collection)?,
+                        index,
+                        site: self.region_site(index_span),
+                    }
+                } else {
+                    Place::Variable(
+                        self.element_place_at(collection, index, positional, index_span)?,
+                    )
                 }
             }
         })

@@ -1,0 +1,12 @@
+// A region of objects checks its own bounds: the array holds a third object,
+// and the region that views only the second one cannot reach it.
+
+class Leaf { function __construct(writable int $value) {} }
+function main(): void
+{
+    Leaf[] $leaves = [new Leaf(1), new Leaf(2), new Leaf(3)];
+    let $region = $leaves->getRegion(1, 1);
+    echo $region[0]->value;
+    let $next = $region->length;
+    echo $region[$next]->value;
+}

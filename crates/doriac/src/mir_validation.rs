@@ -2842,9 +2842,9 @@ fn validate_statement(
             ..
         } => {
             byte_regions::validate_index(program, function, *region, index, true)?;
-            if value.ty() != byte_regions::element(program, function, *region)? {
+            if value.ty() != byte_regions::BYTE {
                 return Err(malformed_mir(
-                    "a region element assignment stores the region's element type",
+                    "a byte region element assignment stores uint8",
                 ));
             }
             validate_rvalue(program, function, value)
@@ -4208,13 +4208,13 @@ fn validate_statement(
             value,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "indexed assignment targets a non-collection local",
                 ));
             };
             let definition = collection_in(program, collection_type)?;
-            if !local.writable {
+            if !local.writes_elements() {
                 return Err(malformed_mir(format!(
                     "indexed assignment uses readonly local{}",
                     local.id.0
@@ -6301,8 +6301,8 @@ fn validate_integer_expression(
             source,
             ..
         } => {
-            // Both regions view the same elements: bytes, or the elements
-            // of one typed array type the targets build regions over.
+            // Both regions view the same elements: bytes, or elements of
+            // one typed array type whose copy is a copy of their bytes.
             let same_view = match (destination.ty(), source.ty()) {
                 (mir::Type::Region(destination), mir::Type::Region(source)) => {
                     destination.is_writable()
@@ -6310,7 +6310,7 @@ fn validate_integer_expression(
                         && destination.array == source.array
                         && (destination.array.is_none()
                             || crate::native_abi::array_region_element(program, destination)
-                                .is_some())
+                                .is_some_and(crate::native_abi::element_copies_as_bytes))
                 }
                 _ => false,
             };
@@ -6495,7 +6495,7 @@ fn validate_inline_value_expression(
                 ..
             } => {
                 let local = local_in(function, *collection)?;
-                let mir::Type::Collection(id) = local.ty else {
+                let Some(id) = local.ty.element_collection() else {
                     return Err(malformed_mir(
                         "inline value index source is not a collection",
                     ));
@@ -6518,9 +6518,6 @@ fn validate_inline_value_expression(
             }
             mir::Operand::MixedPayload { mixed, tag } => {
                 validate_mixed_payload_operand(function, *mixed, *tag, expected)
-            }
-            mir::Operand::RegionIndex { region, index, .. } => {
-                byte_regions::validate_element_read(program, function, *region, index, expected)
             }
             _ => Err(malformed_mir(
                 "inline value operand has another nominal type",
@@ -6659,7 +6656,7 @@ fn validate_enum_operand(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("enum index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -6679,9 +6676,6 @@ fn validate_enum_operand(
         mir::Operand::MixedPayload { mixed, tag } => {
             validate_mixed_payload_operand(function, *mixed, *tag, expected)
         }
-        mir::Operand::RegionIndex { region, index, .. } => {
-            byte_regions::validate_element_read(program, function, *region, index, expected)
-        }
         // A key of a collection keyed by enum values, as `foreach` binds it.
         mir::Operand::CollectionKeyAt {
             index_span: _,
@@ -6690,6 +6684,7 @@ fn validate_enum_operand(
         } => validate_collection_key_at(program, function, *collection, expected, offset),
         mir::Operand::CollectionLength(_)
         | mir::Operand::RegionLength(_)
+        | mir::Operand::RegionIndex { .. }
         | mir::Operand::StringIntrinsic(_) => Err(malformed_mir(
             "enum expression uses an incompatible operand",
         )),
@@ -7384,7 +7379,7 @@ fn validate_function_expression(
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "function collection access uses a non-collection local",
                 ));
@@ -7501,7 +7496,7 @@ fn validate_nullable_function_expression(
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable function collection access uses a non-collection local",
                 ));
@@ -7739,7 +7734,7 @@ fn validate_interface_value(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir("Error index source is not a collection"));
             };
             let collection = collection_in(program, collection)?;
@@ -7871,7 +7866,7 @@ fn validate_nullable_interface_value(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable Error index source is not a collection",
                 ));
@@ -8062,7 +8057,7 @@ fn validate_nullable_payload_enum_expression(
             reject_copy_handoff_without_local(*mode)?;
             validate_payload_enum_use_mode(ty, *mode)?;
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "payload enum nullable access uses a non-collection local",
                 ));
@@ -8211,7 +8206,7 @@ fn validate_payload_enum_place(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "payload enum index source is not a collection",
                 ));
@@ -8349,11 +8344,12 @@ fn validate_shared_reference_expression(
         mir::SharedReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "shared-reference index uses a non-collection local",
                 ));
@@ -8364,12 +8360,15 @@ fn validate_shared_reference_expression(
                     "shared-reference index collection has another element type",
                 ));
             }
-            if *remove && !local.writable {
-                return Err(malformed_mir(
-                    "shared-reference removal uses a readonly collection",
-                ));
-            }
-            validate_rvalue(program, function, index)
+            validate_collection_element_access(
+                program,
+                function,
+                local,
+                definition,
+                index,
+                *remove,
+                *positional,
+            )
         }
     }
 }
@@ -8465,11 +8464,12 @@ fn validate_weak_reference_expression(
         mir::WeakReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "weak-reference index uses a non-collection local",
                 ));
@@ -8480,12 +8480,15 @@ fn validate_weak_reference_expression(
                     "weak-reference index collection has another element type",
                 ));
             }
-            if *remove && !local.writable {
-                return Err(malformed_mir(
-                    "weak-reference removal uses a readonly collection",
-                ));
-            }
-            validate_rvalue(program, function, index)
+            validate_collection_element_access(
+                program,
+                function,
+                local,
+                definition,
+                index,
+                *remove,
+                *positional,
+            )
         }
     }
 }
@@ -8613,11 +8616,12 @@ fn validate_nullable_shared_reference_expression(
         mir::NullableSharedReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable shared index uses a non-collection local",
                 ));
@@ -8628,12 +8632,15 @@ fn validate_nullable_shared_reference_expression(
                     "nullable shared index collection has another element type",
                 ));
             }
-            if *remove && !local.writable {
-                return Err(malformed_mir(
-                    "nullable shared removal uses a readonly collection",
-                ));
-            }
-            validate_rvalue(program, function, index)
+            validate_collection_element_access(
+                program,
+                function,
+                local,
+                definition,
+                index,
+                *remove,
+                *positional,
+            )
         }
     }
 }
@@ -8748,11 +8755,12 @@ fn validate_nullable_weak_reference_expression(
         mir::NullableWeakReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection) = local.ty else {
+            let Some(collection) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable weak index uses a non-collection local",
                 ));
@@ -8763,12 +8771,15 @@ fn validate_nullable_weak_reference_expression(
                     "nullable weak index collection has another element type",
                 ));
             }
-            if *remove && !local.writable {
-                return Err(malformed_mir(
-                    "nullable weak removal uses a readonly collection",
-                ));
-            }
-            validate_rvalue(program, function, index)
+            validate_collection_element_access(
+                program,
+                function,
+                local,
+                definition,
+                index,
+                *remove,
+                *positional,
+            )
         }
     }
 }
@@ -8799,9 +8810,10 @@ fn validate_writable_collection_index(
     index: &mir::Rvalue,
     expected: mir::Type,
     remove: bool,
+    positional: bool,
 ) -> Result<(), BackendError> {
     let local = local_in(function, collection)?;
-    let mir::Type::Collection(collection_type) = local.ty else {
+    let Some(collection_type) = local.ty.element_collection() else {
         return Err(malformed_mir(
             "writable shared index uses a non-collection local",
         ));
@@ -8812,12 +8824,9 @@ fn validate_writable_collection_index(
             "writable shared index collection has another element type",
         ));
     }
-    if remove && !local.writable {
-        return Err(malformed_mir(
-            "writable shared removal uses a readonly collection",
-        ));
-    }
-    validate_rvalue(program, function, index)
+    validate_collection_element_access(
+        program, function, local, definition, index, remove, positional,
+    )
 }
 
 fn validate_shared_construction(
@@ -8933,6 +8942,7 @@ fn validate_writable_shared_reference_expression(
         mir::WritableSharedReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => validate_writable_collection_index(
@@ -8942,6 +8952,7 @@ fn validate_writable_shared_reference_expression(
             index,
             mir::Type::WritableSharedReference(payload),
             *remove,
+            *positional,
         ),
     }
 }
@@ -9040,6 +9051,7 @@ fn validate_writable_weak_reference_expression(
         mir::WritableWeakReferenceExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => validate_writable_collection_index(
@@ -9049,6 +9061,7 @@ fn validate_writable_weak_reference_expression(
             index,
             mir::Type::WritableWeakReference(payload),
             *remove,
+            *positional,
         ),
     }
 }
@@ -9333,6 +9346,7 @@ fn validate_shared_reference_access_expression(
         mir::SharedReferenceAccessExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => validate_writable_collection_index(
@@ -9342,6 +9356,7 @@ fn validate_shared_reference_access_expression(
             index,
             access_type,
             *remove,
+            *positional,
         ),
         mir::SharedReferenceAccessExpression::Call {
             function: callee,
@@ -9411,6 +9426,7 @@ fn validate_nullable_shared_reference_access_expression(
         mir::NullableSharedReferenceAccessExpression::CollectionIndex {
             collection,
             index,
+            positional,
             remove,
             ..
         } => validate_writable_collection_index(
@@ -9420,6 +9436,7 @@ fn validate_nullable_shared_reference_access_expression(
             index,
             nullable_ty,
             *remove,
+            *positional,
         ),
         mir::NullableSharedReferenceAccessExpression::CollectionGet {
             index_span: _,
@@ -9595,7 +9612,7 @@ fn validate_mixed_expression(
         } => {
             validate_mixed_index_ownership(*transfer, *remove)?;
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("mixed index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -9672,7 +9689,7 @@ fn validate_nullable_mixed_expression(
         } => {
             validate_mixed_index_ownership(*transfer, *remove)?;
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable mixed index source is not a collection",
                 ));
@@ -9869,7 +9886,7 @@ fn validate_collection_expression(
             ..
         } => {
             let source = local_in(function, *source)?;
-            let mir::Type::Collection(source_type) = source.ty else {
+            let Some(source_type) = source.ty.element_collection() else {
                 return Err(malformed_mir("collection index source is not a collection"));
             };
             let source_type = collection_in(program, source_type)?;
@@ -10194,7 +10211,7 @@ fn validate_nullable_collection_expression(
             ..
         } => {
             let source = local_in(function, *source)?;
-            let mir::Type::Collection(source_type) = source.ty else {
+            let Some(source_type) = source.ty.element_collection() else {
                 return Err(malformed_mir(
                     "nullable collection index source is not a collection",
                 ));
@@ -10587,7 +10604,7 @@ fn validate_collection_borrow_writability(
             source,
             transfer: false,
             ..
-        } => local_in(function, *source)?.writable,
+        } => local_in(function, *source)?.writes_elements(),
         mir::CollectionExpression::Property {
             object, property, ..
         } => {
@@ -10650,7 +10667,7 @@ fn require_writable_nullable_collection(
         } => *transfer || local_in(function, *local)?.writable,
         E::Index {
             source, transfer, ..
-        } => *transfer || local_in(function, *source)?.writable,
+        } => *transfer || local_in(function, *source)?.writes_elements(),
         E::Property {
             object, property, ..
         } => {
@@ -10774,7 +10791,7 @@ fn validate_dictionary_get(
     access: mir::NullableCollectionAccess,
 ) -> Result<(), BackendError> {
     let definition = local_in(function, local)?;
-    let mir::Type::Collection(collection) = definition.ty else {
+    let Some(collection) = definition.ty.element_collection() else {
         return Err(malformed_mir("Dictionary::get uses a non-collection local"));
     };
     let collection = collection_in(program, collection)?;
@@ -12726,7 +12743,7 @@ fn require_writable_interface_value(
             object.writable && property_in(program, class, *property)?.permits_write_through()
         }
         mir::InterfaceValue::CollectionIndex { collection, .. } => {
-            local_in(function, *collection)?.writable
+            local_in(function, *collection)?.writes_elements()
         }
         mir::InterfaceValue::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
@@ -12777,9 +12794,15 @@ fn require_writable_nullable_interface_value(
         }
         mir::NullableInterfaceValue::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
-        mir::NullableInterfaceValue::Null
-        | mir::NullableInterfaceValue::DictionaryGet { .. }
-        | mir::NullableInterfaceValue::CollectionIndex { .. } => false,
+        mir::NullableInterfaceValue::CollectionIndex { collection, .. }
+        | mir::NullableInterfaceValue::DictionaryGet {
+            collection,
+            access: mir::NullableCollectionAccess::Index | mir::NullableCollectionAccess::At,
+            ..
+        } => local_in(function, *collection)?.writes_elements(),
+        mir::NullableInterfaceValue::Null | mir::NullableInterfaceValue::DictionaryGet { .. } => {
+            false
+        }
     };
     if writable {
         Ok(())
@@ -12865,7 +12888,7 @@ fn require_writable_class_expression(
                 .is_ok()
         }
         mir::ClassExpression::CollectionIndex { collection, .. } => {
-            local_in(function, *collection)?.writable
+            local_in(function, *collection)?.writes_elements()
         }
         mir::ClassExpression::SharedAccessPayload { writable, .. } => *writable,
         mir::ClassExpression::FileReadinessSource { .. }
@@ -12935,6 +12958,11 @@ fn require_writable_nullable_class_expression(
                 })
                 .is_ok()
         }
+        mir::NullableClassExpression::DictionaryGet {
+            collection,
+            access: mir::NullableCollectionAccess::Index | mir::NullableCollectionAccess::At,
+            ..
+        } => local_in(function, *collection)?.writes_elements(),
         mir::NullableClassExpression::Local { transfer: true, .. }
         | mir::NullableClassExpression::NullSafeProperty { .. }
         | mir::NullableClassExpression::DictionaryGet { .. } => false,
@@ -13478,11 +13506,6 @@ fn collect_foreign_aggregate_class_local_accesses<'a>(
         } => {
             collect_rvalue_class_local_accesses(index, accesses);
             accesses.collection_access(*collection, *remove);
-        }
-        mir::ForeignAggregateExpression::RegionIndex { region, index, .. } => {
-            accesses.resource_read(*region);
-            collect_rvalue_class_local_accesses(index, accesses);
-            accesses.contents_access(*region, false);
         }
         mir::ForeignAggregateExpression::MixedPayload { ty, mixed } => {
             accesses.assume_mixed_tag(*mixed, mir::MixedTag::ForeignAggregate(*ty))
@@ -15083,11 +15106,6 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
             collect_rvalue_class_local_accesses(value, accesses);
             accesses.contents_access(*collection, false);
         }
-        mir::NullableScalarExpression::RegionIndex { region, index, .. } => {
-            accesses.resource_read(*region);
-            collect_rvalue_class_local_accesses(index, accesses);
-            accesses.contents_access(*region, false);
-        }
         mir::NullableScalarExpression::StringIntrinsic(call) => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses)
         }
@@ -15228,12 +15246,7 @@ fn collect_inline_place_accesses(
             collection, index, ..
         } => {
             accesses.resource_read(index);
-            accesses.collection_access(collection, false);
-        }
-        mir::InlinePlace::RegionElement { region, index, .. } => {
-            accesses.resource_read(region);
-            accesses.resource_read(index);
-            accesses.contents_access(region, write);
+            accesses.collection_access(collection, write);
         }
     }
 }
@@ -19615,7 +19628,6 @@ fn nullable_scalar_expression_presence(
         | mir::NullableScalarExpression::NullSafeProperty { .. }
         | mir::NullableScalarExpression::NullSafeCall { .. }
         | mir::NullableScalarExpression::DictionaryGet { .. }
-        | mir::NullableScalarExpression::RegionIndex { .. }
         | mir::NullableScalarExpression::CollectionIndexOf { .. }
         | mir::NullableScalarExpression::Parse { .. }
         | mir::NullableScalarExpression::TryConvert { .. }
@@ -20586,7 +20598,7 @@ fn validate_class_expression(
             ..
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("class index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -21564,8 +21576,7 @@ fn foreign_aggregate_observes_property(
             property: observed,
             ..
         } => *object == receiver && *observed == property,
-        mir::ForeignAggregateExpression::CollectionIndex { index, .. }
-        | mir::ForeignAggregateExpression::RegionIndex { index, .. } => {
+        mir::ForeignAggregateExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
         }
         mir::ForeignAggregateExpression::Local { .. }
@@ -22696,9 +22707,6 @@ fn nullable_scalar_observes_property(
         }
         mir::NullableScalarExpression::CollectionIndexOf { value, .. } => {
             rvalue_observes_property(value, receiver, property)
-        }
-        mir::NullableScalarExpression::RegionIndex { index, .. } => {
-            rvalue_observes_property(index, receiver, property)
         }
         mir::NullableScalarExpression::Parse { value, .. } => {
             string_observes_property(value, receiver, property)
@@ -24481,13 +24489,12 @@ fn validate_integer_operand(
             }
             Ok(())
         }
-        mir::Operand::RegionIndex { region, index, .. } => byte_regions::validate_element_read(
-            program,
-            function,
-            *region,
-            index,
-            mir::Type::Scalar(mir::ScalarType::Integer(ty)),
-        ),
+        mir::Operand::RegionIndex { region, index, .. } => {
+            if ty != IntegerType::UInt8 {
+                return Err(malformed_mir("a byte region element read is uint8"));
+            }
+            byte_regions::validate_index(program, function, *region, index, false)
+        }
         mir::Operand::CollectionIteratorPosition { receiver, vtable } => {
             iteration::builtin_receiver(program, function, *receiver, *vtable, true)?;
             if ty != IntegerType::Int64 {
@@ -24558,7 +24565,7 @@ fn validate_integer_operand(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("integer index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -24621,9 +24628,8 @@ fn validate_bool_operand(
                 constant.0
             )))
         }
-        mir::Operand::RegionLength(_) => Err(malformed_mir("byte region measurement is not bool")),
-        mir::Operand::RegionIndex { region, index, .. } => {
-            byte_regions::validate_element_read(program, function, *region, index, expected)
+        mir::Operand::RegionLength(_) | mir::Operand::RegionIndex { .. } => {
+            Err(malformed_mir("a byte region holds no bool"))
         }
         mir::Operand::CollectionIteratorPosition { .. } => {
             Err(malformed_mir("iterator position is int, not bool"))
@@ -24671,7 +24677,7 @@ fn validate_bool_operand(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("bool index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -24724,9 +24730,8 @@ fn validate_float_operand(
                 constant.0
             )))
         }
-        mir::Operand::RegionLength(_) => Err(malformed_mir("byte region measurement is not float")),
-        mir::Operand::RegionIndex { region, index, .. } => {
-            byte_regions::validate_element_read(program, function, *region, index, expected)
+        mir::Operand::RegionLength(_) | mir::Operand::RegionIndex { .. } => {
+            Err(malformed_mir("a byte region holds no float"))
         }
         mir::Operand::CollectionIteratorPosition { .. } => {
             Err(malformed_mir("iterator position is int, not float"))
@@ -24782,7 +24787,7 @@ fn validate_float_operand(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir(format!(
                     "{ty} index source is not a collection"
                 )));
@@ -24884,7 +24889,7 @@ fn validate_string_expression(
             remove,
         } => {
             let local = local_in(function, *collection)?;
-            let mir::Type::Collection(collection_type) = local.ty else {
+            let Some(collection_type) = local.ty.element_collection() else {
                 return Err(malformed_mir("string index source is not a collection"));
             };
             let collection_type = collection_in(program, collection_type)?;
@@ -25174,15 +25179,6 @@ fn validate_nullable_scalar_expression(
             mir::Type::Scalar(ty),
             *access,
         ),
-        mir::NullableScalarExpression::RegionIndex { region, index, .. } => {
-            byte_regions::validate_element_read(
-                program,
-                function,
-                *region,
-                index,
-                mir::Type::NullableScalar(ty),
-            )
-        }
         mir::NullableScalarExpression::CollectionIndexOf { collection, value } => {
             let local = local_in(function, *collection)?;
             let mir::Type::Collection(collection_type) = local.ty else {

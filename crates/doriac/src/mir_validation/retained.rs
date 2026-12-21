@@ -51,6 +51,10 @@ impl Place {
 pub(super) struct Source {
     pub contract: mir::RetainedSource,
     pub place: Place,
+    /// The storage a region formed in this function views, apart from what
+    /// the viewed elements hold. A value stored through the region is kept
+    /// there, and a copied element does not depend on it.
+    pub viewed: bool,
 }
 
 impl Source {
@@ -69,6 +73,7 @@ impl Source {
                 owned_path: place.fields.clone(),
             },
             place,
+            viewed: false,
         }
     }
 
@@ -1044,6 +1049,38 @@ pub(super) fn borrowed_sources(
     }
 }
 
+/// Sources as a region holds them. Ending a region runs no cleanup, whatever
+/// the elements it views hold, so none outlasts its last use.
+pub(super) fn region_held(sources: HashSet<Source>) -> HashSet<Source> {
+    sources
+        .into_iter()
+        .map(|mut source| {
+            source.lifetime = mir::RetainedLifetime::LastUse;
+            source
+        })
+        .collect()
+}
+
+pub(super) fn marked_viewed(
+    sources: HashSet<Source>,
+    viewed: bool,
+) -> impl Iterator<Item = Source> {
+    sources
+        .into_iter()
+        .map(move |source| Source { viewed, ..source })
+}
+
+/// What an element read from a collection or region with these sources holds.
+/// An element that can be copied leaves the viewed storage behind; a borrow of
+/// any other element stays in it.
+fn element_sources(element: mir::Type, sources: &HashSet<Source>) -> HashSet<Source> {
+    sources
+        .iter()
+        .filter(|source| !source.viewed || element.has_move_ownership())
+        .cloned()
+        .collect()
+}
+
 fn region_sources(
     program: &mir::Program,
     value: &mir::RegionExpression,
@@ -1052,21 +1089,34 @@ fn region_sources(
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::RegionExpression as E;
     match value {
-        E::CollectionIndex { collection, .. } => Ok(loans[collection.0].clone()),
+        E::CollectionIndex { collection, .. } => Ok(element_sources(
+            mir::Type::Region(value.kind()),
+            &loans[collection.0],
+        )),
         E::Local { local, .. } => Ok(loans[local.0].clone()),
         E::Region { kind, source, .. }
         | E::Foreign {
             kind,
             owner: source,
             ..
-        } => borrowed_sources(
-            program,
-            source,
-            kind.is_writable(),
-            mir::RetainedLifetime::LastUse,
-            roots,
-            loans,
-        ),
+        } => {
+            let mut sources = borrowed_sources(
+                program,
+                source,
+                kind.is_writable(),
+                mir::RetainedLifetime::LastUse,
+                roots,
+                loans,
+            )?;
+            if byte_regions::kind(source.ty()).is_none() {
+                sources = marked_viewed(sources, true).collect();
+                if carries_source(program, source.ty()) {
+                    let held = value_sources(program, source, roots, loans)?;
+                    sources.extend(marked_viewed(held, false));
+                }
+            }
+            Ok(sources)
+        }
         E::Call { function, args, .. } => {
             call_sources(program, *function, args, false, roots, loans)
         }
@@ -1087,9 +1137,9 @@ fn nullable_region_sources(
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::NullableRegionExpression as E;
     match value {
-        E::CollectionIndex { collection, .. } | E::CollectionGet { collection, .. } => {
-            Ok(loans[collection.0].clone())
-        }
+        E::CollectionIndex { collection, .. } | E::CollectionGet { collection, .. } => Ok(
+            element_sources(mir::Type::Region(value.kind()), &loans[collection.0]),
+        ),
         E::Null { .. } => Ok(HashSet::new()),
         E::Present(value) => region_sources(program, value, roots, loans),
         E::Local { local, .. } => Ok(loans[local.0].clone()),
@@ -1253,7 +1303,7 @@ pub(super) fn value_sources(
     }
     if carries_source(program, value.ty()) {
         if let Some(source) = collection_element_source(value) {
-            return Ok(loans[source.0].clone());
+            return Ok(element_sources(value.ty(), &loans[source.0]));
         }
     }
     match value {
@@ -1265,16 +1315,20 @@ pub(super) fn value_sources(
             let mut sources = HashSet::new();
             for entry in entries {
                 for value in entry.key.iter().chain(std::iter::once(&entry.value)) {
-                    sources.extend(value_sources(program, value, roots, loans)?);
+                    let held = value_sources(program, value, roots, loans)?;
+                    sources.extend(marked_viewed(held, false));
                 }
             }
             Ok(sources)
         }
         mir::Rvalue::Collection(mir::CollectionExpression::Fill { value, .. }) => {
-            value_sources(program, value, roots, loans)
+            let held = value_sources(program, value, roots, loans)?;
+            Ok(marked_viewed(held, false).collect())
         }
-        mir::Rvalue::Region(value) => region_sources(program, value, roots, loans),
-        mir::Rvalue::NullableRegion(value) => nullable_region_sources(program, value, roots, loans),
+        mir::Rvalue::Region(value) => region_sources(program, value, roots, loans).map(region_held),
+        mir::Rvalue::NullableRegion(value) => {
+            nullable_region_sources(program, value, roots, loans).map(region_held)
+        }
         mir::Rvalue::Interface(mir::InterfaceExpression {
             value: mir::InterfaceValue::NewCollectionIterator { source, .. },
             ..

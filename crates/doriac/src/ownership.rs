@@ -1041,11 +1041,22 @@ struct Binding {
     borrow_root: Option<BorrowSourceRoot>,
     borrow_parents: Vec<OwnershipSlotId>,
     writeback_homes: Vec<writeback::Home>,
+    /// Where the element a `foreach` binding names stays, grouped by owner. A
+    /// value stored through the binding is kept there.
+    iterated: Vec<Vec<BorrowPlace>>,
     writable: bool,
     state: State,
     function_type: Option<crate::types::SemanticFunctionType<ResolvedType>>,
     retained_value: Option<RetainedValueState>,
     scope_depth: usize,
+}
+
+impl Binding {
+    /// Whether the binding names an element of the collection a `foreach`
+    /// iterates, so a value assigned to it is stored there.
+    fn is_iterated(&self) -> bool {
+        !self.iterated.is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1061,6 +1072,29 @@ struct RetainedValueState {
 }
 
 impl RetainedValueState {
+    /// The storage a region value views in this body. A region a caller passed
+    /// views the caller's, which has no place here.
+    fn viewed_places(&self) -> Vec<BorrowPlace> {
+        self.leases
+            .iter()
+            .filter(|loan| !loan.carried && !loan.inherited)
+            .map(|loan| loan.root_key.clone())
+            .collect()
+    }
+
+    /// What the elements a region value views hold. For a region a caller
+    /// passed, that stays together with the storage it views.
+    fn element_loans(self) -> Vec<RetainedLoan> {
+        self.leases
+            .into_iter()
+            .filter(|loan| loan.carried || loan.inherited)
+            .map(|mut loan| {
+                loan.carried = false;
+                loan
+            })
+            .collect()
+    }
+
     fn refresh_stored_loans(&mut self) {
         self.leases = self.storage.loans();
         self.provenance = retained::loan_provenance(&self.leases);
@@ -1096,6 +1130,9 @@ struct RetainedLoan {
     /// Freeze intermediate carriers without treating their descriptors as storage owners.
     reborrows: Vec<(BorrowPlace, BorrowAccess)>,
     pending_capture: Option<BindingId>,
+    /// Held by what the viewed elements carry, rather than by the storage a
+    /// region views.
+    carried: bool,
 }
 
 impl RetainedLoan {
@@ -1105,6 +1142,7 @@ impl RetainedLoan {
             && self.access == other.access
             && self.reborrows == other.reborrows
             && self.pending_capture == other.pending_capture
+            && self.carried == other.carried
             && self.root_key == other.root_key
     }
 
@@ -3837,6 +3875,7 @@ impl Checker<'_> {
                         lifetime: RetainedLifetime::Cleanup,
                         reborrows: Vec::new(),
                         pending_capture: None,
+                        carried: false,
                     })
                     .into_iter()
                     .collect(),
@@ -4073,6 +4112,7 @@ impl Checker<'_> {
                     borrow_root: Some(BorrowSourceRoot::Place("$this".into())),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
+                    iterated: Vec::new(),
                     writable: false,
                     state: State::Owned,
                     function_type: None,
@@ -4152,6 +4192,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
+                    iterated: Vec::new(),
                     writable: param.writable,
                     state: if promotion_transfers_parameter {
                         State::Given { at: param.span }
@@ -4555,6 +4596,7 @@ impl Checker<'_> {
                                     Vec::new()
                                 },
                                 writeback_homes,
+                                iterated: Vec::new(),
                                 writable: decl.writable,
                                 state: if function_type.is_some() && index > 0 {
                                     State::Given { at: decl.span }
@@ -4850,6 +4892,16 @@ impl Checker<'_> {
                                     assignment.span,
                                 );
                             }
+                            if let Some(value) =
+                                pending_value.as_ref().filter(|_| target.is_iterated())
+                            {
+                                self.store_collection_sources(
+                                    &assignment.target,
+                                    value,
+                                    assignment.span,
+                                    scopes,
+                                );
+                            }
                         }
                         if let Some(binding) = scopes.get_mut(name) {
                             binding.retained_value = pending_value;
@@ -4875,6 +4927,17 @@ impl Checker<'_> {
                                 assignment.value.span(),
                             )
                         }) {
+                            if let Some(value) = retained_value
+                                .as_ref()
+                                .filter(|_| target.as_ref().is_some_and(Binding::is_iterated))
+                            {
+                                self.store_collection_sources(
+                                    &assignment.target,
+                                    value,
+                                    assignment.span,
+                                    scopes,
+                                );
+                            }
                             if let Some(binding) = scopes.get_mut(name) {
                                 binding.retained_value = retained_value;
                             }
@@ -5496,6 +5559,7 @@ impl Checker<'_> {
                                 borrow_root: None,
                                 borrow_parents: Vec::new(),
                                 writeback_homes: Vec::new(),
+                                iterated: Vec::new(),
                                 writable: false,
                                 state: State::Owned,
                                 function_type: None,
@@ -5721,18 +5785,25 @@ impl Checker<'_> {
             UseMode::Read
         };
         self.activate_place_borrow(&statement.iterable, mode, scopes);
+        self.activate_region_storage(&statement.iterable, mode, scopes);
+        let iterated = self.stored_places(&statement.iterable, scopes);
         scopes.push();
         if let Some(first_binding) = &statement.first_binding {
-            self.declare_foreach_binding(first_binding, scopes);
+            self.declare_foreach_binding(first_binding, Vec::new(), scopes);
         }
-        self.declare_foreach_binding(&statement.value_binding, scopes);
+        self.declare_foreach_binding(&statement.value_binding, iterated, scopes);
         let mut flow = self.check_block(&statement.body, scopes, return_move_type, false);
         self.cleanup_pop_flow_scope(scopes, &mut flow, statement.span);
         self.active_borrows.truncate(borrow_depth);
         flow
     }
 
-    fn declare_foreach_binding(&mut self, binding: &ast::ForeachBinding, scopes: &mut Scopes) {
+    fn declare_foreach_binding(
+        &mut self,
+        binding: &ast::ForeachBinding,
+        iterated: Vec<Vec<BorrowPlace>>,
+        scopes: &mut Scopes,
+    ) {
         let Some(ty) = &binding.ty else {
             return;
         };
@@ -5756,6 +5827,7 @@ impl Checker<'_> {
                 borrow_root: None,
                 borrow_parents: Vec::new(),
                 writeback_homes: Vec::new(),
+                iterated,
                 writable: binding.writable,
                 state: State::Borrowed,
                 function_type: self.canonical_function_type(canonical_id),
@@ -6113,6 +6185,7 @@ impl Checker<'_> {
                         lifetime: RetainedLifetime::LastUse,
                         reborrows: Vec::new(),
                         pending_capture: None,
+                        carried: false,
                     });
                 }
             }
@@ -7606,7 +7679,10 @@ impl Checker<'_> {
                     self.use_call_args(*span, Some(object), args, &signature, execution, scopes);
                     return;
                 }
-                if let Some(collection) = self.expr_collection_info(object, scopes) {
+                if let Some(collection) = self
+                    .expr_collection_info(object, scopes)
+                    .filter(|collection| collection.family != CollectionFamily::ArrayRegion)
+                {
                     self.use_collection_call(
                         collection.family,
                         object,
@@ -7624,6 +7700,9 @@ impl Checker<'_> {
                     .unwrap_or_default();
                 let execution = self.method_call_execution(*null_safe, object);
                 self.use_call_args(*span, Some(object), args, &signature, execution, scopes);
+                if method == "copyFrom" {
+                    self.store_copied_elements(object, args, *span, scopes);
+                }
                 self.record_exceptional_exits(*span, scopes);
             }
             Expr::StaticCall {
@@ -8477,6 +8556,7 @@ impl Checker<'_> {
                 borrow_root: borrowed.then_some(borrow_root).flatten(),
                 borrow_parents: Vec::new(),
                 writeback_homes: Vec::new(),
+                iterated: Vec::new(),
                 writable: false,
                 state: if borrowed {
                     State::Borrowed
@@ -8618,6 +8698,7 @@ impl Checker<'_> {
                     }),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
+                    iterated: Vec::new(),
                     writable: capture.mode != ast::ClosureCaptureMode::Readonly,
                     state: if borrowed {
                         State::Borrowed
@@ -8669,6 +8750,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
+                    iterated: Vec::new(),
                     writable: parameter.writable,
                     state: if ownership == BindingOwnership::Owned {
                         State::Owned
@@ -9110,6 +9192,30 @@ impl Checker<'_> {
         let through = self.borrow_input_bindings(expr, scopes);
         for root in self.borrow_root_keys(expr, scopes) {
             self.activate_borrow_root(root, mode, expr.span(), &through, scopes);
+        }
+    }
+
+    /// Holds the storage a region views while its elements are iterated. The
+    /// region is formed before the loop, so its own loan can end there.
+    fn activate_region_storage(&mut self, region: &Expr, mode: UseMode, scopes: &Scopes) {
+        if self
+            .resolved_type(region)
+            .and_then(crate::types::ByteRegionKind::from_resolved)
+            .is_none()
+        {
+            return;
+        }
+        let Some(value) = self.retained_value_from_expr(region, scopes) else {
+            return;
+        };
+        for loan in value.leases.iter().filter(|loan| !loan.carried) {
+            for (place, _) in loan.places() {
+                self.active_borrows.push(ActiveBorrow {
+                    root: place.clone(),
+                    mode,
+                    span: region.span(),
+                });
+            }
         }
     }
 
@@ -9695,7 +9801,10 @@ impl Checker<'_> {
                     !resolved_type_is_move_type(ty, &self.move_enum_names)
                         && !resolved_type_requires_conservative_move(ty)
                 });
-                self.borrow_source_root(collection, scopes).map(|root| {
+                let source = self
+                    .borrow_source_root(collection, scopes)
+                    .or_else(|| self.region_source_root(collection, scopes));
+                source.map(|root| {
                     root.map_places(|place| {
                         if copy_element {
                             place.project_element()
@@ -9779,6 +9888,16 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The places a region formed in place views. The region has no binding
+    /// of its own to borrow an element from; its array does.
+    fn region_source_root(&self, region: &Expr, scopes: &Scopes) -> Option<BorrowSourceRoot> {
+        self.expr_collection_info(region, scopes)
+            .filter(|info| info.family == CollectionFamily::ArrayRegion)?;
+        let value = self.retained_value_from_expr(region, scopes)?;
+        let places = value.viewed_places();
+        (!places.is_empty()).then(|| BorrowSourceRoot::from_places(places))
     }
 
     fn call_borrow_source_root(
@@ -10283,7 +10402,9 @@ impl Checker<'_> {
             Expr::Variable { name, .. } => scopes.get(name).is_some_and(|binding| {
                 (binding.function_type.is_some()
                     || binding.class.is_some()
-                    || binding.collection.is_some()
+                    || binding.collection.as_ref().is_some_and(|collection| {
+                        collection.family != CollectionFamily::ArrayRegion
+                    })
                     || binding.mixed
                     || self.resolved_type(expr).is_some_and(|ty| {
                         resolved_type_is_move_type(ty, &self.move_enum_names)
@@ -11591,6 +11712,7 @@ fn resolved_collection_info(
         }
         ResolvedType::PriorityQueue(value) => (CollectionFamily::PriorityQueue, value.as_ref()),
         ResolvedType::Deque(value) => (CollectionFamily::Deque, value.as_ref()),
+        ResolvedType::ArrayRegion(_, value) => (CollectionFamily::ArrayRegion, value.as_ref()),
         ResolvedType::Nullable(inner) => {
             return resolved_collection_info(inner, move_enum_names);
         }
@@ -11652,6 +11774,9 @@ fn type_ref_collection_info(
             (CollectionFamily::PriorityQueue, ty.type_argument(0)?)
         }
         "Deque" if ty.type_argument_count() == 1 => (CollectionFamily::Deque, ty.type_argument(0)?),
+        "ArrayRegion" | "WritableArrayRegion" if ty.type_argument_count() == 1 => {
+            (CollectionFamily::ArrayRegion, ty.type_argument(0)?)
+        }
         _ => return None,
     };
     Some(CollectionInfo {

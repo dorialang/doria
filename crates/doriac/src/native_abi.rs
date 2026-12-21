@@ -203,12 +203,14 @@ pub const BYTE_REGION_GET: &str = "dr_v2_byte_region_get";
 pub const BYTE_REGION_SET: &str = "dr_v2_byte_region_set";
 pub const BYTE_REGION_COPY: &str = "dr_v1_byte_region_copy";
 pub const BYTE_REGION_COPY_WITHIN: &str = "dr_v1_byte_region_copy_within";
-/// Typed array regions (Decision 0148 section 8): formation from a `T[]`,
-/// subregions, the bounds-checked address of an element, and `copyFrom`,
-/// each scaled by the element stride the typed array stores.
+/// Typed array regions (Decision 0148 section 8): readonly and writable
+/// formation from a `T[]`, subregions, the array header over a region's
+/// elements that the element operations of `T[]` take, and `copyFrom` of
+/// elements that are plain bytes.
 pub const ARRAY_REGION: &str = "dr_v2_array_region";
+pub const WRITABLE_ARRAY_REGION: &str = "dr_v1_writable_array_region";
 pub const ARRAY_REGION_SUBREGION: &str = "dr_v2_array_region_subregion";
-pub const ARRAY_REGION_ELEMENT: &str = "dr_v2_array_region_element";
+pub const ARRAY_REGION_VIEW: &str = "dr_v1_array_region_view";
 pub const ARRAY_REGION_COPY: &str = "dr_v1_array_region_copy";
 /// Decision 0148 section 16: stores the system code a foreign call left,
 /// and reads the stored code.
@@ -827,70 +829,110 @@ pub const fn collection_value_width(ty: mir::Type, pointer_width: u8) -> Option<
     }
 }
 
-/// The stride of a typed array region's elements of type `element`, for
-/// the element types every execution target builds regions over: values
-/// copied bit for bit that the typed array stores at their own width
-/// (Decision 0148 section 8). These are the integers (with the C boundary
-/// types), floats, `bool`, unit and backed enum tags, pointers and nullable
-/// pointers, the inline values with no cleanup, and foreign structs and
-/// unions, whose C size is a multiple of their alignment, as a C array
-/// lays them out (section 6). `None` for an element type no target builds
-/// a region over yet. The collection runtime takes the same stride.
-pub fn array_region_stride(element: mir::Type) -> Option<usize> {
+/// How a `T[]` stores one element, which its regions share (Decision 0148
+/// section 8): at `width` bytes as a word, or by address when `width` is
+/// zero, `size` bytes aligned to `align`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayElementStorage {
+    pub width: u8,
+    pub size: u32,
+    pub align: u32,
+    /// The runtime reads the word's presence as well as its value.
+    pub nullable: bool,
+}
+
+impl ArrayElementStorage {
+    /// The storage of elements of type `element` on a target with
+    /// `pointer_bytes` wide pointers.
+    pub fn of(program: &mir::Program, element: mir::Type, pointer_bytes: u32) -> Option<Self> {
+        if mir::InlineElementStorage::of(element).is_some()
+            || collection_uses_aggregate_storage(program, element)
+        {
+            let layout = crate::native_closure_abi::value_layout(program, element, pointer_bytes);
+            return Some(Self {
+                width: 0,
+                size: layout.size,
+                align: layout.align,
+                nullable: false,
+            });
+        }
+        let width = collection_value_width(element, u8::try_from(pointer_bytes).ok()?)?;
+        Some(Self {
+            width,
+            size: u32::from(width),
+            align: u32::from(width).min(8),
+            nullable: nullable_payload_type(element).is_some(),
+        })
+    }
+
+    /// The bytes from one element to the next.
+    pub const fn stride(self) -> u32 {
+        align_to(self.size, self.align)
+    }
+}
+
+/// The size and alignment of the elements of type `element` in memory that
+/// is C's as well as Doria's: a region over foreign memory, a fixed-length
+/// array field, and the region slot of a native companion (Decision 0148
+/// sections 6, 8 and 23). These are values copied bit for bit at their own
+/// width: the integers (with the C boundary types), floats, `bool`, unit
+/// and backed enum tags, pointers and nullable pointers, the inline values
+/// with no cleanup, and foreign structs and unions, whose C size is a
+/// multiple of their alignment. `T[]` stores the same bytes. `None` for an
+/// element type with a representation only Doria reads.
+pub fn foreign_element_layout(element: mir::Type) -> Option<(usize, usize)> {
     match element {
-        // A scalar's stride is its width; pointer width does not enter it.
+        // A scalar's alignment is its width; pointer width does not enter it.
         mir::Type::Scalar(
             mir::ScalarType::Integer(_)
             | mir::ScalarType::Float(_)
             | mir::ScalarType::Bool
             | mir::ScalarType::Enum(_),
-        ) => collection_value_width(element, 8).map(usize::from),
+        ) => scalar_element_layout(element),
         mir::Type::Scalar(mir::ScalarType::Inline(ty)) if !ty.requires_owned_cleanup() => {
-            collection_value_width(element, 8).map(usize::from)
+            scalar_element_layout(element)
         }
         // `?Pointer<T>` is one word, null at zero (section 3), so C reads
         // an array of nullable pointers as `T **`.
         mir::Type::NullableScalar(scalar)
             if crate::native_closure_abi::nullable_scalar_is_zero_is_null(scalar) =>
         {
-            collection_value_width(element, 8).map(usize::from)
+            scalar_element_layout(element)
         }
-        mir::Type::ForeignAggregate(ty) => usize::try_from(ty.size).ok(),
+        mir::Type::ForeignAggregate(ty) => Some((
+            usize::try_from(ty.size).ok()?,
+            usize::try_from(ty.align).ok()?,
+        )),
         _ => None,
     }
 }
 
-/// The alignment of a typed array region's elements of type `element`:
-/// a scalar's is its width, and a foreign struct's or union's is its C
-/// alignment. `None` where [`array_region_stride`] is `None`.
-pub fn array_region_alignment(element: mir::Type) -> Option<usize> {
+fn scalar_element_layout(element: mir::Type) -> Option<(usize, usize)> {
+    collection_value_width(element, 8)
+        .map(usize::from)
+        .map(|width| (width, width))
+}
+
+/// Whether copying an element of type `element` is copying its bytes: the
+/// element is `Copy` and holds no reference a copy would have to retain.
+/// `copyFrom` moves such elements as one block of memory.
+pub fn element_copies_as_bytes(element: mir::Type) -> bool {
     match element {
-        mir::Type::ForeignAggregate(ty) => usize::try_from(ty.align).ok(),
-        _ => array_region_stride(element),
+        mir::Type::Scalar(mir::ScalarType::Inline(ty))
+        | mir::Type::NullableScalar(mir::ScalarType::Inline(ty)) => !ty.requires_owned_cleanup(),
+        mir::Type::Scalar(_)
+        | mir::Type::NullableScalar(_)
+        | mir::Type::ForeignAggregate(_)
+        | mir::Type::NullableForeignAggregate(_) => true,
+        _ => false,
     }
 }
 
-/// The element type and element stride of the typed array region `region`;
-/// `None` for a byte region and for an element type no target builds.
-pub fn array_region_element(
-    program: &mir::Program,
-    region: mir::RegionType,
-) -> Option<(mir::Type, usize)> {
+/// The element type of the typed array region `region`; `None` for a byte
+/// region.
+pub fn array_region_element(program: &mir::Program, region: mir::RegionType) -> Option<mir::Type> {
     let array = program.collection_types.get(region.array?.0)?;
-    if array.kind != mir::CollectionKind::TypedArray {
-        return None;
-    }
-    Some((array.value, array_region_stride(array.value)?))
-}
-
-/// The bytes between elements of `region`: one for a byte region, the
-/// element stride for a typed array region; `None` for an element type no
-/// target builds.
-pub fn region_stride(program: &mir::Program, region: mir::RegionType) -> Option<usize> {
-    match region.array {
-        None => Some(1),
-        Some(_) => array_region_element(program, region).map(|(_, stride)| stride),
-    }
+    (array.kind == mir::CollectionKind::TypedArray).then_some(array.value)
 }
 
 pub const fn nullable_payload_type(ty: mir::Type) -> Option<mir::Type> {

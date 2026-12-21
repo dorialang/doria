@@ -1,0 +1,59 @@
+// Typed array regions of arrays, lists and dictionaries. A nested
+// collection is changed in place through the region that views it.
+
+class Events { static writable string $text = ""; }
+function note(string $text): void { Events::text = Events::text . $text; }
+class Leaf { function __construct(writable int $value) {} function __destruct() { note("~{$this->value} "); } }
+function main(): void
+{
+    writable int[][] $rows = [[1, 2], [3, 4], [5, 6]];
+    {
+        writable WritableArrayRegion<int[]> $region = $rows->getWritableRegion(1, 2);
+        $region[0][1] = 40;
+        $region[1] = [7, 8, 9];
+        $region[1][2] += 1;
+        echo "{$region[0][1]} {$region[1]->length} {$region[1][2]}\n";
+        foreach ($region as writable int[] $row) { $row[0] = 0; }
+        writable int $sum = 0;
+        foreach ($region as int[] $row) { foreach ($row as int $value) { $sum += $value; } }
+        echo "{$sum}\n";
+        writable WritableArrayRegion<int> $inner = $region[1]->getWritableRegion(1, 2);
+        $inner[0] = 80;
+    }
+    echo "{$rows[2][1]} {$rows->getRegion(0, 3)[2]->getRegion(1, 1)[0]}\n";
+    writable List<string>[] $lists = [["a"], ["b", "c"]];
+    {
+        let writable $region = $lists->getWritableRegion(0, 2);
+        $region[0]->add("z{1}");
+        $region[1] = ["q{2}"];
+        echo "{$region[0]->count} {$region[0][1]} {$region[1][0]}\n";
+    }
+    writable Dictionary<string, int>[] $maps = [["one" => 1], ["two" => 2]];
+    {
+        let writable $region = $maps->getWritableRegion(1, 1);
+        $region[0]["three"] = 3;
+        $region[0]->set("four", 4);
+        echo "{$region[0]["three"]} {$region[0]->count} {$region[0]->containsKey("two")}\n";
+    }
+    echo "{$maps[1]->count}\n";
+    writable List<Leaf>[] $trees = [[new Leaf(1)], [new Leaf(2), new Leaf(3)]];
+    {
+        let writable $region = $trees->getWritableRegion(0, 2);
+        $region[1] = [new Leaf(4)];
+        echo "wrote ";
+        let writable $leaf = new Leaf(12);
+        $region[0][0] = $leaf;
+        $region[0]->add(new Leaf(11));
+        echo "{$region[0]->count}\n";
+    }
+    int[] $one = [1];
+    writable (?int[])[] $optional = [$one, null];
+    {
+        let writable $region = $optional->getWritableRegion(0, 2);
+        int[] $two = [5, 6];
+        $region[1] = $two;
+        $region[0] = null;
+        echo "{$region[1] == null} {$region[0] == null}\n";
+    }
+    echo Events::text . "\n";
+}

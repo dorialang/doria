@@ -13,6 +13,40 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Stage 40c, typed array regions of every element type, 2026-12-21
+  (Decision 0148 section 8). `ArrayRegion<T>` and `WritableArrayRegion<T>`
+  build for every element type a `T[]` holds, on the interpreter, both
+  native profiles and PHP output, and E0784, whose last gate reported the
+  other element types, is retired. An element of a region is an element of
+  the array, so MIR has one set of element nodes for both: a region local
+  stands where a collection local does (`mir::Type::element_collection`),
+  and indexed reads, borrows, indexed writes, `foreach` and in-place field
+  writes are the array's own. The scalar-only region nodes this replaces
+  are removed from MIR and every backend; byte regions keep theirs. Native
+  code gives those operations the header of an array over the region's
+  elements (`dr_v1_array_region_view`, one per region local in the frame),
+  the interpreter resolves a region element to the array element it views,
+  and PHP output's `__DoriaArrayRegion` reads, writes and references the
+  element of the PHP array. `copyFrom` moves elements that are plain bytes
+  as one block and duplicates every other element by the rule `Set::from`
+  and the repeat form follow (Decisions 0100 and 0134), so a Move element
+  that is not `Cloneable` is E0528. The ownership checker treats a region
+  as a collection that owns nothing (`CollectionFamily::ArrayRegion`): a
+  borrowed element holds the viewed array, and a value stored through a
+  region is kept by that array. The runtime ABI is version 20:
+  `dr_v1_array_region_view` and `dr_v1_writable_array_region` are added
+  and `dr_v2_array_region_element` is removed.
+  Performance Impact: forming a region still allocates and copies nothing.
+  A release build reads and writes a scalar element with an inline bounds
+  check and one load or store, where it called the runtime before
+  (0.28 ns per element against 0.94 ns in a summing loop on Linux x86_64);
+  other elements cost what the array's own operation costs, plus storing
+  the address and length in the header and describing the header once per
+  function entry (string elements 22.0 ns against 23.2 ns through the
+  array, object elements 3.0 ns against 4.1 ns). A fast build fills the
+  header with a runtime call at each element access, one call more than
+  before. A writable region of an array starts by dropping the array's
+  membership index, so `contains` after a write rebuilds it once.
 - Stage 40c, the interpreter's host process, 2026-12-19 (Decision 0148,
   Amendment: Own Host Process For The Interpreter). The interpreter runs
   a program with a native companion in a `doriac interpreter-host` child

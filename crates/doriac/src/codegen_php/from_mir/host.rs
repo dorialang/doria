@@ -12,6 +12,7 @@
 //! code does. A terminator returns the index of the target it took.
 
 use super::body::{Walk, FRAME};
+use super::collections::Storage;
 use super::{malformed, Context, Emit};
 use crate::mir::local_access::{statement_locals, terminator_locals};
 use crate::mir::{self, HostOperationSite, LocalId, Terminator};
@@ -351,9 +352,9 @@ impl Walk<'_, '_> {
                 let site = self.site_arguments(index_span);
                 let values = self.local(collection)?;
                 let position = self.local(index)?;
-                // Checking addresses elements of `T[]` and `List<T>` only,
-                // which PHP holds as lists.
-                if storage != super::collections::Storage::List {
+                // Checking addresses elements of `T[]`, `List<T>` and typed
+                // array regions only. PHP holds the first two as lists.
+                if !matches!(storage, Storage::List | Storage::Region) {
                     return malformed("a pinned element lies in a collection that is not a list");
                 }
                 let codec = native_codec(
@@ -367,35 +368,19 @@ impl Walk<'_, '_> {
                 )?;
                 self.context.uses_array_regions.set(true);
                 let payload = nullable_payload(element, present)?;
+                if storage == Storage::Region {
+                    let writable = self
+                        .function
+                        .locals
+                        .get(collection.0)
+                        .is_some_and(mir::Local::writes_elements);
+                    return Ok(format!(
+                        "__DoriaCompanion::regionElement({values}, {position}, [true, {codec}, {writable}], {site}) + {payload}"
+                    ));
+                }
                 return Ok(format!(
                     "__DoriaCompanion::pinElement(\"c{}\", {codec}, {values}, {position}, {site}) + {payload}",
                     collection.0
-                ));
-            }
-            InlinePlace::RegionElement {
-                region,
-                index,
-                index_span,
-            } => {
-                let Some(definition) = self.function.locals.get(region.0) else {
-                    return malformed("a pinned place names a missing region local");
-                };
-                let ty = definition.ty;
-                let writable = matches!(
-                    ty,
-                    mir::Type::Region(kind) | mir::Type::NullableRegion(kind) if kind.is_writable()
-                );
-                // Checking addresses elements of typed array regions only.
-                let (_, true) = element_type(self.context, ty)? else {
-                    return malformed("a pinned region element lies in a byte region");
-                };
-                self.context.uses_array_regions.set(true);
-                let codec = element_codec(self.context, ty)?;
-                let site = self.site_arguments(index_span);
-                let region = self.local(region)?;
-                let index = self.local(index)?;
-                return Ok(format!(
-                    "__DoriaCompanion::regionElement({region}, {index}, [true, {codec}, {writable}], {site})"
                 ));
             }
         };

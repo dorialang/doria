@@ -4629,11 +4629,20 @@ impl Proof<'_> {
     ) -> Result<Value, BackendError> {
         let function = function_in(self.program, self.contexts[context].function)?;
         let ty = local_in(function, local)?.ty;
-        let collection = match ty {
-            mir::Type::Collection(collection) | mir::Type::NullableCollection(collection) => {
-                collection
+        // A region keeps its array's origins, so its elements are the
+        // array's. It starts at an offset this proof does not know, so an
+        // index into a region names any element of the array.
+        let projection = match projection {
+            Projection::Element(_) if matches!(ty, mir::Type::Region(_)) => {
+                Projection::Element(None)
             }
-            _ => return Err(malformed_mir("indexed storage has no collection type")),
+            projection => projection,
+        };
+        let collection = match ty {
+            mir::Type::NullableCollection(collection) => collection,
+            _ => ty
+                .element_collection()
+                .ok_or_else(|| malformed_mir("indexed storage has no collection type"))?,
         };
         let definition = collection_in(self.program, collection)?;
         let stored = if projection == Projection::Key {

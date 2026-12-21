@@ -22,6 +22,9 @@ pub enum BorrowHomeStorage {
     Value(mir::Type),
     // Mixed class payloads retain a dynamic descriptor even for closed classes.
     BoxedClass(crate::class_layout::ClassId),
+    // A collection stores a `?string` element as the string's word, null at
+    // zero, without the presence word of a `?string` value.
+    NullableStringElement,
 }
 
 impl BorrowHomeStorage {
@@ -29,6 +32,15 @@ impl BorrowHomeStorage {
         match self {
             Self::Value(ty) => ty,
             Self::BoxedClass(class) => mir::Type::Class(class),
+            Self::NullableStringElement => mir::Type::NullableString,
+        }
+    }
+
+    /// How a collection stores its elements of type `ty`.
+    pub fn element(ty: mir::Type) -> Self {
+        match ty {
+            mir::Type::NullableString => Self::NullableStringElement,
+            _ => Self::Value(ty),
         }
     }
 
@@ -38,6 +50,7 @@ impl BorrowHomeStorage {
             Self::BoxedClass(class) => {
                 ((class.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | BORROW_HOME_BOXED_CLASS_KIND
             }
+            Self::NullableStringElement => 13,
         }
     }
 
@@ -505,11 +518,12 @@ pub fn borrow_home_projection_storage(
     borrow_home_projection_types(program, target)
         .into_iter()
         .flat_map(|ty| {
-            let boxed = match ty {
+            let other = match ty {
                 mir::Type::Class(class) => Some(BorrowHomeStorage::BoxedClass(class)),
+                mir::Type::NullableString => Some(BorrowHomeStorage::NullableStringElement),
                 _ => None,
             };
-            std::iter::once(BorrowHomeStorage::Value(ty)).chain(boxed)
+            std::iter::once(BorrowHomeStorage::Value(ty)).chain(other)
         })
         .collect()
 }

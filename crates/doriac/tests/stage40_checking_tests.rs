@@ -1284,6 +1284,104 @@ fn typed_array_regions_have_the_region_members() {
 }
 
 #[test]
+fn array_region_copies_need_elements_that_can_be_duplicated() {
+    let declarations = "class Token { function __construct(int $id) {} } class Copied implements Cloneable { function __construct(int $id) {} function clone(): self { return new Copied($this->id); } }";
+    let copy = |element: &str, value: &str| {
+        format!("{declarations} function main(): void {{ {element}[] $source = [{value}]; writable {element}[] $target = [{value}]; let writable $region = $target->getWritableRegion(0, 1); echo $region->copyFrom($source->getRegion(0, 1)); }}")
+    };
+    for (element, value) in [
+        ("string", "\"Ada\""),
+        ("(?string)", "null"),
+        ("Copied", "new Copied(1)"),
+        ("(?Copied)", "null"),
+    ] {
+        let source = copy(element, value);
+        assert!(
+            codes(&source).is_empty(),
+            "{element}: {:#?}",
+            findings(&source)
+        );
+    }
+    for (element, value) in [
+        ("Token", "new Token(1)"),
+        ("(?Token)", "null"),
+        ("SharedReference<Token>", "shared new Token(1)"),
+        ("List<int>", "[1]"),
+        ("mixed", "1"),
+    ] {
+        assert_eq!(codes(&copy(element, value)), ["E0528"], "{element}");
+    }
+    let generic = "function copy<T>(writable WritableArrayRegion<T> $target, ArrayRegion<T> $source): int { return $target->copyFrom($source); } function main(): void {}";
+    assert_eq!(codes(generic), ["E0528"]);
+}
+
+#[test]
+fn an_element_borrowed_through_an_array_region_holds_the_array() {
+    let program = |body: &str| {
+        format!(
+            "class Leaf {{ function __construct(writable int $value) {{}} }}
+            function pick(ArrayRegion<Leaf> $leaves): Leaf {{ return $leaves[0]; }}
+            function part(Leaf[] $leaves): ArrayRegion<Leaf> {{ return $leaves->getRegion(0, 1); }}
+            function consume(take Leaf[] $leaves): void {{}}
+            function main(): void {{ writable Leaf[] $leaves = [new Leaf(1), new Leaf(2)]; {body} }}"
+        )
+    };
+    for body in [
+        "let $leaf = pick($leaves->getRegion(0, 1)); echo $leaf->value; $leaves[0] = new Leaf(3);",
+        "let $leaf = $leaves->getRegion(0, 1)[0]; echo $leaf->value; consume($leaves);",
+        "let $region = $leaves->getRegion(0, 2); foreach ($region as Leaf $leaf) { echo $leaves[0]->value; echo $leaf->value; } $leaves[0] = new Leaf(3);",
+    ] {
+        let source = program(body);
+        assert!(codes(&source).is_empty(), "{body}: {:#?}", findings(&source));
+    }
+    for (body, code) in [
+        ("let $leaf = pick($leaves->getRegion(0, 1)); consume($leaves); echo $leaf->value;", "E0763"),
+        ("let $region = $leaves->getRegion(0, 1); let $leaf = $region[0]; $leaves[0] = new Leaf(4); echo $leaf->value;", "E0763"),
+        ("let writable $region = $leaves->getWritableRegion(0, 2); let $leaf = $region[0]; $region[0] = new Leaf(4); echo $leaf->value;", "E0477"),
+        ("let $leaf = part([new Leaf(3)])[0]; echo $leaf->value;", "E0762"),
+        ("let writable $region = $leaves->getWritableRegion(0, 2); let $leaf = new Leaf(5); $region[0] = $leaf; echo $leaf->value;", "E0470"),
+        ("Leaf[] $other = [new Leaf(5)]; let writable $region = $leaves->getWritableRegion(0, 2); $region[0] = $other[0];", "E0478"),
+        ("foreach ($leaves->getRegion(0, 2) as Leaf $leaf) { $leaves[0] = new Leaf(9); echo $leaf->value; }", "E0477"),
+        ("let writable $region = $leaves->getWritableRegion(0, 2); foreach ($region as writable Leaf $leaf) { echo $leaves[0]->value; }", "E0477"),
+    ] {
+        let found = codes(&program(body));
+        assert!(!found.is_empty() && found.iter().all(|found| *found == code), "{body}: {found:?}");
+    }
+}
+
+#[test]
+fn a_borrow_stored_through_an_array_region_must_outlive_the_array() {
+    let program = |body: &str| {
+        format!(
+            "function copy(writable WritableArrayRegion<ArrayRegion<int>> $target, ArrayRegion<ArrayRegion<int>> $source): int {{ return $target->copyFrom($source); }}
+            function main(): void {{
+                int[] $kept = [1, 2];
+                writable ArrayRegion<int>[] $parts = [$kept->getRegion(0, 1)];
+                writable List<ArrayRegion<int>>[] $lists = [[$kept->getRegion(0, 1)]];
+                {{ int[] $short = [3]; {body} }}
+                echo $parts[0][0]; echo $lists[0]->count;
+            }}"
+        )
+    };
+    let kept = program("let writable $region = $parts->getWritableRegion(0, 1); $region[0] = $kept->getRegion(1, 1); foreach ($region as writable ArrayRegion<int> $part) { $part = $kept->getRegion(0, 2); }");
+    assert!(codes(&kept).is_empty(), "{:#?}", findings(&kept));
+    for body in [
+        "let writable $region = $parts->getWritableRegion(0, 1); $region[0] = $short->getRegion(0, 1);",
+        "$parts->getWritableRegion(0, 1)[0] = $short->getRegion(0, 1);",
+        "ArrayRegion<int>[] $others = [$short->getRegion(0, 1)]; let writable $region = $parts->getWritableRegion(0, 1); echo $region->copyFrom($others->getRegion(0, 1));",
+        "ArrayRegion<int>[] $others = [$short->getRegion(0, 1)]; let writable $region = $parts->getWritableRegion(0, 1); echo copy($region, $others->getRegion(0, 1));",
+        "let writable $region = $parts->getWritableRegion(0, 1); foreach ($region as writable ArrayRegion<int> $part) { $part = $short->getRegion(0, 1); }",
+        "let writable $region = $lists->getWritableRegion(0, 1); $region[0]->add($short->getRegion(0, 1));",
+        "let writable $region = $lists->getWritableRegion(0, 1); let writable $list = $region[0]; $list->add($short->getRegion(0, 1));",
+        "let writable $region = $lists->getWritableRegion(0, 1); foreach ($region as writable List<ArrayRegion<int>> $list) { $list->add($short->getRegion(0, 1)); }",
+        // An array's own `foreach` binding keeps the value in the array too.
+        "foreach ($lists as writable List<ArrayRegion<int>> $list) { $list->add($short->getRegion(0, 1)); }",
+    ] {
+        assert_eq!(codes(&program(body)), ["E0762"], "{body}");
+    }
+}
+
+#[test]
 fn the_last_system_code_is_a_readonly_static_int() {
     // Decision 0148 section 16.
     let prelude = "use Doria\\Std\\Ffi\\ForeignCall;\n";

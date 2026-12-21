@@ -41,6 +41,9 @@ pub(crate) enum CollectionFamily {
     PriorityQueue,
     Deque,
     Bytes,
+    /// `ArrayRegion<T>` and `WritableArrayRegion<T>`: another array's elements,
+    /// which the region borrows and never owns (Decision 0148 section 8).
+    ArrayRegion,
     /// `CString` and `Utf16String`: one owned buffer, tracked as `Bytes` is
     /// (Decision 0148 section 9).
     ForeignString,
@@ -58,6 +61,7 @@ impl CollectionFamily {
             ResolvedType::PriorityQueue(_) => Some(Self::PriorityQueue),
             ResolvedType::Deque(_) => Some(Self::Deque),
             ResolvedType::Bytes => Some(Self::Bytes),
+            ResolvedType::ArrayRegion(..) => Some(Self::ArrayRegion),
             ResolvedType::Foreign(foreign)
                 if matches!(**foreign, crate::foreign::ForeignType::OwnedString(_)) =>
             {

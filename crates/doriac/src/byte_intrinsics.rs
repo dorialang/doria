@@ -371,7 +371,7 @@ pub fn member(receiver: &ResolvedType, name: &str) -> Option<ByteIntrinsic> {
             spec.receiver_mode = Some(ReceiverMode::Writable);
             spec.return_type = int;
             spec.documentation = if typed {
-                "Copies elements from the start of `source` to the start of this region and returns the count: the smaller of the two lengths. Neither region is resized and no storage is allocated. Requires writable access to this region."
+                "Copies elements from the start of `source` to the start of this region and returns the count: the smaller of the two lengths. `source` keeps its elements: Copy values are copied, strings are shared, and other values are cloned, which requires `Cloneable`. Each element replaced is dropped. Neither region is resized. Requires writable access to this region."
             } else {
                 "Copies bytes from the start of `source` to the start of this region and returns the count: the smaller of the two lengths. Neither region is resized and no storage is allocated. Requires writable access to this region."
             };

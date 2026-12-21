@@ -760,10 +760,6 @@ pub unsafe fn length(collection: *const DrCollectionV1) -> usize {
     (*collection).length
 }
 
-/// The element storage of a typed array and its element stride, for the
-/// typed array regions that view it (Decision 0148 section 8). A typed
-/// array is fixed-length and never rotates, so its elements are contiguous
-/// from the first.
 /// Replaces the elements of the typed array `collection` with `length`
 /// elements copied from `data`, each `value_stride` bytes in their C
 /// layout: a companion slot's buffer (Decision 0148 section 23).
@@ -792,9 +788,62 @@ pub(crate) unsafe fn replace_elements(
     (*collection).capacity = length;
 }
 
+/// The element storage of a typed array and its element stride, for the
+/// typed array regions that view it (Decision 0148 section 8). A typed
+/// array is fixed-length and never rotates, so its elements are contiguous
+/// from the first.
 pub(crate) unsafe fn element_storage(collection: *const DrCollectionV1) -> (*mut u8, usize) {
     debug_assert!((*collection).kind != KIND_DEQUE || (*collection).head == 0);
     ((*collection).values, (*collection).value_stride)
+}
+
+/// `element_storage` for a writable region. The region writes elements
+/// without passing through `collection`, so its membership index goes now;
+/// the exclusive loan keeps a query from building another until the region
+/// is gone.
+pub(crate) unsafe fn writable_element_storage(collection: *mut DrCollectionV1) -> (*mut u8, usize) {
+    index_discard(collection);
+    element_storage(collection)
+}
+
+/// The header of a fixed-length typed array over `length` elements at
+/// `data`, which it does not own: how the operations of this module see the
+/// elements of a typed array region. `value_width` is the scalar transport
+/// width, or zero for elements stored by address in `value_size` bytes.
+pub(crate) unsafe fn element_view(
+    data: *mut u8,
+    length: usize,
+    value_width: u8,
+    value_size: usize,
+    value_alignment: usize,
+    value_nullable: bool,
+) -> DrCollectionV1 {
+    DrCollectionV1 {
+        length,
+        capacity: length,
+        keys: ptr::null_mut(),
+        values: data,
+        keyed: 0,
+        fixed: 1,
+        value_width,
+        kind: KIND_LEGACY,
+        comparator: 0,
+        finalized: 1,
+        value_nullable: u8::from(value_nullable),
+        head: 0,
+        index: ptr::null_mut(),
+        index_slots: 0,
+        index_kind: 0,
+        index_keyed: 0,
+        value_size,
+        value_stride: align_to(value_size, value_alignment)
+            .unwrap_or_else(|| collection_panic(b"P1313")),
+        value_alignment,
+        aggregate: u8::from(value_width == 0),
+        key_stride: mem::size_of::<u64>(),
+        hashes: ptr::null_mut(),
+        hashed: 0,
+    }
 }
 
 pub(crate) unsafe fn assertion_value_at(
@@ -2687,6 +2736,30 @@ mod tests {
                 );
             }
             free(collection);
+        }
+    }
+
+    #[test]
+    fn a_region_view_reads_and_replaces_the_array_elements_it_covers() {
+        unsafe {
+            let array = new(3, false, true, 8);
+            for index in 0..3 {
+                write_value(array, index, 10 + index as u64);
+            }
+            assert!(contains(array, 11, true, COMPARE_UNSIGNED_64));
+            assert!(contains(array, 12, true, COMPARE_UNSIGNED_64));
+
+            let (data, stride) = writable_element_storage(array);
+            assert!((*array).index.is_null());
+            let mut view = element_view(data.add(stride), 2, 8, 8, 8, false);
+            assert_eq!(length(&view), 2);
+            assert_eq!(value_at(ptr::null(), &view, 0), 11);
+            assert_eq!(set_at(ptr::null(), &mut view, 1, 40), 12);
+
+            assert_eq!(read_value(array, 2), 40);
+            assert!(contains(array, 40, true, COMPARE_UNSIGNED_64));
+            assert!(!contains(array, 12, true, COMPARE_UNSIGNED_64));
+            free(array);
         }
     }
 

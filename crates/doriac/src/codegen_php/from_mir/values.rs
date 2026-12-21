@@ -1389,12 +1389,6 @@ impl Walk<'_, '_> {
                 self.local(*group)?,
                 super::runtime::transfer_kind(*key)?
             )),
-            NullableScalarExpression::RegionIndex {
-                region,
-                index,
-                index_span,
-                ..
-            } => self.region_index(*region, index, *index_span),
             NullableScalarExpression::StringIntrinsic(call) => self.string_intrinsic(call),
         }
     }

@@ -26027,6 +26027,20 @@ impl<'program> Checker<'program> {
             }
             let parameters = intrinsic.parameter_info(&mut self.types);
             self.check_call_arguments(&name, &parameters, args, span, scopes, method_context);
+            if let (
+                TypeKind::ArrayRegion(crate::types::ByteRegionKind::Writable, element),
+                "copyFrom",
+            ) = (&kind, method)
+            {
+                // The source keeps its elements, so each is duplicated.
+                self.check_non_consuming_collection_duplication(
+                    "WritableArrayRegion",
+                    "WritableArrayRegion::copyFrom",
+                    *element,
+                    None,
+                    span,
+                );
+            }
             if intrinsic.receiver_mode == Some(ReceiverMode::Writable) {
                 self.record_capture_requirement_for_expr(
                     object,

@@ -10,6 +10,8 @@ pub(super) struct Storage {
     selectors: Vec<HashSet<mir::RetainedStorageSelector>>,
     removals: HashSet<mir::RetainedStorageSelection>,
     forwarding_site: Option<Span>,
+    /// The region locals formed in this function.
+    regions: HashSet<mir::LocalId>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -75,6 +77,28 @@ impl Contents {
                 self.members.push(incoming.clone());
             }
         }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Source) -> bool) {
+        for sources in self.held_mut() {
+            sources.retain(&keep);
+        }
+    }
+
+    /// These contents as elements of a collection, which holds whatever a
+    /// region among them views.
+    fn into_elements(mut self) -> Self {
+        for sources in self.held_mut() {
+            *sources = retained::marked_viewed(std::mem::take(sources), false).collect();
+        }
+        self
+    }
+
+    fn held_mut(&mut self) -> impl Iterator<Item = &mut HashSet<Source>> {
+        self.direct
+            .iter_mut()
+            .chain(self.members.iter_mut().map(|member| &mut member.sources))
+            .chain(self.selections.iter_mut().map(|(_, sources)| sources))
     }
 
     fn sources(&self) -> HashSet<Source> {
@@ -170,7 +194,7 @@ impl Storage {
             contents.join(&self.contents[local.0], &HashSet::new(), &loans[local.0]);
         }
         Ok(Assignment {
-            contents,
+            contents: contents.into_elements(),
             selectors: HashSet::new(),
         })
     }
@@ -182,20 +206,7 @@ impl Storage {
     }
 
     pub(super) fn retain_sources(&mut self, local: mir::LocalId, keep: impl Fn(&Source) -> bool) {
-        let contents = &mut self.contents[local.0];
-        for sources in contents
-            .direct
-            .iter_mut()
-            .chain(
-                contents
-                    .members
-                    .iter_mut()
-                    .map(|member| &mut member.sources),
-            )
-            .chain(contents.selections.iter_mut().map(|(_, sources)| sources))
-        {
-            sources.retain(&keep);
-        }
+        self.contents[local.0].retain(keep);
     }
 
     pub(super) fn collection_value(&self, source: mir::LocalId) -> Assignment {
@@ -216,6 +227,14 @@ impl Storage {
                 .iter()
                 .any(|table| table.methods.contains(&function.id))
                 .then_some(function.source_span),
+            regions: function
+                .locals
+                .iter()
+                .filter(|local| {
+                    byte_regions::kind(local.ty).is_some() && !function.params.contains(&local.id)
+                })
+                .map(|local| local.id)
+                .collect(),
         };
         for local in &function.locals {
             if function.params.contains(&local.id)
@@ -344,7 +363,11 @@ impl Storage {
         } else if let Some(source) = retained::collection_element_source(value)
             .filter(|_| retained::carries_source(program, value.ty()))
         {
-            self.contents[source.0].clone()
+            let mut contents = self.contents[source.0].clone();
+            if !value.ty().has_move_ownership() {
+                contents.retain(|source| !source.viewed);
+            }
+            contents
         } else {
             match value {
                 mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Construct {
@@ -378,13 +401,14 @@ impl Storage {
                         }),
                         roots,
                         loans,
-                    )?,
+                    )?
+                    .into_elements(),
                 mir::Rvalue::Collection(mir::CollectionExpression::Fill { value, .. }) => {
                     let mut contents = self.value(program, value, roots, loans)?.contents;
                     contents
                         .direct
                         .get_or_insert(retained::value_sources(program, value, roots, loans)?);
-                    contents
+                    contents.into_elements()
                 }
                 mir::Rvalue::Class(
                     mir::ClassExpression::InterfaceReceiver {
@@ -1197,12 +1221,35 @@ impl State {
         }
     }
 
+    /// A region formed in this function keeps nothing itself: the storage it
+    /// views holds the value.
     fn store_sources(
         &mut self,
         place: Place,
         identity: mir::RetainedStorageIdentity,
         sources: HashSet<Source>,
     ) {
+        if !self.storage.regions.contains(&place.local) {
+            return self.store_owned_sources(place, identity, sources);
+        }
+        let viewed = self.loans[place.local.0]
+            .iter()
+            .filter(|source| source.viewed && !source.inherited)
+            .map(|source| source.place.clone())
+            .collect::<HashSet<_>>();
+        for owner in viewed {
+            self.store_owned_sources(owner, identity.clone(), sources.clone());
+        }
+        self.store_owned_sources(place, identity, retained::region_held(sources));
+    }
+
+    fn store_owned_sources(
+        &mut self,
+        place: Place,
+        identity: mir::RetainedStorageIdentity,
+        sources: HashSet<Source>,
+    ) {
+        let sources = retained::marked_viewed(sources, false).collect::<HashSet<_>>();
         let contents = &mut self.storage.contents[place.local.0];
         contents
             .direct
@@ -1925,6 +1972,7 @@ mod tests {
                 selectors: vec![HashSet::new()],
                 removals: HashSet::new(),
                 forwarding_site: None,
+                regions: HashSet::new(),
             },
         }
     }

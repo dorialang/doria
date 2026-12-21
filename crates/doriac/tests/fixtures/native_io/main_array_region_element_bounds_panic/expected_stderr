@@ -1,0 +1,16 @@
+Panic[P1310]: Collection Index Is Out Of Bounds
+
+Where
+examples/native/main_array_region_element_bounds_panic.doria · line 11 · main
+
+ 11          echo $region[$next]->value;
+                  ^^^^^^^^^^^^^^
+                  Invalid Collection Index
+
+Why
+The collection index is outside the valid range of this collection.
+
+Call Path
+main · examples/native/main_array_region_element_bounds_panic.doria:11
+
+Process Exited With Status 101

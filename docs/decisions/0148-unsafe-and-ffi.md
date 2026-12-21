@@ -234,6 +234,8 @@ Andrew ruled on 2026-11-27: "Ship Stage 40, MIR PHP next (Recommended)".
   as generated PHP over the region frame, reverse edges for C-callable
   functions, `return` and checked-error exits, the remaining slot kinds, and
   the PHP forms of the boundary values. It removes those E0784 gates.
+  Every execution target now builds every accepted form, including typed
+  array regions of every element type (section 8), so E0784 is retired.
 - Acceptance criteria 3, 5, 7 and 8 are met in Stage 40 under the
   interpreter, Cranelift and LLVM. Under PHP output, Stage 40 runs the
   fixtures whose forms it builds and reports E0784 for the others; Stage 40c

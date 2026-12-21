@@ -335,9 +335,9 @@ pub(super) fn nullable_expression(
     }
 }
 
-/// `WritableByteRegion::copyFrom`. The receiver is evaluated first and
-/// borrowed writable for the copy only; the source is a readonly region
-/// argument. Neither region outlives the expression.
+/// `copyFrom` of a writable byte or typed array region. The receiver is
+/// evaluated first and borrowed writable for the copy only; the source is a
+/// readonly region argument. Neither region outlives the expression.
 pub(super) fn copy_from(
     expr: &hir::Expr,
     context: &mut LoweringContext<'_>,
@@ -369,7 +369,10 @@ pub(super) fn copy_from(
 
 /// The copy into the writable region `destination` of `destination_type`
 /// from the one readonly source region in `args`, which views the same
-/// elements.
+/// elements. Elements that are plain bytes move as one block; every other
+/// element is duplicated by the rule the other preserving collection
+/// operations follow (Decisions 0100 and 0134) and replaces the element it
+/// lands on, as an indexed write does.
 fn copy_region(
     destination: mir::Rvalue,
     destination_type: mir::RegionType,
@@ -377,7 +380,6 @@ fn copy_region(
     span: Span,
     context: &mut LoweringContext<'_>,
 ) -> DiagnosticResult<mir::IntegerExpression> {
-    built_element(destination_type, span, context)?;
     let [source] = argument_values(args)[..] else {
         return Err(vec![unsupported(
             span,
@@ -390,11 +392,39 @@ fn copy_region(
         mir::FunctionParameterMode::Readonly,
         context,
     )?;
-    Ok(mir::IntegerExpression::CopyRegion {
-        destination: Box::new(destination),
-        source: Box::new(source),
+    let element = destination_type
+        .array
+        .map(|array| context.collection_type(array).value);
+    let Some(element) =
+        element.filter(|element| !crate::native_abi::element_copies_as_bytes(*element))
+    else {
+        return Ok(mir::IntegerExpression::CopyRegion {
+            destination: Box::new(destination),
+            source: Box::new(source),
+            span,
+        });
+    };
+    let (destination, _) = core_value::materialize_value(destination, context);
+    context.locals[destination.0].writable = true;
+    let (source, _) = core_value::materialize_value(source, context);
+    let copied = core_collection::walk_shared_positions(
+        [destination, source].map(mir::Operand::RegionLength),
         span,
-    })
+        context,
+        |position, context| {
+            let value = core_collection::value_at(source, position, element, span, context)?;
+            let value = core_value::duplicate(value, span, context)?;
+            context.push_statement(mir::Statement::AssignCollectionIndex {
+                index_span: span,
+                collection: destination,
+                index: collection_offset_rvalue(position),
+                positional: true,
+                value,
+            });
+            Ok(())
+        },
+    )?;
+    Ok(local_integer_expression(copied, IntegerType::Int64))
 }
 
 /// `WritableByteRegion::copyWithin(offset, length, destination)`: one
@@ -504,7 +534,6 @@ fn form(
             "byte region requires checked offset and length arguments",
         )]);
     };
-    built_element(kind, span, context)?;
     Ok(mir::RegionExpression::Region {
         kind,
         source: Box::new(source),
@@ -546,16 +575,7 @@ fn from_pointer(
         },
         context,
     )?;
-    // Every element a region over foreign memory views is FFI-safe: a
-    // scalar is stored at its own width and aligned to it, and a foreign
-    // struct or union at its C size and alignment.
-    let (stride, align) = match built_element(kind, span, context)? {
-        None => (1, 1),
-        Some((element, stride)) => (
-            stride as u64,
-            crate::native_abi::array_region_alignment(element).unwrap_or(stride) as u64,
-        ),
-    };
+    let (stride, align) = foreign_layout(kind, span, context)?;
     let pointer = super::foreign::materialize_pointer(&args[pointer].value, context)?;
     let int = IntegerType::Int64;
     let length = lower_integer_expression(&args[length].value, context)?;
@@ -583,87 +603,37 @@ fn from_pointer(
     })
 }
 
-/// The scalar type of the elements of `region`: `uint8` for a byte region,
-/// and the built element type of a typed array region (E0784 otherwise).
-pub(super) fn element_scalar(
+/// Whether `ty` is a byte region, whose elements are bytes read and written
+/// through `RegionIndex` and `AssignRegionIndex`. A typed array region is a
+/// collection place instead: its elements are those of the `T[]` it views
+/// (`mir::Type::element_collection`).
+pub(super) const fn is_byte_region(ty: mir::Type) -> bool {
+    matches!(ty, mir::Type::Region(region) if region.array.is_none())
+}
+
+pub(super) const BYTE: mir::ScalarType = mir::ScalarType::Integer(IntegerType::UInt8);
+
+/// The size and alignment of the elements of `region` in memory C reads:
+/// one byte for a byte region, and the element's C layout for a typed array
+/// region, whose elements checking proved FFI-safe where an address of them
+/// exists (Decision 0148 section 7).
+fn foreign_layout(
     region: mir::RegionType,
     span: Span,
     context: &LoweringContext<'_>,
-) -> DiagnosticResult<mir::ScalarType> {
-    match built_element(region, span, context)? {
-        None => Ok(mir::ScalarType::Integer(IntegerType::UInt8)),
-        Some((mir::Type::Scalar(scalar), _)) => Ok(scalar),
-        Some(_) => Err(vec![unsupported(
-            span,
-            "a built region element is a scalar",
-        )]),
-    }
-}
-
-/// The type of the elements of `region`: `uint8` for a byte region, and
-/// the built element type of a typed array region (E0784 otherwise),
-/// which is a scalar or a nullable pointer.
-pub(super) fn element_type(
-    region: mir::RegionType,
-    span: Span,
-    context: &LoweringContext<'_>,
-) -> DiagnosticResult<mir::Type> {
-    Ok(match built_element(region, span, context)? {
-        None => mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8)),
-        Some((element, _)) => element,
-    })
-}
-
-/// `$region[$index]` read as `?expected`, for a typed array region whose
-/// elements are nullable pointers (Decision 0148 sections 3 and 8).
-pub(super) fn nullable_element_read(
-    expr: &hir::Expr,
-    region: &hir::Expr,
-    index: &hir::Expr,
-    region_type: mir::RegionType,
-    expected: mir::ScalarType,
-    context: &mut LoweringContext<'_>,
-) -> DiagnosticResult<mir::NullableScalarExpression> {
-    if element_type(region_type, expr.span(), context)? != mir::Type::NullableScalar(expected) {
-        return Err(vec![unsupported(
-            expr.span(),
-            "a region element read has the element's type",
-        )]);
-    }
-    let region = local(region, false, context)?;
-    let index = lower_rvalue_as_expected(
-        index,
-        mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64)),
-        context,
-    )?;
-    Ok(mir::NullableScalarExpression::RegionIndex {
-        ty: expected,
-        region,
-        index: Box::new(index),
-        index_span: expr.span(),
-    })
-}
-
-/// The element type and stride of a typed array region the execution
-/// targets build, or E0784 at `span` for an element type none builds yet.
-/// `None` for a byte region.
-pub(super) fn built_element(
-    region: mir::RegionType,
-    span: Span,
-    context: &LoweringContext<'_>,
-) -> DiagnosticResult<Option<(mir::Type, usize)>> {
+) -> DiagnosticResult<(u64, u64)> {
     let Some(array) = region.array else {
-        return Ok(None);
+        return Ok((1, 1));
     };
     let element = context.collection_type(array).value;
-    match crate::native_abi::array_region_stride(element) {
-        Some(stride) => Ok(Some((element, stride))),
-        None => Err(vec![crate::unsafe_code::unbuilt_region_element(
-            span,
-            region.access.array_source_name(),
-            &element.to_string(),
-        )]),
-    }
+    crate::native_abi::foreign_element_layout(element)
+        .map(|(stride, align)| (stride as u64, align as u64))
+        .ok_or_else(|| {
+            vec![unsupported(
+                span,
+                format!("a region element C reads has a C layout; `{element}` has none"),
+            )]
+        })
 }
 
 /// The address of the first element of the region in `region`, of
@@ -676,9 +646,7 @@ pub(super) fn pointer(
     span: Span,
     context: &mut LoweringContext<'_>,
 ) -> DiagnosticResult<mir::LocalId> {
-    let align = built_element(region_type, span, context)?.map_or(1, |(element, stride)| {
-        crate::native_abi::array_region_alignment(element).unwrap_or(stride) as u64
-    });
+    let (_, align) = foreign_layout(region_type, span, context)?;
     let target = context.declare_return_temp(super::foreign::POINTER, false);
     context.push_statement(mir::Statement::Pointer {
         target: Some(target),

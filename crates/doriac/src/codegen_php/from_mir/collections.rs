@@ -41,6 +41,9 @@ pub(super) enum Storage {
     Core,
     Bytes,
     ForeignString,
+    /// A `__DoriaArrayRegion` viewing the elements of a `T[]`: the storage
+    /// of a region local, never of a collection.
+    Region,
 }
 
 impl Storage {
@@ -76,6 +79,7 @@ impl Storage {
             Self::Core => "__DoriaCoreCollection",
             Self::Bytes => "__DoriaBytes",
             Self::ForeignString => "__DoriaForeignString",
+            Self::Region => "__DoriaArrayRegion",
         }
     }
 
@@ -125,7 +129,17 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
+    /// How PHP holds the collection whose elements `local` reaches: the
+    /// collection's own storage, or the region object that views the
+    /// elements of a `T[]`.
     pub(super) fn storage_of(&self, local: LocalId) -> Emit<(Storage, &'a mir::CollectionType)> {
+        if let Some(Type::Region(region)) = self.function.locals.get(local.0).map(|local| local.ty)
+        {
+            let Some(array) = region.array else {
+                return malformed(format!("local{} views bytes, not elements", local.0));
+            };
+            return Ok((Storage::Region, self.context.collection_type(array)?));
+        }
         let collection = self.collection_local_type(local)?;
         match Storage::of(collection) {
             // Doria code reads no element of a foreign string.
@@ -159,6 +173,7 @@ impl<'a> Walk<'_, 'a> {
             ),
             Storage::Bytes => format!("__DoriaBytes::allocate(0, 0, 0, {})", self.callable),
             Storage::ForeignString => return malformed("a foreign string is built empty"),
+            Storage::Region => return malformed("a region owns no storage"),
         })
     }
 
@@ -353,6 +368,7 @@ impl<'a> Walk<'_, 'a> {
             Storage::Core => return malformed("a core collection literal has entries"),
             Storage::Bytes => format!("__DoriaBytes::fromArray({list}, 0, 0, {})", self.callable),
             Storage::ForeignString => return malformed("a foreign string is a literal"),
+            Storage::Region => return malformed("a region owns no storage"),
         })
     }
 
@@ -409,7 +425,9 @@ impl<'a> Walk<'_, 'a> {
                 "PriorityQueue::from(__doria_collection_values({source}), {})",
                 unsigned(target)
             ),
-            Storage::Core | Storage::Bytes | Storage::ForeignString => unreachable!(),
+            Storage::Core | Storage::Bytes | Storage::ForeignString | Storage::Region => {
+                unreachable!()
+            }
         })
     }
 
@@ -447,6 +465,8 @@ impl<'a> Walk<'_, 'a> {
             }
             (Storage::Bytes, false) => format!("{values}->get({index}, {site})"),
             (Storage::Bytes, true) => return malformed("a byte is never removed from Bytes"),
+            (Storage::Region, false) => format!("{values}->get({index}, {site})"),
+            (Storage::Region, true) => return malformed("a region gives up an element"),
             (Storage::List | Storage::Map, true) => {
                 format!("__doria_collection_remove({values}, {index}, {keyed}, {site})")
             }
@@ -487,10 +507,15 @@ impl<'a> Walk<'_, 'a> {
         }
         let values = self.local(collection)?;
         let site = self.site_arguments(span);
+        // An element with a C layout may lie in foreign memory, which PHP
+        // reads and writes whole.
+        let foreign = storage == Storage::Region
+            && crate::native_abi::foreign_element_layout(definition.value).is_some();
         Ok(match storage {
-            Storage::Bytes => {
-                // A byte of `Bytes` is lent through a slot the statement
-                // writes back.
+            Storage::Region if !foreign => format!("{values}->place({index}, {site})"),
+            Storage::Bytes | Storage::Region => {
+                // The element is lent through a slot the statement writes
+                // back.
                 let position = self.temporary("loan_index");
                 let slot = self.temporary("loan");
                 self.loans.push(super::body::Loan {
@@ -544,6 +569,7 @@ impl<'a> Walk<'_, 'a> {
                     (A::Index, Storage::List | Storage::Map | Storage::SortedDictionary) => {
                         format!("__doria_collection_index({values}, {key}, {keyed}, {site})")
                     }
+                    (A::Index | A::At, Storage::Region) => format!("{values}->get({key}, {site})"),
                     (A::At, _) => format!("__doria_collection_at({values}, {key})"),
                     (A::Remove, Storage::Map) => {
                         format!("__doria_dictionary_take({values}, {key})")
@@ -803,7 +829,9 @@ impl<'a> Walk<'_, 'a> {
                     Storage::List | Storage::Map | Storage::SortedDictionary => format!(
                         "__doria_collection_set({values}, {index}, {value}, {keyed}, {site});"
                     ),
-                    Storage::Bytes => format!("{values}->set({index}, {value}, {site});"),
+                    Storage::Bytes | Storage::Region => {
+                        format!("{values}->set({index}, {value}, {site});")
+                    }
                     _ => format!("{values}->setAt({index}, {value}, {site});"),
                 });
             }

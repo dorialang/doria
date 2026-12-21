@@ -767,10 +767,6 @@ impl Walker<'_, '_> {
                 storage(self, *collection);
                 self.read(*index);
             }
-            InlinePlace::RegionElement { region, index, .. } => {
-                storage(self, *region);
-                self.read(*index);
-            }
         }
     }
 
@@ -1357,10 +1353,6 @@ impl Walker<'_, '_> {
             NullableScalarExpression::CollectionIndexOf { collection, value } => {
                 self.rvalue(value);
                 self.read(*collection);
-            }
-            NullableScalarExpression::RegionIndex { region, index, .. } => {
-                self.rvalue(index);
-                self.read(*region);
             }
             NullableScalarExpression::Parse { value, .. } => self.string(value),
             NullableScalarExpression::TryConvert { value, .. } => self.integer(value),
@@ -2222,10 +2214,6 @@ impl Walker<'_, '_> {
             } => {
                 self.rvalue(index);
                 self.element_source(*collection, *remove);
-            }
-            ForeignAggregateExpression::RegionIndex { region, index, .. } => {
-                self.rvalue(index);
-                self.read(*region);
             }
         }
     }

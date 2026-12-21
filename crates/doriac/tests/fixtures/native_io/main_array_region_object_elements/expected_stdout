@@ -1,0 +1,8 @@
++a +b +c 0<a>1<b>2<c>
++d -b wrote e<c>
+0<e>1<c*>
+
++s +t +u +t' -e** +u' -c** copy 2
+-u -t -s 0<a>1<t'>2<u'>
++m +n -m gone<n> null +o +o' -n copy 2
+-o o' null end

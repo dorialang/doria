@@ -1,0 +1,44 @@
+// Typed array regions of `string` and `?string`. A region is a view of the
+// array: `foreach` and indexing read its strings, a writable region replaces
+// them in the array, and `copyFrom` shares the strings of another region.
+
+function join(ArrayRegion<string> $names): string
+{
+    writable string $all = "";
+    foreach ($names as int $index => string $name) { $all = "{$all}{$index}={$name};"; }
+    return $all;
+}
+function shout(writable WritableArrayRegion<string> $names): void
+{
+    foreach ($names as writable string $name) { $name = "{$name}!"; }
+}
+function middle(ArrayRegion<string> $names): ArrayRegion<string> { return $names->getRegion(1, $names->length - 1); }
+function main(): void
+{
+    writable string[] $names = ["a{1}", "b{2}", "c{3}", "d{4}"];
+    echo join($names->getRegion(1, 2)) . "\n";
+    {
+        writable WritableArrayRegion<string> $tail = $names->getWritableRegion(2, 2);
+        let $size = $tail->length;
+        $tail[0] = "x{$size}";
+        let $longer = $tail[1] . "y";
+        $tail[1] = $longer;
+        shout($tail);
+        echo join($tail->getRegion(0, 2)) . $tail[0]->length . "\n";
+        string[] $source = ["s{1}", "t{2}", "u{3}"];
+        echo $tail->copyFrom($source->getRegion(1, 2)) . $source[1] . "\n";
+    }
+    echo join(middle($names->getRegion(0, 4))) . "\n";
+    writable (?string)[] $maybe = ["m{1}", null, "n{3}"];
+    {
+        let writable $all = $maybe->getWritableRegion(0, 3);
+        $all[0] = null;
+        $all[1] = "p{2}";
+        echo ($all[0] ?? "none") . ($all[1] ?? "none") . "\n";
+        foreach ($all as writable ?string $value) { $value = "{$value ?? "-"}+"; }
+        (?string)[] $source = [null];
+        echo $all->copyFrom($source->getRegion(0, 1)) . "\n";
+    }
+    foreach ($maybe->getRegion(0, 3) as ?string $value) { echo ($value ?? "null") . ","; }
+    echo "\n";
+}

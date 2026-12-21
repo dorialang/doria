@@ -277,6 +277,51 @@ impl Contents {
 }
 
 impl Checker<'_> {
+    /// Where a value stored into `destination` is kept. Each group is the
+    /// candidates for one owner. A region owns nothing: a value stored through
+    /// it is kept by the storage it views, and the region sees it there.
+    pub(super) fn stored_places(
+        &self,
+        destination: &Expr,
+        scopes: &mut Scopes,
+    ) -> Vec<Vec<BorrowPlace>> {
+        let mut places = self.borrow_root_keys(destination, scopes);
+        if places.is_empty() {
+            places = self
+                .region_source_root(destination, scopes)
+                .map(|root| root.places().to_vec())
+                .unwrap_or_default();
+        }
+        // An element borrowed from a region can outlast the region's binding,
+        // and then holds the storage itself.
+        let borrowed = self.retained_value_from_expr(destination, scopes);
+        let mut groups = Vec::new();
+        for place in &places {
+            let Some(binding) = storage_binding(scopes, place) else {
+                continue;
+            };
+            groups.extend(binding.iterated.iter().cloned());
+            if !is_region_binding(binding) {
+                continue;
+            }
+            let mut viewed = Vec::new();
+            for value in binding.retained_value.iter().chain(&borrowed) {
+                for source in value.viewed_places() {
+                    if !places.contains(&source) && !viewed.contains(&source) {
+                        viewed.push(source);
+                    }
+                }
+            }
+            if !viewed.is_empty() {
+                groups.push(viewed);
+            }
+        }
+        if !places.is_empty() {
+            groups.insert(0, places);
+        }
+        groups
+    }
+
     pub(super) fn validate_collection_destination(
         &mut self,
         collection: &Expr,
@@ -284,7 +329,11 @@ impl Checker<'_> {
         span: Span,
         scopes: &mut Scopes,
     ) -> bool {
-        let places = self.borrow_root_keys(collection, scopes);
+        let places = self
+            .stored_places(collection, scopes)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if !places.is_empty() {
             let mut valid = true;
             for place in places {
@@ -305,13 +354,18 @@ impl Checker<'_> {
         &mut self,
         place: BorrowPlace,
         identity: Identity,
-        loans: Vec<RetainedLoan>,
+        mut loans: Vec<RetainedLoan>,
         site: Span,
         scopes: &mut Scopes,
     ) {
         let Some(binding) = storage_binding(scopes, &place) else {
             return;
         };
+        if is_region_binding(binding) {
+            for loan in &mut loans {
+                loan.carried = true;
+            }
+        }
         if !self.validate_local_function_destination(
             &retained::iterator_value(loans.clone()),
             binding.scope_depth,
@@ -340,20 +394,22 @@ impl Checker<'_> {
         {
             return;
         }
-        let places = self.borrow_root_keys(collection, scopes);
-        if !places.is_empty() {
-            scopes.apply_place_alternatives(places, |place, branch| {
-                self.store_retained_sources(
-                    place,
-                    Identity {
-                        origin: site,
-                        callers: Vec::new(),
-                    },
-                    incoming.leases.clone(),
-                    site,
-                    branch,
-                )
-            });
+        let destinations = self.stored_places(collection, scopes);
+        if !destinations.is_empty() {
+            for places in destinations {
+                scopes.apply_place_alternatives(places, |place, branch| {
+                    self.store_retained_sources(
+                        place,
+                        Identity {
+                            origin: site,
+                            callers: Vec::new(),
+                        },
+                        incoming.leases.clone(),
+                        site,
+                        branch,
+                    )
+                });
+            }
         } else {
             let mut value = self
                 .retained_value_from_expr(collection, scopes)
@@ -366,6 +422,31 @@ impl Checker<'_> {
                 .expression_values
                 .insert(collection.span(), value);
         }
+    }
+
+    /// `copyFrom` between array regions: the viewed array keeps whatever the
+    /// copied elements hold. The source region's own storage stays apart.
+    pub(super) fn store_copied_elements(
+        &mut self,
+        region: &Expr,
+        args: &[ast::Argument],
+        span: Span,
+        scopes: &mut Scopes,
+    ) {
+        if self
+            .expr_collection_info(region, scopes)
+            .is_none_or(|info| info.family != crate::types::CollectionFamily::ArrayRegion)
+        {
+            return;
+        }
+        let Some(source) = args
+            .first()
+            .and_then(|source| self.retained_value_from_expr(&source.value, scopes))
+        else {
+            return;
+        };
+        let held = retained::iterator_value(source.element_loans());
+        self.store_collection_sources(region, &held, span, scopes);
     }
 
     pub(super) fn clear_collection_sources(&mut self, collection: &Expr, scopes: &mut Scopes) {
@@ -690,7 +771,7 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            let places = self.borrow_root_keys(destination, scopes);
+            let destinations = self.stored_places(destination, scopes);
             let mut loans = Vec::new();
             for source in &store.sources {
                 let Some(input) = self.storage_input(source.source, receiver, args, signature)
@@ -718,16 +799,18 @@ impl Checker<'_> {
                     retained::append_loans(&mut loans, &[loan]);
                 }
             }
-            scopes.apply_place_alternatives(places, |mut place, branch| {
-                self.extend_retained_place(&mut place, &store.path, signature);
-                self.store_retained_sources(
-                    place,
-                    store.identity.at_call(site),
-                    loans.clone(),
-                    site,
-                    branch,
-                );
-            });
+            for places in destinations {
+                scopes.apply_place_alternatives(places, |mut place, branch| {
+                    self.extend_retained_place(&mut place, &store.path, signature);
+                    self.store_retained_sources(
+                        place,
+                        store.identity.at_call(site),
+                        loans.clone(),
+                        site,
+                        branch,
+                    );
+                });
+            }
         }
     }
 
@@ -1119,6 +1202,13 @@ pub(super) fn is_selector_type(ty: &ResolvedType) -> bool {
     }
 }
 
+fn is_region_binding(binding: &Binding) -> bool {
+    binding
+        .collection
+        .as_ref()
+        .is_some_and(|collection| collection.family == crate::types::CollectionFamily::ArrayRegion)
+}
+
 fn storage_binding<'a>(scopes: &'a mut Scopes, place: &BorrowPlace) -> Option<&'a mut Binding> {
     scopes.0.iter_mut().rev().find_map(|scope| {
         scope.iter_mut().find_map(|(name, binding)| {
@@ -1145,6 +1235,7 @@ mod tests {
             lifetime: RetainedLifetime::Cleanup,
             reborrows: Vec::new(),
             pending_capture: None,
+            carried: false,
         }
     }
 

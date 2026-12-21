@@ -4544,6 +4544,16 @@ impl<'a> Interpreter<'a> {
             EvaluationTask::AssignCollectionIndex(collection, positional) => {
                 let value = self.pop_local_value()?;
                 let index = self.pop_local_value()?;
+                if let Some(region) = self.element_region(collection)? {
+                    let position = match self.collection_position(collection, &index, positional) {
+                        Ok(position) => position,
+                        Err(error) => return self.collection_access_panic_step(error),
+                    };
+                    if let Some(old) = self.replace_region_element(region, position, value)? {
+                        self.queue_value_drops(old)?;
+                    }
+                    return Ok(StepOutcome::Continue);
+                }
                 let keyed = {
                     let collection = self.collection_local(collection)?;
                     self.program.collection_types[collection.ty.0].key.is_some()
@@ -4739,14 +4749,10 @@ impl<'a> Interpreter<'a> {
                         | mir::NullableCollectionAccess::At
                 );
                 let position = if borrowed_access {
-                    let entries = self.collection_local(collection)?;
+                    let length = self.element_count(collection)?;
                     match access {
-                        mir::NullableCollectionAccess::First => {
-                            (!entries.entries().is_empty()).then_some(0)
-                        }
-                        mir::NullableCollectionAccess::Last => {
-                            entries.entries().len().checked_sub(1)
-                        }
+                        mir::NullableCollectionAccess::First => (length != 0).then_some(0),
+                        mir::NullableCollectionAccess::Last => length.checked_sub(1),
                         mir::NullableCollectionAccess::At => {
                             let LocalValue::Scalar(mir::ScalarValue::Integer(offset)) = &key else {
                                 return Err(InterpreterError::new(
@@ -4757,7 +4763,7 @@ impl<'a> Interpreter<'a> {
                             // native runtime's optional read.
                             usize::try_from(offset.signed_value())
                                 .ok()
-                                .filter(|offset| *offset < entries.entries().len())
+                                .filter(|offset| *offset < length)
                         }
                         _ => match self.collection_position(collection, &key, false) {
                             Ok(position) => Some(position),
@@ -4769,8 +4775,13 @@ impl<'a> Interpreter<'a> {
                     None
                 };
                 let place =
-                    if let Some(position) = position.filter(|_| expected.has_move_ownership()) {
-                        Some(self.place_for_collection_element(collection, position)?)
+                    // An indexed element is a place whatever its type: a
+                    // writable argument that reads it lends the element.
+                    if let Some(position) = position.filter(|_| {
+                        expected.has_move_ownership()
+                            || access == mir::NullableCollectionAccess::Index
+                    }) {
+                        self.place_for_collection_element(collection, position)?
                     } else {
                         None
                     };
@@ -4779,13 +4790,10 @@ impl<'a> Interpreter<'a> {
                     | mir::NullableCollectionAccess::Index
                     | mir::NullableCollectionAccess::First
                     | mir::NullableCollectionAccess::Last
-                    | mir::NullableCollectionAccess::At => position.map(|position| {
-                        self.collection_local(collection)
-                            .expect("resolved collection")
-                            .entries()[position]
-                            .1
-                            .clone()
-                    }),
+                    | mir::NullableCollectionAccess::At => match position {
+                        Some(position) => Some(self.element_at(collection, position)?),
+                        None => None,
+                    },
                     mir::NullableCollectionAccess::Remove => {
                         let position = self
                             .collection_local(collection)?
@@ -8557,21 +8565,6 @@ impl<'a> Interpreter<'a> {
                 });
                 frame.tasks.push(EvaluationTask::SetPanicSite(index_span));
                 frame.tasks.push(EvaluationTask::Rvalue(*key));
-            }
-            mir::NullableScalarExpression::RegionIndex {
-                region,
-                index,
-                index_span,
-                ..
-            } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::ByteRegion(byte_region::Task::Index {
-                        region,
-                        span: index_span,
-                    }));
-                frame.tasks.push(EvaluationTask::Rvalue(*index));
             }
             mir::NullableScalarExpression::CollectionIndexOf { collection, value } => {
                 let ownership = value.mixed_ownership();
@@ -17934,16 +17927,20 @@ impl<'a> Interpreter<'a> {
         index: &LocalValue,
         positional: bool,
     ) -> Result<usize, CollectionAccessError> {
-        let collection = self
-            .collection_local(local)
-            .map_err(|_| CollectionAccessError::Catalogued("P1001"))?;
-        let definition = self
-            .program
-            .collection_types
-            .get(collection.ty.0)
-            .ok_or(CollectionAccessError::Catalogued("P1001"))?;
+        let missing = |_: InterpreterError| CollectionAccessError::Catalogued("P1001");
+        let definition = function_in(
+            self.program,
+            self.current_frame().map_err(missing)?.function,
+        )
+        .and_then(|function| local_in(function, local))
+        .map_err(missing)?
+        .ty
+        .element_collection()
+        .and_then(|collection| self.program.collection_types.get(collection.0))
+        .ok_or(CollectionAccessError::Catalogued("P1001"))?;
         if definition.key.is_some() && !positional {
-            collection
+            self.collection_local(local)
+                .map_err(missing)?
                 .entries()
                 .iter()
                 .position(|(key, _)| key.as_ref() == Some(index))
@@ -17953,7 +17950,7 @@ impl<'a> Interpreter<'a> {
                 return Err(CollectionAccessError::Catalogued("P1001"));
             };
             let signed_index = index.signed_value() as i64;
-            let length = collection.entries().len();
+            let length = self.element_count(local).map_err(missing)?;
             let Some(index) = usize::try_from(index.signed_value()).ok() else {
                 return Err(CollectionAccessError::Bounds {
                     code: if definition.kind == mir::CollectionKind::Bytes {
@@ -17993,32 +17990,92 @@ impl<'a> Interpreter<'a> {
                 .map_err(|_| CollectionAccessError::Catalogued("P1001"))
         } else {
             let value = self
-                .collection_local(local)
-                .map(|collection| collection.entries()[position].1.clone())
+                .element_at(local, position)
                 .map_err(|_| CollectionAccessError::Catalogued("P1001"))?;
             // Copy and Move values both denote the selected slot when passed
             // as writable arguments. The weak place adds no storage owner.
             let place = self
                 .place_for_collection_element(local, position)
                 .map_err(|_| CollectionAccessError::Catalogued("P1001"))?;
-            self.current_frame_mut()
-                .map_err(|_| CollectionAccessError::Catalogued("P1001"))?
-                .tasks
-                .push(EvaluationTask::SetResultPlace(place));
+            if let Some(place) = place {
+                self.current_frame_mut()
+                    .map_err(|_| CollectionAccessError::Catalogued("P1001"))?
+                    .tasks
+                    .push(EvaluationTask::SetResultPlace(place));
+            }
             Ok(value)
         }
     }
 
+    /// The typed array region `local` holds, when an element operation
+    /// reaches a `T[]` through one (`mir::Type::element_collection`).
+    fn element_region(
+        &self,
+        local: mir::LocalId,
+    ) -> Result<Option<ByteRegionValue>, InterpreterError> {
+        let function = function_in(self.program, self.current_frame()?.function)?;
+        match local_in(function, local)?.ty {
+            mir::Type::Region(region) if region.array.is_some() => {
+                self.region_local(local).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// How many elements the collection or typed array region `local` has.
+    fn element_count(&self, local: mir::LocalId) -> Result<usize, InterpreterError> {
+        Ok(match self.element_region(local)? {
+            Some(region) => region.length,
+            None => self.collection_local(local)?.entries().len(),
+        })
+    }
+
+    /// The element at `position` of the collection or typed array region
+    /// `local`.
+    fn element_at(
+        &self,
+        local: mir::LocalId,
+        position: usize,
+    ) -> Result<LocalValue, InterpreterError> {
+        if let Some(region) = self.element_region(local)? {
+            return self
+                .region_elements(region, position, 1)?
+                .pop()
+                .ok_or_else(|| InterpreterError::new("a region holds its element"));
+        }
+        self.collection_local(local)?
+            .entries()
+            .get(position)
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| InterpreterError::new("a collection holds its element"))
+    }
+
+    /// The host place that holds the element at `index` of the collection
+    /// or typed array region `local`. An element in its C layout, inside a
+    /// foreign struct or foreign memory, has no place of its own.
     fn place_for_collection_element(
         &mut self,
         local: mir::LocalId,
         index: usize,
-    ) -> Result<InterpreterPlace, InterpreterError> {
+    ) -> Result<Option<InterpreterPlace>, InterpreterError> {
+        if let Some(region) = self.element_region(local)? {
+            return Ok(match region.source {
+                Some(byte_region::RegionSource::Elements(base)) => Some(InterpreterPlace {
+                    storage: InterpreterPlaceStorage::CollectionElement(CollectionElementPlace {
+                        index: base.index + index,
+                        ..base
+                    }),
+                    ty: base.ty,
+                    payload_projection: None,
+                }),
+                _ => None,
+            });
+        }
         let collection = self.collection_local(local)?;
         let ty = self.program.collection_types[collection.ty.0].value;
         let entries = Rc::downgrade(&collection.entries);
         let (identity, generation) = self.register_borrowed_collection(entries);
-        Ok(InterpreterPlace {
+        Ok(Some(InterpreterPlace {
             storage: InterpreterPlaceStorage::CollectionElement(CollectionElementPlace {
                 collection: identity,
                 generation,
@@ -18027,7 +18084,7 @@ impl<'a> Interpreter<'a> {
             }),
             ty,
             payload_projection: None,
-        })
+        }))
     }
 
     fn register_borrowed_collection(

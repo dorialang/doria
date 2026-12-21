@@ -1038,6 +1038,7 @@ impl Checker<'_> {
                 },
                 reborrows: Vec::new(),
                 pending_capture: None,
+                carried: false,
             }]);
             if let Some(current) = self.retained.current.as_ref().filter(|_| {
                 non_null_function_type(ty).is_none()
@@ -1524,6 +1525,7 @@ impl Checker<'_> {
                         lifetime: RetainedLifetime::Cleanup,
                         reborrows: Vec::new(),
                         pending_capture: None,
+                        carried: false,
                     }]);
                     if self
                         .retained
@@ -1604,8 +1606,34 @@ impl Checker<'_> {
             } else {
                 BorrowAccess::Readonly
             };
-            let loans = self.reborrow_source_loans(object, scopes, access);
+            let mut loans = self.reborrow_source_loans(object, scopes, access);
+            // A region over an array whose elements carry loans of their own
+            // depends on the array as well as on what those elements hold.
+            if self
+                .resolved_type(object)
+                .is_some_and(|ty| crate::types::ByteRegionKind::from_resolved(ty).is_none())
+            {
+                append_loans(
+                    &mut loans,
+                    &self.retained_source_loans(object, scopes, access),
+                );
+            }
+            // Ending a region runs no cleanup, whatever its elements hold, so
+            // its loans end at its last use.
+            for loan in &mut loans {
+                loan.lifetime = RetainedLifetime::LastUse;
+            }
             return Some(iterator_value(loans));
+        }
+        // An element of a region stays in the array the region views, so a
+        // borrow of it holds that array as the region does.
+        if let Expr::Index { collection, .. } = ungroup_expr(expr) {
+            if self
+                .expr_collection_info(collection, scopes)
+                .is_some_and(|info| info.family == CollectionFamily::ArrayRegion && info.value_move)
+            {
+                return self.retained_value_from_expr(collection, scopes);
+            }
         }
         if self
             .resolved_type(expr)
@@ -1636,7 +1664,16 @@ impl Checker<'_> {
             if let Some(collection) = collection {
                 // Opaque selection retains candidate partitions. Discharging a
                 // collection member requires a separate, proved removal.
-                return self.retained_value_from_expr(collection, scopes);
+                let value = self.retained_value_from_expr(collection, scopes);
+                // An element that can be copied leaves a region's array behind.
+                return if self
+                    .expr_collection_info(collection, scopes)
+                    .is_some_and(|info| info.family == CollectionFamily::ArrayRegion)
+                {
+                    value.map(|value| iterator_value(value.element_loans()))
+                } else {
+                    value
+                };
             }
         }
         if let Expr::CallableCall { args, span, .. } = ungroup_expr(expr) {
@@ -1851,12 +1888,19 @@ impl Checker<'_> {
     ) -> Vec<RetainedLoan> {
         if let Some(value) = self.retained_value_from_expr(input, scopes) {
             let mut loans = value.leases;
-            if self
+            match self
                 .resolved_type(input)
                 .and_then(crate::types::ByteRegionKind::from_resolved)
-                .is_some_and(|kind| !kind.is_writable())
             {
-                return loans;
+                Some(kind) if !kind.is_writable() => return loans,
+                Some(_) => {}
+                // What an owner carries, its elements hold: a view of the
+                // owner keeps those loans, and none of them is what it views.
+                None => {
+                    for loan in &mut loans {
+                        loan.carried = true;
+                    }
+                }
             }
             for key in self.borrow_root_keys(input, scopes) {
                 for loan in &mut loans {
@@ -1956,6 +2000,7 @@ impl Checker<'_> {
             lifetime: RetainedLifetime::LastUse,
             reborrows: Vec::new(),
             pending_capture: None,
+            carried: false,
         }
     }
 

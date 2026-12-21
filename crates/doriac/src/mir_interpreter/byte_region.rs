@@ -540,7 +540,6 @@ impl Interpreter<'_> {
             }
             Task::Index { region, span } | Task::Set { region, span } => {
                 let write = matches!(task, Task::Set { .. });
-                // An element is a scalar or a nullable pointer.
                 let replacement = if write {
                     Some(self.pop_local_value()?)
                 } else {
@@ -550,14 +549,9 @@ impl Interpreter<'_> {
                 let region = self.region_local(region)?;
                 self.current_frame_mut()?.active_panic_site = span;
                 if index < 0 || index as u128 >= region.length as u128 {
-                    // A typed array region panics as `T[]` indexing does.
                     return self.collection_access_panic_step_at(
                         CollectionAccessError::Bounds {
-                            code: if region.kind.array.is_some() {
-                                "P1310"
-                            } else {
-                                "P1301"
-                            },
+                            code: "P1301",
                             index: index as i64,
                             length: region.length,
                         },
@@ -566,15 +560,7 @@ impl Interpreter<'_> {
                 }
                 let index = index as usize;
                 if let Some(value) = replacement {
-                    let (element, _) = self.region_element(region.kind)?;
-                    if !region.kind.is_writable()
-                        || !local_value_matches_type(self.program, element, &value)
-                    {
-                        return Err(InterpreterError::new(
-                            "MIR region write has an invalid capability or element type",
-                        ));
-                    }
-                    self.write_region_elements(region, index, vec![value])?;
+                    self.replace_region_element(region, index, value)?;
                 } else {
                     let value = self
                         .region_elements(region, index, 1)?
@@ -605,9 +591,10 @@ impl Interpreter<'_> {
 }
 
 impl Interpreter<'_> {
-    /// The element type a region of `kind` views and the bytes between
-    /// its elements in their C layout: a byte, or its typed array's
-    /// element.
+    /// The element type a region of `kind` views, a byte or its typed
+    /// array's element, and the bytes between its elements in their C
+    /// layout. Elements only Doria reads lie in host storage, which counts
+    /// them, so each stands for one unit there.
     pub(super) fn region_element(
         &self,
         kind: RegionType,
@@ -617,9 +604,57 @@ impl Interpreter<'_> {
                 mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8)),
                 1,
             )),
-            Some(_) => crate::native_abi::array_region_element(self.program, kind)
-                .ok_or_else(|| InterpreterError::new("a typed array region views built elements")),
+            Some(_) => {
+                let element = crate::native_abi::array_region_element(self.program, kind)
+                    .ok_or_else(|| InterpreterError::new("a typed array region views a `T[]`"))?;
+                let stride = crate::native_abi::foreign_element_layout(element)
+                    .map_or(1, |(stride, _)| stride);
+                Ok((element, stride))
+            }
         }
+    }
+
+    /// Where element `position` of the typed array region `local` lies.
+    pub(super) fn region_element_storage(
+        &self,
+        local: mir::LocalId,
+        position: usize,
+    ) -> Result<super::foreign_aggregate::InlineStorage, InterpreterError> {
+        let region = self.region_local(local)?;
+        let (_, stride) = self.region_element(region.kind)?;
+        match region.source {
+            Some(RegionSource::Inline(storage)) => Ok(storage.at((position * stride) as u64)),
+            _ => Err(InterpreterError::new(
+                "a region over host storage has a host place for its element",
+            )),
+        }
+    }
+
+    /// Replaces element `position` of the present region `region`. The
+    /// element that was there, which the storage owned, or `None` when it
+    /// lay in its C layout, where nothing is owned.
+    pub(super) fn replace_region_element(
+        &mut self,
+        region: ByteRegionValue,
+        position: usize,
+        value: LocalValue,
+    ) -> Result<Option<LocalValue>, InterpreterError> {
+        let (element, _) = self.region_element(region.kind)?;
+        if !region.kind.is_writable() || !local_value_matches_type(self.program, element, &value) {
+            return Err(InterpreterError::new(
+                "MIR region write has an invalid capability or element type",
+            ));
+        }
+        if let Some(RegionSource::Elements(base)) = region.source {
+            let (entries, index) = self.collection_element_storage(base)?;
+            let mut entries = entries.borrow_mut();
+            let entry = entries
+                .get_mut(index + position)
+                .ok_or_else(|| InterpreterError::new("a region lies inside its storage"))?;
+            return Ok(Some(std::mem::replace(&mut entry.1, value)));
+        }
+        self.write_region_elements(region, position, vec![value])?;
+        Ok(None)
     }
 
     /// `count` elements of the present region `region` from element `from`.

@@ -1,36 +1,9 @@
 //! Unsafe code and the foreign function interface (Decision 0148): the
 //! checks that run once lowering knows the facts they read.
-//!
-//! Every execution target builds every Decision 0148 form but one: a
-//! typed array region over elements with no C layout, such as
-//! `ArrayRegion<string>`, which [`unbuilt_region_element`] names with
-//! E0784, so a valid program reads as not yet supported, never as invalid.
 
 use std::collections::HashSet;
 
 use crate::diagnostics::Diagnostic;
-use crate::source::Span;
-
-/// The diagnostic for an accepted Decision 0148 form this compiler does not
-/// implement yet.
-pub const NOT_AVAILABLE_CODE: &str = "E0784";
-
-/// The E0784 diagnostic for a typed array region (Decision 0148 section 8)
-/// over elements of `element`, a type no execution target builds a region
-/// over yet.
-pub fn unbuilt_region_element(span: Span, region: &str, element: &str) -> Diagnostic {
-    Diagnostic::new(
-        NOT_AVAILABLE_CODE,
-        format!(
-            "`{region}<{element}>` is part of Doria; this compiler builds array regions over numbers, `bool`, enum cases, pointers, foreign structs and unions and other plain Copy values, and not over `{element}` yet"
-        ),
-        span,
-    )
-    .with_title("Array Regions Of This Element Type Cannot Be Built Yet")
-    .with_explanation(
-        "Unsafe code and the foreign function interface are part of Doria (Decision 0148). The program checks; this compiler cannot build or run this form yet.",
-    )
-}
 
 /// Section 16's `WindowsLastError` capture exists only on Windows, so a
 /// call that emitted code makes to a binding capturing it on another target

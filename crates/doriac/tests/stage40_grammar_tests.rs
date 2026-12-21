@@ -309,15 +309,9 @@ fn check_findings(source: &str) -> Vec<Diagnostic> {
 
 #[test]
 fn checking_covers_every_stage40_form() {
-    // Checking covers every form; none reads as not available yet. The
-    // program's own mistakes (the undeclared `free`) stay ordinary errors.
+    // Checking covers every form. The program's own mistakes (the
+    // undeclared `free`) stay ordinary errors.
     let diagnostics = check_findings(EVERY_FORM);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code != "E0784"),
-        "{diagnostics:#?}"
-    );
     assert!(
         diagnostics
             .iter()

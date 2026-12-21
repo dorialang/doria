@@ -310,7 +310,12 @@ impl Walk<'_, '_> {
 pub(in crate::codegen_php) const ARRAY_REGION_RUNTIME: &str = r#"
 final class __DoriaArrayRegion implements Countable
 {
-    private array $values;
+    /**
+     * The array the region views, by reference when the region is writable.
+     * It has no `array` type: dropping the array clears it to null, and PHP
+     * applies a property's type to the variable it refers to.
+     */
+    private $values;
     /**
      * For a region over memory a foreign library owns, which unsafe code
      * returned: the address of its first element and the element's codec
@@ -473,7 +478,9 @@ final class __DoriaArrayRegion implements Countable
             return;
         }
         if ($this->foreign === null) {
+            $previous = $this->values[$this->offset + $index];
             $this->values[$this->offset + $index] = $value;
+            __doria_drop_value($previous);
             return;
         }
         [$address, $codec] = $this->foreign;
@@ -515,6 +522,19 @@ final class __DoriaArrayRegion implements Countable
     {
         $this->checkIndex($index, $start, $end, $callable);
         return $this->read($index);
+    }
+
+    /**
+     * The place of the element at `$index`, for a borrow of it. A readonly
+     * region lends the element it reads, so its array stays shared with the
+     * one it views. A region over foreign memory has no PHP place.
+     */
+    public function &place(int $index, int $start, int $end, string $callable): mixed
+    {
+        $this->checkIndex($index, $start, $end, $callable);
+        if ($this->writable) { return $this->values[$this->offset + $index]; }
+        $value = $this->read($index);
+        return $value;
     }
 
     public function set(int $index, mixed $value, int $start, int $end, string $callable): void
