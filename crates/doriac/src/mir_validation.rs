@@ -25,8 +25,6 @@ mod retained;
 mod streams;
 mod structure;
 
-#[cfg(feature = "llvm-backend")]
-pub(crate) use call_origins::{call_graph, runtime_entries};
 use inline_values::{
     require_owned_inline_claim, validate_inline_assignment_ownership,
     validate_inline_claim_operand, validate_nullable_inline_claim,

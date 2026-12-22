@@ -95,7 +95,6 @@ mod process;
 mod readiness_set;
 mod stream_callbacks;
 mod terminal;
-pub(crate) mod units;
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
     mir_validation::validate_program(program)?;
@@ -112,7 +111,7 @@ pub fn lower_mir_to_llvm_ir(program: &mir::Program) -> Result<String, BackendErr
     mir_validation::validate_program(program)?;
     let target_machine = host_target_machine()?;
     let context = Context::create();
-    let module = build_module(&context, &target_machine, program, None)?;
+    let module = build_module(&context, &target_machine, program, None, None)?;
     Ok(module.print_to_string().to_string())
 }
 
@@ -122,7 +121,7 @@ pub fn lower_mir_to_optimized_llvm_ir(program: &mir::Program) -> Result<String, 
     mir_validation::validate_program(program)?;
     let target_machine = host_target_machine()?;
     let context = Context::create();
-    let module = build_module(&context, &target_machine, program, None)?;
+    let module = build_module(&context, &target_machine, program, None, None)?;
     optimize_module(&module, &target_machine)?;
     Ok(module.print_to_string().to_string())
 }
@@ -149,10 +148,19 @@ fn target_machine(triple: &inkwell::targets::TargetTriple) -> Result<TargetMachi
         .ok_or_else(|| backend_failure("failed to create the LLVM target machine"))
 }
 
-fn lower_validated_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn lower_validated_mir_to_object(
+    program: &mir::Program,
+) -> Result<Vec<u8>, BackendError> {
+    lower_validated_mir_to_object_with_metrics(program, None)
+}
+
+pub(crate) fn lower_validated_mir_to_object_with_metrics(
+    program: &mir::Program,
+    metrics: Option<&mut mir_validation::OptimizationMetrics>,
+) -> Result<Vec<u8>, BackendError> {
     let target_machine = host_target_machine()?;
     let context = Context::create();
-    let module = build_module(&context, &target_machine, program, None)?;
+    let module = build_module(&context, &target_machine, program, metrics, None)?;
 
     optimize_module(&module, &target_machine)?;
 
@@ -176,7 +184,13 @@ fn lower_companion_object_for(
     target_machine: &TargetMachine,
 ) -> Result<Vec<u8>, BackendError> {
     let context = Context::create();
-    let module = build_module(&context, target_machine, &library.program, Some(library))?;
+    let module = build_module(
+        &context,
+        target_machine,
+        &library.program,
+        None,
+        Some(library),
+    )?;
     optimize_module(&module, target_machine)?;
     let object = target_machine
         .write_to_memory_buffer(&module, FileType::Object)
@@ -204,20 +218,8 @@ fn build_module<'ctx>(
     context: &'ctx Context,
     target_machine: &TargetMachine,
     program: &mir::Program,
+    metrics: Option<&mut mir_validation::OptimizationMetrics>,
     companion: Option<&mir::companion::CompanionLibrary>,
-) -> Result<Module<'ctx>, BackendError> {
-    let facts = mir_validation::optimization_facts_with_metrics(program, None);
-    let unit = units::Unit::whole();
-    build_unit(context, target_machine, program, &facts, companion, &unit)
-}
-
-fn build_unit<'ctx>(
-    context: &'ctx Context,
-    target_machine: &TargetMachine,
-    program: &mir::Program,
-    optimization: &mir_validation::OptimizationFacts,
-    companion: Option<&mir::companion::CompanionLibrary>,
-    unit: &units::Unit,
 ) -> Result<Module<'ctx>, BackendError> {
     let triple = target_machine.get_triple();
     let module = context.create_module("doria_stage_15");
@@ -231,6 +233,7 @@ fn build_unit<'ctx>(
         crate::native_abi::RuntimeDataAccess::for_object(&triple_name, companion.is_some()),
     );
 
+    let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
     let functions = declare_functions(context, &module, &target_data, program)?;
     let c_entries = c_entry::declare(
         context,
@@ -376,15 +379,7 @@ fn build_unit<'ctx>(
         borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
     };
     let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
-    if unit.describes_program() {
-        for function in &program.functions {
-            if function.owns_diagnostic_frame() {
-                callable_record(context, &module, &target_data, program, function);
-            }
-        }
-    }
-    let shared = unit.shared_symbols(&module);
-    let define = |function: &mir::Function| {
+    for function in &program.functions {
         define_function(
             context,
             &module,
@@ -393,38 +388,27 @@ fn build_unit<'ctx>(
             function,
             &declarations,
             &optimization.functions[function.id.0],
-        )
-    };
-    for function in &program.functions {
-        if unit.owns(function.id) {
-            define(function)?;
-        }
-    }
-    for function in unit.copies(program, &declarations.functions) {
-        define(function)?;
-    }
-    if unit.owns_program_data() {
-        c_entry::define(
-            context,
-            &module,
-            &target_data,
-            program,
-            &c_entries,
-            &declarations,
         )?;
-        stream_callbacks::define(
-            context,
-            &target_data,
-            program,
-            &stream_callbacks,
-            &declarations,
-        )?;
-        define_process_main(context, &module, &target_data, program, &declarations)?;
     }
-    define_class_drop_functions(context, &module, &target_data, program, &declarations, unit)?;
-    define_collection_drop_functions(context, &module, &target_data, program, &declarations, unit)?;
-    define_closure_drop_functions(context, &module, &target_data, program, &declarations, unit)?;
-    unit.assign_symbols(&module, &declarations.functions, &shared, target_machine)?;
+    c_entry::define(
+        context,
+        &module,
+        &target_data,
+        program,
+        &c_entries,
+        &declarations,
+    )?;
+    define_class_drop_functions(context, &module, &target_data, program, &declarations)?;
+    define_collection_drop_functions(context, &module, &target_data, program, &declarations)?;
+    define_closure_drop_functions(context, &module, &target_data, program, &declarations)?;
+    stream_callbacks::define(
+        context,
+        &target_data,
+        program,
+        &stream_callbacks,
+        &declarations,
+    )?;
+    define_process_main(context, &module, &target_data, program, &declarations)?;
 
     module
         .verify()
@@ -1644,7 +1628,6 @@ fn define_class_drop_functions<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     declarations: &DeclaredProgram<'ctx>,
-    unit: &units::Unit,
 ) -> Result<(), BackendError> {
     let function = function_in(program, program.entry)?;
     for class in &program.classes {
@@ -1657,9 +1640,6 @@ fn define_class_drop_functions<'ctx>(
                     class.id.0
                 ))
             })?;
-        if !unit.uses(llvm_function) {
-            continue;
-        }
         let builder = context.create_builder();
         let entry = context.append_basic_block(llvm_function, "entry");
         builder.position_at_end(entry);
@@ -1732,7 +1712,6 @@ fn define_collection_drop_functions<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     declarations: &DeclaredProgram<'ctx>,
-    unit: &units::Unit,
 ) -> Result<(), BackendError> {
     let function = function_in(program, program.entry)?;
     for collection in &program.collection_types {
@@ -1740,9 +1719,6 @@ fn define_collection_drop_functions<'ctx>(
             .collection_drop_functions
             .get(collection.id.0)
             .ok_or_else(|| malformed_mir("collection drop function was not declared"))?;
-        if !unit.uses(llvm_function) {
-            continue;
-        }
         let builder = context.create_builder();
         let entry = context.append_basic_block(llvm_function, "entry");
         builder.position_at_end(entry);
@@ -1804,16 +1780,12 @@ fn define_closure_drop_functions<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     declarations: &DeclaredProgram<'ctx>,
-    unit: &units::Unit,
 ) -> Result<(), BackendError> {
     for descriptor in &program.closure_descriptors {
         let llvm_function = *declarations
             .closure_drop_functions
             .get(descriptor.id.0)
             .ok_or_else(|| malformed_mir("closure drop function was not declared"))?;
-        if !unit.uses(llvm_function) {
-            continue;
-        }
         let builder = context.create_builder();
         let entry = context.append_basic_block(llvm_function, "entry");
         builder.position_at_end(entry);
@@ -27886,7 +27858,7 @@ fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
 
 pub(crate) use crate::native_abi::active_span_word;
 
-/// `DrCallableV3`: the static record every frame of `function` refers to.
+/// `DrCallableV1`: the static record every frame of `function` refers to.
 fn callable_record<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -28349,7 +28321,7 @@ mod tests {
         let import_slot = format!("__imp_{FOREIGN_CALL_FRAME}");
 
         let context = Context::create();
-        let module = build_module(&context, &machine, &program, None).unwrap();
+        let module = build_module(&context, &machine, &program, None, None).unwrap();
         let executable = machine
             .write_to_memory_buffer(&module, FileType::Object)
             .unwrap();
