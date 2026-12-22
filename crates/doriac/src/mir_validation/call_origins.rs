@@ -1822,9 +1822,12 @@ struct Canonical {
 
 /// Renames the scopes and storage roots of proof facts between namings.
 trait Rename {
-    fn scope(&mut self, scope: usize) -> Option<usize>;
+    /// Why a name has no counterpart; `Infallible` where every name has one.
+    type Missing;
 
-    fn root(&mut self, root: Root) -> Option<Root> {
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing>;
+
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
         rename_root_scope(root, self)
     }
 }
@@ -1852,8 +1855,8 @@ fn root_scope(root: Root) -> Option<usize> {
     }
 }
 
-fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Option<Root> {
-    Some(match root {
+fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Result<Root, R::Missing> {
+    Ok(match root {
         Root::Local(scope, local) => Root::Local(rename.scope(scope)?, local),
         Root::Temporary(scope, site) => Root::Temporary(rename.scope(scope)?, site),
         Root::Construction(scope, site, span) => {
@@ -1873,12 +1876,14 @@ fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Option<R
 struct Erase;
 
 impl Rename for Erase {
-    fn scope(&mut self, _: usize) -> Option<usize> {
-        Some(usize::MAX)
+    type Missing = std::convert::Infallible;
+
+    fn scope(&mut self, _: usize) -> Result<usize, Self::Missing> {
+        Ok(usize::MAX)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        Some(if root_is_scoped(root) {
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        Ok(if root_is_scoped(root) {
             Root::Unknown
         } else {
             root
@@ -1892,14 +1897,19 @@ struct Canonicalize<'p, 'a, 's> {
 }
 
 impl Rename for Canonicalize<'_, '_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.canonical_scope(self.state, scope)
+    type Missing = std::convert::Infallible;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        Ok(self.proof.canonical_scope(self.state, scope))
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        self.proof.canonical_root(self.state, root)
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        Ok(self.proof.canonical_root(self.state, root))
     }
 }
+
+/// Storage or a scope that the other naming cannot name.
+struct Unnamed;
 
 struct Rebase<'p, 'a> {
     proof: &'p mut Proof<'a>,
@@ -1907,16 +1917,19 @@ struct Rebase<'p, 'a> {
 }
 
 impl Rename for Rebase<'_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.rebase_scope(self.record, scope)
+    type Missing = Unnamed;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        self.proof.rebase_scope(self.record, scope).ok_or(Unnamed)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
         match root {
             Root::Foreign(index) => self.proof.records[self.record]
                 .sigma_roots
                 .get(index)
-                .copied(),
+                .copied()
+                .ok_or(Unnamed),
             _ => rename_root_scope(root, self),
         }
     }
@@ -1928,32 +1941,37 @@ struct Unrebase<'p, 'a> {
 }
 
 impl Rename for Unrebase<'_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.unrebase_scope(self.record, scope)
+    type Missing = Unnamed;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        self.proof.unrebase_scope(self.record, scope).ok_or(Unnamed)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        self.proof.unrebase_root(self.record, root)
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        self.proof.unrebase_root(self.record, root).ok_or(Unnamed)
     }
 }
 
-fn map_owner(owner: &Owner, rename: &mut dyn Rename) -> Option<Owner> {
-    Some(Owner {
+fn map_owner<R: Rename + ?Sized>(owner: &Owner, rename: &mut R) -> Result<Owner, R::Missing> {
+    Ok(Owner {
         root: rename.root(owner.root)?,
         ..owner.clone()
     })
 }
 
-fn map_closure(closure: &Closure, rename: &mut dyn Rename) -> Option<Closure> {
-    Some(Closure {
+fn map_closure<R: Rename + ?Sized>(
+    closure: &Closure,
+    rename: &mut R,
+) -> Result<Closure, R::Missing> {
+    Ok(Closure {
         creator: rename.scope(closure.creator)?,
         descriptor: closure.descriptor,
         home: map_owner(&closure.home, rename)?,
     })
 }
 
-fn map_step(step: &Step, rename: &mut dyn Rename) -> Option<Step> {
-    Some(match step {
+fn map_step<R: Rename + ?Sized>(step: &Step, rename: &mut R) -> Result<Step, R::Missing> {
+    Ok(match step {
         Step::Call(site, function, closure) => Step::Call(
             *site,
             *function,
@@ -1967,26 +1985,26 @@ fn map_step(step: &Step, rename: &mut dyn Rename) -> Option<Step> {
 }
 
 // Built directly: a join would summarize owners that the source kept apart.
-fn map_value(value: &Value, rename: &mut dyn Rename) -> Option<Value> {
-    Some(Value {
+fn map_value<R: Rename + ?Sized>(value: &Value, rename: &mut R) -> Result<Value, R::Missing> {
+    Ok(Value {
         owners: value
             .owners
             .iter()
             .map(|owner| map_owner(owner, rename))
-            .collect::<Option<_>>()?,
+            .collect::<Result<_, _>>()?,
         closures: value
             .closures
             .iter()
             .map(|closure| map_closure(closure, rename))
-            .collect::<Option<_>>()?,
+            .collect::<Result<_, _>>()?,
         ..value.clone()
     })
 }
 
-fn map_storage(
+fn map_storage<R: Rename + ?Sized>(
     storage: &HashMap<Owner, Value>,
-    rename: &mut dyn Rename,
-) -> Option<HashMap<Owner, Value>> {
+    rename: &mut R,
+) -> Result<HashMap<Owner, Value>, R::Missing> {
     let mut mapped = HashMap::with_capacity_and_hasher(storage.len(), Default::default());
     for (owner, value) in storage {
         let value = map_value(value, rename)?;
@@ -1999,11 +2017,14 @@ fn map_storage(
             }
         }
     }
-    Some(mapped)
+    Ok(mapped)
 }
 
-fn map_selection(selection: &Selection, rename: &mut dyn Rename) -> Option<Selection> {
-    Some(Selection {
+fn map_selection<R: Rename + ?Sized>(
+    selection: &Selection,
+    rename: &mut R,
+) -> Result<Selection, R::Missing> {
+    Ok(Selection {
         request: rename.root(selection.request)?,
         storage: map_owner(&selection.storage, rename)?,
         writable: selection.writable,
@@ -2053,12 +2074,12 @@ fn unordered(hashes: impl Iterator<Item = u64>) -> u64 {
 
 // Naming orders only equal shapes, which costs sharing, never precision.
 fn owner_shape(owner: &Owner) -> (u64, u64) {
-    let erased = map_owner(owner, &mut Erase).unwrap_or_else(|| owner.clone());
+    let Ok(erased) = map_owner(owner, &mut Erase);
     (hash_one(&erased), hash_one(owner))
 }
 
 fn closure_shape(closure: &Closure) -> (u64, u64) {
-    let erased = map_closure(closure, &mut Erase).unwrap_or_else(|| closure.clone());
+    let Ok(erased) = map_closure(closure, &mut Erase);
     (hash_one(&erased), hash_one(closure))
 }
 
@@ -3553,12 +3574,12 @@ impl Proof<'_> {
             owners.sort_unstable_by_key(owner_shape);
         }
         for input in &inputs {
-            self.discover(&mut state, input)?;
+            self.discover(&mut state, input);
         }
         let mut locals = captures.keys().copied().collect::<Vec<_>>();
         locals.sort_unstable();
         for local in &locals {
-            self.discover(&mut state, &captures[local])?;
+            self.discover(&mut state, &captures[local]);
         }
         // Statics and other global roots are visible to every callee.
         let mut globals = by_root
@@ -3577,18 +3598,17 @@ impl Proof<'_> {
             if let Some(closure) = state.pending.pop_front() {
                 let values = self.environment(caller, closure.creator, closure.descriptor)?;
                 for value in &values {
-                    self.discover(&mut state, value)?;
+                    self.discover(&mut state, value);
                 }
                 environments.push((closure, values));
             } else if let Some(root) = state.frontier.pop_front() {
                 for owner in by_root.get(&root).into_iter().flatten() {
-                    self.discover(&mut state, &fields[owner])?;
+                    self.discover(&mut state, &fields[owner]);
                 }
             } else {
                 break;
             }
         }
-        let failure = || malformed_mir("call entry names storage outside its caller");
         let mut entry = Entry {
             function,
             closure: None,
@@ -3598,39 +3618,34 @@ impl Proof<'_> {
             selected: HashSet::default(),
             environments: HashMap::default(),
         };
-        entry.closure = match &closure {
-            Some(closure) => Some(
-                map_closure(
-                    closure,
-                    &mut Canonicalize {
-                        proof: self,
-                        state: &mut state,
-                    },
-                )
-                .ok_or_else(failure)?,
-            ),
-            None => None,
-        };
+        if let Some(closure) = &closure {
+            let Ok(closure) = map_closure(
+                closure,
+                &mut Canonicalize {
+                    proof: self,
+                    state: &mut state,
+                },
+            );
+            entry.closure = Some(closure);
+        }
         for input in &inputs {
-            let value = map_value(
+            let Ok(value) = map_value(
                 input,
                 &mut Canonicalize {
                     proof: self,
                     state: &mut state,
                 },
-            )
-            .ok_or_else(failure)?;
+            );
             entry.inputs.push(value);
         }
         for local in locals {
-            let value = map_value(
+            let Ok(value) = map_value(
                 &captures[&local],
                 &mut Canonicalize {
                     proof: self,
                     state: &mut state,
                 },
-            )
-            .ok_or_else(failure)?;
+            );
             entry.captures.insert(local, value);
         }
         for (owner, value) in &fields {
@@ -3641,27 +3656,24 @@ impl Proof<'_> {
                 proof: self,
                 state: &mut state,
             };
-            let owner = map_owner(owner, &mut rename).ok_or_else(failure)?;
-            let value = map_value(value, &mut rename).ok_or_else(failure)?;
+            let Ok(owner) = map_owner(owner, &mut rename);
+            let Ok(value) = map_value(value, &mut rename);
             entry.fields.insert(owner, value);
         }
         for selection in &selected {
             if state.reached.contains(&selection.storage.root) {
-                let selection = map_selection(
+                let Ok(selection) = map_selection(
                     selection,
                     &mut Canonicalize {
                         proof: self,
                         state: &mut state,
                     },
-                )
-                .ok_or_else(failure)?;
+                );
                 entry.selected.insert(selection);
             }
         }
         for (closure, values) in environments {
-            let creator = self
-                .canonical_scope(&mut state, closure.creator)
-                .ok_or_else(failure)?;
+            let creator = self.canonical_scope(&mut state, closure.creator);
             // A summary resolves environments created inside its own frame.
             if !matches!(self.scopes.get(creator), Scope::Foreign(_)) {
                 continue;
@@ -3672,9 +3684,11 @@ impl Proof<'_> {
             };
             let values = values
                 .iter()
-                .map(|value| map_value(value, &mut rename))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(failure)?;
+                .map(|value| {
+                    let Ok(value) = map_value(value, &mut rename);
+                    value
+                })
+                .collect();
             entry
                 .environments
                 .insert((creator, closure.descriptor), values);
@@ -3682,75 +3696,74 @@ impl Proof<'_> {
         Ok((entry, state.foreign, state.foreign_roots))
     }
 
-    fn discover(&mut self, state: &mut Canonical, value: &Value) -> Result<(), BackendError> {
+    fn discover(&mut self, state: &mut Canonical, value: &Value) {
         let mut owners = value.owners.iter().collect::<Vec<_>>();
         owners.sort_unstable_by_key(|owner| owner_shape(owner));
         for owner in owners {
-            self.reach(state, owner.root)?;
+            self.reach(state, owner.root);
         }
         let mut closures = value.closures.iter().collect::<Vec<_>>();
         closures.sort_unstable_by_key(|closure| closure_shape(closure));
         for closure in closures {
-            self.reach(state, closure.home.root)?;
-            self.canonical_scope(state, closure.creator)
-                .ok_or_else(|| malformed_mir("callback creator has no caller scope"))?;
+            self.reach(state, closure.home.root);
+            self.canonical_scope(state, closure.creator);
             if state.closures.insert((closure.creator, closure.descriptor)) {
                 state.pending.push_back(closure.clone());
             }
         }
-        Ok(())
     }
 
-    fn reach(&mut self, state: &mut Canonical, root: Root) -> Result<(), BackendError> {
-        self.canonical_root(state, root)
-            .ok_or_else(|| malformed_mir("call entry storage has no caller scope"))?;
+    fn reach(&mut self, state: &mut Canonical, root: Root) {
+        self.canonical_root(state, root);
         if state.reached.insert(root) {
             state.frontier.push_back(root);
         }
-        Ok(())
     }
 
-    fn canonical_root(&mut self, state: &mut Canonical, root: Root) -> Option<Root> {
+    fn canonical_root(&mut self, state: &mut Canonical, root: Root) -> Root {
         if !root_is_scoped(root) {
-            return Some(root);
+            return root;
         }
         if let Some(mapped) = state.roots.get(&root) {
-            return Some(*mapped);
+            return *mapped;
         }
         let mapped = match root_scope(root) {
-            Some(scope) if self.scopes.under(scope, state.frame) => rename_root_scope(
-                root,
-                &mut Canonicalize {
-                    proof: self,
-                    state: &mut *state,
-                },
-            )?,
+            Some(scope) if self.scopes.under(scope, state.frame) => {
+                let Ok(renamed) = rename_root_scope(
+                    root,
+                    &mut Canonicalize {
+                        proof: self,
+                        state: &mut *state,
+                    },
+                );
+                renamed
+            }
             _ => {
                 state.foreign_roots.push(root);
                 Root::Foreign(state.foreign_roots.len() - 1)
             }
         };
         state.roots.insert(root, mapped);
-        Some(mapped)
+        mapped
     }
 
-    fn canonical_scope(&mut self, state: &mut Canonical, scope: usize) -> Option<usize> {
+    fn canonical_scope(&mut self, state: &mut Canonical, scope: usize) -> usize {
         if let Some(mapped) = state.assigned.get(&scope) {
-            return Some(*mapped);
+            return *mapped;
         }
         let mapped = if scope == state.frame {
             OWN
         } else {
             match self.scopes.get(scope).clone() {
                 Scope::Within(parent, step) if self.scopes.under(parent, state.frame) => {
-                    let parent = self.canonical_scope(state, parent)?;
-                    let step = map_step(
+                    let parent = self.canonical_scope(state, parent);
+                    let Ok(step) = map_step(
                         &step,
                         &mut Canonicalize {
                             proof: self,
                             state: &mut *state,
                         },
-                    )?;
+                    );
                     self.scopes.intern(Scope::Within(parent, step))
                 }
                 _ => {
@@ -3760,7 +3773,7 @@ impl Proof<'_> {
             }
         };
         state.assigned.insert(scope, mapped);
-        Some(mapped)
+        mapped
     }
 
     /// Maps a summary scope into the naming of one record's caller. Storage
@@ -3781,7 +3794,8 @@ impl Proof<'_> {
                         proof: self,
                         record,
                     },
-                )?;
+                )
+                .ok()?;
                 self.scopes.intern(Scope::Within(parent, step))
             }
         };
@@ -3804,7 +3818,8 @@ impl Proof<'_> {
                         proof: self,
                         record,
                     },
-                )?;
+                )
+                .ok()?;
                 Some(self.scopes.intern(Scope::Within(parent, step)))
             }
             _ => self.records[record]
@@ -3827,7 +3842,8 @@ impl Proof<'_> {
                     proof: self,
                     record,
                 },
-            );
+            )
+            .ok();
         }
         self.records[record]
             .sigma_roots
@@ -3857,17 +3873,17 @@ impl Proof<'_> {
         };
         let exit = map_value(&returned, &mut rename)
             .and_then(|returned| {
-                Some(Exit {
+                Ok(Exit {
                     returned,
                     outgoing: outgoing
                         .iter()
                         .map(|selection| map_selection(selection, &mut rename))
-                        .collect::<Option<_>>()?,
+                        .collect::<Result<_, _>>()?,
                     outgoing_fields: map_storage(&fields, &mut rename)?,
                     outgoing_values: map_storage(&values, &mut rename)?,
                 })
             })
-            .ok_or_else(|| malformed_mir("call summary names storage outside its entry"))?;
+            .map_err(|Unnamed| malformed_mir("call summary names storage outside its entry"))?;
         let exit = std::rc::Rc::new(exit);
         self.records[record].exit = Some((version, exit.clone()));
         Ok(exit)
@@ -3898,6 +3914,7 @@ impl Proof<'_> {
                         record: *record,
                     },
                 )
+                .ok()
             });
         }
         Ok(match step {
@@ -3963,8 +3980,8 @@ impl Proof<'_> {
             values = values
                 .iter()
                 .map(|value| map_value(value, &mut rename))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|Unnamed| {
                     malformed_mir("callback environment names storage outside its call")
                 })?;
         }
