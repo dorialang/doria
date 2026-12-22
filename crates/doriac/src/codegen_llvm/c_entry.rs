@@ -271,30 +271,16 @@ fn entry_frame<'ctx>(
     let source = program
         .source_for_span(function.source_span)
         .unwrap_or(&program.source);
-    // A function that owns its frame defined this data; a binding entry,
-    // which runs at its caller's frame, has its own here.
-    let data = |name: String, bytes: &[u8]| -> Result<PointerValue<'ctx>, BackendError> {
-        Ok(match module.get_global(&name) {
-            Some(global) => global.as_pointer_value(),
-            None => {
-                let value = context.const_string(bytes, false);
-                let global = module.add_global(value.get_type(), None, &name);
-                global.set_initializer(&value);
-                global.set_constant(true);
-                global.set_linkage(Linkage::Private);
-                global.as_pointer_value()
-            }
-        })
-    };
-    let symbols = frame_data_symbols(function.id);
+    let data = |name: &str, bytes: &[u8]| define_bytes(context, module, bytes, name);
+    let symbols = frame_data_symbols(function.id, source);
     let word = |value: usize| usize_type.const_int(value as u64, false).into();
     let fields: [BasicValueEnum<'ctx>; 11] = [
         pointer.const_null().into(),
-        data(symbols.name, callable_name.as_bytes())?.into(),
+        data(&symbols.name, callable_name.as_bytes()).into(),
         word(callable_name.len()),
-        data(symbols.path, source.path.as_bytes())?.into(),
+        data(&symbols.path, source.path.as_bytes()).into(),
         word(source.path.len()),
-        data(symbols.text, source.text.as_bytes())?.into(),
+        data(&symbols.text, source.text.as_bytes()).into(),
         word(source.text.len()),
         word(function.source_span.start),
         word(function.source_span.end),

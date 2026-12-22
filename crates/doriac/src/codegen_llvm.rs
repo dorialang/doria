@@ -1092,18 +1092,9 @@ fn define_interface_metadata<'ctx>(
             .source_for_span(origin.span)
             .unwrap_or(&program.source);
         let prefix = format!("__doria_error_origin_{}", origin.id.0);
-        let path = define_bytes(
-            context,
-            module,
-            doria_source.path.as_bytes(),
-            &format!("{prefix}_path"),
-        );
-        let source = define_bytes(
-            context,
-            module,
-            doria_source.text.as_bytes(),
-            &format!("{prefix}_source"),
-        );
+        let symbols = SourceDataSymbols::new(doria_source);
+        let path = define_bytes(context, module, doria_source.path.as_bytes(), &symbols.path);
+        let source = define_bytes(context, module, doria_source.text.as_bytes(), &symbols.text);
         let callable = define_bytes(
             context,
             module,
@@ -1514,12 +1505,12 @@ fn define_function<'ctx>(
         );
         let frame = build(builder.build_alloca(frame_type, "doria.frame.v2"))?;
         let callable_name = program.diagnostic_callable_name(function);
-        let frame_data = frame_data_symbols(function.id);
-        let function_name =
-            define_bytes(context, module, callable_name.as_bytes(), &frame_data.name);
         let doria_source = program
             .source_for_span(function.source_span)
             .unwrap_or(&program.source);
+        let frame_data = frame_data_symbols(function.id, doria_source);
+        let function_name =
+            define_bytes(context, module, callable_name.as_bytes(), &frame_data.name);
         let source_path = define_bytes(
             context,
             module,
@@ -2121,13 +2112,13 @@ fn define_process_main<'ctx>(
             context,
             module,
             doria_source.path.as_bytes(),
-            "__doria_process_source_path",
+            &SourceDataSymbols::new(doria_source).path,
         );
         let source_text = define_bytes(
             context,
             module,
             doria_source.text.as_bytes(),
-            "__doria_process_source_text",
+            &SourceDataSymbols::new(doria_source).text,
         );
         runtime_args.push(source_path.into());
         runtime_args.push(
@@ -27825,20 +27816,45 @@ struct FrameDataSymbols {
     text: String,
 }
 
-fn frame_data_symbols(function: mir::FunctionId) -> FrameDataSymbols {
+fn frame_data_symbols(
+    function: mir::FunctionId,
+    source: &crate::source::SourceFile,
+) -> FrameDataSymbols {
+    let source = SourceDataSymbols::new(source);
     FrameDataSymbols {
         name: format!("__doria_function_name_{}", function.0),
-        path: format!("__doria_source_path_{}", function.0),
-        text: format!("__doria_source_text_{}", function.0),
+        path: source.path,
+        text: source.text,
     }
 }
 
+/// One path and one text per source file: every frame, error origin and the
+/// process entry refer to the same data.
+struct SourceDataSymbols {
+    path: String,
+    text: String,
+}
+
+impl SourceDataSymbols {
+    fn new(source: &crate::source::SourceFile) -> Self {
+        Self {
+            path: format!("__doria_source_path_{}", source.id.0),
+            text: format!("__doria_source_text_{}", source.id.0),
+        }
+    }
+}
+
+/// The bytes named `name`, defined on first use. A name identifies its
+/// contents, so every later use refers to the same global.
 fn define_bytes<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     bytes: &[u8],
     name: &str,
 ) -> PointerValue<'ctx> {
+    if let Some(global) = module.get_global(name) {
+        return global.as_pointer_value();
+    }
     let value = context.const_string(bytes, false);
     let global = module.add_global(value.get_type(), None, name);
     global.set_initializer(&value);

@@ -1600,22 +1600,9 @@ fn define_static_data(
             .map_err(|error| backend_failure(error.to_string()))?;
         let mut description = DataDescription::new();
         description.set_align(pointer_bytes as u64);
-        let path_id = module
-            .declare_data(&format!("{symbol}_path"), Linkage::Local, false, false)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let mut path = DataDescription::new();
-        path.define(doria_source.path.as_bytes().to_vec().into_boxed_slice());
-        module
-            .define_data(path_id, &path)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let source_id = module
-            .declare_data(&format!("{symbol}_source"), Linkage::Local, false, false)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let mut source = DataDescription::new();
-        source.define(doria_source.text.as_bytes().to_vec().into_boxed_slice());
-        module
-            .define_data(source_id, &source)
-            .map_err(|error| backend_failure(error.to_string()))?;
+        let symbols = SourceDataSymbols::new(doria_source);
+        let path_id = shared_named_data(module, doria_source.path.as_bytes(), 1, &symbols.path)?;
+        let source_id = shared_named_data(module, doria_source.text.as_bytes(), 1, &symbols.text)?;
         let callable_id = module
             .declare_data(&format!("{symbol}_callable"), Linkage::Local, false, false)
             .map_err(|error| backend_failure(error.to_string()))?;
@@ -1921,7 +1908,10 @@ fn define_function(
                 pointer_bytes.trailing_zeros() as u8,
             ));
             let callable_name = program.diagnostic_callable_name(function);
-            let frame_data = frame_data_symbols(function.id);
+            let doria_source = program
+                .source_for_span(function.source_span)
+                .unwrap_or(&program.source);
+            let frame_data = frame_data_symbols(function.id, doria_source);
             let function_name = define_named_data(
                 &mut builder,
                 callable_name.as_bytes(),
@@ -1947,9 +1937,6 @@ fn define_function(
                 frame_slot,
                 (pointer_bytes * 2) as i32,
             );
-            let doria_source = program
-                .source_for_span(function.source_span)
-                .unwrap_or(&program.source);
             let source_path = define_named_data(
                 &mut builder,
                 doria_source.path.as_bytes(),
@@ -2105,11 +2092,31 @@ struct FrameDataSymbols {
     text: String,
 }
 
-fn frame_data_symbols(function: mir::FunctionId) -> FrameDataSymbols {
+fn frame_data_symbols(
+    function: mir::FunctionId,
+    source: &crate::source::SourceFile,
+) -> FrameDataSymbols {
+    let source = SourceDataSymbols::new(source);
     FrameDataSymbols {
         name: format!("__doria_function_name_{}", function.0),
-        path: format!("__doria_source_path_{}", function.0),
-        text: format!("__doria_source_text_{}", function.0),
+        path: source.path,
+        text: source.text,
+    }
+}
+
+/// One path and one text per source file: every frame, error origin and the
+/// process entry refer to the same data.
+struct SourceDataSymbols {
+    path: String,
+    text: String,
+}
+
+impl SourceDataSymbols {
+    fn new(source: &crate::source::SourceFile) -> Self {
+        Self {
+            path: format!("__doria_source_path_{}", source.id.0),
+            text: format!("__doria_source_text_{}", source.id.0),
+        }
     }
 }
 
@@ -3134,14 +3141,14 @@ fn define_process_main(
                 doria_source.path.as_bytes(),
                 1,
                 module,
-                "__doria_process_source_path",
+                &SourceDataSymbols::new(doria_source).path,
             )?;
             let source_text = define_named_data(
                 &mut builder,
                 doria_source.text.as_bytes(),
                 1,
                 module,
-                "__doria_process_source_text",
+                &SourceDataSymbols::new(doria_source).text,
             )?;
             runtime_args.extend([
                 source_path,
@@ -26103,6 +26110,23 @@ fn define_named_data(
     module: &mut ObjectModule,
     name: &str,
 ) -> Result<Value, BackendError> {
+    let data_id = shared_named_data(module, bytes, alignment, name)?;
+    let pointer_type = module.target_config().pointer_type();
+    let global = module.declare_data_in_func(data_id, builder.func);
+    Ok(builder.ins().symbol_value(pointer_type, global))
+}
+
+/// The data named `name`, defined on first use. A name identifies its
+/// contents, so every later use refers to the same definition.
+fn shared_named_data(
+    module: &mut ObjectModule,
+    bytes: &[u8],
+    alignment: u64,
+    name: &str,
+) -> Result<DataId, BackendError> {
+    if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(name) {
+        return Ok(id);
+    }
     let data_id = module
         .declare_data(name, Linkage::Local, false, false)
         .map_err(|error| backend_failure(error.to_string()))?;
@@ -26112,9 +26136,7 @@ fn define_named_data(
     module
         .define_data(data_id, &description)
         .map_err(|error| backend_failure(error.to_string()))?;
-    let pointer_type = module.target_config().pointer_type();
-    let global = module.declare_data_in_func(data_id, builder.func);
-    Ok(builder.ins().symbol_value(pointer_type, global))
+    Ok(data_id)
 }
 
 fn define_data(

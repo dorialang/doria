@@ -240,39 +240,13 @@ fn define_entry_frame(
     let mut description = DataDescription::new();
     description.set_align(width as u64);
     description.define(bytes.into_boxed_slice());
-    for (word, data, bytes) in [
-        (
-            1,
-            frame_data_symbols(function.id).name,
-            callable_name.as_bytes(),
-        ),
-        (
-            3,
-            frame_data_symbols(function.id).path,
-            source.path.as_bytes(),
-        ),
-        (
-            5,
-            frame_data_symbols(function.id).text,
-            source.text.as_bytes(),
-        ),
+    let symbols = frame_data_symbols(function.id, source);
+    for (word, name, contents) in [
+        (1, &symbols.name, callable_name.as_bytes()),
+        (3, &symbols.path, source.path.as_bytes()),
+        (5, &symbols.text, source.text.as_bytes()),
     ] {
-        // A function that owns its frame defined this data; a binding
-        // entry, which runs at its caller's frame, has its own here.
-        let id = match module.get_name(&data) {
-            Some(cranelift_module::FuncOrDataId::Data(id)) => id,
-            _ => {
-                let id = module
-                    .declare_data(&data, Linkage::Local, false, false)
-                    .map_err(|error| backend_failure(error.to_string()))?;
-                let mut contents = DataDescription::new();
-                contents.define(bytes.to_vec().into_boxed_slice());
-                module
-                    .define_data(id, &contents)
-                    .map_err(|error| backend_failure(error.to_string()))?;
-                id
-            }
-        };
+        let id = shared_named_data(module, contents, 1, name)?;
         let reference = module.declare_data_in_data(id, &mut description);
         description.write_data_addr((word * width) as u32, reference, 0);
     }
