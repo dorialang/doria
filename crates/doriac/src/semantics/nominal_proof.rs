@@ -336,7 +336,7 @@ impl Checker<'_> {
                 (declaration.type_params, interface.arguments, None, edges)
             }
             TypeKind::Class(class) => {
-                let Some(declaration) = self.program.items.iter().find_map(|item| match item {
+                let Some(declaration) = self.items_named(&class.name).find_map(|item| match item {
                     Item::Class(declaration) if declaration.name == class.name => {
                         Some(declaration.clone())
                     }
@@ -456,6 +456,7 @@ mod tests {
             resolution.resolved.facts,
             HashMap::default(),
             crate::testing::TestSemanticFacts::default(),
+            std::sync::Arc::new(crate::narrowing::analyze_program(&program)),
         );
         super::super::conditional_capabilities::with_checked_program(checker, inspect);
     }

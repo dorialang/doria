@@ -40,6 +40,7 @@ fn with_declarations<R>(source: &str, inspect: impl FnOnce(Checker<'_>) -> R) ->
         prepared.global_symbols,
         prepared.source_semantic_contexts,
         prepared.test_semantics,
+        std::sync::Arc::new(crate::narrowing::analyze_program(&program)),
     );
     inspect(checker)
 }

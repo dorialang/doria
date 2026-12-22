@@ -1964,7 +1964,6 @@ impl Checker<'_> {
                 .rev()
                 .flat_map(|scope| scope.iter())
                 .find_map(|(name, binding)| {
-                    let binding = binding.as_ref()?;
                     let captured_place = binding
                         .canonical_id
                         .and_then(|id| self.binding_resolution.declarations_by_id.get(&id))

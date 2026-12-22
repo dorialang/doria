@@ -573,10 +573,7 @@ impl super::Checker<'_> {
     ) {
         let pending = scopes.1.borrows_outliving_depth(scopes.lexical_depth());
         if let Some(scope) = scopes.0.last() {
-            for (name, binding) in scope {
-                let Some(binding) = binding else {
-                    continue;
-                };
+            for (name, binding) in scope.iter() {
                 let Some(id) = binding.canonical_id else {
                     continue;
                 };

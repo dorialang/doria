@@ -50,6 +50,7 @@ fn with_source_checker(source: &str, inspect: impl FnOnce(&mut Checker<'_>)) {
         prepared.global_symbols,
         prepared.source_semantic_contexts,
         prepared.test_semantics,
+        std::sync::Arc::new(crate::narrowing::analyze_program(&program)),
     );
     checker.predeclare_classes();
     checker.collect_enums();

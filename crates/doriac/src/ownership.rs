@@ -24,7 +24,9 @@ pub(crate) mod owned_storage;
 mod pending;
 mod property_hooks;
 mod retained;
+mod scope;
 pub(crate) mod writeback;
+
 pub(crate) use retained::SourceTypes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1308,7 +1310,7 @@ struct CollectionInfo {
 
 #[derive(Debug, Clone, Default)]
 struct Scopes(
-    Vec<HashMap<String, Option<Binding>>>,
+    Vec<scope::Scope>,
     cleanup::State,
     Vec<pending::Loan>,
     Vec<owned_storage::Selection>,
@@ -1317,7 +1319,7 @@ struct Scopes(
 impl Scopes {
     fn new() -> Self {
         Self(
-            vec![HashMap::default()],
+            vec![scope::Scope::default()],
             cleanup::State::default(),
             Vec::new(),
             Vec::new(),
@@ -1325,7 +1327,7 @@ impl Scopes {
     }
 
     fn push(&mut self) {
-        self.0.push(HashMap::default());
+        self.0.push(scope::Scope::default());
     }
 
     fn pop(&mut self) {
@@ -1366,13 +1368,13 @@ impl Scopes {
         self.0
             .last_mut()
             .expect("ownership scope")
-            .insert(name, Some(binding));
+            .insert(name, binding);
     }
 
     fn get(&self, name: &str) -> Option<&Binding> {
         for scope in self.0.iter().rev() {
             if let Some(binding) = scope.get(name) {
-                return binding.as_ref();
+                return binding;
             }
         }
         None
@@ -1380,8 +1382,8 @@ impl Scopes {
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Binding> {
         for scope in self.0.iter_mut().rev() {
-            if let Some(binding) = scope.get_mut(name) {
-                return binding.as_mut();
+            if scope.contains(name) {
+                return scope.get_mut(name);
             }
         }
         None
@@ -1391,8 +1393,7 @@ impl Scopes {
         self.0
             .iter()
             .rev()
-            .flat_map(|scope| scope.values())
-            .flatten()
+            .flat_map(|scope| scope.bindings())
             .find(|binding| binding.id == id)
     }
 
@@ -1413,65 +1414,52 @@ impl Scopes {
         }
         self.0.iter().rev().find_map(|scope| {
             scope.iter().find_map(|(name, binding)| {
-                binding
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        !ancestors.contains(&binding.id)
-                            && (matches!(mode, UseMode::Write | UseMode::Give)
-                                || (binding.borrowed_place && binding.writable))
-                            && binding.borrow_root.as_ref().is_some_and(|source| {
-                                source
-                                    .places()
-                                    .iter()
-                                    .any(|borrowed| borrowed.overlaps(root))
-                            })
-                    })
-                    .then_some(name.as_str())
+                (!ancestors.contains(&binding.id)
+                    && (matches!(mode, UseMode::Write | UseMode::Give)
+                        || (binding.borrowed_place && binding.writable))
+                    && binding.borrow_root.as_ref().is_some_and(|source| {
+                        source
+                            .places()
+                            .iter()
+                            .any(|borrowed| borrowed.overlaps(root))
+                    }))
+                .then_some(name)
             })
         })
     }
 
     fn get_by_canonical(&self, id: BindingId) -> Option<(&str, &Binding)> {
         self.0.iter().rev().find_map(|scope| {
-            scope.iter().find_map(|(name, binding)| {
-                binding
-                    .as_ref()
-                    .filter(|binding| binding.canonical_id == Some(id))
-                    .map(|binding| (name.as_str(), binding))
-            })
+            scope
+                .iter()
+                .find(|(_, binding)| binding.canonical_id == Some(id))
         })
     }
 
     fn get_mut_by_canonical(&mut self, id: BindingId) -> Option<&mut Binding> {
-        self.0.iter_mut().rev().find_map(|scope| {
-            scope.values_mut().find_map(|binding| {
-                binding
-                    .as_mut()
-                    .filter(|binding| binding.canonical_id == Some(id))
-            })
-        })
+        self.0
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.find_mut(|_, binding| binding.canonical_id == Some(id)))
     }
 
     fn active_retained_loans(&self) -> impl Iterator<Item = (RetainedValueKind, &RetainedLoan)> {
         self.0.iter().flat_map(|scope| {
-            scope
-                .values()
-                .filter_map(Option::as_ref)
-                .flat_map(|binding| {
-                    let available = matches!(
-                        binding.state,
-                        State::Owned
-                            | State::Borrowed
-                            | State::BorrowedOrOwned
-                            | State::MaybeGiven { .. }
-                    );
-                    binding
-                        .retained_value
-                        .as_ref()
-                        .filter(move |_| available)
-                        .into_iter()
-                        .flat_map(|value| value.leases.iter().map(|loan| (value.kind, loan)))
-                })
+            scope.bindings().flat_map(|binding| {
+                let available = matches!(
+                    binding.state,
+                    State::Owned
+                        | State::Borrowed
+                        | State::BorrowedOrOwned
+                        | State::MaybeGiven { .. }
+                );
+                binding
+                    .retained_value
+                    .as_ref()
+                    .filter(move |_| available)
+                    .into_iter()
+                    .flat_map(|value| value.leases.iter().map(|loan| (value.kind, loan)))
+            })
         })
     }
 
@@ -1503,7 +1491,7 @@ impl Scopes {
             // live too, even when that source is never invoked directly again.
             loop {
                 let before = required.len();
-                for binding in self.0.iter().flat_map(|scope| scope.values()).flatten() {
+                for binding in self.0.iter().flat_map(|scope| scope.bindings()) {
                     if matches!(binding.state, State::Given { .. }) {
                         continue;
                     }
@@ -1530,29 +1518,28 @@ impl Scopes {
         } else {
             0
         };
+        // Invocation-only capture loans and regions end at last use.
+        // Owned captured carriers may still observe their sources
+        // during ordinary cleanup, so preserve those dependencies.
         for scope in &mut self.0[start..] {
-            for (name, binding) in scope {
-                let Some(binding) = binding else {
-                    continue;
-                };
-                // Invocation-only capture loans and regions end at last use.
-                // Owned captured carriers may still observe their sources
-                // during ordinary cleanup, so preserve those dependencies.
-                if binding.retained_value.is_some()
-                    && required.as_ref().map_or_else(
-                        || !statements_use_variable(remaining, name),
-                        |required| {
-                            binding
-                                .canonical_id
-                                .is_some_and(|id| !required.contains(&id))
-                        },
-                    )
-                {
+            scope.update(
+                |name, binding| {
+                    binding.retained_value.is_some()
+                        && required.as_ref().map_or_else(
+                            || !statements_use_variable(remaining, name),
+                            |required| {
+                                binding
+                                    .canonical_id
+                                    .is_some_and(|id| !required.contains(&id))
+                            },
+                        )
+                },
+                |binding| {
                     if let Some(value) = &mut binding.retained_value {
                         value.retain_cleanup_loans();
                     }
-                }
-            }
+                },
+            );
         }
     }
 
@@ -1563,13 +1550,12 @@ impl Scopes {
             0
         };
         for scope in &mut self.0[start..] {
-            for (name, binding) in scope {
-                if let Some(binding) = binding {
-                    if binding.borrow_root.is_some() && !statements_use_variable(remaining, name) {
-                        binding.borrow_root = None;
-                    }
-                }
-            }
+            scope.update(
+                |name, binding| {
+                    binding.borrow_root.is_some() && !statements_use_variable(remaining, name)
+                },
+                |binding| binding.borrow_root = None,
+            );
         }
     }
 
@@ -1583,35 +1569,16 @@ impl Scopes {
             .filter(|selection| right.3.contains(selection))
             .cloned()
             .collect();
-        for (index, scope) in self.0.iter_mut().enumerate() {
-            for (name, binding) in scope {
-                let Some(binding) = binding else {
-                    continue;
-                };
-                let Some(left_state) = left
-                    .0
-                    .get(index)
-                    .and_then(|scope| scope.get(name))
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                let Some(right_state) = right
-                    .0
-                    .get(index)
-                    .and_then(|scope| scope.get(name))
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                binding.state = join_state(&left_state.state, &right_state.state);
-                binding.writeback_homes = left_state.writeback_homes.clone();
-                writeback::append(&mut binding.writeback_homes, &right_state.writeback_homes);
+        for (scope, (left, right)) in self.0.iter_mut().zip(left.0.iter().zip(&right.0)) {
+            scope.join(left, right, |binding, left, right| {
+                binding.state = join_state(&left.state, &right.state);
+                binding.writeback_homes = left.writeback_homes.clone();
+                writeback::append(&mut binding.writeback_homes, &right.writeback_homes);
                 binding.retained_value = join_retained_value(
-                    left_state.retained_value.as_ref(),
-                    right_state.retained_value.as_ref(),
+                    left.retained_value.as_ref(),
+                    right.retained_value.as_ref(),
                 );
-            }
+            });
         }
     }
 }

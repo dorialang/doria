@@ -114,9 +114,9 @@ mod scheduling_tests {
             ] {
                 let mut flow = Flow {
                     values: vec![Value::owner(source)].into(),
-                    fields: HashMap::default(),
-                    selected: HashSet::default(),
-                    writes: HashMap::default(),
+                    fields: HashMap::default().into(),
+                    selected: HashSet::default().into(),
+                    writes: HashMap::default().into(),
                 };
                 let mut result = proof.aggregate_value(0, site, &mut flow, &value).unwrap();
                 let owner = Owner::new(Root::Temporary(0, site));
@@ -305,9 +305,9 @@ function main(): void {
         };
         let flow = Flow {
             values: LocalValues::new(0),
-            fields: HashMap::default(),
-            selected: HashSet::default(),
-            writes: HashMap::default(),
+            fields: HashMap::default().into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
         };
         // The creator executes the callback across a component boundary, and
         // the callback re-entering itself folds into the definition proof.
@@ -473,9 +473,9 @@ mod join_tests {
         };
         let mut flow = Flow {
             values: vec![Value::owner(root.root)].into(),
-            fields: HashMap::from_iter([(home, stored.clone())]),
-            selected: HashSet::default(),
-            writes: HashMap::default(),
+            fields: HashMap::from_iter([(home, stored.clone())]).into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
         };
         let wrap = |flow: &mut Flow| {
             let mut incoming = flow.clone();
@@ -1060,14 +1060,57 @@ impl std::ops::IndexMut<usize> for LocalValues {
     }
 }
 
+/// State that copies of a flow share until one of them changes it.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Shared<T>(std::rc::Rc<T>);
+
+impl<T> Shared<T> {
+    fn same(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(std::rc::Rc::new(value))
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+/// Joins two flows' storage. Without a back edge, joining storage with itself
+/// changes nothing.
+fn join_shared_storage(
+    destination: &mut Shared<HashMap<Owner, Value>>,
+    incoming: &Shared<HashMap<Owner, Value>>,
+    cyclic: bool,
+) -> bool {
+    if incoming.is_empty() || !cyclic && destination.same(incoming) {
+        return false;
+    }
+    join_storage(destination, incoming, cyclic)
+}
+
 // Function-local loan safety is checked before this call-context proof;
 // retain only the interprocedural origin facts here.
 #[derive(Clone, PartialEq, Eq)]
 struct Flow {
     values: LocalValues,
-    fields: HashMap<Owner, Value>,
-    selected: HashSet<Selection>,
-    writes: HashMap<Owner, Value>,
+    fields: Shared<HashMap<Owner, Value>>,
+    selected: Shared<HashSet<Selection>>,
+    writes: Shared<HashMap<Owner, Value>>,
 }
 
 impl Flow {
@@ -1083,16 +1126,19 @@ impl Flow {
 
     fn join(&mut self, incoming: Self, cyclic: bool) -> bool {
         let mut changed = self.values.join(&incoming.values, cyclic);
-        changed |= join_storage(&mut self.fields, &incoming.fields, cyclic);
-        changed |= join_storage(&mut self.writes, &incoming.writes, cyclic);
+        changed |= join_shared_storage(&mut self.fields, &incoming.fields, cyclic);
+        changed |= join_shared_storage(&mut self.writes, &incoming.writes, cyclic);
+        if incoming.selected.is_empty() || self.selected.same(&incoming.selected) {
+            return changed;
+        }
         let before = self.selected.len();
-        self.selected.extend(incoming.selected);
+        self.selected.extend(incoming.selected.iter().cloned());
         changed | (self.selected.len() != before)
     }
 
     fn field(&self, selected: &Owner) -> Option<Value> {
         let mut value = None::<Value>;
-        for (field, stored) in &self.fields {
+        for (field, stored) in self.fields.iter() {
             if field.storage_overlaps(selected) {
                 value.get_or_insert_with(Value::default).join(stored);
             }
@@ -2054,9 +2100,9 @@ impl Proof<'_> {
         let mut pending = borrowed_views::NodeWorklist::new(function)?;
         let mut initial = Flow {
             values: LocalValues::new(function.locals.len()),
-            fields: self.contexts[context].fields.clone(),
-            selected: self.contexts[context].selected.clone(),
-            writes: HashMap::default(),
+            fields: self.contexts[context].fields.clone().into(),
+            selected: self.contexts[context].selected.clone().into(),
+            writes: Shared::default(),
         };
         for (parameter, value) in function.params.iter().zip(&self.contexts[context].inputs) {
             let mut value = value.clone();

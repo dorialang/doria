@@ -85,6 +85,7 @@ pub mod runtime_artifact;
 #[path = "runtime_digest.rs"]
 mod runtime_digest;
 pub mod semantics;
+mod shared_map;
 pub mod source;
 pub mod source_map;
 pub mod source_provider;

@@ -452,7 +452,7 @@ pub struct SemanticInfo {
     pub(crate) writable_borrow_sources: HashSet<Span>,
     /// Flow facts at checked source uses, consumed by MIR lowering so
     /// statically selected nullable paths stay selected after lowering.
-    pub(crate) flow_facts: crate::narrowing::FactsByUse,
+    pub(crate) flow_facts: std::sync::Arc<crate::narrowing::FactsByUse>,
     /// Effective, source-ordered checked effects for each callable declaration.
     ///
     /// Ordinary callables receive this set from their written `throws` clause.
@@ -1314,6 +1314,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
             global_symbols,
             source_semantic_contexts,
             test_semantics,
+            std::sync::Arc::new(crate::narrowing::analyze_program(program)),
         ));
     }
     let mut composition = crate::trait_composition::CompositionPlan::default();
@@ -1355,6 +1356,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
             global_symbols.clone(),
             source_semantic_contexts.clone(),
             test_semantics.clone(),
+            std::sync::Arc::new(crate::narrowing::analyze_program(program)),
         );
         declarations.predeclare_classes();
         declarations.collect_enums();
@@ -1401,6 +1403,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     };
     let (const_evaluation, const_diagnostics) =
         crate::const_eval::evaluate_program_with_diagnostics(program);
+    let flow_facts = std::sync::Arc::new(crate::narrowing::analyze_program(program));
     let mut checker = callable_contracts::refined_checker(
         || {
             let mut checker = Checker::new(
@@ -1412,6 +1415,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
                 global_symbols.clone(),
                 source_semantic_contexts.clone(),
                 test_semantics.clone(),
+                flow_facts.clone(),
             );
             configure_composition(&mut checker);
             checker
@@ -3040,7 +3044,7 @@ struct Checker<'program> {
     overridden_declarations: HashMap<Span, Span>,
     constructor_parameters: HashMap<Span, ConstructorParameterSemanticInfo>,
     foreach_loops: HashMap<Span, ForeachSemanticInfo>,
-    flow_facts: crate::narrowing::FactsByUse,
+    flow_facts: std::sync::Arc<crate::narrowing::FactsByUse>,
     contextual_expression_types: HashMap<Span, TypeId>,
     when_contexts: Vec<WhenCheckContext>,
     active_loop_depth: usize,
@@ -3876,6 +3880,7 @@ impl<'program> Checker<'program> {
             crate::testing::SourceSemanticContext,
         >,
         test_semantics: crate::testing::TestSemanticFacts,
+        flow_facts: std::sync::Arc<crate::narrowing::FactsByUse>,
     ) -> Self {
         let mut nominal_items = HashMap::<_, Vec<_>>::default();
         for item in &program.items {
@@ -3974,7 +3979,7 @@ impl<'program> Checker<'program> {
             overridden_declarations: HashMap::default(),
             constructor_parameters: HashMap::default(),
             foreach_loops: HashMap::default(),
-            flow_facts: crate::narrowing::analyze_program(program),
+            flow_facts,
             contextual_expression_types: HashMap::default(),
             when_contexts: Vec::new(),
             active_loop_depth: 0,

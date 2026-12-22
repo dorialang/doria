@@ -55,6 +55,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         let global_symbols = checker.global_symbols.clone();
         let source_semantic_contexts = checker.source_semantic_contexts.clone();
         let test_semantics = checker.test_semantics.clone();
+        let flow_facts = checker.flow_facts.clone();
         let composition = checker.composition.clone();
         let conditions = checker.contracts.conditions.clone();
         let callable_conditions = checker.contracts.callable_conditions.clone();
@@ -82,6 +83,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                     global_symbols.clone(),
                     source_semantic_contexts.clone(),
                     test_semantics.clone(),
+                    flow_facts.clone(),
                 );
                 executable.callable_body_program = super::CallableBodyProgram::Expanded(&bodies);
                 executable.composition = composition.clone();
@@ -180,6 +182,7 @@ fn with_source_checked_program<R>(
     let (const_evaluation, const_diagnostics) =
         crate::const_eval::evaluate_program_with_diagnostics(&expanded);
     initial_diagnostics.extend(const_diagnostics);
+    let flow_facts = std::sync::Arc::new(crate::narrowing::analyze_program(&expanded));
     let make_checker = || {
         let mut checker = Checker::new(
             &expanded,
@@ -190,6 +193,7 @@ fn with_source_checked_program<R>(
             global_symbols.clone(),
             source_semantic_contexts.clone(),
             test_semantics.clone(),
+            flow_facts.clone(),
         );
         checker.callable_body_program = super::CallableBodyProgram::Authored(authored);
         checker.composition = composition.clone();

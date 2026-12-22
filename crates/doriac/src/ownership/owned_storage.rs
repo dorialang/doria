@@ -712,7 +712,7 @@ impl Checker<'_> {
 
     fn stored_sources(&mut self, scopes: &Scopes) -> Vec<Store> {
         let mut stores = Vec::new();
-        for binding in scopes.0.iter().flat_map(|scope| scope.values()).flatten() {
+        for binding in scopes.0.iter().flat_map(|scope| scope.bindings()) {
             if !matches!(binding.state, State::Borrowed | State::BorrowedOrOwned) {
                 continue;
             }
@@ -1211,11 +1211,9 @@ fn is_region_binding(binding: &Binding) -> bool {
 
 fn storage_binding<'a>(scopes: &'a mut Scopes, place: &BorrowPlace) -> Option<&'a mut Binding> {
     scopes.0.iter_mut().rev().find_map(|scope| {
-        scope.iter_mut().find_map(|(name, binding)| {
-            binding.as_mut().filter(|binding| {
-                binding_identity_key(binding.id, name) == place.owner
-                    || (name == "this" && place.owner == "$this")
-            })
+        scope.find_mut(|name, binding| {
+            binding_identity_key(binding.id, name) == place.owner
+                || (name == "this" && place.owner == "$this")
         })
     })
 }
