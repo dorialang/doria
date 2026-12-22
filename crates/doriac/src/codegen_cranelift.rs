@@ -86,6 +86,7 @@ const RUNTIME_RETURNED_TRAP: u8 = 1;
 
 mod c_entry;
 mod companion;
+mod parallel;
 mod process;
 mod readiness_set;
 #[cfg(test)]
@@ -173,6 +174,7 @@ fn lower_validated_mir_to_object_for_isa(
     let isa = isa_builder
         .finish(native_flags()?)
         .map_err(|error| backend_failure(error.to_string()))?;
+    let compiler_isa = isa.clone();
     let mut module = ObjectModule::new(
         ObjectBuilder::new(isa, "doria_stage_13", default_libcall_names())
             .map_err(|error| backend_failure(error.to_string()))?,
@@ -213,15 +215,19 @@ fn lower_validated_mir_to_object_for_isa(
             runtime_data,
             borrow_homes: &borrow_homes,
         };
-        for function in program.functions.iter().filter(|function| emits(function)) {
-            define_function(
-                &mut module,
-                program,
-                function,
-                &declarations,
-                &optimization.functions[function.id.0],
-            )?;
-        }
+        parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
+            for function in program.functions.iter().filter(|function| emits(function)) {
+                define_function(
+                    module,
+                    compiler,
+                    program,
+                    function,
+                    &declarations,
+                    &optimization.functions[function.id.0],
+                )?;
+            }
+            Ok(())
+        })?;
         c_entry::define(&mut module, program, &c_entries, &function_ids)?;
         let mut product = module.finish();
         // The entries are declared `Linkage::Export`; a COFF object also
@@ -291,25 +297,35 @@ fn lower_validated_mir_to_object_for_isa(
         .map_err(|error| backend_failure(error.to_string()))?;
 
     let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
-    for function in &program.functions {
-        define_function(
-            &mut module,
-            program,
-            function,
-            &declarations,
-            &optimization.functions[function.id.0],
-        )?;
-    }
+    parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
+        for function in &program.functions {
+            define_function(
+                module,
+                compiler,
+                program,
+                function,
+                &declarations,
+                &optimization.functions[function.id.0],
+            )?;
+        }
+        for class in &program.classes {
+            define_class_drop_function(module, compiler, program, class.id, &declarations)?;
+        }
+        for collection in &program.collection_types {
+            define_collection_drop_function(
+                module,
+                compiler,
+                program,
+                collection.id,
+                &declarations,
+            )?;
+        }
+        for descriptor in &program.closure_descriptors {
+            define_closure_drop_function(module, compiler, program, descriptor, &declarations)?;
+        }
+        Ok(())
+    })?;
     c_entry::define(&mut module, program, &c_entries, &function_ids)?;
-    for class in &program.classes {
-        define_class_drop_function(&mut module, program, class.id, &declarations)?;
-    }
-    for collection in &program.collection_types {
-        define_collection_drop_function(&mut module, program, collection.id, &declarations)?;
-    }
-    for descriptor in &program.closure_descriptors {
-        define_closure_drop_function(&mut module, program, descriptor, &declarations)?;
-    }
     stream_callbacks::define(
         &mut module,
         program,
@@ -1646,6 +1662,7 @@ fn append_target_word(bytes: &mut Vec<u8>, value: u64, width: usize) {
 
 fn define_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     function: &mir::Function,
     declarations: &DeclaredNativeItems<'_>,
@@ -2077,11 +2094,7 @@ fn define_function(
         builder.finalize(module.target_config());
     }
 
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 /// The data symbols of the function name, source path and source text that
@@ -2122,6 +2135,7 @@ impl SourceDataSymbols {
 
 fn define_class_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     class: crate::class_layout::ClassId,
     declarations: &DeclaredNativeItems<'_>,
@@ -2204,15 +2218,12 @@ fn define_class_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn define_collection_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     collection: mir::CollectionTypeId,
     declarations: &DeclaredNativeItems<'_>,
@@ -2284,15 +2295,12 @@ fn define_collection_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn define_closure_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     descriptor: &mir::ClosureDescriptor,
     declarations: &DeclaredNativeItems<'_>,
@@ -2423,11 +2431,7 @@ fn define_closure_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn initialize_locals(

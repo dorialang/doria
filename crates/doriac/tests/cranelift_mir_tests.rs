@@ -656,3 +656,23 @@ fn void_program() -> Program {
         entry: FunctionId(0),
     }
 }
+
+#[test]
+fn cranelift_object_does_not_depend_on_scheduling() {
+    let functions = (0..200)
+        .map(|index| {
+            format!(
+                "function f{index}(int $n): int {{ if ($n < {index}) {{ return $n; }} \
+                 return f{}($n - 1) + {index}; }}\n",
+                (index + 1) % 200
+            )
+        })
+        .collect::<String>();
+    let source = format!("{functions}function main(): void {{ echo \"{{f0(9)}}\"; }}\n");
+    let program = doriac::lower_source_to_mir("test.doria", source).unwrap();
+    let first = doriac::codegen_cranelift::lower_mir_to_object(&program).unwrap();
+    for _ in 0..8 {
+        let again = doriac::codegen_cranelift::lower_mir_to_object(&program).unwrap();
+        assert!(first == again, "the object changed between two runs");
+    }
+}
