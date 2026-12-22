@@ -11,7 +11,7 @@ use doriac::c_layout::{CTarget, TargetArchitecture, TargetOperatingSystem};
 use doriac::native_link::{NativeLinking, WindowsSubsystem};
 use execution_directory::ExecutionDirectory;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// `cbrt` from the logical library `math`: libm on Linux and macOS, the
 /// Universal CRT on Windows.
@@ -57,10 +57,17 @@ fn executable_name() -> &'static str {
     }
 }
 
+/// The compiler's launch policy retries a program that another test's fork
+/// still holds open for writing.
 fn run(executable: &Path) -> std::process::Output {
-    Command::new(executable)
-        .output()
-        .unwrap_or_else(|error| panic!("{}: {error}", executable.display()))
+    doriac::native_process::spawn(
+        Command::new(executable)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .and_then(|child| child.wait_with_output())
+    .unwrap_or_else(|error| panic!("{}: {error}", executable.display()))
 }
 
 #[test]
