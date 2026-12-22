@@ -564,10 +564,92 @@ mod join_tests {
         assert!(indexed.storage_overlaps(&all));
         assert!(!all.storage_overlaps(&root.projected(Projection::Key)));
     }
+
+    #[test]
+    fn a_path_that_grows_anywhere_on_a_cycle_settles() {
+        use crate::ownership::cleanup::CollectionKey;
+        let root = Owner::new(Root::Local(0, Some(mir::LocalId(0))));
+        let first = Projection::Element(Some(CollectionKey::Integer(0)));
+        let steps = [first.clone(), Projection::MixedPayload, Projection::Key];
+        for opaque in [false, true] {
+            for position in 0..=steps.len() {
+                let mut path = root.clone();
+                path.fields = steps.to_vec();
+                path.opaque = opaque;
+                path.member = opaque.then_some(Projection::Key);
+                let mut value = Value {
+                    owners: HashSet::from([path.clone()]),
+                    ..Value::default()
+                };
+                let mut grown = path;
+                let mut rounds = 0;
+                loop {
+                    let step = Projection::Element(None);
+                    grown.fields.insert(position, step);
+                    let incoming = Value {
+                        owners: HashSet::from([grown.clone()]),
+                        ..Value::default()
+                    };
+                    let changed = value.join_on_cycle(&incoming, true);
+                    // What is kept still stands for the storage it came from.
+                    assert!(value
+                        .owners
+                        .iter()
+                        .any(|owner| *owner == grown || owner.covers(&grown)));
+                    if !changed {
+                        break;
+                    }
+                    rounds += 1;
+                    assert!(rounds < 4, "insertion at {position}, opaque {opaque}");
+                }
+            }
+        }
+        // A path to the same member through other storage is not growth.
+        let mut other = root.projected(first).projected(Projection::Key);
+        let known = root
+            .projected(Projection::MixedPayload)
+            .projected(Projection::MixedPayload)
+            .projected(Projection::Key);
+        let mut unrelated = known.clone();
+        unrelated.widen_on_cycle(std::iter::once(&other));
+        assert_eq!(unrelated, known);
+        other.widen_on_cycle(std::iter::once(&known));
+        assert!(!other.opaque);
+    }
 }
 
 #[cfg(test)]
 mod construction_tests {
+    #[test]
+    fn regions_reached_through_nested_loops_preserve_proof_convergence() {
+        let source = r#"
+function setFirst(writable WritableArrayRegion<int> $values): void { $values[0] = 2; }
+function setEach(writable WritableArrayRegion<Dictionary<string, WritableArrayRegion<int>>> $tables): void {
+    foreach ($tables as writable Dictionary<string, WritableArrayRegion<int>> $table) {
+        setFirst($table["a"]);
+    }
+}
+function main(): void {
+    writable int[] $numbers = [1, 1];
+    writable Dictionary<string, WritableArrayRegion<int>> $table =
+        ["a" => $numbers->getWritableRegion(0, 2)];
+    writable Dictionary<string, WritableArrayRegion<int>>[] $tables = [$table];
+    writable List<WritableArrayRegion<Dictionary<string, WritableArrayRegion<int>>>> $all =
+        [$tables->getWritableRegion(0, 1)];
+    foreach ($all as writable WritableArrayRegion<Dictionary<string, WritableArrayRegion<int>>> $each) {
+        setEach($each);
+    }
+    echo $numbers[0];
+}
+"#;
+        // The order in which facts are met differs from one proof to the next.
+        for _ in 0..12 {
+            let program = crate::lower_source_to_mir("nested-region-loops.doria", source).unwrap();
+            let output = crate::mir_interpreter::interpret(&program).unwrap();
+            assert_eq!(output.stdout, b"2");
+        }
+    }
+
     #[test]
     fn repeatedly_wrapped_owned_objects_preserve_proof_convergence() {
         let program = crate::lower_source_to_mir(
@@ -798,28 +880,41 @@ impl Owner {
         }
     }
 
+    /// The step that reaches this storage from what contains it.
+    fn last_step(&self) -> Option<&Projection> {
+        self.member.as_ref().or_else(|| self.fields.last())
+    }
+
+    /// Shortens a path that a loop or a recursive call would lengthen each
+    /// time round. A step can enter anywhere: a value kept in its own element
+    /// gains one at the front. A path that repeats the steps of a shorter one
+    /// to the same member therefore covers everything below what both share.
+    /// Paths have finitely many different steps, so every endless sequence of
+    /// them contains such a pair and the proof always settles.
     fn widen_on_cycle<'a>(&mut self, previous: impl Iterator<Item = &'a Self>) {
-        let member = self.member.clone().or_else(|| self.fields.last().cloned());
         let prefix = previous
             .filter(|owner| self.root == owner.root && self.fields.len() > owner.fields.len())
             .filter_map(|owner| {
-                if self.fields.starts_with(&owner.fields) {
-                    Some(owner.fields.len())
-                } else if !owner.opaque
-                    && member.as_ref() == owner.fields.last()
-                    && self.fields[..self.fields.len() - 1]
-                        .starts_with(&owner.fields[..owner.fields.len() - 1])
-                {
-                    Some(owner.fields.len() - 1)
-                } else {
-                    None
-                }
+                let shared = self
+                    .fields
+                    .iter()
+                    .zip(&owner.fields)
+                    .take_while(|(step, earlier)| step == earlier)
+                    .count();
+                let mut steps = self.fields.iter();
+                (shared == owner.fields.len()
+                    || self.last_step() == owner.last_step()
+                        && owner
+                            .fields
+                            .iter()
+                            .all(|earlier| steps.any(|step| step == earlier)))
+                .then_some(shared)
             })
             .min();
         if let Some(prefix) = prefix {
+            self.member = self.last_step().cloned();
             self.fields.truncate(prefix);
             self.opaque = true;
-            self.member = member;
         }
     }
 }
