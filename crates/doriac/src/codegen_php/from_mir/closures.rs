@@ -9,7 +9,7 @@
 //! is a static method of the class whose code created the closure, so it
 //! reads that class's private members as the source does.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use super::{malformed, Context, Emit};
 use crate::class_layout::ClassId;
@@ -21,7 +21,7 @@ use crate::mir::{self, ClosureDescriptorId, ClosureEnvironmentStorage, ClosureOw
 pub(super) fn owner_classes(
     program: &mir::Program,
 ) -> Emit<HashMap<ClosureDescriptorId, Option<ClassId>>> {
-    let mut classes = HashMap::new();
+    let mut classes = HashMap::default();
     for descriptor in &program.closure_descriptors {
         let mut owner = descriptor.source_instance;
         let mut depth = 0;

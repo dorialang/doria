@@ -290,8 +290,8 @@ impl<'a> Replay<'a> {
             coverage,
             template,
             record,
-            try_effects: HashMap::new(),
-            unreachable_catches: HashSet::new(),
+            try_effects: HashMap::default(),
+            unreachable_catches: HashSet::default(),
         }
     }
 
@@ -446,7 +446,7 @@ impl Checker<'_> {
         // Every instance is known before any call is resolved against it. An
         // instance without a checked body (an intrinsic or a requirement) has
         // its declared contract as its executable one.
-        let mut automatic_effects = HashMap::<Instance, Vec<ResolvedType>>::new();
+        let mut automatic_effects = HashMap::<Instance, Vec<ResolvedType>>::default();
         let mut planned = Vec::new();
         for instance in self.callable_instances.clone() {
             let resolved = instance.resolved(&self.types);
@@ -492,7 +492,7 @@ impl Checker<'_> {
                 body,
                 virtual_methods: &virtual_methods,
             };
-            let mut sites = HashMap::with_capacity(spans.len());
+            let mut sites = HashMap::with_capacity_and_hasher(spans.len(), Default::default());
             for span in spans {
                 let plan = self.site_plan(&context, span, &automatic_effects);
                 sites.insert(span, plan);
@@ -534,7 +534,7 @@ impl Checker<'_> {
             }
         }
 
-        let mut instances = HashMap::with_capacity(plans.len());
+        let mut instances = HashMap::with_capacity_and_hasher(plans.len(), Default::default());
         for plan in &plans {
             let declaration = plan.instance.declaration();
             let mut replay = Replay::new(
@@ -694,7 +694,7 @@ impl Checker<'_> {
                     return self.graph_selection(context, span);
                 }
                 let bindings = match owner {
-                    Some(owner) if owner.arguments.is_empty() => HashMap::new(),
+                    Some(owner) if owner.arguments.is_empty() => HashMap::default(),
                     Some(owner) => {
                         let ResolvedType::Class(owner) =
                             context.body.substitute(&ResolvedType::Class(owner.clone()))
@@ -703,7 +703,7 @@ impl Checker<'_> {
                         };
                         self.owner_bindings(&owner)?
                     }
-                    None => HashMap::new(),
+                    None => HashMap::default(),
                 };
                 let mut selection = Selection::default();
                 if *slot {

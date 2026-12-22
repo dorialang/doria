@@ -10,13 +10,13 @@ impl Checker<'_> {
         origins: &HashSet<Span>,
     ) -> HashSet<Span> {
         let names = self.classes.keys().cloned().collect::<Vec<_>>();
-        let mut implementations = HashSet::new();
+        let mut implementations = HashSet::default();
         for name in names {
             let ty = self.symbolic_class_type(&name);
             let Some(class) = self.class_type(ty) else {
                 continue;
             };
-            let declared = self.declared_class_conformances(&class, &mut HashSet::new());
+            let declared = self.declared_class_conformances(&class, &mut HashSet::default());
             for path in declared.paths {
                 if path.obligations.is_err() {
                     continue;
@@ -61,7 +61,7 @@ impl Checker<'_> {
             };
             self.type_parameter_scopes
                 .push(type_parameter_scope(&class.type_params));
-            let mut direct = HashMap::new();
+            let mut direct = HashMap::default();
             for (entry, origin) in class
                 .implements
                 .iter()
@@ -286,7 +286,7 @@ impl Checker<'_> {
         let mut diagnostic = Diagnostic::new("E0752", message, origin)
             .with_title(title)
             .with_related(previous, "the existing conformance originates here");
-        let mut related = HashSet::from([origin, previous]);
+        let mut related = HashSet::from_iter([origin, previous]);
         for obligation in [origin, previous]
             .into_iter()
             .filter_map(|origin| self.contracts.conditions.get(&origin))

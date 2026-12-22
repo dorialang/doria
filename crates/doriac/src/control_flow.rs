@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Block, ElseBranch, Expr, ForIncrement, ForInitializer, ForStmt, Stmt};
 use crate::checked_effects::{CatchCoverage, CatchCoverageMap, CatchTypeMap, EffectSiteMap};
@@ -90,9 +90,9 @@ impl ControlFlowGraph {
             }],
             entry,
             fallthrough_exit: entry,
-            value_yields: HashMap::new(),
-            value_results: HashMap::new(),
-            match_bindings: HashMap::new(),
+            value_yields: HashMap::default(),
+            value_results: HashMap::default(),
+            match_bindings: HashMap::default(),
         }
     }
 
@@ -191,7 +191,7 @@ struct Builder<'a> {
 }
 
 pub fn build_function_cfg(body: &Block, function_span: Span) -> ControlFlowGraph {
-    build_function_cfg_with_given(body, function_span, &GivenSemanticInfoMap::new())
+    build_function_cfg_with_given(body, function_span, &GivenSemanticInfoMap::default())
 }
 
 pub fn build_function_cfg_with_given(
@@ -199,16 +199,16 @@ pub fn build_function_cfg_with_given(
     function_span: Span,
     given_preludes: &GivenSemanticInfoMap,
 ) -> ControlFlowGraph {
-    let checked_effect_sites = EffectSiteMap::new();
-    let catch_error_types = CatchTypeMap::new();
-    let terminal_expression_spans = HashSet::new();
+    let checked_effect_sites = EffectSiteMap::default();
+    let catch_error_types = CatchTypeMap::default();
+    let terminal_expression_spans = HashSet::default();
     build_function_cfg_with_checked_effects(
         body,
         function_span,
         given_preludes,
         &checked_effect_sites,
         &catch_error_types,
-        &CatchCoverageMap::new(),
+        &CatchCoverageMap::default(),
         &terminal_expression_spans,
     )
 }
@@ -219,15 +219,15 @@ pub fn build_function_cfg_with_given_and_terminals(
     given_preludes: &GivenSemanticInfoMap,
     terminal_expression_spans: &HashSet<Span>,
 ) -> ControlFlowGraph {
-    let checked_effect_sites = EffectSiteMap::new();
-    let catch_error_types = CatchTypeMap::new();
+    let checked_effect_sites = EffectSiteMap::default();
+    let catch_error_types = CatchTypeMap::default();
     build_function_cfg_with_checked_effects(
         body,
         function_span,
         given_preludes,
         &checked_effect_sites,
         &catch_error_types,
-        &CatchCoverageMap::new(),
+        &CatchCoverageMap::default(),
         terminal_expression_spans,
     )
 }

@@ -446,15 +446,15 @@ mod tests {
             resolution.diagnostics
         );
         let program = resolution.resolved.program;
-        let source_texts = HashMap::from([(crate::source::SourceId(0), source)]);
+        let source_texts = HashMap::from_iter([(crate::source::SourceId(0), source)]);
         let checker = Checker::new(
             &program,
             crate::const_eval::evaluate_program_with_diagnostics(&program).0,
             &source_texts,
             context,
-            HashMap::new(),
+            HashMap::default(),
             resolution.resolved.facts,
-            HashMap::new(),
+            HashMap::default(),
             crate::testing::TestSemanticFacts::default(),
         );
         super::super::conditional_capabilities::with_checked_program(checker, inspect);
@@ -576,7 +576,7 @@ class Nullable { uses Inspection<?Yes>; }
                 {
                     assert!(condition.parameters.is_empty());
                     let steps = checker
-                        .condition_queries(condition, &HashMap::new())
+                        .condition_queries(condition, &HashMap::default())
                         .unwrap();
                     assert_eq!(steps.len(), 1);
                     let mut context = checker.nominal_proof_context();
@@ -617,13 +617,13 @@ class Record<U> { uses Inspection<U>; }
                 assert_ne!(method_parameter, "U");
                 let item = class(checker, "Item", vec![]);
                 let owner = class(checker, "Owner", vec![]);
-                let bindings = HashMap::from([("U".into(), owner), (method_parameter, item)]);
+                let bindings = HashMap::from_iter([("U".into(), owner), (method_parameter, item)]);
                 let steps = checker.condition_queries(&condition, &bindings).unwrap();
                 assert_eq!(steps[0].query, query(owner, "Ready", vec![item]));
                 let mut context = checker.nominal_proof_context();
                 assert!(proves(checker, &mut context, steps[0].query.clone()));
                 assert!(matches!(
-                    checker.condition_queries(&condition, &HashMap::new()),
+                    checker.condition_queries(&condition, &HashMap::default()),
                     Err(Failure::MissingSubstitution(_))
                 ));
             },
@@ -650,7 +650,7 @@ class Record<U> { uses Nested<U>; }
                 let item = class(checker, "Item", vec![]);
                 let other = class(checker, "Other", vec![]);
                 let receiver = class(checker, "Record", vec![item]);
-                let bindings = HashMap::from([
+                let bindings = HashMap::from_iter([
                     ("U".into(), item),
                     (condition.parameters[1].name.clone(), other),
                 ]);
@@ -680,7 +680,7 @@ class Record<U> { uses Nested<U>; }
             let callables = checker.callable_nominal_instantiation_templates.clone();
             checker
                 .type_parameter_scopes
-                .push(HashMap::from([("T".into(), vec![])]));
+                .push(HashMap::from_iter([("T".into(), vec![])]));
             let previous = checker.current_callable.replace(Span::new(1, 2));
             let symbolic = TypeRef::generic("Box", vec![TypeRef::named("T")]);
             let concrete = TypeRef::generic("Box", vec![TypeRef::named("Item")]);
@@ -692,7 +692,7 @@ class Record<U> { uses Nested<U>; }
                 assert!(matches!(checker.types.kind(concrete), TypeKind::Class(_)));
                 let item = class(checker, "Item", vec![]);
                 let substituted =
-                    checker.substitute_type(symbolic, &HashMap::from([("T".into(), item)]));
+                    checker.substitute_type(symbolic, &HashMap::from_iter([("T".into(), item)]));
                 assert_eq!(concrete, substituted);
             });
             assert_eq!(checker.class_instantiations, instances);
@@ -708,7 +708,7 @@ class Record<U> { uses Nested<U>; }
             let parameter = checker.types.intern(TypeKind::TypeParameter("T".into()));
             assert_eq!(
                 checker.callable_nominal_instantiation_templates[&Span::new(1, 2)],
-                HashSet::from([
+                HashSet::from_iter([
                     instantiation::NominalInstance::Class(ClassType::new("Box", vec![item])),
                     instantiation::NominalInstance::Class(ClassType::new("Box", vec![parameter])),
                     instantiation::NominalInstance::Class(ClassType::new("Item", vec![])),
@@ -776,7 +776,7 @@ class Record<U> { uses Nested<U>; }
             let subject = class(checker, "C", vec![parameter]);
             let target = InterfaceType::new("Out", vec![]);
             let mut frozen = checker.nominal_proof_context();
-            checker.type_parameter_scopes.push(HashMap::from([(
+            checker.type_parameter_scopes.push(HashMap::from_iter([(
                 "T".into(),
                 vec![TypeRef::named("Pending")],
             )]));
@@ -997,7 +997,7 @@ class Child<T> extends Adapter<T> {
                         checker.constraint_accepts_type_argument(
                             &TypeRef::named(name),
                             subject,
-                            &HashMap::new(),
+                            &HashMap::default(),
                             Span::default()
                         ),
                         expected,
@@ -1054,7 +1054,7 @@ class Child<T> extends Adapter<T> {
                 assert!(checker.constraint_accepts_type_argument(
                     &TypeRef::named("Displayable"),
                     subject,
-                    &HashMap::new(),
+                    &HashMap::default(),
                     Span::default()
                 ));
                 assert!(!checker.type_implements_builtin(subject, BuiltinInterface::Displayable));
@@ -1077,7 +1077,7 @@ class Child<T> extends Adapter<T> {
                     .unwrap()
                     .clone();
                 assert!(matches!(
-                    checker.condition_queries(&condition, &HashMap::new()),
+                    checker.condition_queries(&condition, &HashMap::default()),
                     Err(Failure::MissingSubstitution(_))
                 ));
                 checker.contracts.conditions.clear();

@@ -10,7 +10,7 @@
 //! of every expression, signature, property and enum payload the program's
 //! own code writes, and the target of every call it makes.
 
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 use crate::hir;
 use crate::semantics::CallableTarget;

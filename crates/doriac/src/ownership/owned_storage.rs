@@ -1251,12 +1251,12 @@ mod tests {
         let right_key = (case(1), 0);
         let sibling_key = (case(0), 1);
         let mut left = retained::iterator_value(vec![loan(1), loan(2)]);
-        left.enum_payloads = Some(HashMap::from([
+        left.enum_payloads = Some(HashMap::from_iter([
             (left_key, retained::iterator_value(vec![loan(1)])),
             (sibling_key, retained::iterator_value(vec![loan(2)])),
         ]));
         let mut right = retained::iterator_value(vec![loan(3), loan(4)]);
-        right.enum_payloads = Some(HashMap::from([
+        right.enum_payloads = Some(HashMap::from_iter([
             (left_key, retained::iterator_value(vec![loan(3)])),
             (right_key, retained::iterator_value(vec![loan(4)])),
         ]));
@@ -1304,11 +1304,11 @@ mod tests {
         let loans = vec![last_use, loan(2)];
         let mut value = retained::iterator_value(loans.clone());
         let mut nested = retained::iterator_value(loans.clone());
-        nested.enum_payloads = Some(HashMap::from([(
+        nested.enum_payloads = Some(HashMap::from_iter([(
             (case, 0),
             retained::iterator_value(loans),
         )]));
-        value.enum_payloads = Some(HashMap::from([((case, 0), nested)]));
+        value.enum_payloads = Some(HashMap::from_iter([((case, 0), nested)]));
         value.retain_cleanup_loans();
 
         let outer = value.project_enum_payload(case, 0, None).unwrap();

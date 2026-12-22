@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 
@@ -1421,7 +1421,7 @@ fn define_function<'ctx>(
         .index_of(native_closure_abi::NativeCallableHiddenInput::ResultBorrowHomeOut)
         .and_then(|index| llvm_function.get_nth_param(index as u32))
         .map(BasicValueEnum::into_pointer_value);
-    let mut writable_parameter_addresses = HashMap::new();
+    let mut writable_parameter_addresses = HashMap::default();
     for (index, parameter) in function.params.iter().enumerate() {
         let value = llvm_function
             .get_nth_param(index as u32 + signature_plan.source_parameter_offset() as u32)
@@ -1576,14 +1576,14 @@ fn define_function<'ctx>(
         native_closure_abi::return_borrow_source_parameter(function)?,
         signature_plan.index_of(native_closure_abi::NativeCallableHiddenInput::BorrowHome),
     ) {
-        (Some(local), Some(index)) => HashMap::from([(
+        (Some(local), Some(index)) => HashMap::from_iter([(
             local,
             llvm_function
                 .get_nth_param(index as u32)
                 .ok_or_else(|| malformed_mir("LLVM function is missing its borrow home"))?
                 .into_pointer_value(),
         )]),
-        (_, None) => HashMap::new(),
+        (_, None) => HashMap::default(),
         _ => {
             return Err(malformed_mir(
                 "callable borrow-home ABI plan is inconsistent",
@@ -1626,12 +1626,12 @@ fn define_function<'ctx>(
         borrow_homes: &declarations.borrow_homes,
         local_slots,
         closure_environment_slots,
-        closure_bound_fields: HashMap::new(),
-        stack_collection_iterators: HashMap::new(),
-        stack_classes: HashMap::new(),
-        region_views: HashMap::new(),
+        closure_bound_fields: HashMap::default(),
+        stack_collection_iterators: HashMap::default(),
+        stack_classes: HashMap::default(),
+        region_views: HashMap::default(),
         borrow_home_addresses,
-        evaluated_borrow_homes: HashMap::new(),
+        evaluated_borrow_homes: HashMap::default(),
         writable_parameter_addresses,
         blocks,
         current_frame,
@@ -1742,14 +1742,14 @@ fn define_class_drop_functions<'ctx>(
             error_origins: &declarations.error_origins,
             borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -1820,14 +1820,14 @@ fn define_collection_drop_functions<'ctx>(
             error_origins: &declarations.error_origins,
             borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -1887,14 +1887,14 @@ fn define_closure_drop_functions<'ctx>(
             error_origins: &declarations.error_origins,
             borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -23805,7 +23805,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::ForeignCallee::Pointer(_) => None,
         };
-        let mut images = HashMap::new();
+        let mut images = HashMap::default();
         let mut values = Vec::with_capacity(physical.parameters.len());
         for parameter in &physical.parameters {
             let value: BasicValueEnum<'ctx> = match parameter {
@@ -28011,7 +28011,7 @@ fn writable_shared_release_symbol(ty: mir::Type) -> Option<&'static str> {
 fn resolve_string_locals(
     function: &mir::Function,
 ) -> Result<HashMap<mir::LocalId, Vec<u8>>, BackendError> {
-    let mut definitions = HashMap::new();
+    let mut definitions = HashMap::default();
     for block in &function.blocks {
         for statement in &block.statements {
             let (targets, value): (&[mir::LocalId], _) = match statement {
@@ -28044,9 +28044,9 @@ fn resolve_string_locals(
         }
     }
 
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     for local in definitions.keys().copied().collect::<Vec<_>>() {
-        resolve_string_local(local, &definitions, &mut values, &mut HashSet::new())?;
+        resolve_string_local(local, &definitions, &mut values, &mut HashSet::default())?;
     }
     Ok(values)
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use crate::ast::MemberAccess;
 use crate::numeric::IntegerValue;
@@ -346,12 +346,12 @@ pub struct ScopeStack {
 impl ScopeStack {
     pub fn new() -> Self {
         Self {
-            scopes: vec![HashMap::new()],
+            scopes: vec![HashMap::default()],
         }
     }
 
     pub fn push(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     pub fn pop(&mut self) {

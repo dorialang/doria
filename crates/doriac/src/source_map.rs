@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use crate::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::names::{PackageIdentity, SourceIdentity};
 use crate::source::{SourceFile, SourceId};

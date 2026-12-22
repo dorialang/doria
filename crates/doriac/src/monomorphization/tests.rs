@@ -174,7 +174,7 @@ function second(Adapter<string> $adapter): int { return $adapter->always(); }
         .iter()
         .all(|(span, _, _)| *span != method && *span != getter));
 
-    let bindings = HashMap::from([("T".to_string(), int())]);
+    let bindings = HashMap::from_iter([("T".to_string(), int())]);
     program.semantic_info.callable_admissions =
         CallableAdmissions::checked([(method, bindings.clone()), (getter, bindings)]);
     let available = collect(&program).unwrap();
@@ -224,7 +224,7 @@ function main(): int { return choose(7); }
     for argument in [ResolvedType::String, int()] {
         program.semantic_info.callable_admissions = CallableAdmissions::checked([(
             declaration,
-            HashMap::from([("T".to_string(), argument.clone())]),
+            HashMap::from_iter([("T".to_string(), argument.clone())]),
         )]);
         let result = collect(&program);
         if argument == int() {
@@ -265,7 +265,7 @@ function inspect(Adapter<string> $adapter): int {{ return {call}; }}
         for owner in [int(), ResolvedType::String] {
             program.semantic_info.callable_admissions = CallableAdmissions::checked([(
                 declaration,
-                HashMap::from([("U".to_string(), int()), ("T".to_string(), owner.clone())]),
+                HashMap::from_iter([("U".to_string(), int()), ("T".to_string(), owner.clone())]),
             )]);
             let result = collect(&program);
             if owner == ResolvedType::String {
@@ -298,7 +298,7 @@ function keep(Picker $picker): void {}
     for parameter in ["T", "U"] {
         program.semantic_info.callable_admissions = CallableAdmissions::checked([(
             declaration,
-            HashMap::from([(parameter.to_string(), int())]),
+            HashMap::from_iter([(parameter.to_string(), int())]),
         )]);
         let result = collect(&program);
         if parameter == "U" {
@@ -326,8 +326,8 @@ function second(Adapter<string> $source): void {}
 "#,
     );
     let declaration = guard(&mut program, "read");
-    let int_bindings = HashMap::from([("T".to_string(), int())]);
-    let string_bindings = HashMap::from([("T".to_string(), ResolvedType::String)]);
+    let int_bindings = HashMap::from_iter([("T".to_string(), int())]);
+    let string_bindings = HashMap::from_iter([("T".to_string(), ResolvedType::String)]);
     program.semantic_info.callable_admissions =
         CallableAdmissions::checked([(declaration, int_bindings.clone())]);
     let error = collect(&program).unwrap_err();
@@ -362,7 +362,7 @@ function second(Child $source): void {}
     for argument in [int(), ResolvedType::String] {
         program.semantic_info.callable_admissions = CallableAdmissions::checked([(
             declaration,
-            HashMap::from([("T".to_string(), argument.clone())]),
+            HashMap::from_iter([("T".to_string(), argument.clone())]),
         )]);
         let result = collect(&program);
         if argument == ResolvedType::String {
@@ -402,8 +402,10 @@ function keep(Adapter<int> $source): void {}
         assert!(collect(&program).unwrap_err()[0]
             .message
             .contains("interface witness selects an unavailable callable"));
-        program.semantic_info.callable_admissions =
-            CallableAdmissions::checked([(declaration, HashMap::from([("T".to_string(), int())]))]);
+        program.semantic_info.callable_admissions = CallableAdmissions::checked([(
+            declaration,
+            HashMap::from_iter([("T".to_string(), int())]),
+        )]);
         assert!(collect(&program)
             .unwrap()
             .iter()
@@ -424,7 +426,7 @@ class Notice implements Displayable { function toString(): string { return "read
         .message
         .contains("interface witness selects an unavailable callable"));
     program.semantic_info.callable_admissions =
-        CallableAdmissions::checked([(declaration, HashMap::new())]);
+        CallableAdmissions::checked([(declaration, HashMap::default())]);
     assert!(collect(&program)
         .unwrap()
         .iter()
@@ -440,7 +442,7 @@ class Notice implements Displayable { function toString(): string { return "read
     );
     let declaration = guard(&mut program, "toString");
     program.semantic_info.callable_admissions =
-        CallableAdmissions::checked([(declaration, HashMap::new())]);
+        CallableAdmissions::checked([(declaration, HashMap::default())]);
     for item in &mut program.items {
         if let hir::Item::Class(class) = item {
             class.members.retain(|member| !matches!(member, hir::ClassMember::Method(method) if method.span == declaration));
@@ -869,8 +871,10 @@ function main(): void { echo inspect(new Reader<int>()); }
             assert_eq!(php, expected);
             assert_eq!(native[0].code, "I2401");
         }
-        program.semantic_info.callable_admissions =
-            CallableAdmissions::checked([(declaration, HashMap::from([("T".to_string(), int())]))]);
+        program.semantic_info.callable_admissions = CallableAdmissions::checked([(
+            declaration,
+            HashMap::from_iter([("T".to_string(), int())]),
+        )]);
         let native = crate::mir_lowering::lower_program(&program).unwrap();
         crate::mir_validation::validate_program(&native).unwrap();
         let output = crate::mir_interpreter::interpret(&native).unwrap();

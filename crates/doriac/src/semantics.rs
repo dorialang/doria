@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 mod call_type_arguments;
 mod callable_contracts;
@@ -1071,7 +1071,7 @@ fn statement_span(statement: &Stmt) -> Span {
 }
 
 fn closure_local_declarations(body: &ClosureBody) -> HashMap<String, Span> {
-    let mut declarations = HashMap::new();
+    let mut declarations = HashMap::default();
     if let ClosureBody::Block(block) = body {
         for statement in &block.statements {
             if let Stmt::VarDecl(declaration) = statement {
@@ -1207,7 +1207,7 @@ pub fn analyze_program(program: &Program) -> DiagnosticResult<SemanticInfo> {
 }
 
 pub fn analyze_program_for_ide(program: &Program) -> SemanticAnalysis {
-    analyze_program_for_ide_with_sources(program, &HashMap::new())
+    analyze_program_for_ide_with_sources(program, &HashMap::default())
 }
 
 pub fn analyze_program_with_source<'source>(
@@ -1226,7 +1226,7 @@ pub fn analyze_program_for_ide_with_source<'source>(
     program: &'source Program,
     source_text: Option<&'source str>,
 ) -> SemanticAnalysis {
-    let mut sources = HashMap::new();
+    let mut sources = HashMap::default();
     if let Some(source_text) = source_text {
         sources.insert(crate::source::SourceId::default(), source_text);
     }
@@ -1253,7 +1253,7 @@ pub fn analyze_program_for_ide_with_sources<'source>(
         program,
         source_texts,
         crate::names::CompilationContext::default(),
-        HashMap::new(),
+        HashMap::default(),
         crate::names::GlobalSymbolFacts::default(),
     )
 }
@@ -1270,7 +1270,7 @@ pub fn analyze_program_for_ide_with_graph_context<'source>(
         source_texts,
         compilation_context,
         compilation_contexts,
-        HashMap::new(),
+        HashMap::default(),
         global_symbols,
         crate::testing::TestSemanticFacts::default(),
     )
@@ -1878,7 +1878,7 @@ fn collect_method_hierarchy_semantics(
 fn collect_property_family_semantics(
     checker: &Checker<'_>,
 ) -> HashMap<Span, PropertyFamilySemanticInfo> {
-    let mut families = HashMap::<Span, PropertyFamilySemanticInfo>::new();
+    let mut families = HashMap::<Span, PropertyFamilySemanticInfo>::default();
     for (parameter_span, parameter) in &checker.constructor_parameters {
         let ConstructorParameterSemanticRole::InheritedPropertyOverride {
             declaring_class,
@@ -1936,7 +1936,7 @@ fn collect_class_hierarchy_semantics(
             });
             let mut ancestors = Vec::new();
             let mut current = class.parent.as_ref().map(|parent| parent.name.as_str());
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             while let Some(name) = current {
                 if !visited.insert(name) {
                     break;
@@ -1965,7 +1965,7 @@ fn collect_class_hierarchy_semantics(
 
 fn collect_concrete_instances(program: &Program, checker: &mut Checker<'_>) {
     checker.check_generic_pointee_arguments();
-    let mut expanded_nominals = HashSet::new();
+    let mut expanded_nominals = HashSet::default();
     loop {
         let previous_count = checker.class_instantiations.len() + checker.enum_instantiations.len();
         collect_callable_nominal_instantiations(program, checker);
@@ -2592,7 +2592,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
 
     let mut instances = Vec::new();
     let mut parents = Vec::new();
-    let mut ids = HashMap::new();
+    let mut ids = HashMap::default();
 
     for (declaration, (function, class)) in &declarations {
         if !function.type_params.is_empty() {
@@ -2601,7 +2601,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
         match class {
             None => {
                 enqueue_callable_instance(
-                    SemanticCallableInstance::new(*declaration, HashMap::new()),
+                    SemanticCallableInstance::new(*declaration, HashMap::default()),
                     None,
                     &mut instances,
                     &mut parents,
@@ -2611,7 +2611,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
             }
             Some(class) if class.type_params.is_empty() => {
                 enqueue_callable_instance(
-                    SemanticCallableInstance::new(*declaration, HashMap::new()),
+                    SemanticCallableInstance::new(*declaration, HashMap::default()),
                     None,
                     &mut instances,
                     &mut parents,
@@ -2678,7 +2678,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
         let body = callable_contracts::BodyInstance::new(
             CallableBodyProgram::Expanded(program),
             *span,
-            HashMap::new(),
+            HashMap::default(),
             &checker.composition,
         );
         let (targets, interface) =
@@ -3881,126 +3881,126 @@ impl<'program> Checker<'program> {
             source_semantic_contexts,
             global_symbols,
             test_semantics,
-            assertions: HashMap::new(),
-            assertion_completions: HashMap::new(),
-            classes: HashMap::new(),
+            assertions: HashMap::default(),
+            assertion_completions: HashMap::default(),
+            classes: HashMap::default(),
             contracts: contracts::ContractFacts::default(),
             composition: crate::trait_composition::CompositionPlan::default(),
-            interface_definitions: HashMap::new(),
-            interface_requirements: HashMap::new(),
-            constrained_receivers: HashMap::new(),
-            class_member_lookups: HashMap::new(),
-            enums: HashMap::new(),
-            enum_instances: HashMap::new(),
+            interface_definitions: HashMap::default(),
+            interface_requirements: HashMap::default(),
+            constrained_receivers: HashMap::default(),
+            class_member_lookups: HashMap::default(),
+            enums: HashMap::default(),
+            enum_instances: HashMap::default(),
             enum_metadata_dirty: true,
-            functions: HashMap::new(),
-            function_signatures: HashMap::new(),
+            functions: HashMap::default(),
+            function_signatures: HashMap::default(),
             types: TypeRegistry::new(),
             diagnostics: Vec::new(),
             foreign: foreign_checks::ForeignState::default(),
-            integer_expression_types: HashMap::new(),
-            float_expression_types: HashMap::new(),
-            expression_types: HashMap::new(),
-            shared_construction_types: HashMap::new(),
-            collection_construction_types: HashMap::new(),
-            mixed_box_plans: HashMap::new(),
-            enum_case_values: HashMap::new(),
-            enum_case_constructions: HashMap::new(),
-            type_test_types: HashMap::new(),
-            matches: HashMap::new(),
-            whens: HashMap::new(),
-            constant_conditions: HashMap::new(),
+            integer_expression_types: HashMap::default(),
+            float_expression_types: HashMap::default(),
+            expression_types: HashMap::default(),
+            shared_construction_types: HashMap::default(),
+            collection_construction_types: HashMap::default(),
+            mixed_box_plans: HashMap::default(),
+            enum_case_values: HashMap::default(),
+            enum_case_constructions: HashMap::default(),
+            type_test_types: HashMap::default(),
+            matches: HashMap::default(),
+            whens: HashMap::default(),
+            constant_conditions: HashMap::default(),
             dead_branches: Vec::new(),
             reach_sites: Vec::new(),
-            given_preludes: HashMap::new(),
-            call_targets: HashMap::new(),
-            method_call_targets: HashMap::new(),
-            static_member_targets: HashMap::new(),
-            static_receiver_types: HashMap::new(),
-            generic_call_specializations: HashMap::new(),
-            constrained_display_calls: HashSet::new(),
-            display_conversion_sites: HashSet::new(),
-            core_operation_calls: HashMap::new(),
+            given_preludes: HashMap::default(),
+            call_targets: HashMap::default(),
+            method_call_targets: HashMap::default(),
+            static_member_targets: HashMap::default(),
+            static_receiver_types: HashMap::default(),
+            generic_call_specializations: HashMap::default(),
+            constrained_display_calls: HashSet::default(),
+            display_conversion_sites: HashSet::default(),
+            core_operation_calls: HashMap::default(),
             symbolic_collection_keys: Vec::new(),
-            pending_generic_calls: HashMap::new(),
-            stated_type_arguments: HashMap::new(),
-            pending_enum_constructions: HashMap::new(),
-            pending_availability_calls: HashMap::new(),
+            pending_generic_calls: HashMap::default(),
+            stated_type_arguments: HashMap::default(),
+            pending_enum_constructions: HashMap::default(),
+            pending_availability_calls: HashMap::default(),
             pending_relational_comparisons: Vec::new(),
-            declared_class_conformance_cache: HashMap::new(),
-            declared_conformance_types: HashMap::new(),
+            declared_class_conformance_cache: HashMap::default(),
+            declared_conformance_types: HashMap::default(),
             type_parameter_scopes: Vec::new(),
             nominal_condition_scopes: Vec::new(),
             nominal_identity_depth: 0,
             pending_condition_type_checks: Vec::new(),
             pending_class_conformance_checks: Vec::new(),
-            callable_coherence_obligations: HashMap::new(),
+            callable_coherence_obligations: HashMap::default(),
             contract_type_depth: 0,
-            checking_type_constraints: HashSet::new(),
-            class_instantiations: HashSet::new(),
-            enum_instantiations: HashSet::new(),
-            nominal_instantiation_parents: HashMap::new(),
-            nominal_instantiation_templates: HashMap::new(),
-            callable_nominal_instantiation_templates: HashMap::new(),
+            checking_type_constraints: HashSet::default(),
+            class_instantiations: HashSet::default(),
+            enum_instantiations: HashSet::default(),
+            nominal_instantiation_parents: HashMap::default(),
+            nominal_instantiation_templates: HashMap::default(),
+            callable_nominal_instantiation_templates: HashMap::default(),
             instantiation_declaration: None,
             instantiation_condition: None,
             callable_instances: Vec::new(),
             generic_call_graph: GenericCallGraph::default(),
-            method_receiver_types: HashMap::new(),
+            method_receiver_types: HashMap::default(),
             current_callable: None,
-            integer_literals: HashMap::new(),
-            negative_integer_literals: HashMap::new(),
-            negated_integer_literal_operands: HashSet::new(),
+            integer_literals: HashMap::default(),
+            negative_integer_literals: HashMap::default(),
+            negated_integer_literal_operands: HashSet::default(),
             const_evaluation,
-            parameter_defaults: HashMap::new(),
-            override_roots: HashMap::new(),
-            overridden_declarations: HashMap::new(),
-            constructor_parameters: HashMap::new(),
-            foreach_loops: HashMap::new(),
+            parameter_defaults: HashMap::default(),
+            override_roots: HashMap::default(),
+            overridden_declarations: HashMap::default(),
+            constructor_parameters: HashMap::default(),
+            foreach_loops: HashMap::default(),
             flow_facts: crate::narrowing::analyze_program(program),
-            contextual_expression_types: HashMap::new(),
+            contextual_expression_types: HashMap::default(),
             when_contexts: Vec::new(),
             active_loop_depth: 0,
             finalizer_boundaries: Vec::new(),
             effect_scopes: Vec::new(),
-            effect_site_sources: HashMap::new(),
+            effect_site_sources: HashMap::default(),
             effect_regions: executable_effects::Regions::default(),
-            unscoped_automatic_effects: HashMap::new(),
-            class_initializer_effects: HashMap::new(),
-            callable_observed_checked_effects: HashMap::new(),
-            callable_observed_reach_effects: HashMap::new(),
-            closure_reach_effects: HashMap::new(),
-            callable_declared_checked_effects: HashMap::new(),
-            callable_dependencies: HashMap::new(),
-            exact_method_calls: HashSet::new(),
+            unscoped_automatic_effects: HashMap::default(),
+            class_initializer_effects: HashMap::default(),
+            callable_observed_checked_effects: HashMap::default(),
+            callable_observed_reach_effects: HashMap::default(),
+            closure_reach_effects: HashMap::default(),
+            callable_declared_checked_effects: HashMap::default(),
+            callable_dependencies: HashMap::default(),
+            exact_method_calls: HashSet::default(),
             ambient_effect_seed: callable_contracts::AmbientProfiles::default(),
             ambient_reach_seed: callable_contracts::AmbientProfiles::default(),
-            callback_ambient_effect_seed: HashMap::new(),
-            return_borrow_seed: HashMap::new(),
-            specialized_return_borrow_seed: HashMap::new(),
+            callback_ambient_effect_seed: HashMap::default(),
+            return_borrow_seed: HashMap::default(),
+            specialized_return_borrow_seed: HashMap::default(),
             retained_source_seed: None,
-            retained_callable_seed: HashMap::new(),
-            generated_test_effect_seed: HashMap::new(),
-            callable_effective_checked_effects: HashMap::new(),
-            checked_effect_sites: HashMap::new(),
-            throw_error_types: HashMap::new(),
-            try_uncovered_effects: HashMap::new(),
-            catch_error_types: HashMap::new(),
-            catch_coverage: HashMap::new(),
-            function_types_by_span: HashMap::new(),
+            retained_callable_seed: HashMap::default(),
+            generated_test_effect_seed: HashMap::default(),
+            callable_effective_checked_effects: HashMap::default(),
+            checked_effect_sites: HashMap::default(),
+            throw_error_types: HashMap::default(),
+            try_uncovered_effects: HashMap::default(),
+            catch_error_types: HashMap::default(),
+            catch_coverage: HashMap::default(),
+            function_types_by_span: HashMap::default(),
             binding_resolution: BindingResolution::default(),
-            binding_ids: HashMap::new(),
+            binding_ids: HashMap::default(),
             next_binding_id: 0,
             current_lexical_owner: LexicalOwner::TopLevel,
-            closures: HashMap::new(),
-            closure_types: HashMap::new(),
-            callable_value_calls: HashMap::new(),
-            assertion_callable_invocations: HashMap::new(),
-            list_algorithm_calls: HashMap::new(),
-            property_writes: HashMap::new(),
-            property_accessor_calls: HashMap::new(),
-            writable_object_paths: HashSet::new(),
-            member_receiver_access: HashMap::new(),
+            closures: HashMap::default(),
+            closure_types: HashMap::default(),
+            callable_value_calls: HashMap::default(),
+            assertion_callable_invocations: HashMap::default(),
+            list_algorithm_calls: HashMap::default(),
+            property_writes: HashMap::default(),
+            property_accessor_calls: HashMap::default(),
+            writable_object_paths: HashSet::default(),
+            member_receiver_access: HashMap::default(),
             allow_terminal_assertion: false,
             attributes: AttributeSemanticInfo::default(),
             active_closures: Vec::new(),
@@ -4144,7 +4144,7 @@ impl<'program> Checker<'program> {
 
     fn check_attributes(&mut self) {
         let attachments = self.program.attributes.clone();
-        let mut schemas = HashMap::<String, AttributeSchemaDraft>::new();
+        let mut schemas = HashMap::<String, AttributeSchemaDraft>::default();
         for name in ["Attribute", "Test", "PHPExport"] {
             let schema = AttributeClassSchema {
                 identity: AttributeClassIdentity::CompilerKnown(name.to_string()),
@@ -4350,7 +4350,7 @@ impl<'program> Checker<'program> {
                 param.span,
                 Some(class_decl.name.as_str()),
             );
-            if !self.attribute_metadata_type_is_compatible(ty, &mut HashSet::new()) {
+            if !self.attribute_metadata_type_is_compatible(ty, &mut HashSet::default()) {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E0692",
@@ -4968,7 +4968,7 @@ impl<'program> Checker<'program> {
     }
 
     fn inferred_ambient_effects(&self) -> callable_contracts::AmbientProfiles {
-        let mut ambient = HashMap::<Span, Vec<ResolvedType>>::new();
+        let mut ambient = HashMap::<Span, Vec<ResolvedType>>::default();
         for (callable, effects) in self
             .callable_declared_checked_effects
             .iter()
@@ -5007,7 +5007,7 @@ impl<'program> Checker<'program> {
     }
 
     fn escaping_ambient_effects(&self) -> callable_contracts::AmbientProfiles {
-        let mut ambient = HashMap::<Span, Vec<ResolvedType>>::new();
+        let mut ambient = HashMap::<Span, Vec<ResolvedType>>::default();
         for (callable, effects) in self
             .callable_declared_checked_effects
             .iter()
@@ -5267,18 +5267,18 @@ impl<'program> Checker<'program> {
                             constraints: param.constraints.clone(),
                         })
                         .collect(),
-                    properties: HashMap::new(),
-                    static_properties: HashMap::new(),
-                    constants: HashMap::new(),
-                    methods: HashMap::new(),
-                    members: HashMap::new(),
+                    properties: HashMap::default(),
+                    static_properties: HashMap::default(),
+                    constants: HashMap::default(),
+                    methods: HashMap::default(),
+                    members: HashMap::default(),
                 },
             );
         }
     }
 
     fn collect_classes(&mut self) {
-        let mut processed = HashSet::new();
+        let mut processed = HashSet::default();
         let declarations = self
             .program
             .items
@@ -5330,11 +5330,11 @@ impl<'program> Checker<'program> {
                         constraints: param.constraints.clone(),
                     })
                     .collect(),
-                properties: HashMap::new(),
-                static_properties: HashMap::new(),
-                constants: HashMap::new(),
-                methods: HashMap::new(),
-                members: HashMap::new(),
+                properties: HashMap::default(),
+                static_properties: HashMap::default(),
+                constants: HashMap::default(),
+                methods: HashMap::default(),
+                members: HashMap::default(),
             };
 
             for member in &class_decl.members {
@@ -5418,7 +5418,7 @@ impl<'program> Checker<'program> {
                                     ),
                                     return_borrow: signature.return_borrow,
                                     is_static: method.is_static,
-                                    enclosing_type_bindings: HashMap::new(),
+                                    enclosing_type_bindings: HashMap::default(),
                                     type_params: signature.type_params,
                                     params: signature.params,
                                     return_ty: signature.return_ty,
@@ -5490,9 +5490,9 @@ impl<'program> Checker<'program> {
             }
         }
 
-        let mut reported_cycles = HashSet::new();
+        let mut reported_cycles = HashSet::default();
         for declaration in &declarations {
-            let mut positions = HashMap::<String, usize>::new();
+            let mut positions = HashMap::<String, usize>::default();
             let mut chain = Vec::<String>::new();
             let mut current = declaration.name.clone();
             loop {
@@ -6305,7 +6305,7 @@ impl<'program> Checker<'program> {
                         .collect(),
                     backing_type: None,
                     cases: Vec::new(),
-                    case_by_name: HashMap::new(),
+                    case_by_name: HashMap::default(),
                     capabilities: EnumCapabilities {
                         copy: true,
                         trivial_copy: true,
@@ -6319,7 +6319,7 @@ impl<'program> Checker<'program> {
             );
         }
 
-        let mut processed = HashSet::new();
+        let mut processed = HashSet::default();
         for declaration in declarations {
             if !processed.insert(declaration.name.clone()) {
                 continue;
@@ -6388,7 +6388,7 @@ impl<'program> Checker<'program> {
                 }
             });
 
-            let mut backing_values = HashSet::new();
+            let mut backing_values = HashSet::default();
             let declared_case_names = declaration
                 .cases
                 .iter()
@@ -6423,7 +6423,7 @@ impl<'program> Checker<'program> {
                     }
                     self.diagnostics.push(diagnostic);
                 }
-                let mut field_names = HashSet::new();
+                let mut field_names = HashSet::default();
                 let payload = case
                     .payload
                     .iter()
@@ -6556,10 +6556,10 @@ impl<'program> Checker<'program> {
             .cloned()
             .map(|definition| (definition.source_type.clone(), definition))
             .collect::<HashMap<_, _>>();
-        let mut states = HashMap::new();
+        let mut states = HashMap::default();
         let mut stack = Vec::new();
-        let mut recursive = HashSet::new();
-        let mut reported_cycles = HashSet::new();
+        let mut recursive = HashSet::default();
+        let mut reported_cycles = HashSet::default();
         let mut diagnostics = Vec::new();
         for source_type in definitions.keys() {
             detect_inline_enum_cycles(
@@ -6631,7 +6631,7 @@ impl<'program> Checker<'program> {
             }
         }
 
-        let mut layouts = HashMap::<EnumType<TypeId>, EnumLayout>::new();
+        let mut layouts = HashMap::<EnumType<TypeId>, EnumLayout>::default();
         loop {
             let mut changed = false;
             for definition in definitions.values() {
@@ -6803,11 +6803,9 @@ impl<'program> Checker<'program> {
             return;
         }
         // Declaration shape is checked even when a conformance condition is false.
-        if class_decl
-            .implements
-            .iter()
-            .any(|ty| self.interface_declares_ancestor(&ty.ty.name, "Error", &mut HashSet::new()))
-        {
+        if class_decl.implements.iter().any(|ty| {
+            self.interface_declares_ancestor(&ty.ty.name, "Error", &mut HashSet::default())
+        }) {
             self.check_error_interface(class_decl, info);
         }
 
@@ -7447,7 +7445,7 @@ impl<'program> Checker<'program> {
     }
 
     fn check_type_parameter_declarations(&mut self, params: &[TypeParamDecl], owner: &str) {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         self.type_parameter_scopes
             .push(type_parameter_scope(params));
         for param in params {
@@ -7572,7 +7570,7 @@ impl<'program> Checker<'program> {
             .items
             .iter()
             .flat_map(|item| match item {
-                Item::Function(function) => vec![(function.clone(), None, HashMap::new())],
+                Item::Function(function) => vec![(function.clone(), None, HashMap::default())],
                 Item::Class(class) => class
                     .members
                     .iter()
@@ -7624,7 +7622,7 @@ impl<'program> Checker<'program> {
                 })
                 .collect::<HashMap<_, _>>()
         } else {
-            HashMap::new()
+            HashMap::default()
         };
 
         for _ in 0..(callables.len() + self.composition.callable_templates.len()).max(1) {
@@ -7683,7 +7681,7 @@ impl<'program> Checker<'program> {
                 let calls = if checked_bodies {
                     self.checked_return_borrow_calls(function, &scopes, method_context.as_ref())
                 } else {
-                    HashMap::new()
+                    HashMap::default()
                 };
                 let inferred = if let Some(graph) = graphs.get(&function.span) {
                     crate::ownership::function_return_borrow_with_bindings(
@@ -8012,7 +8010,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> HashMap<Span, crate::ownership::ReturnBorrowLookup> {
-        let mut calls = HashMap::new();
+        let mut calls = HashMap::default();
         if let Some(body) = function.body.as_block() {
             crate::ast::visit::block(body, &mut |expression| {
                 if self.owned_copy_interface_erasure(expression.span(), Clone::clone) {
@@ -11364,7 +11362,7 @@ impl<'program> Checker<'program> {
         }
 
         if grouped {
-            let mut names = HashMap::<&str, Span>::new();
+            let mut names = HashMap::<&str, Span>::default();
             for binding in &decl.bindings {
                 if let Some(original) = names.insert(&binding.name, binding.span) {
                     self.diagnostics.push(
@@ -14587,8 +14585,8 @@ impl<'program> Checker<'program> {
         let mut closure_scopes = outer_scopes.clone();
         closure_scopes.push();
         let mut captures = Vec::new();
-        let mut capture_by_environment = HashMap::new();
-        let mut seen_sources = HashMap::<BindingId, Span>::new();
+        let mut capture_by_environment = HashMap::default();
+        let mut seen_sources = HashMap::<BindingId, Span>::default();
 
         if let Some(clause) = &closure.captures {
             for capture in &clause.captures {
@@ -14811,7 +14809,7 @@ impl<'program> Checker<'program> {
             captures,
             capture_by_environment,
             authored_captures: seen_sources,
-            missing: HashMap::new(),
+            missing: HashMap::default(),
         });
         let receiver_capture = closure_scopes.lookup("this").cloned().filter(|binding| {
             binding.owner == LexicalOwner::Closure(closure_id)
@@ -15057,7 +15055,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> Option<FunctionReturnBorrow> {
-        let mut seen_type_parameters = HashSet::new();
+        let mut seen_type_parameters = HashSet::default();
         let type_params = self
             .type_parameter_scopes
             .iter()
@@ -15577,9 +15575,9 @@ impl<'program> Checker<'program> {
         let mut result_ty = expected;
         let mut seen_default = false;
         let mut default_span = None;
-        let mut seen_enum_cases = HashSet::new();
+        let mut seen_enum_cases = HashSet::default();
         let mut seen_constants = Vec::new();
-        let mut seen_types = HashSet::new();
+        let mut seen_types = HashSet::default();
         let mut seen_null = false;
         let mut shape_valid = true;
 
@@ -16338,7 +16336,7 @@ impl<'program> Checker<'program> {
                         );
                         *shape_valid = false;
                     }
-                    let mut names = HashSet::new();
+                    let mut names = HashSet::default();
                     for (binding, field) in authored_bindings.iter().zip(payload.iter()) {
                         if !names.insert(binding.name.clone()) {
                             self.diagnostics.push(
@@ -17487,7 +17485,7 @@ impl<'program> Checker<'program> {
         // (Decision 0148 sections 6 and 9); pointers and boundary values do.
         if let Some(foreign) = [left_ty, right_ty].into_iter().find(|ty| {
             matches!(self.types.kind(*ty), TypeKind::Foreign(_))
-                && !semantic_type_capabilities(&self.types, *ty, &HashMap::new()).equality
+                && !semantic_type_capabilities(&self.types, *ty, &HashMap::default()).equality
         }) {
             let display = self.types.display(foreign);
             self.diagnostics.push(
@@ -18115,7 +18113,7 @@ impl<'program> Checker<'program> {
     fn specialized_ancestor_types(&mut self, class: &ClassType<TypeId>) -> Vec<ClassType<TypeId>> {
         let mut ancestors = Vec::new();
         let mut current = class.clone();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while visited.insert(current.name.clone()) {
             let Some(parent) = self.specialized_parent_type(&current) else {
                 break;
@@ -18172,7 +18170,7 @@ impl<'program> Checker<'program> {
         name: &str,
     ) -> Option<(ClassType<TypeId>, MemberDeclaration)> {
         let mut current = Some(parent.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -20642,7 +20640,7 @@ impl<'program> Checker<'program> {
                 index,
             },
         );
-        self.begin_enum_construction(definition, &case.name, access.span, HashMap::new());
+        self.begin_enum_construction(definition, &case.name, access.span, HashMap::default());
     }
 
     fn check_enum_case_call(
@@ -21354,7 +21352,7 @@ impl<'program> Checker<'program> {
             method_context,
             function.return_ty,
             function.declaration,
-            &HashMap::new(),
+            &HashMap::default(),
         );
         let return_ty = self.substitute_type(function.return_ty, &bindings);
         let params = function
@@ -22233,7 +22231,7 @@ impl<'program> Checker<'program> {
     ) -> Option<(ClassType<TypeId>, PropertyInfo)> {
         let requested_class = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -22257,7 +22255,7 @@ impl<'program> Checker<'program> {
     ) -> Option<(ClassType<TypeId>, MethodInfo)> {
         let requested_class = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -22311,7 +22309,7 @@ impl<'program> Checker<'program> {
     ) -> Option<(ClassType<TypeId>, MethodInfo)> {
         let requested_class = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -22338,7 +22336,7 @@ impl<'program> Checker<'program> {
     ) -> Option<(ClassType<TypeId>, StaticMemberInfo)> {
         let requested_class = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -22399,7 +22397,7 @@ impl<'program> Checker<'program> {
                     .any(|constraint| constraint.name == required)
             }) || self.nominal_condition_scopes.iter().flatten().any(|step| {
                 matches!(self.types.kind(step.query.subject), TypeKind::TypeParameter(name) if name == parameter)
-                    && self.interface_declares_ancestor(&step.query.interface.name, required, &mut HashSet::new())
+                    && self.interface_declares_ancestor(&step.query.interface.name, required, &mut HashSet::default())
             })
     }
 
@@ -23399,7 +23397,7 @@ impl<'program> Checker<'program> {
             arguments,
             span,
             &mut caller,
-            &mut HashSet::new(),
+            &mut HashSet::default(),
         );
         if valid && self.classes.contains_key(name) {
             self.defer_class_conformance_check(ClassType::new(name, arguments.to_vec()), &caller);
@@ -23463,7 +23461,7 @@ impl<'program> Checker<'program> {
             None,
             span,
             &mut caller,
-            &mut HashSet::new(),
+            &mut HashSet::default(),
         )
     }
 

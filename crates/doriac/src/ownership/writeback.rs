@@ -69,7 +69,7 @@ impl Analysis {
         classes: &[crate::semantics::ClassSemanticInfo],
         composition: &crate::trait_composition::CompositionPlan,
     ) -> Self {
-        let mut parameters = HashMap::new();
+        let mut parameters = HashMap::default();
         let mut index = |function: &ast::FunctionDecl| {
             parameters.insert(
                 function.span,
@@ -905,7 +905,7 @@ impl Checker<'_> {
         site: Span,
         signature: &Signature,
     ) -> HashMap<String, ResolvedType> {
-        let mut substitutions = HashMap::new();
+        let mut substitutions = HashMap::default();
         if let Some(crate::semantics::CallableTarget::Method { class_type, .. }) =
             self.call_targets.get(&site).or_else(|| {
                 self.property_accessor_calls

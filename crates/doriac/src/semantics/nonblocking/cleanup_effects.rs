@@ -71,7 +71,7 @@ impl Checker<'_> {
         }
         for release in &cleanup.releases {
             let mut effects = Effects::default();
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             for value in &release.values {
                 self.released_value_effects(cleanup, *value, &mut visited, &mut effects);
             }
@@ -109,7 +109,7 @@ impl Checker<'_> {
                         self.drop_effects(
                             &self.types.resolved(property.ty),
                             Value::Property(*declaration),
-                            &mut HashSet::new(),
+                            &mut HashSet::default(),
                             &mut effects,
                         );
                     }
@@ -129,7 +129,7 @@ impl Checker<'_> {
                     self.drop_effects(
                         &capture.source_type,
                         Value::Binding(capture.source_binding_id),
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                         &mut effects,
                     );
                 }
@@ -211,7 +211,7 @@ impl Checker<'_> {
             return;
         }
         let source = value.source.into();
-        self.drop_effects(&value.ty, source, &mut HashSet::new(), effects);
+        self.drop_effects(&value.ty, source, &mut HashSet::default(), effects);
     }
 
     pub(super) fn blocking_specializations(
@@ -278,7 +278,7 @@ impl Checker<'_> {
             };
         }
         if !generic_owner {
-            return vec![HashMap::new()];
+            return vec![HashMap::default()];
         }
         bindings
     }

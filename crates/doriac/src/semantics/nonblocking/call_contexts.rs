@@ -115,15 +115,15 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
         checker,
         graph,
         contexts: Vec::new(),
-        instances: HashMap::new(),
-        parameters: HashMap::new(),
+        instances: HashMap::default(),
+        parameters: HashMap::default(),
         flows: Flows::default(),
-        origins: HashMap::new(),
-        unknown: HashSet::new(),
-        edges: HashSet::new(),
-        cleanups: HashSet::new(),
-        packed_fields: HashSet::new(),
-        unpacked_fields: HashSet::new(),
+        origins: HashMap::default(),
+        unknown: HashSet::default(),
+        edges: HashSet::default(),
+        cleanups: HashSet::default(),
+        packed_fields: HashSet::default(),
+        unpacked_fields: HashSet::default(),
         roots,
     };
     for (owner, body) in &graph.bodies {
@@ -167,7 +167,7 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
             BodyInstance::new(
                 checker.callable_body_program,
                 declaration,
-                HashMap::new(),
+                HashMap::default(),
                 &checker.composition,
             )
             .declaration
@@ -189,10 +189,10 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
             solver.propagate();
         }
     }
-    let mut known_callback_targets = HashMap::<Span, HashSet<Span>>::new();
+    let mut known_callback_targets = HashMap::<Span, HashSet<Span>>::default();
     let mut callback_captures =
-        HashMap::<Span, Vec<crate::ownership::CallbackCaptureTarget>>::new();
-    let mut unknown_calls = HashSet::new();
+        HashMap::<Span, Vec<crate::ownership::CallbackCaptureTarget>>::default();
+    let mut unknown_calls = HashSet::default();
     for context in 0..solver.contexts.len() {
         let owner = solver.contexts[context].body;
         for call in graph.calls.iter().filter(|call| call.owner == owner) {
@@ -261,9 +261,10 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
             break;
         }
     }
-    let mut blockers = HashMap::new();
-    let mut callback_values = HashMap::<Span, Vec<crate::ownership::CallbackCaptureTarget>>::new();
-    let mut unknown_values = HashSet::new();
+    let mut blockers = HashMap::default();
+    let mut callback_values =
+        HashMap::<Span, Vec<crate::ownership::CallbackCaptureTarget>>::default();
+    let mut unknown_values = HashSet::default();
     // Expose the same solved origins for function-valued arguments, not only
     // their eventual invocation sites. Formal inputs stay symbolic in ownership.
     for (value, owner) in &graph.owners {
@@ -362,7 +363,7 @@ impl Solver<'_, '_> {
     ) -> Vec<crate::ownership::CallbackCapturePlace> {
         use crate::ownership::{CallbackCapturePlace, CallbackCaptureSource};
         let mut pending = vec![captured];
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(value) = pending.pop() {
             if !visited.insert(value) {
                 continue;
@@ -458,7 +459,7 @@ impl Solver<'_, '_> {
                     })
                     .collect(),
                 Roots::Executable => self.checker.blocking_specializations(effective),
-                Roots::AuthoredContract => vec![HashMap::new()],
+                Roots::AuthoredContract => vec![HashMap::default()],
             };
             for bindings in specializations {
                 let instance = BodyInstance::new(
@@ -607,7 +608,7 @@ impl Solver<'_, '_> {
                 let ty = self.contexts[index].instance.substitute(ty);
                 let mut effects = cleanup_effects::Effects::default();
                 self.checker
-                    .drop_effects(&ty, *value, &mut HashSet::new(), &mut effects);
+                    .drop_effects(&ty, *value, &mut HashSet::default(), &mut effects);
                 self.cleanup_effects(index, index, *site, &effects);
             }
         }
@@ -722,7 +723,7 @@ impl Solver<'_, '_> {
             .expression_types
             .get(&call.site)
             .map(|ty| self.contexts[caller].instance.substitute(ty));
-        if result.is_none_or(|ty| self.holds_callable(&ty, &mut HashSet::new())) {
+        if result.is_none_or(|ty| self.holds_callable(&ty, &mut HashSet::default())) {
             return true;
         }
         self.parameters[&body].iter().any(|binding| {
@@ -732,7 +733,9 @@ impl Solver<'_, '_> {
                         .source_type
                         .as_ref()
                 })
-                .is_none_or(|ty| self.holds_callable(&instance.substitute(ty), &mut HashSet::new()))
+                .is_none_or(|ty| {
+                    self.holds_callable(&instance.substitute(ty), &mut HashSet::default())
+                })
         })
     }
 
@@ -813,7 +816,7 @@ impl Solver<'_, '_> {
         if environment.is_some() {
             return outer.substitutions.clone();
         }
-        let mut bindings = HashMap::new();
+        let mut bindings = HashMap::default();
         let target = self.checker.call_targets.get(&call.site).or_else(|| {
             self.checker
                 .property_accessor_calls
@@ -884,7 +887,7 @@ impl Solver<'_, '_> {
     fn propagate(&mut self) {
         // Each pass visits only the calls owned by a context's body.
         let graph = self.graph;
-        let mut calls_by_owner = HashMap::<Span, Vec<&Call>>::new();
+        let mut calls_by_owner = HashMap::<Span, Vec<&Call>>::default();
         for call in &graph.calls {
             calls_by_owner.entry(call.owner).or_default().push(call);
         }
@@ -916,7 +919,7 @@ impl Solver<'_, '_> {
                                 &BodyInstance::new(
                                     self.checker.callable_body_program,
                                     *target,
-                                    HashMap::new(),
+                                    HashMap::default(),
                                     &self.checker.composition,
                                 )
                                 .declaration,
@@ -962,7 +965,7 @@ impl Solver<'_, '_> {
                             self.checker.drop_effects(
                                 &ty,
                                 value,
-                                &mut HashSet::new(),
+                                &mut HashSet::default(),
                                 &mut effects,
                             );
                         }
@@ -1016,7 +1019,7 @@ impl Solver<'_, '_> {
         // without inventing an unbounded stack of symbolic field paths. Each
         // aggregate's reachable extractions are found once, for every field
         // packed into it.
-        let mut extractions = HashMap::<ScopedValue, Vec<(ScopedValue, StoredField)>>::new();
+        let mut extractions = HashMap::<ScopedValue, Vec<(ScopedValue, StoredField)>>::default();
         for (source, target, field) in &self.unpacked_fields {
             extractions
                 .entry(*source)
@@ -1026,14 +1029,14 @@ impl Solver<'_, '_> {
                 self.unknown.insert(*target);
             }
         }
-        let mut packed = HashMap::<ScopedValue, Vec<(ScopedValue, &StoredField)>>::new();
+        let mut packed = HashMap::<ScopedValue, Vec<(ScopedValue, &StoredField)>>::default();
         for (value, aggregate, field) in &self.packed_fields {
             packed.entry(*aggregate).or_default().push((*value, field));
         }
         let mut found = Vec::new();
         for (aggregate, values) in &packed {
             let mut pending = vec![*aggregate];
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             while let Some(current) = pending.pop() {
                 if !seen.insert(current) {
                     continue;

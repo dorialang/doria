@@ -31,8 +31,9 @@ mod shared;
 mod values;
 mod views;
 
+use crate::collections::{HashMap, HashSet};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use super::diagnostic_sites::Sites;
 use super::{emit_php_string_literal, php_source_location};
@@ -278,7 +279,7 @@ impl<'a> Context<'a> {
                 .get(local.0)
                 .is_none_or(|local| !self.has_cleanup(&local.ty)),
             mir::Statement::DropClass { class, .. } => {
-                self.destructor_free(*class, &mut HashSet::new())
+                self.destructor_free(*class, &mut HashSet::default())
             }
             mir::Statement::DropFunction { local, .. } => function
                 .locals
@@ -366,7 +367,7 @@ impl<'a> Context<'a> {
                 self.collection_has_cleanup(*collection)
             }
             mir::Type::Class(class) | mir::Type::NullableClass(class) => {
-                !self.destructor_free(*class, &mut HashSet::new())
+                !self.destructor_free(*class, &mut HashSet::default())
             }
             mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) => {
                 ty.capabilities.needs_drop && !self.destructor_free_program()
@@ -509,8 +510,8 @@ function __doria_constructed(mixed $constructorResult, object $object): object
 /// Writes the program's declarations and entry from validated MIR.
 pub(super) fn emit(program: &mir::Program, sites: &RefCell<Sites>) -> Emit<ProgramText> {
     let names = Names::new(program)?;
-    let mut skipped = HashSet::new();
-    let mut direct_targets = HashMap::new();
+    let mut skipped = HashSet::default();
+    let mut direct_targets = HashMap::default();
     for function in &program.functions {
         if let Some(adapter) = function
             .method

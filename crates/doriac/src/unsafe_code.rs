@@ -1,7 +1,7 @@
 //! Unsafe code and the foreign function interface (Decision 0148): the
 //! checks that run once lowering knows the facts they read.
 
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 use crate::diagnostics::Diagnostic;
 
@@ -21,7 +21,7 @@ pub fn windows_last_error_off_windows(
     if target.operating_system == crate::c_layout::TargetOperatingSystem::Windows {
         return Vec::new();
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut diagnostics = Vec::new();
     for function in &program.functions {
         for block in &function.blocks {

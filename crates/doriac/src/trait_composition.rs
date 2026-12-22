@@ -1,6 +1,7 @@
 //! Compiler-owned trait expansion. Backends consume the checked final members.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::ast::transform::{Transform, Transformable};
 use crate::ast::*;
@@ -219,8 +220,8 @@ impl<'a> Composer<'a> {
                 ClassMember::Uses(uses) => {
                     for candidate in self.expand_uses(
                         uses,
-                        &HashMap::new(),
-                        &HashMap::new(),
+                        &HashMap::default(),
+                        &HashMap::default(),
                         &[],
                         &mut Vec::new(),
                     ) {
@@ -242,7 +243,7 @@ impl<'a> Composer<'a> {
             .filter(|member| !matches!(member, ClassMember::Uses(_)))
             .map(|member| (member_name(member).to_owned(), member))
             .collect();
-        let mut selected = HashMap::<String, Span>::new();
+        let mut selected = HashMap::<String, Span>::default();
         for entry in order {
             let candidate = match entry {
                 Ok(member) => {
@@ -271,7 +272,7 @@ impl<'a> Composer<'a> {
             let id = self.expansion_id();
             let mut member = candidate.member.clone();
             member.transform(&mut Instantiate {
-                substitutions: HashMap::new(),
+                substitutions: HashMap::default(),
                 expansion: Some(id),
             });
             self.record_condition(&member, candidate.condition.as_ref());
@@ -321,8 +322,8 @@ impl<'a> Composer<'a> {
             if let ClassMember::Uses(uses) = member {
                 candidates.extend(self.expand_uses(
                     uses,
-                    &HashMap::new(),
-                    &HashMap::new(),
+                    &HashMap::default(),
+                    &HashMap::default(),
                     &[],
                     &mut Vec::new(),
                 ));
@@ -335,7 +336,7 @@ impl<'a> Composer<'a> {
             let candidate = &candidates[index];
             let mut member = candidate.member.clone();
             member.transform(&mut Instantiate {
-                substitutions: HashMap::new(),
+                substitutions: HashMap::default(),
                 expansion: Some(self.expansion_id()),
             });
             self.record_condition(&member, candidate.condition.as_ref());
@@ -470,7 +471,7 @@ impl<'a> Composer<'a> {
             {
                 continue;
             }
-            let mut bindings = HashMap::new();
+            let mut bindings = HashMap::default();
             for (index, parameter) in declaration.type_params.iter().enumerate() {
                 if let Some(argument) = ty.type_argument(index) {
                     bindings.insert(parameter.name.clone(), argument.clone());
@@ -558,7 +559,7 @@ impl<'a> Composer<'a> {
             }
         }
         let mut candidates = unique;
-        let mut excluded = HashSet::new();
+        let mut excluded = HashSet::default();
         let mut aliases = Vec::new();
         if let Some(CompositionOwner::Class(class)) = self.current_owner {
             for (edge, candidate) in &candidates {
@@ -566,7 +567,7 @@ impl<'a> Composer<'a> {
                     if method.body.as_block().is_some() {
                         let mut method = method.clone();
                         method.transform(&mut Instantiate {
-                            substitutions: HashMap::new(),
+                            substitutions: HashMap::default(),
                             expansion: Some(self.expansion_id()),
                         });
                         self.plan.candidates.push(AdaptationCandidate {
@@ -749,7 +750,7 @@ fn same_origin(a: &Candidate, b: &Candidate) -> bool {
 }
 
 fn same_type(a: &TypeRef, b: &TypeRef) -> bool {
-    let bindings = HashMap::new();
+    let bindings = HashMap::default();
     match (
         crate::types::resolved_type_ref_with_substitutions(a, &bindings),
         crate::types::resolved_type_ref_with_substitutions(b, &bindings),

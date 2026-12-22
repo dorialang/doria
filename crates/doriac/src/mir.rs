@@ -332,13 +332,13 @@ impl Program {
     }
 
     pub(crate) fn carries_retained_sources(&self, ty: Type) -> bool {
-        self.carries_retained_sources_inner(ty, &mut std::collections::HashSet::new())
+        self.carries_retained_sources_inner(ty, &mut crate::collections::HashSet::default())
     }
 
     fn carries_retained_sources_inner(
         &self,
         ty: Type,
-        visited: &mut std::collections::HashSet<Type>,
+        visited: &mut crate::collections::HashSet<Type>,
     ) -> bool {
         if !visited.insert(ty) {
             return false;

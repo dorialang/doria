@@ -1,13 +1,13 @@
 //! Reachable callable specializations shared by native and compatibility lowering.
 
 use crate::class_layout::ClassId;
+use crate::collections::HashMap;
 use crate::diagnostics::{Diagnostic, DiagnosticResult};
 use crate::hir;
 pub(crate) use crate::semantics::InterfaceGenericCall;
 use crate::semantics::{GenericArgument, SemanticInfo};
 use crate::source::Span;
 use crate::types::{substitute_resolved_type, ClassType, ResolvedType};
-use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
@@ -384,7 +384,7 @@ pub(crate) fn collect_callable_instances(
     validate_witness_admissions(declarations, class_ids, semantic_info)?;
     let mut instances = Vec::new();
     let mut interface_calls = Vec::new();
-    let mut ids = HashMap::new();
+    let mut ids = HashMap::default();
     for (declaration, callable) in declarations.iter().enumerate() {
         if callable.function.type_params.is_empty() {
             if !callable_available(*callable, &[], semantic_info, callable.function.span)? {

@@ -142,7 +142,7 @@ impl Graph {
                 targets: targets.to_vec(),
                 callee: None,
                 arguments: arguments.to_vec(),
-                bindings: HashMap::new(),
+                bindings: HashMap::default(),
             });
         }
     }
@@ -153,7 +153,7 @@ impl Checker<'_> {
         &mut self,
         backing_fields: &HashMap<Span, crate::property_hooks::PropertyBackingField>,
     ) -> CallProvenance {
-        let mut requirements = HashMap::new();
+        let mut requirements = HashMap::default();
         let mut functions = Vec::new();
         let mut initializers = Vec::new();
         for item in &self.callable_body_program().items {
@@ -218,7 +218,7 @@ impl Checker<'_> {
                 let body = callable_contracts::BodyInstance::new(
                     self.callable_body_program,
                     declaration,
-                    HashMap::new(),
+                    HashMap::default(),
                     &self.composition,
                 );
                 requirements.insert(body.declaration, NonblockingRequirement::PendingTransfer);
@@ -427,7 +427,7 @@ impl Checker<'_> {
             .iter()
             .any(|call| call.callee.is_some())
         {
-            return HashMap::new();
+            return HashMap::default();
         }
         call_contexts::resolve_contracts(self, &provenance.graph).known_callback_targets
     }
@@ -445,7 +445,7 @@ impl Checker<'_> {
             .iter()
             .any(|call| call.callee.is_some())
         {
-            return (HashMap::new(), HashMap::new());
+            return (HashMap::default(), HashMap::default());
         }
         let resolution = call_contexts::resolve(self, &provenance.graph);
         (resolution.callback_captures, resolution.callback_values)
@@ -578,7 +578,7 @@ impl Checker<'_> {
                         return false;
                     }
                     let mut current = Some(name.as_str());
-                    let mut visited = HashSet::new();
+                    let mut visited = HashSet::default();
                     while let Some(name) = current {
                         if name == receiver.name {
                             return true;
@@ -669,7 +669,7 @@ impl Checker<'_> {
             return None;
         };
         let mut current = self.classes.get(&class.name)?;
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while visited.insert(current.declaration) {
             if let Some(property) = current.properties.get(name) {
                 return Some(property.declaration_span);
@@ -989,7 +989,7 @@ impl Checker<'_> {
                 targets: Vec::new(),
                 callee: Some(Value::Expression(call.callee_span)),
                 arguments: arguments.clone(),
-                bindings: HashMap::new(),
+                bindings: HashMap::default(),
             });
         }
         if let Some(call) = self.list_algorithm_calls.get(&span) {
@@ -1010,7 +1010,7 @@ impl Checker<'_> {
                 targets: Vec::new(),
                 callee: Some(Value::Expression(call.callback_span)),
                 arguments: callback_arguments,
-                bindings: HashMap::new(),
+                bindings: HashMap::default(),
             });
         }
     }

@@ -64,7 +64,7 @@ impl SourceTypes {
         contracts: &crate::semantics::contracts::ContractFacts,
     ) -> Self {
         let mut sources = Self {
-            enums: HashSet::new(),
+            enums: HashSet::default(),
             classes: classes
                 .iter()
                 .filter(|(name, borrowed, _)| {
@@ -272,8 +272,8 @@ impl Analysis {
             .filter(|(key, _)| !self.properties.contains_key(*key))
             .collect::<Vec<_>>();
         missing.sort_by(|left, right| left.0.cmp(right.0));
-        let mut classes = HashMap::<&str, crate::class_layout::ClassId>::new();
-        let mut indices = HashMap::<&str, usize>::new();
+        let mut classes = HashMap::<&str, crate::class_layout::ClassId>::default();
+        let mut indices = HashMap::<&str, usize>::default();
         for ((class, property), info) in missing {
             let next = usize::MAX - classes.len();
             let id = *classes
@@ -553,15 +553,15 @@ impl Checker<'_> {
             self.checked_effect_sites,
             self.catch_error_types,
             self.catch_coverage,
-            &HashSet::new(),
+            &HashSet::default(),
         );
         let actions = graph
             .nodes
             .iter()
             .map(|node| {
                 use crate::control_flow::NodeAction;
-                let mut uses = HashSet::new();
-                let mut definitions = HashSet::new();
+                let mut uses = HashSet::default();
+                let mut definitions = HashSet::default();
                 let mut excluded = Vec::<Span>::new();
                 let assignment = match &node.action {
                     NodeAction::Statement(Stmt::Assignment(assignment))
@@ -676,7 +676,7 @@ impl Checker<'_> {
                 break;
             }
         }
-        let mut sites = HashMap::<Span, HashSet<BindingId>>::new();
+        let mut sites = HashMap::<Span, HashSet<BindingId>>::default();
         for node in &graph.nodes {
             // Finalizers can appear along several edges. Releasing a loan at
             // their shared source site requires it to be dead on every edge.
@@ -927,7 +927,7 @@ impl Checker<'_> {
     }
 
     fn index_recursive_retained_calls(&mut self, program: &ast::Program) {
-        let mut graph = HashMap::<Span, HashSet<Span>>::new();
+        let mut graph = HashMap::<Span, HashSet<Span>>::default();
         let scopes = Scopes::default();
         let mut index = |function: &ast::FunctionDecl| {
             let Some(body) = function.body.as_block() else {
@@ -961,7 +961,7 @@ impl Checker<'_> {
         for (&caller, callees) in &graph {
             for &callee in callees {
                 let mut pending = vec![callee];
-                let mut visited = HashSet::new();
+                let mut visited = HashSet::default();
                 while let Some(next) = pending.pop() {
                     if next == caller {
                         self.retained.recursive_calls.insert((caller, callee));
@@ -2416,18 +2416,18 @@ mod tests {
                 declaration,
                 crate::trait_composition::CallableTemplate {
                     declaration: authored,
-                    bindings: HashMap::new(),
+                    bindings: HashMap::default(),
                     receiver: ResolvedType::TraitSelf("Owner".into()),
                 },
             );
         }
-        let summaries = HashMap::from([
+        let summaries = HashMap::from_iter([
             (opaque, RetainedCallableInfo::default()),
             (effective, RetainedCallableInfo::default()),
         ]);
         let mut analysis = Analysis::default();
         analysis.seed_callables(&summaries, &composition);
         assert_eq!(analysis.callables, summaries);
-        assert_eq!(analysis.analyzed_callables, HashSet::from([effective]));
+        assert_eq!(analysis.analyzed_callables, HashSet::from_iter([effective]));
     }
 }

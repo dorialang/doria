@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
 use crate::builtins::{is_reserved_intrinsic_name, Builtin};
@@ -299,7 +300,7 @@ pub fn call_readings(
     environment: Option<&NameResolutionEnvironment>,
 ) -> HashMap<Span, CallReading> {
     if program.call_candidates.is_empty() {
-        return HashMap::new();
+        return HashMap::default();
     }
     let mut resolver = Resolver::new(program, context);
     resolver.environment = environment;
@@ -710,12 +711,12 @@ impl<'a> Resolver<'a> {
                 .as_ref()
                 .map(|value| value.name.canonical()),
             declarations: BTreeMap::new(),
-            imports: HashMap::new(),
+            imports: HashMap::default(),
             diagnostics: Vec::new(),
             references: Vec::new(),
             type_parameter_scopes: Vec::new(),
             unresolved: Vec::new(),
-            external_causes: HashSet::new(),
+            external_causes: HashSet::default(),
             environment: None,
         }
     }
@@ -957,7 +958,7 @@ impl<'a> Resolver<'a> {
                 )
             })
             .collect::<HashMap<_, _>>();
-        let mut imported_targets = HashMap::<String, Span>::new();
+        let mut imported_targets = HashMap::<String, Span>::default();
         for declaration in &self.authored.imports {
             for entry in &declaration.entries {
                 let target = if let Some(prefix) = &declaration.prefix {

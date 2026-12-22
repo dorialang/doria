@@ -6,7 +6,7 @@
 //! initialization in the constructor is then left out, and a constructor
 //! the source does not declare is left out when nothing else remains.
 
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 use super::collections::Storage;
 use super::{Context, Emit};
@@ -15,7 +15,7 @@ use crate::mir::{self, ConstantExpression, ConstantOperator, FunctionId, Type};
 
 /// The properties PHP output declares with their default.
 pub(super) fn declared(program: &mir::Program) -> HashSet<PropertyId> {
-    let mut declared = HashSet::new();
+    let mut declared = HashSet::default();
     for class in &program.classes {
         let Some(constructor) = class.constructor.and_then(|id| program.functions.get(id.0)) else {
             continue;
@@ -42,7 +42,7 @@ pub(super) fn empty_constructors(
     program: &mir::Program,
     declared: &HashSet<PropertyId>,
 ) -> HashSet<FunctionId> {
-    let mut empty = HashSet::new();
+    let mut empty = HashSet::default();
     for class in &program.classes {
         if constructor_is_empty(program, class, declared) {
             empty.extend(class.constructor);

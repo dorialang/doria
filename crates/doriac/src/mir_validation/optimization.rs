@@ -150,7 +150,7 @@ pub(crate) fn optimization_facts_with_metrics(
                     facts
                 })
                 .collect();
-            let mut stack_classes = HashMap::new();
+            let mut stack_classes = HashMap::default();
             // Bound the total added frame, not each allocation independently. Large
             // objects and repeated allocations keep the existing heap path.
             let mut stack_bytes = 0_u32;
@@ -205,7 +205,7 @@ pub(crate) fn optimization_facts_with_metrics(
                     }
                 }
             }
-            let mut constructed_closures = HashSet::new();
+            let mut constructed_closures = HashSet::default();
             for block in &function.blocks {
                 for statement in &block.statements {
                     let accesses = collect_statement_class_local_accesses(statement);
@@ -389,7 +389,7 @@ fn root_effects(
     root: mir::LocalId,
     summaries: &[Vec<Effects>],
 ) -> Effects {
-    let mut roots = HashSet::from([root]);
+    let mut roots = HashSet::from_iter([root]);
     loop {
         let count = roots.len();
         for statement in function.blocks.iter().flat_map(|block| &block.statements) {

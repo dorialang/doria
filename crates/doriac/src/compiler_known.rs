@@ -9,13 +9,13 @@
 //! facts from here, so a new module is registered in one place.
 
 use crate::ast::Program;
+use crate::collections::HashMap;
 use crate::diagnostics::{Diagnostic, DiagnosticResult};
 use crate::names::{
     CompilationContext, CompilerKnownProvenance, CompilerSymbolIdentity, Edition,
     GlobalSymbolFacts, PackageIdentity, SourceIdentity,
 };
 use crate::source::{SourceFile, SourceId, Span};
-use std::collections::HashMap;
 
 /// A compiler-known module. Its declarations are ordinary Doria (or, for the
 /// synthetic I/O source, ordinary AST) that joins a program only when the

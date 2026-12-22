@@ -1,6 +1,7 @@
 //! Backend-independent structural and type validation for native MIR.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use crate::backend::BackendError;
 use crate::class_layout::{append_hidden_pointer, compute_class_layout, ClassId, FieldType};
@@ -193,7 +194,7 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
             )));
         }
     }
-    let mut class_specializations = HashSet::new();
+    let mut class_specializations = HashSet::default();
     for (index, class) in program.classes.iter().enumerate() {
         if !class_specializations.insert((
             &class.declaration_name,
@@ -366,9 +367,9 @@ fn validate_entry(program: &mir::Program, entry: &mir::Function) -> Result<(), B
 }
 
 fn validate_graph_metadata(program: &mir::Program) -> Result<(), BackendError> {
-    let mut source_ids = HashSet::new();
-    let mut source_identities = HashSet::new();
-    let mut packages = HashSet::new();
+    let mut source_ids = HashSet::default();
+    let mut source_identities = HashSet::default();
+    let mut packages = HashSet::default();
     for package in &program.packages {
         if !packages.insert(package.identity.clone()) {
             return Err(malformed_mir(format!(
@@ -515,8 +516,8 @@ fn validate_global_graph_facts(program: &mir::Program) -> Result<(), BackendErro
         .iter()
         .map(|package| (package.identity.clone(), package))
         .collect::<HashMap<_, _>>();
-    let mut declarations = HashMap::new();
-    let mut qualified_names = HashSet::new();
+    let mut declarations = HashMap::default();
+    let mut qualified_names = HashSet::default();
     for declaration in &program.global_symbols.declarations {
         let source = sources.get(&declaration.source_identity).ok_or_else(|| {
             malformed_mir(format!(
@@ -703,9 +704,9 @@ fn validate_closure_metadata(program: &mir::Program) -> Result<(), BackendError>
             )));
         }
         let field_count = layout.fields.len();
-        let mut logical = HashSet::new();
-        let mut physical = HashSet::new();
-        let mut environment_bindings = HashSet::new();
+        let mut logical = HashSet::default();
+        let mut physical = HashSet::default();
+        let mut environment_bindings = HashSet::default();
         for (field_index, field) in layout.fields.iter().enumerate() {
             if field.id != mir::ClosureEnvironmentFieldId(field_index)
                 || field.logical_index >= field_count
@@ -738,7 +739,7 @@ fn validate_closure_metadata(program: &mir::Program) -> Result<(), BackendError>
         }
     }
 
-    let mut closure_instances = HashSet::new();
+    let mut closure_instances = HashSet::default();
     for (index, descriptor) in program.closure_descriptors.iter().enumerate() {
         if descriptor.id != mir::ClosureDescriptorId(index) {
             return Err(malformed_mir(format!(
@@ -842,7 +843,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
                 "interface specialization table has an invalid identity",
             ));
         }
-        let mut ancestors = HashSet::new();
+        let mut ancestors = HashSet::default();
         for ancestor in &interface.ancestors {
             if *ancestor == interface.id || !ancestors.insert(*ancestor) {
                 return Err(malformed_mir("interface ancestry is cyclic or duplicated"));
@@ -869,7 +870,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
                 "interface declaration origins are duplicated",
             ));
         }
-        let mut methods = HashSet::new();
+        let mut methods = HashSet::default();
         for method in &interface.methods {
             if method.requirement_origins.is_empty() {
                 return Err(malformed_mir(
@@ -927,7 +928,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
             }
         }
     }
-    let mut implementations = HashSet::new();
+    let mut implementations = HashSet::default();
     for (index, table) in program.interface_vtables.iter().enumerate() {
         if table.id != mir::InterfaceVtableId(index)
             || !implementations.insert((table.implementing_type, table.interface))
@@ -1039,7 +1040,7 @@ fn validate_checked_effects(
     program: &mir::Program,
     effects: &[mir::CheckedEffect],
 ) -> Result<(), BackendError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for effect in effects {
         if !seen.insert(*effect) {
             return Err(malformed_mir("checked effect set contains a duplicate"));
@@ -1271,7 +1272,7 @@ fn validate_error_metadata(program: &mir::Program) -> Result<(), BackendError> {
 /// Each constant is declared once by its class or at top level, with a
 /// valid type and a value of that type.
 fn validate_constants(program: &mir::Program) -> Result<(), BackendError> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     for (index, constant) in program.constants.iter().enumerate() {
         if constant.id != mir::ConstantId(index) {
             return Err(malformed_mir(format!(
@@ -1689,7 +1690,7 @@ fn validate_class(
     if let Some(destructor) = class.destructor {
         validate_lifecycle(program, class.id, destructor, "destructor", true)?;
     }
-    let mut virtual_families = HashSet::new();
+    let mut virtual_families = HashSet::default();
     for (slot, entry) in class.virtual_methods.iter().enumerate() {
         if !virtual_families.insert(&entry.family)
             || !class_is_subtype(program, class.id, entry.family.owner)
@@ -2523,7 +2524,7 @@ fn validate_constructor_phase_cleanup(
         Phase::Own
     };
     let mut pending = VecDeque::from([(function.entry_block, initial)]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some((block_id, mut phase)) = pending.pop_front() {
         if !visited.insert((block_id, phase)) {
             continue;
@@ -2985,7 +2986,7 @@ fn validate_statement(
                     "payload binding arity does not match its case",
                 ));
             }
-            let mut unique_targets = HashSet::new();
+            let mut unique_targets = HashSet::default();
             for (target, field) in targets.iter().zip(&case_definition.payload) {
                 let target = local_in(function, *target)?;
                 let copy_payload_owned =
@@ -3038,7 +3039,7 @@ fn validate_statement(
             if arms.is_empty() {
                 return Err(malformed_mir("match result plan has no arm blocks"));
             }
-            let mut unique = HashSet::new();
+            let mut unique = HashSet::default();
             for arm in arms {
                 block_in(function, arm.binding)?;
                 if arm.binding == *merge || !unique.insert(arm.binding) {
@@ -3585,7 +3586,7 @@ fn validate_statement(
                     "grouped local assignment must contain at least two targets",
                 ));
             }
-            let mut unique = HashSet::with_capacity(targets.len());
+            let mut unique = HashSet::with_capacity_and_hasher(targets.len(), Default::default());
             let first = local_in(function, targets[0])?;
             if first.synthetic {
                 return Err(malformed_mir(
@@ -4545,7 +4546,7 @@ fn validate_statement(
                         "when result plan must include a head branch and mandatory else",
                     ));
                 }
-                let mut unique = HashSet::new();
+                let mut unique = HashSet::default();
                 for branch in &plan.branches {
                     block_in(function, *branch)?;
                     if *branch == plan.merge || !unique.insert(*branch) {
@@ -5371,7 +5372,7 @@ fn validate_terminator(
                     "Error dispatch does not own an Error carrier",
                 ));
             }
-            let mut descriptors = HashSet::new();
+            let mut descriptors = HashSet::default();
             for (descriptor, target) in cases {
                 error_descriptor_in(program, *descriptor)?;
                 block_in(function, *target)?;
@@ -5971,7 +5972,7 @@ fn validate_owned_file_local(
             })
             .expect("one close operation exists");
         let mut pending = analysis_terminator_targets(&closed.terminator, true);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(id) = pending.pop() {
             if !visited.insert(id) {
                 continue;
@@ -6178,8 +6179,8 @@ fn validate_indirect_arguments(
         program,
         "indirect call",
         &accesses,
-        &HashMap::new(),
-        &mut HashSet::new(),
+        &HashMap::default(),
+        &mut HashSet::default(),
     )?;
     match (definition.return_type, call.result) {
         (mir::ReturnType::Void, None) => {}
@@ -6911,7 +6912,7 @@ fn require_companion_pointer(
 /// for every parameter and its result, which its entry receives and returns
 /// under the target's C convention.
 fn validate_c_entries(program: &mir::Program) -> Result<(), BackendError> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::collections::HashSet::default();
     for id in &program.c_entries {
         let function = function_in(program, *id)?;
         if !seen.insert(*id) {
@@ -7281,8 +7282,8 @@ fn validate_rvalue(
         program,
         "rvalue",
         &accesses,
-        &HashMap::new(),
-        &mut HashSet::new(),
+        &HashMap::default(),
+        &mut HashSet::default(),
     )?;
     Ok(())
 }
@@ -11659,7 +11660,7 @@ fn infer_call_source_return_borrow(
         let roots = function
             .locals
             .iter()
-            .map(|local| HashSet::from([retained::Place::local(local.id)]))
+            .map(|local| HashSet::from_iter([retained::Place::local(local.id)]))
             .collect::<Vec<_>>();
         for place in retained::source_roots(program, source, &roots)? {
             merge_function_value_borrow(
@@ -14202,7 +14203,7 @@ fn collect_nullable_collection_class_local_accesses<'a>(
         mir::NullableCollectionExpression::Coalesce { left, right, .. } => {
             collect_nullable_collection_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_collection_expression_presence(left, &HashSet::new())
+                nullable_collection_expression_presence(left, &HashSet::default())
                     .map(|present| !present),
                 |accesses| {
                     collect_nullable_collection_class_local_accesses(right, accesses);
@@ -14519,7 +14520,8 @@ fn collect_inline_class_local_accesses<'a>(
         mir::InlineValueExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_inline_class_local_accesses(right, accesses);
                 },
@@ -14550,7 +14552,8 @@ fn collect_enum_class_local_accesses<'a>(
         mir::EnumExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_enum_class_local_accesses(right, accesses);
                 },
@@ -14642,7 +14645,8 @@ fn collect_integer_class_local_accesses<'a>(
         mir::IntegerExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_integer_class_local_accesses(right, accesses);
                 },
@@ -14694,7 +14698,8 @@ fn collect_float_class_local_accesses<'a>(
         mir::FloatExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_float_class_local_accesses(right, accesses);
                 },
@@ -14732,7 +14737,8 @@ fn collect_string_class_local_accesses<'a>(
         mir::StringExpression::Coalesce { left, right } => {
             collect_nullable_string_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_string_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_string_class_local_accesses(right, accesses);
                 },
@@ -14823,7 +14829,7 @@ fn collect_nullable_string_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -14834,7 +14840,8 @@ fn collect_nullable_string_class_local_accesses<'a>(
         mir::NullableStringExpression::Coalesce { left, right } => {
             collect_nullable_string_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_string_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_string_class_local_accesses(right, accesses);
                 },
@@ -14961,7 +14968,8 @@ fn collect_class_expression_local_accesses<'a>(
         mir::ClassExpression::Coalesce { left, right, .. } => {
             collect_nullable_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_class_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_class_expression_local_accesses(right, accesses);
                 },
@@ -15144,7 +15152,8 @@ fn collect_bool_class_local_accesses<'a>(
         mir::BoolExpression::Coalesce { left, right } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_bool_class_local_accesses(right, accesses);
                 },
@@ -15216,7 +15225,7 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -15227,7 +15236,8 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
         mir::NullableScalarExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_scalar_class_local_accesses(right, accesses);
                 },
@@ -15309,7 +15319,7 @@ fn collect_nullable_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -15320,7 +15330,8 @@ fn collect_nullable_class_local_accesses<'a>(
         mir::NullableClassExpression::Coalesce { left, right, .. } => {
             collect_nullable_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_class_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_class_local_accesses(right, accesses);
                 },
@@ -15542,7 +15553,7 @@ fn collect_statement_class_local_accesses(statement: &mir::Statement) -> ClassLo
         } => {
             collect_nullable_class_local_accesses(object, &mut accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -15986,7 +15997,7 @@ fn validate_nullable_presence(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashSet::new());
+    entries[function.entry_block.0] = Some(HashSet::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -16105,7 +16116,7 @@ fn validate_mixed_tag_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashMap::new());
+    entries[function.entry_block.0] = Some(HashMap::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -16224,7 +16235,7 @@ fn validate_class_refinement_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashSet::new());
+    entries[function.entry_block.0] = Some(HashSet::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -16343,7 +16354,7 @@ fn validate_payload_case_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashMap::new());
+    entries[function.entry_block.0] = Some(HashMap::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -18234,8 +18245,8 @@ fn validate_finalizer_plan(
             "finalizer region has an invalid body boundary",
         ));
     }
-    let mut planned_sources = HashSet::new();
-    let mut planned_continuations = HashSet::new();
+    let mut planned_sources = HashSet::default();
+    let mut planned_continuations = HashSet::default();
     for exit in &plan.exits {
         if !planned_sources.insert(exit.source) {
             return Err(malformed_mir(
@@ -18429,7 +18440,7 @@ fn validate_finalizer_replacements(
     function: &mir::Function,
     plan: &mir::FinalizerRegionPlan,
 ) -> Result<(), BackendError> {
-    let mut sources = HashSet::new();
+    let mut sources = HashSet::default();
     for replacement in &plan.replacements {
         if !sources.insert(replacement.source)
             || !plan.body_blocks.contains(&replacement.source)
@@ -18472,7 +18483,7 @@ fn validate_finalizer_replacements(
         }
 
         let mut dispatch = replacement.source;
-        let mut pending_exits = HashSet::new();
+        let mut pending_exits = HashSet::default();
         for (case_index, case) in replacement.cases.iter().enumerate() {
             if case.pending_exit >= plan.exits.len()
                 || !pending_exits.insert(case.pending_exit)
@@ -18599,7 +18610,7 @@ fn checked_success_reaches_bool_control(
     start: mir::BlockId,
 ) -> Result<bool, BackendError> {
     let mut current = start;
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while visited.insert(current) {
         match &block_in(function, current)?.terminator {
             mir::Terminator::Branch { .. } | mir::Terminator::Jump(_) => return Ok(true),
@@ -18622,7 +18633,7 @@ fn cfg_reaches(
     target: mir::BlockId,
 ) -> Result<bool, BackendError> {
     let mut pending = VecDeque::from([start]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(block) = pending.pop_front() {
         if block == target {
             return Ok(true);
@@ -18635,7 +18646,7 @@ fn cfg_reaches(
 }
 
 fn validate_match_binding_plans(function: &mir::Function) -> Result<(), BackendError> {
-    let mut expected_modes = HashMap::new();
+    let mut expected_modes = HashMap::default();
 
     for block in &function.blocks {
         for statement in &block.statements {
@@ -18716,7 +18727,7 @@ fn match_guard_reaches_binding(
     arm_boundaries: &HashSet<mir::BlockId>,
 ) -> Result<bool, BackendError> {
     let mut pending = VecDeque::from([guard]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(block_id) = pending.pop_front() {
         if block_id == binding {
             return Ok(true);
@@ -18853,7 +18864,7 @@ fn validate_result_path(
     // Blocks the activation does not dominate lie outside the conditional:
     // an arm reaching one left through `break` or `continue`, which yields
     // no result and needs none.
-    let mut outside = HashSet::new();
+    let mut outside = HashSet::default();
     let mut search = vec![function.entry_block];
     while let Some(block_id) = search.pop() {
         if block_id == activation || !outside.insert(block_id) {
@@ -18862,7 +18873,7 @@ fn validate_result_path(
         search.extend(block_in(function, block_id)?.terminator.targets());
     }
     let mut pending = VecDeque::from([(arm, 0_u8, false, FinalizerSelections::new())]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut reached_merge = false;
     let mut reached_fatal_panic = false;
     let mut reached_checked_error = false;
@@ -20096,9 +20107,9 @@ fn validate_class_local_lifetimes_with_aliases(
     // does not merge one exit's moves into another exit's continuation.
     let finalizers = FinalizerExits::of(function);
     let mut moved_on_entry =
-        HashMap::<(mir::BlockId, FinalizerSelections), HashSet<mir::LocalId>>::new();
+        HashMap::<(mir::BlockId, FinalizerSelections), HashSet<mir::LocalId>>::default();
     let start = (function.entry_block, FinalizerSelections::new());
-    moved_on_entry.insert(start.clone(), HashSet::new());
+    moved_on_entry.insert(start.clone(), HashSet::default());
     let mut pending = VecDeque::from([start]);
     while let Some(node) = pending.pop_front() {
         let (block_id, ref incoming) = node;
@@ -20515,8 +20526,8 @@ fn validate_class_expression(
                 &[]
             };
 
-            let mut initialized = HashSet::new();
-            let mut consumed_class_arguments = HashSet::new();
+            let mut initialized = HashSet::default();
+            let mut consumed_class_arguments = HashSet::default();
             let mut construction_accesses = ClassLocalAccesses::default();
             for (position, property) in properties.iter().enumerate() {
                 if property.property.index != position {
@@ -20661,8 +20672,8 @@ fn validate_class_expression(
                 program,
                 &format!("class#{} new expression", class.0),
                 &construction_accesses,
-                &HashMap::new(),
-                &mut HashSet::new(),
+                &HashMap::default(),
+                &mut HashSet::default(),
             )?;
             if let Some(constructor) = constructor {
                 validate_call_args_for_params(
@@ -20802,7 +20813,7 @@ fn validate_constructor_body_initializer(
                     Self::Null
                 }
                 mir::Rvalue::NullableCollection(value)
-                    if nullable_collection_expression_is_present(value, &HashSet::new()) =>
+                    if nullable_collection_expression_is_present(value, &HashSet::default()) =>
                 {
                     Self::Present
                 }
@@ -23207,8 +23218,8 @@ fn validate_call_args_for_params(
             args.len()
         )));
     }
-    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::new();
-    let mut transferred_class_locals = HashSet::new();
+    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::default();
+    let mut transferred_class_locals = HashSet::default();
     let operation = format!("call to {}", callee.name);
     for (index, (argument, parameter)) in args.iter().zip(params).enumerate() {
         let parameter_definition = local_in(callee, *parameter)?;
@@ -23470,7 +23481,7 @@ fn validate_ordered_class_accesses(
     active_borrows: &HashMap<retained::Place, ClassBorrowMode>,
     transfers: &mut HashSet<mir::LocalId>,
 ) -> Result<HashMap<retained::Place, ClassBorrowMode>, BackendError> {
-    let mut property_borrows = HashMap::<retained::Place, ClassBorrowMode>::new();
+    let mut property_borrows = HashMap::<retained::Place, ClassBorrowMode>::default();
     let mut call_entry_borrows = Vec::new();
     for access in accesses.iter() {
         match access {
@@ -25668,8 +25679,8 @@ fn validate_format_expression(
     format: &mir::FormatExpression,
 ) -> Result<(), BackendError> {
     use crate::format_string::{FormatConversion, FormatPiece};
-    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::new();
-    let mut transferred_class_locals = HashSet::new();
+    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::default();
+    let mut transferred_class_locals = HashSet::default();
     let mut expected_index = 0_usize;
     for piece in &format.pieces {
         let FormatPiece::Argument { index, spec } = piece else {

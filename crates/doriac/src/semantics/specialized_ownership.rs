@@ -83,7 +83,7 @@ pub(super) fn analyze(
     instances: &[SemanticCallableInstance],
     types: &TypeRegistry,
 ) -> (FactsByInstance, ownership::OwnershipAnalysis) {
-    let mut functions = HashMap::new();
+    let mut functions = HashMap::default();
     for item in &program.items {
         match item {
             Item::Function(function) => {
@@ -112,7 +112,7 @@ pub(super) fn analyze(
             _ => {}
         }
     }
-    let mut facts = HashMap::new();
+    let mut facts = HashMap::default();
     let mut result = ownership::OwnershipAnalysis::default();
     for instance in instances {
         let substitutions = instance
@@ -387,7 +387,7 @@ pub(super) fn composed_retained_summaries(
             let declaration =
                 context.composition.callable_templates[&instance.declaration].declaration;
             facts
-                .get(&Instance::new(instance.declaration, &HashMap::new()))
+                .get(&Instance::new(instance.declaration, &HashMap::default()))
                 .and_then(|facts| facts.retained_callables.get(&declaration))
                 .cloned()
                 .map(|summary| (instance.declaration, summary))

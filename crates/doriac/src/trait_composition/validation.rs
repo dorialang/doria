@@ -10,7 +10,7 @@ impl CompositionPlan {
                 return Err("composition replaced a class without authored trait uses".into());
             }
         }
-        let mut identities = HashSet::new();
+        let mut identities = HashSet::default();
         for origin in &self.origins {
             if origin.id == ExpansionId::default()
                 || !identities.insert(origin.id)
@@ -45,10 +45,10 @@ impl CompositionPlan {
             if &header != authored {
                 return Err("composition changed the class or its hierarchy".into());
             }
-            let mut names = HashSet::new();
+            let mut names = HashSet::default();
             let mut previous_property = Vec::new();
             let mut physical_origins = Vec::new();
-            let mut represented = HashSet::new();
+            let mut represented = HashSet::default();
             for member in &composed.members {
                 if matches!(member, ClassMember::Uses(_)) {
                     return Err("unresolved trait use in final member set".into());
@@ -108,7 +108,7 @@ impl CompositionPlan {
                     return Err("unsatisfied trait method obligation".into());
                 }
                 let mut owner = Some(authored.name.as_str());
-                let mut visited = HashSet::new();
+                let mut visited = HashSet::default();
                 let mut implementation = None;
                 while let Some(name) = owner {
                     if !visited.insert(name) {
@@ -233,7 +233,7 @@ impl CompositionPlan {
                 return Err("trait origin has no composing-class use path".into());
             }
             let mut members = &class.members;
-            let mut bindings = HashMap::new();
+            let mut bindings = HashMap::default();
             let mut leaf = None;
             let mut adaptations = Vec::new();
             let mut name = member_name(member).to_owned();
@@ -320,7 +320,7 @@ impl CompositionPlan {
             return Err("trait origin has no expansion path".into());
         }
         expected.transform(&mut Instantiate {
-            substitutions: HashMap::new(),
+            substitutions: HashMap::default(),
             expansion: Some(origin.id),
         });
         if member_name(&expected) != origin.name || &expected != actual {
@@ -415,7 +415,7 @@ class Box {
                     .unwrap()
                     .clone();
                 replacement.transform(&mut Instantiate {
-                    substitutions: HashMap::new(),
+                    substitutions: HashMap::default(),
                     expansion: Some(alias.id),
                 });
                 if let ClassMember::Method(method) = &mut replacement {

@@ -57,7 +57,7 @@ impl Checker<'_> {
         let mut checked = Vec::new();
         for mut check in std::mem::take(&mut self.pending_condition_type_checks) {
             let mut valid = true;
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             for obligation in &check.condition.obligations {
                 let interface = InterfaceType::new(
                     &obligation.interface.name,
@@ -90,7 +90,7 @@ impl Checker<'_> {
         for check in checks {
             let mut caller = check.caller.frozen_premises();
             let mut valid = true;
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             for obligation in &check.condition.obligations {
                 for argument in &obligation.interface.arguments {
                     let ty = self.types.intern_resolved(argument);
@@ -141,7 +141,7 @@ impl Checker<'_> {
     pub(super) fn check_pending_class_conformances(&mut self) {
         for mut check in std::mem::take(&mut self.pending_class_conformance_checks) {
             let ty = self.types.intern(TypeKind::Class(check.class));
-            self.formed_type_conformances_coherent(ty, &mut check.caller, &mut HashSet::new());
+            self.formed_type_conformances_coherent(ty, &mut check.caller, &mut HashSet::default());
         }
     }
 
@@ -194,7 +194,7 @@ impl Checker<'_> {
             return;
         }
         let mut classes = Vec::new();
-        self.formed_class_types(ty, &mut HashSet::new(), &mut classes);
+        self.formed_class_types(ty, &mut HashSet::default(), &mut classes);
         if !classes.is_empty() {
             let caller = self.nominal_proof_context();
             for class in classes {
@@ -213,7 +213,7 @@ impl Checker<'_> {
             return;
         }
         let mut classes = Vec::new();
-        self.formed_class_types(ty, &mut HashSet::new(), &mut classes);
+        self.formed_class_types(ty, &mut HashSet::default(), &mut classes);
         for class in classes {
             self.defer_class_conformance_check_in(class, caller, callable);
         }
@@ -227,13 +227,14 @@ impl Checker<'_> {
     ) -> bool {
         let mut classes = Vec::new();
         self.formed_class_types(ty, visited, &mut classes);
-        let mut parents = HashMap::new();
+        let mut parents = HashMap::default();
         let mut valid = true;
         let mut cursor = 0;
         while cursor < classes.len() {
             let class = classes[cursor].clone();
             cursor += 1;
-            let conformances = self.class_interface_closure_in(&class, &mut HashSet::new(), caller);
+            let conformances =
+                self.class_interface_closure_in(&class, &mut HashSet::default(), caller);
             valid &= conformances.valid;
             // Only proved edges contribute targets. Unproved guards remain in
             // the root formation's obligation for concrete substitution.

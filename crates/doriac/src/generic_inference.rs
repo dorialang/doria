@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use crate::diagnostics::Diagnostic;
 use crate::foreign::ForeignType;

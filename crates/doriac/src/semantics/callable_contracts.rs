@@ -6,7 +6,7 @@ pub(super) type MemberDeclarations<'a> =
     HashMap<Span, (std::borrow::Cow<'a, FunctionDecl>, &'a ClassDecl)>;
 
 pub(super) fn member_declarations(program: &Program) -> MemberDeclarations<'_> {
-    let mut declarations = HashMap::new();
+    let mut declarations = HashMap::default();
     for item in &program.items {
         let Item::Class(class) = item else { continue };
         for member in &class.members {
@@ -79,7 +79,7 @@ pub(crate) enum CallGraph {
 
 impl CallGraph {
     pub(super) fn begin() -> Self {
-        Self::Checked(HashMap::new())
+        Self::Checked(HashMap::default())
     }
 
     pub(super) fn scope(&mut self, caller: Option<Instance>) {

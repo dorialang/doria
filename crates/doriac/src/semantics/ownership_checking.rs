@@ -15,9 +15,9 @@ impl Checker<'_> {
                     .parent
                     .as_ref()
                     .and_then(|parent| self.classes.get(&parent.name));
-                let mut inherited = HashSet::new();
+                let mut inherited = HashSet::default();
                 let mut ancestor = parent;
-                let mut visited = HashSet::new();
+                let mut visited = HashSet::default();
                 while let Some(info) = ancestor {
                     if !visited.insert(info.declaration) {
                         break;

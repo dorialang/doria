@@ -3,10 +3,10 @@ use super::{type_parameter_scope, Checker};
 use crate::ast::{
     ClassMember, FunctionDecl, Item, NominalCondition, Program, PropertyDecl, TypeParamDecl,
 };
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostics::Diagnostic;
 use crate::property_hooks::{declaration_facts, PropertyHookContext, PropertyHookStorage};
 use crate::source::Span;
-use std::collections::{HashMap, HashSet};
 
 mod bodies;
 pub(super) use bodies::AvailabilityCall;
@@ -123,7 +123,7 @@ fn checked_body_program(program: &Program, facts: &super::SemanticInfo) -> Progr
             .iter()
             .map(super::callable_contracts::Instance::declaration)
             .collect::<HashSet<_>>(),
-        super::callable_contracts::Admissions::Unprepared => HashSet::new(),
+        super::callable_contracts::Admissions::Unprepared => HashSet::default(),
     };
     let selected =
         |span| !facts.contracts.callable_conditions.contains_key(&span) || admitted.contains(&span);
@@ -483,7 +483,7 @@ impl Checker<'_> {
                 declaration: parameter.span,
             })
             .collect::<Vec<_>>();
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         let unambiguous = parameters
             .iter()
             .all(|parameter| names.insert(parameter.name.as_str()));

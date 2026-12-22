@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::{Ieee32, Ieee64};
@@ -1876,9 +1876,9 @@ fn define_function(
             signature_plan.index_of(native_closure_abi::NativeCallableHiddenInput::BorrowHome),
         ) {
             (Some(local), Some(index)) => {
-                HashMap::from([(local, builder.block_params(entry)[index])])
+                HashMap::from_iter([(local, builder.block_params(entry)[index])])
             }
-            (_, None) => HashMap::new(),
+            (_, None) => HashMap::default(),
             _ => {
                 return Err(malformed_mir(
                     "callable borrow-home ABI plan is inconsistent",
@@ -2026,12 +2026,12 @@ fn define_function(
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            region_views: HashMap::default(),
             borrow_home_addresses,
-            evaluated_borrow_homes: HashMap::new(),
+            evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses,
             static_ids,
             local_slots: &local_slots,
@@ -2039,7 +2039,7 @@ fn define_function(
             deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: function.id,
             current_frame,
@@ -2157,20 +2157,20 @@ fn define_class_drop_function(
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             deferred_class_temporary_slots: Vec::new(),
             deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: program.entry,
             current_frame,
@@ -2248,20 +2248,20 @@ fn define_collection_drop_function(
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             deferred_class_temporary_slots: Vec::new(),
             deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: program.entry,
             current_frame,
@@ -2338,20 +2338,20 @@ fn define_closure_drop_function(
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             deferred_class_temporary_slots: Vec::new(),
             deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: descriptor.entry_function,
             current_frame,
@@ -2561,7 +2561,7 @@ fn bind_parameters(
     let params = builder.block_params(entry).to_vec();
     let plan = native_closure_abi::NativeCallableSignaturePlan::direct(function);
     let mut params = params.into_iter().skip(plan.source_parameter_offset());
-    let mut writable_parameter_addresses = HashMap::new();
+    let mut writable_parameter_addresses = HashMap::default();
     for (index, parameter) in function.params.iter().enumerate() {
         let slot = local_slot(slots, *parameter)?;
         let ty = local_in(function, *parameter)?.ty;
@@ -22035,7 +22035,7 @@ fn lower_foreign_call(
         None => None,
     };
     let signature = c_entry::c_signature(resources.module, &physical);
-    let mut images = HashMap::new();
+    let mut images = HashMap::default();
     let mut values = Vec::with_capacity(physical.parameters.len());
     for parameter in &physical.parameters {
         match parameter {
@@ -25867,7 +25867,7 @@ fn lower_enum_operand(
 fn resolve_string_locals(
     function: &mir::Function,
 ) -> Result<HashMap<mir::LocalId, Vec<u8>>, BackendError> {
-    let mut definitions = HashMap::new();
+    let mut definitions = HashMap::default();
     for block in &function.blocks {
         for statement in &block.statements {
             let (targets, value): (&[mir::LocalId], _) = match statement {
@@ -25900,9 +25900,9 @@ fn resolve_string_locals(
         }
     }
 
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     for local in definitions.keys().copied().collect::<Vec<_>>() {
-        resolve_string_local(local, &definitions, &mut values, &mut HashSet::new())?;
+        resolve_string_local(local, &definitions, &mut values, &mut HashSet::default())?;
     }
     Ok(values)
 }

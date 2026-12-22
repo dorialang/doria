@@ -35,7 +35,7 @@ pub fn stack_collection_iterators(
             if !function.locals[cursor.0].owned || repeated_block(function, block.id) {
                 continue;
             }
-            let mut aliases = HashSet::from([*cursor]);
+            let mut aliases = HashSet::from_iter([*cursor]);
             loop {
                 let before = aliases.len();
                 for statement in function.blocks.iter().flat_map(|block| &block.statements) {
@@ -49,7 +49,7 @@ pub fn stack_collection_iterators(
                     break;
                 }
             }
-            let mut definitions = HashSet::new();
+            let mut definitions = HashSet::default();
             let valid = function.blocks.iter().all(|body| {
                 body.statements.iter().all(|statement| {
                     let alias = borrowed_alias(statement).is_some_and(|(target, source)| {
@@ -206,7 +206,7 @@ fn protocol_only(
 
 pub(super) fn repeated_block(function: &mir::Function, start: mir::BlockId) -> bool {
     let mut pending = function.blocks[start.0].terminator.targets();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(block) = pending.pop() {
         if block == start {
             return true;

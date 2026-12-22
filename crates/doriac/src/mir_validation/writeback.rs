@@ -105,7 +105,7 @@ fn runtime_entries(program: &mir::Program) -> Result<Vec<mir::FunctionId>, Backe
 }
 
 fn call_graph(program: &mir::Program) -> Result<Vec<HashSet<usize>>, BackendError> {
-    let mut graph = vec![HashSet::new(); program.functions.len()];
+    let mut graph = vec![HashSet::default(); program.functions.len()];
     for function in &program.functions {
         let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
         for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
@@ -270,13 +270,13 @@ fn uncovered_roots(proof: &Proof<'_>, calls: &[HashSet<usize>]) -> Vec<mir::Func
     // Closure bodies require their actual descriptor/environment context. For
     // root ordering only, retain their edges between nonclosure components.
     // A construction edge never counts as executable body coverage.
-    let mut graph = vec![HashSet::new(); calls.len()];
+    let mut graph = vec![HashSet::default(); calls.len()];
     for (caller, missing) in uncovered.iter().enumerate() {
         if !missing {
             continue;
         }
         let mut pending = calls[caller].iter().copied().collect::<Vec<_>>();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(callee) = pending.pop() {
             if !visited.insert(callee) {
                 continue;
@@ -298,7 +298,7 @@ fn source_components(graph: &[HashSet<usize>], included: &[bool]) -> Vec<usize> 
     // Iterative Kosaraju keeps recursion in the analyzed program off the host
     // stack. Only source SCCs receive independent inputs; every later body is
     // reached with the actual caller's facts, or seeded on the next coverage pass.
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut finished = Vec::new();
     for (root, included) in included.iter().enumerate() {
         if !included {
@@ -379,7 +379,7 @@ pub(super) fn assign(
         }
         replacement.homes.clone_from(&previous.homes);
     } else if local.owned || !local.ty.has_move_ownership() {
-        replacement.homes = HashSet::from([Some(local.ty)]);
+        replacement.homes = HashSet::from_iter([Some(local.ty)]);
     }
     Ok(())
 }
@@ -391,7 +391,11 @@ pub(super) fn unknown_call(
 ) -> Result<(), BackendError> {
     for (parameter, input) in signature.parameters.iter().zip(inputs) {
         if parameter.mode == mir::FunctionParameterMode::Writable {
-            validate_replacement(program, &input.homes, &HashSet::from([Some(parameter.ty)]))?;
+            validate_replacement(
+                program,
+                &input.homes,
+                &HashSet::from_iter([Some(parameter.ty)]),
+            )?;
         }
     }
     Ok(())
@@ -550,7 +554,7 @@ pub(super) fn complete_value(
                 | mir::Rvalue::NullableString(mir::NullableStringExpression::Null)
         )
     {
-        value.types = HashSet::from([None]);
+        value.types = HashSet::from_iter([None]);
         return Ok(());
     }
     if matches!(
@@ -560,8 +564,8 @@ pub(super) fn complete_value(
         // Formation preserves the byte-storage owners, but produces a new
         // inline descriptor. Its replacement domain and home are the region,
         // not the Bytes or parent descriptor from which it borrows storage.
-        value.types = HashSet::from([Some(expression.ty())]);
-        value.homes = HashSet::from([Some(expression.ty())]);
+        value.types = HashSet::from_iter([Some(expression.ty())]);
+        value.homes = HashSet::from_iter([Some(expression.ty())]);
         return validate_type(program, expression.ty());
     }
     if expression.ty() != mir::Type::Mixed && nullable_value_type(expression.ty()).is_none() {
@@ -577,7 +581,7 @@ pub(super) fn complete_value(
         return Ok(());
     }
     if let mir::Rvalue::Class(mir::ClassExpression::New { concrete_class, .. }) = expression {
-        value.types = HashSet::from([Some(mir::Type::Class(*concrete_class))]);
+        value.types = HashSet::from_iter([Some(mir::Type::Class(*concrete_class))]);
     } else if value.types.is_empty() {
         value.types.insert(Some(expression.ty()));
     }

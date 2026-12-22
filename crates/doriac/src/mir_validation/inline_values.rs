@@ -310,7 +310,7 @@ mod tests {
             };
             let mut accesses = ClassLocalAccesses::default();
             collect_rvalue_class_local_accesses(&borrowed, &mut accesses);
-            let mut ended = HashSet::new();
+            let mut ended = HashSet::default();
             apply_class_local_accesses(&function, &accesses, &mut ended, true).unwrap();
             apply_class_local_state(
                 &function,

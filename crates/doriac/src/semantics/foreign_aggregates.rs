@@ -6,7 +6,7 @@
 //! conformances. A struct is built with every field that has no default; a
 //! union with no member (every byte zero) or exactly one named member.
 
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use super::foreign_checks::{FOREIGN_TYPE_PLACEMENT_CODE, NOT_FFI_SAFE_CODE};
 use super::*;
@@ -80,7 +80,7 @@ impl<'program> Checker<'program> {
         declaration: &ForeignAggregateDecl,
     ) -> Option<Vec<ForeignField>> {
         let authored = declaration.fields.as_ref()?;
-        let mut seen = HashMap::<&str, Span>::new();
+        let mut seen = HashMap::<&str, Span>::default();
         let mut fields = Vec::new();
         if authored.is_empty() {
             self.diagnostics.push(
@@ -719,7 +719,7 @@ impl<'program> Checker<'program> {
     pub(super) fn check_foreign_aggregate_cycles(&mut self) {
         let names = self.foreign.aggregates.keys().cloned().collect::<Vec<_>>();
         for name in names {
-            let mut visiting = HashSet::new();
+            let mut visiting = HashSet::default();
             if self.aggregate_contains(&name, &name, &mut visiting) {
                 let info = self.foreign.aggregates[&name].clone();
                 self.diagnostics.push(

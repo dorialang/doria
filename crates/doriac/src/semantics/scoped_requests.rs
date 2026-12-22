@@ -9,7 +9,7 @@ impl Checker<'_> {
         closure_ownership: &HashMap<ClosureId, crate::ownership::ClosureOwnershipInfo>,
         return_borrows: &HashMap<Span, ReturnBorrow>,
     ) {
-        let mut violations = HashSet::new();
+        let mut violations = HashSet::default();
         for (span, signature) in &self.function_signatures {
             let result = self.types.resolved(signature.return_ty);
             if contains_call_scoped_request(&result)

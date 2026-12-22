@@ -51,7 +51,7 @@ impl Checker<'_> {
                         .map(|argument| self.types.resolved(*argument))
                         .collect(),
                 );
-                let mut members = HashMap::new();
+                let mut members = HashMap::default();
                 if let Some(surface) = surfaces
                     .iter()
                     .find(|surface| surface.receiver == receiver && surface.valid)
@@ -108,7 +108,7 @@ impl Checker<'_> {
                     .intern(TypeKind::TypeParameter(parameter.name.clone()))
             });
         }
-        let mut unresolved = HashMap::new();
+        let mut unresolved = HashMap::default();
         for (index, bounds) in self
             .normalized_method_constraints(method)
             .into_iter()

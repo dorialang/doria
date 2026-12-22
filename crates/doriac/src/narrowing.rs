@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
     Argument, Block, ClosureBody, ElseBranch, Expr, ForIncrement, ForInitializer, FunctionDecl,
@@ -551,7 +552,7 @@ impl MutationCatalog {
 fn merge_parameter_modes(
     target: &mut ParamModes,
     parameters: &[Param],
-    classes: &std::collections::HashSet<String>,
+    classes: &crate::collections::HashSet<String>,
     declaring_class: Option<&str>,
 ) {
     let modes = parameter_modes(parameters, classes, declaring_class);
@@ -560,7 +561,7 @@ fn merge_parameter_modes(
 
 fn parameter_modes(
     parameters: &[Param],
-    classes: &std::collections::HashSet<String>,
+    classes: &crate::collections::HashSet<String>,
     declaring_class: Option<&str>,
 ) -> ParamModes {
     ParamModes {
@@ -602,7 +603,7 @@ fn merge_modes(target: &mut ParamModes, incoming: &ParamModes) {
 }
 
 pub fn analyze_program(program: &Program) -> FactsByUse {
-    let mut facts = HashMap::new();
+    let mut facts = HashMap::default();
     let catalog = FlowCatalog::from_program(program);
     let top_level_span = program
         .items
@@ -2377,7 +2378,7 @@ impl Resolver {
     ) -> Resolution {
         let mut resolver = Self {
             next_binding: 0,
-            scopes: vec![HashMap::new()],
+            scopes: vec![HashMap::default()],
             resolution: Resolution {
                 current_class: current_class.map(str::to_string),
                 type_params,
@@ -2466,7 +2467,7 @@ impl Resolver {
     }
 
     fn resolve_block(&mut self, block: &Block) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         self.resolve_statements(&block.statements);
         self.scopes.pop();
     }
@@ -2546,7 +2547,7 @@ impl Resolver {
             Stmt::Try(statement) => {
                 self.resolve_block(&statement.body);
                 for catch in &statement.catches {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     if let Some(binding) = &catch.binding {
                         self.declare(&binding.name, binding.span.start, Some(catch.ty.clone()));
                     }
@@ -2560,7 +2561,7 @@ impl Resolver {
             Stmt::If(statement) => {
                 let has_given = statement.given.is_some();
                 if let Some(given) = &statement.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 self.resolve_expr(&statement.condition);
@@ -2583,7 +2584,7 @@ impl Resolver {
             Stmt::While(statement) => {
                 let has_given = statement.given.is_some();
                 if let Some(given) = &statement.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 self.resolve_expr(&statement.condition);
@@ -2603,7 +2604,7 @@ impl Resolver {
                 }
             }
             Stmt::For(statement) => {
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 if let Some(initializer) = &statement.initializer {
                     match initializer {
                         ForInitializer::VarDecl(declaration) => {
@@ -2657,7 +2658,7 @@ impl Resolver {
             }
             Stmt::Foreach(statement) => {
                 self.resolve_expr(&statement.iterable);
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 if let Some(first_binding) = &statement.first_binding {
                     self.declare(
                         &first_binding.name,
@@ -2778,7 +2779,7 @@ impl Resolver {
                     })
                     .collect::<Vec<_>>();
 
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 for (name, span_start, ty, member_type, callable_modes) in captured {
                     let binding = self.declare(&name, span_start, ty);
                     if let Some(member_type) = member_type {
@@ -2864,7 +2865,7 @@ impl Resolver {
                     if let crate::ast::MatchPattern::Expression(pattern) = &arm.pattern {
                         self.resolve_expr(pattern);
                     }
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     match &arm.pattern {
                         crate::ast::MatchPattern::EnumCase {
                             bindings: Some(bindings),
@@ -2888,7 +2889,7 @@ impl Resolver {
             Expr::When(when) => {
                 let has_given = when.given.is_some();
                 if let Some(given) = &when.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 for branch in &when.branches {

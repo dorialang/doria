@@ -28,8 +28,8 @@ fn with_declarations<R>(source: &str, inspect: impl FnOnce(Checker<'_>) -> R) ->
     let source_file = crate::source::SourceFile::new("composed-bodies.doria", source);
     let prepared = crate::prepare_parsed_source(&source_file, context.clone(), program).unwrap();
     let program = prepared.resolved;
-    let mut source_texts = HashMap::from([(crate::source::SourceId(0), source)]);
-    let mut contexts = HashMap::new();
+    let mut source_texts = HashMap::from_iter([(crate::source::SourceId(0), source)]);
+    let mut contexts = HashMap::default();
     crate::compiler_known::add_semantic_sources(context.edition, &mut source_texts, &mut contexts);
     let checker = Checker::new(
         &program,
@@ -360,7 +360,7 @@ function main(): int {{
                 (ResolvedType::Class(ClassType::new("Yes", vec![])), true),
                 (ResolvedType::Integer(IntegerType::Int64), false),
             ] {
-                let mut bindings = HashMap::from([(parameter.into(), ty)]);
+                let mut bindings = HashMap::from_iter([(parameter.into(), ty)]);
                 if name == "make" {
                     bindings.insert(
                         make_parameter.clone(),
@@ -1419,7 +1419,7 @@ function keep(Adapter<No> $adapter): void {{}}
                 hooks.setter.unwrap().declaration,
             ] {
                 for name in ["Yes", "No"] {
-                    let bindings = HashMap::from([(
+                    let bindings = HashMap::from_iter([(
                         parameter.to_string(),
                         ResolvedType::Class(ClassType::new(name, vec![])),
                     )]);
@@ -1430,7 +1430,7 @@ function keep(Adapter<No> $adapter): void {{}}
                     );
                 }
                 assert_eq!(
-                    info.callable_available(declaration, &HashMap::new()),
+                    info.callable_available(declaration, &HashMap::default()),
                     Some(false)
                 );
             }
@@ -1438,7 +1438,7 @@ function keep(Adapter<No> $adapter): void {{}}
             let method_parameter = &class.methods[chosen].type_params[0].name;
             for owner in ["Yes", "No"] {
                 for method in ["Yes", "No"] {
-                    let bindings = HashMap::from([
+                    let bindings = HashMap::from_iter([
                         (
                             method_parameter.clone(),
                             ResolvedType::Class(ClassType::new(method, vec![])),
@@ -1458,13 +1458,13 @@ function keep(Adapter<No> $adapter): void {{}}
                 assert_eq!(
                     info.callable_available(
                         checker.classes["Fixed"].methods["optional"].declaration,
-                        &HashMap::new()
+                        &HashMap::default()
                     ),
                     Some(true)
                 );
             }
             assert_eq!(
-                SemanticInfo::default().callable_available(declaration, &HashMap::new()),
+                SemanticInfo::default().callable_available(declaration, &HashMap::default()),
                 Some(true)
             );
             let unprepared = SemanticInfo {
@@ -1472,7 +1472,7 @@ function keep(Adapter<No> $adapter): void {{}}
                 ..SemanticInfo::default()
             };
             assert_eq!(
-                unprepared.callable_available(declaration, &HashMap::new()),
+                unprepared.callable_available(declaration, &HashMap::default()),
                 None
             );
         });
@@ -1529,7 +1529,7 @@ fn callable_dependency_roots_keep_self_and_mutual_references_acyclic() {
                     .contains(&ClassType::new(name, vec![])));
             }
             for root in checker.nominal_instantiation_parents.keys() {
-                let mut visited = HashSet::new();
+                let mut visited = HashSet::default();
                 let mut current = Some(root);
                 while let Some(instance) = current {
                     assert!(
@@ -2087,7 +2087,7 @@ fn guarded_trait_return_queries_select_effective_methods_and_getters() {
                     checker.classes["Active"].methods["relay"].declaration
                 };
                 assert_eq!(selected, expected, "getter={getter}");
-                let mut expected_bindings = HashMap::new();
+                let mut expected_bindings = HashMap::default();
                 if generic_owner {
                     expected_bindings.insert(
                         "T".into(),
@@ -2343,7 +2343,7 @@ class Child<T> extends Base<T> implements Root<int> where (T implements Writable
                     .types
                     .intern(TypeKind::Class(ClassType::new(name, vec![])));
                 let child = ClassType::new("Child", vec![argument]);
-                let view = checker.class_interface_closure(&child, &mut HashSet::new());
+                let view = checker.class_interface_closure(&child, &mut HashSet::default());
                 assert!(view.valid, "{name}: {:?}", checker.diagnostics);
                 assert_eq!(view.entries.len(), usize::from(name != "Neither"), "{name}");
                 if let Some((interface, _)) = view.entries.first() {
@@ -2373,7 +2373,7 @@ fn unconditional_conformance_and_guarded_inheritance_share_one_active_entry() {
                     .types
                     .intern(TypeKind::Class(ClassType::new(name, vec![])));
                 let child = ClassType::new("Child", vec![argument]);
-                let view = checker.class_interface_closure(&child, &mut HashSet::new());
+                let view = checker.class_interface_closure(&child, &mut HashSet::default());
                 assert!(view.valid, "{name}: {:?}", checker.diagnostics);
                 assert_eq!(view.entries.len(), 1);
             }
@@ -2398,7 +2398,7 @@ fn guarded_interface_diamonds_keep_one_specialized_ancestor() {
                 .types
                 .intern(TypeKind::Class(ClassType::new("Both", vec![])));
             let class = ClassType::new("Adapter", vec![both]);
-            let view = checker.class_interface_closure(&class, &mut HashSet::new());
+            let view = checker.class_interface_closure(&class, &mut HashSet::default());
             assert!(view.valid, "{:?}", checker.diagnostics);
             assert_eq!(view.entries.len(), 3);
             assert_eq!(
@@ -2440,7 +2440,7 @@ class Adapter<T> implements Left<int> where (T implements Ready), Right<string> 
                 .intern(TypeKind::Class(ClassType::new(name, vec![])));
             let class = ClassType::new("Adapter", vec![argument]);
             let subject = checker.types.intern(TypeKind::Class(class.clone()));
-            let view = checker.class_interface_closure(&class, &mut HashSet::new());
+            let view = checker.class_interface_closure(&class, &mut HashSet::default());
             assert_eq!(
                 view.valid,
                 name != "Both",
@@ -2482,7 +2482,7 @@ fn inactive_source_duplicate_conformances_are_still_invalid() {
             .intern(TypeKind::Class(ClassType::new("Neither", vec![])));
         let class = ClassType::new("Adapter", vec![neither]);
         for _ in 0..2 {
-            let view = checker.class_interface_closure(&class, &mut HashSet::new());
+            let view = checker.class_interface_closure(&class, &mut HashSet::default());
             assert!(!view.valid);
             assert!(view.entries.is_empty());
         }
@@ -2510,7 +2510,7 @@ fn authored_conformance_identity_survives_equal_concrete_substitution() {
             .intern(TypeKind::Class(ClassType::new("Other", vec![])));
         for (right, valid) in [(yes, true), (other, false), (yes, true)] {
             let class = ClassType::new("Adapter", vec![yes, right]);
-            let view = checker.class_interface_closure(&class, &mut HashSet::new());
+            let view = checker.class_interface_closure(&class, &mut HashSet::default());
             assert_eq!(view.valid, valid, "{:?}", checker.diagnostics);
             assert_eq!(view.entries.len(), 1);
         }
@@ -2965,7 +2965,7 @@ function region(RegionAdapter $adapter, ByteRegion $value): ByteRegion {{ return
         );
         with_checker(&source, |checker| {
             let ownership = ownership_facts(checker);
-            let bindings = HashMap::new();
+            let bindings = HashMap::default();
             for owner in [
                 "IntegerAdapter",
                 "ItemAdapter",

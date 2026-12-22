@@ -463,7 +463,7 @@ pub(super) fn collect_expression<'a>(
         E::Coalesce { left, right, .. } => {
             collect_nullable_expression(left, accesses);
             accesses.conditional(
-                nullable_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_presence(left, &HashSet::default()).map(|present| !present),
                 |accesses| {
                     collect_expression(right, accesses);
                 },
@@ -556,7 +556,7 @@ pub(super) fn value_parents(
             | mir::NullableRegionExpression::CollectionGet { collection, .. } => {
                 Ok(parents[collection.0].clone())
             }
-            mir::NullableRegionExpression::Null { .. } => Ok(HashSet::new()),
+            mir::NullableRegionExpression::Null { .. } => Ok(HashSet::default()),
             mir::NullableRegionExpression::Local { local, .. } => Ok(parents[local.0].clone()),
             mir::NullableRegionExpression::Present(value) => value_parents(
                 program,
@@ -571,7 +571,7 @@ pub(super) fn value_parents(
             } => call_parents(program, function, *callee, args, parents),
         },
         mir::Rvalue::Function(mir::FunctionExpression::Create { captures, .. }) => {
-            let mut result = HashSet::new();
+            let mut result = HashSet::default();
             for capture in captures {
                 match capture {
                     mir::ClosureCaptureOperand::BorrowLocal { local, writable } => {
@@ -609,7 +609,7 @@ pub(super) fn value_parents(
                 parents,
             )
         }
-        _ => Ok(HashSet::new()),
+        _ => Ok(HashSet::default()),
     }
 }
 
@@ -837,9 +837,9 @@ pub(super) fn call_parents(
 ) -> Result<HashSet<ParentLoan>, BackendError> {
     let callee = function_in(program, callee)?;
     let Some(plan) = retained::contract(callee) else {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     };
-    let mut result = HashSet::new();
+    let mut result = HashSet::default();
     for source in &plan.returns {
         let index = callee
             .params

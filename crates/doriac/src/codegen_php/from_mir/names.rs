@@ -11,11 +11,11 @@
 use super::super::{hex_bytes, interface, php_function_name, php_type_symbol};
 use super::{malformed, views, Emit};
 use crate::class_layout::ClassId;
+use crate::collections::HashSet;
 use crate::enums::EnumId;
 use crate::inline_value::InlineValueType;
 use crate::mir::{self, FunctionId, InterfaceTypeId, ScalarType, Type};
 use crate::numeric::FloatType;
-use std::collections::HashSet;
 
 pub(in crate::codegen_php) struct Names<'a> {
     program: &'a mir::Program,
@@ -34,7 +34,7 @@ impl<'a> Names<'a> {
         let mut names = Self {
             program,
             adapted: views::adapted_methods(program),
-            viewed: HashSet::new(),
+            viewed: HashSet::default(),
         };
         names.viewed = views::viewed_methods(&names)?;
         Ok(names)

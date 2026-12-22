@@ -109,7 +109,7 @@ pub(super) fn collect(
             )
         })
         .collect::<HashMap<_, _>>();
-    let mut plans = HashMap::new();
+    let mut plans = HashMap::default();
     for conformance in &contracts.conformances {
         if conformance.status != ConformanceStatus::Checked {
             continue;

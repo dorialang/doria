@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{
     AssignOp, ClassDecl, ClassMember, Expr, ForIncrement, ForInitializer, InterpolatedStringPart,
@@ -155,7 +155,7 @@ pub(crate) fn check_program(
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
-        &HashMap::new(),
+        &HashMap::default(),
     )
 }
 
@@ -299,7 +299,7 @@ fn check_class(
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
-        &std::collections::HashSet::new(),
+        &crate::collections::HashSet::default(),
     );
     let result = solve_forward(
         &graph,
@@ -425,7 +425,7 @@ fn project_partial_cleanups(
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
-        &HashSet::new(),
+        &HashSet::default(),
     );
     let result = solve_forward(
         &graph,
@@ -1126,11 +1126,11 @@ mod cleanup_tests {
             .collect();
         let analysis = check_program(
             &program,
-            &HashMap::new(),
-            &GivenSemanticInfoMap::new(),
+            &HashMap::default(),
+            &GivenSemanticInfoMap::default(),
             &effects,
-            &CatchTypeMap::new(),
-            &CatchCoverageMap::new(),
+            &CatchTypeMap::default(),
+            &CatchCoverageMap::default(),
         );
         (program, analysis)
     }
@@ -1258,7 +1258,7 @@ class Example {
                 _ => None,
             })
             .unwrap();
-        let effects = EffectSiteMap::from([
+        let effects = EffectSiteMap::from_iter([
             (
                 source_span(source, "caughtFailure()"),
                 vec![ResolvedType::Error],
@@ -1270,13 +1270,13 @@ class Example {
         ]);
         let analysis = check_program(
             &program,
-            &HashMap::new(),
-            &GivenSemanticInfoMap::new(),
+            &HashMap::default(),
+            &GivenSemanticInfoMap::default(),
             &effects,
-            &CatchTypeMap::from([(catch, ResolvedType::Error)]),
-            &CatchCoverageMap::from([(
+            &CatchTypeMap::from_iter([(catch, ResolvedType::Error)]),
+            &CatchCoverageMap::from_iter([(
                 catch,
-                HashMap::from([(ResolvedType::Error, CatchCoverage::Complete)]),
+                HashMap::from_iter([(ResolvedType::Error, CatchCoverage::Complete)]),
             )]),
         );
         assert_eq!(analysis.partial_cleanups.len(), 1);
@@ -1319,7 +1319,7 @@ class Child extends Parent {
         let program = crate::parse_source("constructor-cleanup.doria", source).unwrap();
         let parent = class(&program, "Parent");
         let child = class(&program, "Child");
-        let effects = EffectSiteMap::from([
+        let effects = EffectSiteMap::from_iter([
             (source_span(source, "failBase()"), vec![ResolvedType::Error]),
             (
                 source_span(source, "failChild()"),
@@ -1328,12 +1328,12 @@ class Child extends Parent {
         ]);
         let analysis = check_program_with_cleanup_context(
             &program,
-            &HashMap::new(),
-            &GivenSemanticInfoMap::new(),
+            &HashMap::default(),
+            &GivenSemanticInfoMap::default(),
             &effects,
-            &CatchTypeMap::new(),
-            &CatchCoverageMap::new(),
-            &HashMap::from([(
+            &CatchTypeMap::default(),
+            &CatchCoverageMap::default(),
+            &HashMap::from_iter([(
                 child.span,
                 ConstructorCleanupContext {
                     parent_class: Some(parent.span),

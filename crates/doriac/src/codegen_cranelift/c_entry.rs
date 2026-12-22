@@ -383,8 +383,8 @@ fn emit(
 
     // Each aggregate argument, rebuilt from the registers or memory C
     // passed it in.
-    let mut aggregates: HashMap<usize, Value> = HashMap::new();
-    let mut scalars: HashMap<usize, Value> = HashMap::new();
+    let mut aggregates: HashMap<usize, Value> = HashMap::default();
+    let mut scalars: HashMap<usize, Value> = HashMap::default();
     let mut result_address = None;
     for (parameter, value) in physical.parameters.iter().zip(&received) {
         match parameter {

@@ -190,7 +190,7 @@ impl Checker<'_> {
         Vec<ClassMemberSurface>,
         HashMap<Span, ClassMemberAvailability>,
     ) {
-        let mut templates = HashMap::new();
+        let mut templates = HashMap::default();
         let mut receivers = classes
             .iter()
             .map(|class| ClassType::new(class.declaration_name.clone(), class.arguments.clone()))
@@ -225,7 +225,7 @@ impl Checker<'_> {
             let class = ClassType::new(receiver.name.clone(), receiver.arguments.iter().map(|argument| self.types.intern_resolved(argument)).collect());
             let mut names = std::collections::BTreeSet::new();
             let mut current = Some(class.clone());
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             while let Some(owner) = current {
                 if !visited.insert(owner.name.clone()) { break; }
                 if let Some(info) = self.classes.get(&owner.name) { names.extend(info.members.keys().cloned()); }

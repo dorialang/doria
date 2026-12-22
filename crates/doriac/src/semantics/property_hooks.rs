@@ -32,7 +32,7 @@ impl Checker<'_> {
             }
         }
         ordered.sort_by_key(|(ancestors, _)| ancestors.len());
-        let mut fields = HashMap::<Span, crate::property_hooks::PropertyBackingField>::new();
+        let mut fields = HashMap::<Span, crate::property_hooks::PropertyBackingField>::default();
         for (ancestors, owner) in ordered {
             let properties = self.classes[&owner.name].properties.clone();
             let mut properties = properties.iter().collect::<Vec<_>>();
@@ -559,7 +559,7 @@ impl Checker<'_> {
             receiver_mode: (!is_static).then_some(accessor.receiver_mode),
             return_borrow: signature.return_borrow,
             is_static,
-            enclosing_type_bindings: HashMap::new(),
+            enclosing_type_bindings: HashMap::default(),
             type_params: signature.type_params.clone(),
             params: signature.params.clone(),
             return_ty: signature.return_ty,

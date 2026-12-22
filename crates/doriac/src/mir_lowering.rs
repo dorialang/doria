@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::class_layout::{
     append_hidden_pointer, compute_class_layout, ClassId, FieldType, PropertyId,
@@ -153,7 +153,7 @@ function main(): void {}
                 mir::Type::Scalar(scalar_type),
                 span,
                 &enums,
-                &HashMap::new(),
+                &HashMap::default(),
                 &mut resolve
             )
             .unwrap(),
@@ -165,7 +165,7 @@ function main(): void {}
                 mir::Type::NullableScalar(scalar_type),
                 span,
                 &enums,
-                &HashMap::new(),
+                &HashMap::default(),
                 &mut resolve
             )
             .unwrap(),
@@ -202,7 +202,7 @@ function main(): void {}
             mir::Type::PayloadEnum(ty),
             span,
             &enums,
-            &HashMap::new(),
+            &HashMap::default(),
             &mut resolve,
         )
         .unwrap() else {
@@ -220,7 +220,7 @@ function main(): void {}
             mir::Type::NullablePayloadEnum(ty),
             span,
             &enums,
-            &HashMap::new(),
+            &HashMap::default(),
             &mut resolve,
         )
         .unwrap()
@@ -244,7 +244,7 @@ function main(): void {}
                 mir::Type::PayloadEnum(ty),
                 span,
                 &enums,
-                &HashMap::new(),
+                &HashMap::default(),
                 &mut resolve
             )
             .is_err());
@@ -253,7 +253,7 @@ function main(): void {}
                 mir::Type::PayloadEnum(ty),
                 span,
                 &enums,
-                &HashMap::new(),
+                &HashMap::default(),
                 &mut resolve
             )
             .is_err());
@@ -282,12 +282,12 @@ function main(): void {}
         let first_layout = payload(0, 16, true);
         let second_layout = payload(1, 24, false);
         let ids = ClassIds {
-            enum_instances: HashMap::from([
+            enum_instances: HashMap::from_iter([
                 (first.clone(), EnumId(0)),
                 (second.clone(), EnumId(1)),
                 (unit.clone(), EnumId(2)),
             ]),
-            enum_types: HashMap::from([(EnumId(0), first_layout), (EnumId(1), second_layout)]),
+            enum_types: HashMap::from_iter([(EnumId(0), first_layout), (EnumId(1), second_layout)]),
             ..ClassIds::default()
         };
         assert_eq!(
@@ -1180,7 +1180,7 @@ fn build_closure_plans(
 ) -> DiagnosticResult<HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>> {
     use crate::ownership::CaptureAcquisitionKind;
 
-    let mut plans = HashMap::new();
+    let mut plans = HashMap::default();
     for expression in expressions {
         let semantic = context
             .semantic_info
@@ -1643,7 +1643,7 @@ fn lower_program_impl(
         &program.semantic_info,
     )?;
     collection_registry.register_interface_conformances(&program.semantic_info, &class_ids)?;
-    let mut static_ids = HashMap::new();
+    let mut static_ids = HashMap::default();
     let mut statics = Vec::new();
     let mut constants = Vec::new();
     for class_info in &program.semantic_info.classes {
@@ -1752,7 +1752,7 @@ fn lower_program_impl(
             constants.push(lowered);
         }
     }
-    let no_substitutions = HashMap::new();
+    let no_substitutions = HashMap::default();
     for constant in program.items.iter().filter_map(|item| match item {
         hir::Item::Constant(constant) => Some(constant),
         _ => None,
@@ -1775,7 +1775,7 @@ fn lower_program_impl(
         .map(|constant| ((constant.class, constant.name.clone()), constant.id))
         .collect::<HashMap<_, _>>();
     intern_aggregate_storage_types(&program.semantic_info, &class_ids, &mut collection_registry);
-    let mut property_initializers = HashMap::new();
+    let mut property_initializers = HashMap::default();
     for class_info in &program.semantic_info.classes {
         let class = program
             .items
@@ -1828,7 +1828,7 @@ fn lower_program_impl(
                         .is_some_and(|field| field.declaration != property.span),
                     expression: value,
                     type_substitutions: substitutions.clone(),
-                    closure_plans: HashMap::new(),
+                    closure_plans: HashMap::default(),
                 },
             );
         }
@@ -1911,8 +1911,8 @@ fn lower_program_impl(
         })
         .collect::<HashMap<_, _>>();
     let first_closure_function_id = instances.len() + direct_method_ids.len();
-    let mut signatures = HashMap::new();
-    let mut method_signatures = HashMap::new();
+    let mut signatures = HashMap::default();
+    let mut method_signatures = HashMap::default();
     let mut callable_signatures = Vec::new();
     let mut instance_substitutions = Vec::new();
     for argument in program
@@ -2365,7 +2365,7 @@ fn lower_program_impl(
             )?);
         }
     }
-    let mut materialized_instances = HashMap::new();
+    let mut materialized_instances = HashMap::default();
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
         let key = crate::semantics::CallableInstanceKey::new(
@@ -2398,7 +2398,7 @@ fn lower_program_impl(
             .expect("virtual method has an identity")
             .virtual_family = Some(family);
     }
-    let mut raw_virtual_tables = HashMap::new();
+    let mut raw_virtual_tables = HashMap::default();
     for class in &program.semantic_info.classes {
         let receiver = ClassType::new(class.declaration_name.clone(), class.arguments.clone());
         let slots = program
@@ -2476,9 +2476,9 @@ fn lower_program_impl(
             .collect::<DiagnosticResult<Vec<_>>>()?;
         raw_virtual_tables.insert(class.id, slots);
     }
-    let mut virtual_tables = HashMap::<ClassId, Vec<mir::VirtualMethodSlot>>::new();
-    let mut function_virtual_slots = HashMap::<mir::FunctionId, u32>::new();
-    let mut virtual_return_adapters = HashMap::new();
+    let mut virtual_tables = HashMap::<ClassId, Vec<mir::VirtualMethodSlot>>::default();
+    let mut function_virtual_slots = HashMap::<mir::FunctionId, u32>::default();
+    let mut virtual_return_adapters = HashMap::default();
     for class in &program.semantic_info.classes {
         let mut slots = raw_virtual_tables[&class.id].clone();
         for (slot_index, slot) in slots.iter_mut().enumerate() {
@@ -10532,9 +10532,9 @@ impl<'semantic> LoweringContext<'semantic> {
             current_class: None,
             construction_root: None,
             locals: Vec::new(),
-            replaceable_writable_bindings: HashSet::new(),
-            local_scopes: vec![HashMap::new()],
-            materialized_collection_places: HashMap::new(),
+            replaceable_writable_bindings: HashSet::default(),
+            local_scopes: vec![HashMap::default()],
+            materialized_collection_places: HashMap::default(),
             scope_owned_locals: vec![Vec::new()],
             statement_owned_locals: Vec::new(),
             temp_counter: 0,
@@ -10550,7 +10550,7 @@ impl<'semantic> LoweringContext<'semantic> {
             finalizer_regions: Vec::new(),
             unsafe_regions: Vec::new(),
             active_unsafe_region: None,
-            unsafe_exit_routes: HashMap::new(),
+            unsafe_exit_routes: HashMap::default(),
             active_finalizers: Vec::new(),
             lexical_finalizers: Vec::new(),
             executing_finalizers: Vec::new(),
@@ -10713,7 +10713,7 @@ impl<'semantic> LoweringContext<'semantic> {
     }
 
     fn push_scope(&mut self) {
-        self.local_scopes.push(HashMap::new());
+        self.local_scopes.push(HashMap::default());
         self.scope_owned_locals.push(Vec::new());
     }
 

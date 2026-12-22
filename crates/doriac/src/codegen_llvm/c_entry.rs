@@ -386,8 +386,8 @@ fn emit<'ctx>(
         .basic()
         .ok_or_else(|| backend_failure("the C entry runtime call returns the parent frame"))?;
 
-    let mut aggregates: HashMap<usize, PointerValue<'ctx>> = HashMap::new();
-    let mut scalars: HashMap<usize, BasicValueEnum<'ctx>> = HashMap::new();
+    let mut aggregates: HashMap<usize, PointerValue<'ctx>> = HashMap::default();
+    let mut scalars: HashMap<usize, BasicValueEnum<'ctx>> = HashMap::default();
     let mut result_address = None;
     for (parameter, value) in physical.parameters.iter().zip(&received) {
         match parameter {

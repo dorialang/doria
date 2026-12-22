@@ -374,8 +374,8 @@ pub(super) fn bind_values(program: &mut mir::Program) {
         for region in &mut regions {
             let mut outside = function.params.iter().copied().collect::<HashSet<_>>();
             let mut used = Vec::new();
-            let mut seen = HashSet::new();
-            let mut written = HashSet::new();
+            let mut seen = HashSet::default();
+            let mut written = HashSet::default();
             for block in &function.blocks {
                 let inside = region.contains(block.id);
                 let mut note = |inside: bool, local: mir::LocalId, access: LocalAccess| {

@@ -945,7 +945,7 @@ impl Checker<'_> {
         match self.types.kind(ty).clone() {
             TypeKind::Class(class) => {
                 !self
-                    .class_interface_closure(&class, &mut HashSet::new())
+                    .class_interface_closure(&class, &mut HashSet::default())
                     .valid
             }
             _ => false,
@@ -958,7 +958,7 @@ impl Checker<'_> {
         }
         let interfaces = match self.types.kind(ty).clone() {
             TypeKind::Class(class) => {
-                let conformances = self.class_interface_closure(&class, &mut HashSet::new());
+                let conformances = self.class_interface_closure(&class, &mut HashSet::default());
                 if !conformances.valid {
                     return None;
                 }
@@ -1384,7 +1384,7 @@ impl Checker<'_> {
                 }
             }
             let mut requirements = Vec::new();
-            let mut names = HashMap::new();
+            let mut names = HashMap::default();
             for property in &declaration.properties {
                 self.collect_property_hook_signatures(
                     property,
@@ -1439,7 +1439,7 @@ impl Checker<'_> {
                             ),
                             return_borrow: signature.return_borrow,
                             is_static: false,
-                            enclosing_type_bindings: HashMap::new(),
+                            enclosing_type_bindings: HashMap::default(),
                             type_params: Vec::new(),
                             params: signature.params.clone(),
                             return_ty: signature.return_ty,
@@ -1514,7 +1514,7 @@ impl Checker<'_> {
                         receiver_mode: Some(ReceiverMode::from_declaration(requirement)),
                         return_borrow: signature.return_borrow,
                         is_static: false,
-                        enclosing_type_bindings: HashMap::new(),
+                        enclosing_type_bindings: HashMap::default(),
                         type_params: signature.type_params,
                         params: signature.params,
                         return_ty: signature.return_ty,
@@ -1684,7 +1684,7 @@ impl Checker<'_> {
             valid: definition.valid,
             ..Default::default()
         };
-        let mut direct = HashMap::new();
+        let mut direct = HashMap::default();
         let mut inherited = Vec::<CanonicalRequirement>::new();
         for (parent, span) in &definition.parents {
             let parent = InterfaceType::new(
@@ -1751,8 +1751,8 @@ impl Checker<'_> {
                 method: self.substitute_requirement_method(method, &substitutions),
             })
             .collect::<Vec<_>>();
-        let mut member_kinds = HashMap::new();
-        let mut conflicts = HashSet::new();
+        let mut member_kinds = HashMap::default();
+        let mut conflicts = HashSet::default();
         for requirement in inherited.iter().chain(&locals) {
             if let Some(previous) = member_kinds.insert(&requirement.name, requirement) {
                 if previous.accessor.is_some() != requirement.accessor.is_some()
@@ -1781,7 +1781,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         for requirement in &inherited {
             if !names.insert((requirement.name.clone(), requirement.accessor)) {
                 continue;
@@ -2173,7 +2173,7 @@ impl Checker<'_> {
     ) -> Vec<ConformanceFacts> {
         let mut facts = Vec::new();
         let implementing_type = self.types.intern(TypeKind::Class(class.clone()));
-        let conformances = self.class_interface_closure(class, &mut HashSet::new());
+        let conformances = self.class_interface_closure(class, &mut HashSet::default());
         let composition_valid = !self.class_requires_trait_composition(&class.name)
             && self.class_composition_is_valid(&class.name);
         for (interface, origin) in conformances.entries {
@@ -2241,7 +2241,7 @@ impl Checker<'_> {
                                     method.declaration,
                                     &expected,
                                     &method.enclosing_type_bindings,
-                                    &mut HashSet::new(),
+                                    &mut HashSet::default(),
                                 )
                             {
                                 implementation.exact_dynamic_return = Some(expected);
@@ -2465,7 +2465,7 @@ impl Checker<'_> {
     ) -> Option<MethodInfo> {
         let root = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -2487,7 +2487,7 @@ impl Checker<'_> {
 
     pub(super) fn class_requires_trait_composition(&self, class: &str) -> bool {
         let mut current = Some(class);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(name) = current {
             if !visited.insert(name) {
                 break;
@@ -2504,7 +2504,7 @@ impl Checker<'_> {
 
     pub(super) fn class_composition_is_valid(&self, class: &str) -> bool {
         let mut current = Some(class);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(name) = current {
             if self.composition.invalid_classes.contains(name) {
                 return false;
@@ -2621,7 +2621,7 @@ impl Checker<'_> {
                 is_open: false,
                 is_override: false,
                 virtual_root: None,
-                enclosing_type_bindings: HashMap::new(),
+                enclosing_type_bindings: HashMap::default(),
                 type_params: signature.type_params,
                 params: signature.params,
                 return_ty: signature.return_ty,
@@ -2697,7 +2697,7 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut graph = HashMap::new();
+        let mut graph = HashMap::default();
         for declaration in declarations {
             let before = self.diagnostics.len();
             self.check_adaptation_namespace(&declaration.members);
@@ -2708,7 +2708,7 @@ impl Checker<'_> {
             self.type_parameter_scopes
                 .push(type_parameter_scope(&declaration.type_params));
             let mut edges = Vec::new();
-            let mut members = HashMap::new();
+            let mut members = HashMap::default();
             for member in &declaration.members {
                 let identity = match member {
                     ClassMember::Uses(composition) => {
@@ -2800,7 +2800,7 @@ impl Checker<'_> {
                 valid: !self.errors_since(before),
             });
         }
-        let mut completed = HashSet::new();
+        let mut completed = HashSet::default();
         let mut cyclic = self
             .contracts
             .traits
@@ -2949,7 +2949,7 @@ impl Checker<'_> {
             is_open: false,
             is_override: false,
             virtual_root: None,
-            enclosing_type_bindings: HashMap::new(),
+            enclosing_type_bindings: HashMap::default(),
             type_params: signature.type_params.clone(),
             params: signature.params.clone(),
             return_ty: signature.return_ty,
@@ -3091,7 +3091,7 @@ impl Checker<'_> {
                 declaration: declaration.span,
             });
         }
-        let mut aliases = HashMap::new();
+        let mut aliases = HashMap::default();
         for adaptation in &composition.adaptations {
             let selected =
                 self.resolve_trait_specialization(&adaptation.origin, adaptation.origin_span);

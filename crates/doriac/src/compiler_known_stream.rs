@@ -2460,7 +2460,7 @@ fn declaration_dependencies() -> &'static [Vec<usize>] {
             .iter()
             .enumerate()
             .map(|(position, item)| (item_name(item), position))
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<crate::collections::HashMap<_, _>>();
         items
             .iter()
             .map(|item| {

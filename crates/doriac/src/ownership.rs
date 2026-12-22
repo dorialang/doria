@@ -4,7 +4,7 @@
 //! semantic/type checking and records errors in source vocabulary before MIR
 //! lowering or either native backend can observe an invalid ownership graph.
 
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Argument, AssignOp, BinaryOp, ClassMember, Expr, Item, Stmt};
 use crate::builtins::Builtin;
@@ -766,7 +766,7 @@ pub(crate) fn returned_retained_provenance(
             unresolved |= matches!(lookup, ReturnBorrowLookup::Unresolved);
             lookup
         };
-        let borrow = expr_return_borrow(expr, function, &mut resolve, &HashSet::new());
+        let borrow = expr_return_borrow(expr, function, &mut resolve, &HashSet::default());
         if borrow.is_none() && unresolved {
             ReturnBorrowLookup::Unresolved
         } else {
@@ -858,7 +858,7 @@ pub(crate) fn returned_retained_provenance(
                         closures,
                         binding_resolution,
                         sources,
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                     ) else {
                         continue;
                     };
@@ -982,7 +982,7 @@ pub(crate) fn returned_retained_provenance(
         }
     }
 
-    let mut sources = HashMap::new();
+    let mut sources = HashMap::default();
     let body = function.body.as_block()?;
     collect_sources(body, binding_resolution, &mut sources);
     let sources = ClosureSources {
@@ -1317,7 +1317,7 @@ struct Scopes(
 impl Scopes {
     fn new() -> Self {
         Self(
-            vec![HashMap::new()],
+            vec![HashMap::default()],
             cleanup::State::default(),
             Vec::new(),
             Vec::new(),
@@ -1325,7 +1325,7 @@ impl Scopes {
     }
 
     fn push(&mut self) {
-        self.0.push(HashMap::new());
+        self.0.push(HashMap::default());
     }
 
     fn pop(&mut self) {
@@ -1402,7 +1402,7 @@ impl Scopes {
         through: &[OwnershipSlotId],
         mode: UseMode,
     ) -> Option<&str> {
-        let mut ancestors = HashSet::new();
+        let mut ancestors = HashSet::default();
         let mut parents = through.to_vec();
         while let Some(id) = parents.pop() {
             if ancestors.insert(id) {
@@ -1731,30 +1731,30 @@ fn join_state(left: &State, right: &State) -> State {
 
 pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
     let flow_facts = crate::narrowing::analyze_program(program);
-    let inferred_move_returns = HashSet::new();
-    let return_borrows = HashMap::new();
-    let resolved_types = HashMap::new();
+    let inferred_move_returns = HashSet::default();
+    let return_borrows = HashMap::default();
+    let resolved_types = HashMap::default();
     let move_enum_names = MoveEnums::default();
-    let given_preludes = HashMap::new();
-    let checked_effect_sites = HashMap::new();
-    let catch_error_types = HashMap::new();
-    let catch_coverage = HashMap::new();
+    let given_preludes = HashMap::default();
+    let checked_effect_sites = HashMap::default();
+    let catch_error_types = HashMap::default();
+    let catch_coverage = HashMap::default();
     let binding_resolution = BindingResolution::default();
-    let closures = HashMap::new();
-    let callable_value_calls = HashMap::new();
-    let assertion_callable_invocations = HashMap::new();
-    let list_algorithm_calls = HashMap::new();
-    let call_targets = HashMap::new();
-    let property_accessor_calls = HashMap::new();
-    let property_writes = HashMap::new();
+    let closures = HashMap::default();
+    let callable_value_calls = HashMap::default();
+    let assertion_callable_invocations = HashMap::default();
+    let list_algorithm_calls = HashMap::default();
+    let call_targets = HashMap::default();
+    let property_accessor_calls = HashMap::default();
+    let property_writes = HashMap::default();
     check_program_with_inferred_move_returns(
         program,
         &OwnershipAnalysisContext {
             inferred_move_returns: &inferred_move_returns,
             return_borrows: &return_borrows,
-            specialized_return_borrows: &HashMap::new(),
+            specialized_return_borrows: &HashMap::default(),
             resolved_types: &resolved_types,
-            interface_conversion_types: &HashMap::new(),
+            interface_conversion_types: &HashMap::default(),
             flow_facts: &flow_facts,
             move_enum_names: &move_enum_names,
             given_preludes: &given_preludes,
@@ -1764,22 +1764,22 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
             binding_resolution: &binding_resolution,
             closures: &closures,
             callable_value_calls: &callable_value_calls,
-            callback_capture_targets: &HashMap::new(),
-            callback_value_targets: &HashMap::new(),
+            callback_capture_targets: &HashMap::default(),
+            callback_value_targets: &HashMap::default(),
             assertion_callable_invocations: &assertion_callable_invocations,
             list_algorithm_calls: &list_algorithm_calls,
             call_targets: &call_targets,
             property_accessor_calls: &property_accessor_calls,
             property_writes: &property_writes,
-            matches: &HashMap::new(),
+            matches: &HashMap::default(),
             enum_semantics: &[],
-            enum_case_constructions: &HashMap::new(),
+            enum_case_constructions: &HashMap::default(),
             contracts: &crate::semantics::contracts::ContractFacts::default(),
             classes: &[],
-            generic_call_specializations: &HashMap::new(),
+            generic_call_specializations: &HashMap::default(),
             composition: &crate::trait_composition::CompositionPlan::default(),
             source_types: &SourceTypes::default(),
-            retained_callable_seed: &HashMap::new(),
+            retained_callable_seed: &HashMap::default(),
         },
     )
     .diagnostics
@@ -1970,12 +1970,12 @@ fn check_selected_program(
         .filter_map(member_owner)
         .map(|owner| (owner.name.clone(), owner.type_params.to_vec()))
         .collect::<HashMap<_, _>>();
-    let mut signatures = HashMap::new();
-    let mut constructors = HashMap::new();
-    let mut methods = HashMap::new();
-    let mut enum_cases = HashMap::new();
-    let mut properties = HashMap::new();
-    let mut static_properties = HashMap::new();
+    let mut signatures = HashMap::default();
+    let mut constructors = HashMap::default();
+    let mut methods = HashMap::default();
+    let mut enum_cases = HashMap::default();
+    let mut properties = HashMap::default();
+    let mut static_properties = HashMap::default();
 
     let mut retained_analysis =
         retained::Analysis::new(class_semantics, contracts, move_enum_names, source_types);
@@ -2087,7 +2087,7 @@ fn check_selected_program(
                 } else {
                     &[]
                 };
-                let mut counts = HashMap::new();
+                let mut counts = HashMap::default();
                 for member in class.members.iter().chain(imported) {
                     *counts
                         .entry(crate::trait_composition::member_name(member))
@@ -2303,12 +2303,12 @@ fn check_selected_program(
         receiver_writable: false,
         current_type_params: Vec::new(),
         current_return_borrow: None,
-        active_assignment_writes: HashSet::new(),
-        active_assignment_targets: HashSet::new(),
+        active_assignment_writes: HashSet::default(),
+        active_assignment_targets: HashSet::default(),
         active_borrows: Vec::new(),
         unsafe_pins: Vec::new(),
         when_result_modes: Vec::new(),
-        conditional_borrow_sources: HashMap::new(),
+        conditional_borrow_sources: HashMap::default(),
         flow_facts,
         binding_resolution,
         closures,
@@ -2329,12 +2329,12 @@ fn check_selected_program(
         generic_call_specializations,
         next_binding_id: 0,
         diagnostics: Vec::new(),
-        closure_ownership: HashMap::new(),
-        binding_ownership: HashMap::new(),
-        writable_borrow_sources: HashSet::new(),
-        closure_values: HashMap::new(),
-        analyzed_closures: HashSet::new(),
-        prepared_closure_evaluations: HashSet::new(),
+        closure_ownership: HashMap::default(),
+        binding_ownership: HashMap::default(),
+        writable_borrow_sources: HashSet::default(),
+        closure_values: HashMap::default(),
+        analyzed_closures: HashSet::default(),
+        prepared_closure_evaluations: HashSet::default(),
         cleanup_owner: None,
         cleanup_analysis: cleanup::Analysis::default(),
         cleanup_yield_regions: Vec::new(),
@@ -2720,7 +2720,7 @@ fn infer_return_borrows_with_bindings(
     graph: &crate::control_flow::ControlFlowGraph,
 ) -> ReturnBorrowInference {
     use crate::control_flow::NodeAction;
-    let mut entry = HashMap::new();
+    let mut entry = HashMap::default();
     for index in borrowed_parameters {
         let parameter = &function.params[index];
         if let Some(id) = bindings.declaration_by_span.get(&parameter.span) {
@@ -3110,7 +3110,7 @@ pub(crate) fn function_return_borrow_with_calls(
         function.body.as_block()?,
         function,
         &mut resolve_source,
-        &HashSet::new(),
+        &HashSet::default(),
         &mut borrow,
     )
     .is_some()
@@ -3940,11 +3940,11 @@ impl Checker<'_> {
             let values = transferred.cloned().unwrap_or_else(|| {
                 self.cleanup_owner
                     .map(|owner| {
-                        HashSet::from([self.cleanup_analysis.acquire(
+                        HashSet::from_iter([self.cleanup_analysis.acquire(
                             owner,
                             cleanup::Source::Expression(span),
                             effect.clone(),
-                            HashSet::new(),
+                            HashSet::default(),
                         )])
                     })
                     .unwrap_or_default()
@@ -4255,7 +4255,7 @@ impl Checker<'_> {
             self.checked_effect_sites,
             self.catch_error_types,
             self.catch_coverage,
-            &HashSet::new(),
+            &HashSet::default(),
         );
         let parameters = return_borrow_parameters(function.params.iter().map(|parameter| {
             let symbolic =
@@ -5518,7 +5518,7 @@ impl Checker<'_> {
                         continue;
                     }
                     let mut caught_states = Vec::new();
-                    let mut caught_values = HashSet::new();
+                    let mut caught_values = HashSet::default();
                     let mut remaining = Vec::new();
                     for exit in unmatched_exits {
                         let coverage = crate::checked_effects::catch_coverage(
@@ -6323,7 +6323,7 @@ impl Checker<'_> {
             self.closure_values.remove(&closure_id);
             return;
         }
-        let mut cleanup_contents = HashSet::new();
+        let mut cleanup_contents = HashSet::default();
         for source in move_sources {
             cleanup_contents.extend(scopes.1.take(&cleanup::Slot::Binding(source)));
             if let Some(binding) = scopes.get_mut_by_canonical(source) {
@@ -6341,7 +6341,7 @@ impl Checker<'_> {
             );
             scopes.1.put(
                 cleanup::Slot::Temporary(closure.span),
-                HashSet::from([value]),
+                HashSet::from_iter([value]),
                 scopes.lexical_depth(),
             );
         }
@@ -7134,7 +7134,7 @@ impl Checker<'_> {
         {
             return;
         }
-        let mut contents = HashSet::new();
+        let mut contents = HashSet::default();
         match expr {
             Expr::Array { elements, .. } => {
                 for element in elements {
@@ -7175,7 +7175,7 @@ impl Checker<'_> {
                             owner,
                             element,
                             element_type,
-                            HashSet::new(),
+                            HashSet::default(),
                         ));
                     } else {
                         self.cleanup_analysis
@@ -7205,7 +7205,7 @@ impl Checker<'_> {
         );
         scopes
             .1
-            .put(target, HashSet::from([value]), scopes.lexical_depth());
+            .put(target, HashSet::from_iter([value]), scopes.lexical_depth());
     }
 
     fn use_binding(&mut self, name: &str, span: Span, scopes: &mut Scopes, mode: UseMode) {
@@ -8239,7 +8239,7 @@ impl Checker<'_> {
             let mut selected = remaining.clone();
             let scrutinee_slot = cleanup::Slot::Temporary(scrutinee.span());
             let original_scrutinee = selected.1.values(&scrutinee_slot);
-            let mut payloads = HashMap::new();
+            let mut payloads = HashMap::default();
             if arm_info.is_some_and(|info| {
                 matches!(info.pattern, crate::semantics::ResolvedMatchPattern::Null)
             }) {
@@ -8262,13 +8262,13 @@ impl Checker<'_> {
                 ) {
                     let cases = match &arm_info.pattern {
                         crate::semantics::ResolvedMatchPattern::EnumCase { case_id, .. } => {
-                            HashSet::from([*case_id])
+                            HashSet::from_iter([*case_id])
                         }
                         crate::semantics::ResolvedMatchPattern::Default => remaining_cases.clone(),
-                        crate::semantics::ResolvedMatchPattern::Null => HashSet::new(),
+                        crate::semantics::ResolvedMatchPattern::Null => HashSet::default(),
                         _ => remaining_cases.clone(),
                     };
-                    let mut residual = HashSet::new();
+                    let mut residual = HashSet::default();
                     for case in definition.cases.iter().filter(|case| {
                         cases.contains(&crate::enums::EnumCaseSource {
                             declaration: definition.source_type.id,
@@ -8291,7 +8291,7 @@ impl Checker<'_> {
                                     field,
                                 },
                                 payload.ty.clone(),
-                                HashSet::new(),
+                                HashSet::default(),
                             );
                             residual.insert(value);
                             payloads.insert((source_case, field), value);
@@ -8410,7 +8410,7 @@ impl Checker<'_> {
                                     ty.clone(),
                                     contents,
                                 );
-                                transferred = Some(HashSet::from([value]));
+                                transferred = Some(HashSet::from_iter([value]));
                             }
                         }
                         _ => {}
@@ -9088,7 +9088,7 @@ impl Checker<'_> {
                 if let (Some(case), Some(field)) = (enum_case, param_index) {
                     let result = enum_result.get_or_insert_with(|| {
                         let mut value = retained::iterator_value(Vec::new());
-                        value.enum_payloads = Some(HashMap::new());
+                        value.enum_payloads = Some(HashMap::default());
                         value
                     });
                     result
@@ -10919,10 +10919,12 @@ impl Checker<'_> {
                     },
                 ));
                 let contents = match &plan.result_type {
-                    ResolvedType::List(element) => {
-                        self.cleanup_acquire_value(element_source, *element.clone(), HashSet::new())
-                    }
-                    _ => HashSet::new(),
+                    ResolvedType::List(element) => self.cleanup_acquire_value(
+                        element_source,
+                        *element.clone(),
+                        HashSet::default(),
+                    ),
+                    _ => HashSet::default(),
                 };
                 self.cleanup_acquire_value(
                     cleanup::Source::Expression(span),
@@ -11054,7 +11056,7 @@ impl Checker<'_> {
                             key,
                         },
                         ty,
-                        HashSet::new(),
+                        HashSet::default(),
                     );
                     self.cleanup_release(span, values, cleanup::Cause::Replacement);
                 }
@@ -11075,7 +11077,7 @@ impl Checker<'_> {
                         key: false,
                     },
                     ty,
-                    HashSet::new(),
+                    HashSet::default(),
                 );
                 scopes.1.put(
                     cleanup::Slot::Temporary(span),
@@ -11830,7 +11832,7 @@ pub(crate) fn type_ref_is_move_type(
     classes: &HashSet<String>,
     receiver_class: Option<&str>,
 ) -> bool {
-    type_ref_is_move_type_with_nominals(ty, classes, &HashSet::new(), receiver_class)
+    type_ref_is_move_type_with_nominals(ty, classes, &HashSet::default(), receiver_class)
 }
 
 fn type_ref_is_move_type_with_nominals(

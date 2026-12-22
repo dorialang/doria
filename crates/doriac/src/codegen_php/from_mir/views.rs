@@ -16,7 +16,7 @@
 //!   result back. An interface method gets a view method of its own, which
 //!   every implementing class declares to call its MIR interface entry.
 
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 use super::body::Walk;
 use super::names::Names;
@@ -87,7 +87,7 @@ pub(super) fn declares_method(names: &Names<'_>, function: &mir::Function) -> bo
 /// a value PHP represents differently from the interface method's.
 pub(super) fn viewed_methods(names: &Names<'_>) -> Emit<HashSet<(InterfaceTypeId, usize)>> {
     let program = names.program();
-    let mut viewed = HashSet::new();
+    let mut viewed = HashSet::default();
     for table in &program.interface_vtables {
         let mir::ImplementingType::Class(class) = table.implementing_type else {
             continue;

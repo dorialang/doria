@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{self, ClosureBody, Expr, Item, MemberAccess, Stmt};
 use crate::build_plan::{GeneratedFor, SourceOrigin, SourceScope};
@@ -558,7 +558,7 @@ impl Elaborator<'_> {
 }
 
 pub fn reject_duplicate_behavioral_names(facts: &TestSemanticFacts) -> Vec<Diagnostic> {
-    let mut by_name: HashMap<(String, String), Vec<&TestSemanticInfo>> = HashMap::new();
+    let mut by_name: HashMap<(String, String), Vec<&TestSemanticInfo>> = HashMap::default();
     for test in facts
         .tests
         .iter()

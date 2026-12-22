@@ -134,11 +134,11 @@ impl Contents {
         direct: &HashSet<Source>,
     ) -> HashSet<Source> {
         if selectors.len() == 1 && selectors.contains(&mir::RetainedStorageSelector::All) {
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             if path.is_empty() {
                 sources = self.sources();
                 *self = Self {
-                    direct: Some(HashSet::new()),
+                    direct: Some(HashSet::default()),
                     ..Self::default()
                 };
             } else {
@@ -182,20 +182,24 @@ impl Storage {
         loans: &[HashSet<Source>],
     ) -> Result<Assignment, BackendError> {
         let mut contents = Contents {
-            direct: Some(HashSet::new()),
+            direct: Some(HashSet::default()),
             ..Default::default()
         };
         for value in values {
             let incoming = self.value(program, value, roots, loans)?.contents;
             let sources = retained::value_sources(program, value, roots, loans)?;
-            contents.join(&incoming, &HashSet::new(), &sources);
+            contents.join(&incoming, &HashSet::default(), &sources);
         }
         for local in locals {
-            contents.join(&self.contents[local.0], &HashSet::new(), &loans[local.0]);
+            contents.join(
+                &self.contents[local.0],
+                &HashSet::default(),
+                &loans[local.0],
+            );
         }
         Ok(Assignment {
             contents: contents.into_elements(),
-            selectors: HashSet::new(),
+            selectors: HashSet::default(),
         })
     }
 
@@ -212,7 +216,7 @@ impl Storage {
     pub(super) fn collection_value(&self, source: mir::LocalId) -> Assignment {
         Assignment {
             contents: self.contents[source.0].clone(),
-            selectors: HashSet::new(),
+            selectors: HashSet::default(),
         }
     }
 
@@ -220,8 +224,8 @@ impl Storage {
         let count = function.locals.len();
         let mut storage = Self {
             contents: vec![Contents::default(); count],
-            selectors: vec![HashSet::new(); count],
-            removals: HashSet::new(),
+            selectors: vec![HashSet::default(); count],
+            removals: HashSet::default(),
             forwarding_site: program
                 .interface_vtables
                 .iter()
@@ -291,9 +295,9 @@ impl Storage {
         roots: &[HashSet<Place>],
         loans: &[HashSet<Source>],
     ) -> Result<Contents, BackendError> {
-        let empty = HashSet::new();
+        let empty = HashSet::default();
         let mut contents = Contents {
-            direct: Some(HashSet::new()),
+            direct: Some(HashSet::default()),
             ..Default::default()
         };
         for value in values {
@@ -686,7 +690,7 @@ impl Storage {
         loans: &[HashSet<Source>],
     ) -> Result<Contents, BackendError> {
         let mut contents = Contents {
-            direct: Some(HashSet::new()),
+            direct: Some(HashSet::default()),
             ..Default::default()
         };
         for candidate in
@@ -694,7 +698,7 @@ impl Storage {
         {
             let incoming =
                 self.instantiate_contents(program, candidate, args.into(), span, roots, loans)?;
-            contents.join(&incoming, &HashSet::new(), &HashSet::new());
+            contents.join(&incoming, &HashSet::default(), &HashSet::default());
         }
         Ok(contents)
     }
@@ -740,7 +744,7 @@ impl Storage {
                 let selectors = self.selection_selectors(program, callee, args, removal, span)?;
                 incoming.remove(&removal.path, &selectors, &input_loans);
             }
-            contents.join(&incoming, &HashSet::new(), &input_loans);
+            contents.join(&incoming, &HashSet::default(), &input_loans);
         }
         for selection in &plan.selections {
             let input = argument(callee, args, selection.destination)?;
@@ -767,7 +771,7 @@ impl Storage {
         }
         for member in &plan.members {
             let incoming = Contents {
-                direct: Some(HashSet::new()),
+                direct: Some(HashSet::default()),
                 members: vec![Member {
                     identity: self.call_identity(&member.identity, span),
                     path: member.path.clone(),
@@ -783,7 +787,7 @@ impl Storage {
                 }],
                 ..Default::default()
             };
-            contents.join(&incoming, &HashSet::new(), &HashSet::new());
+            contents.join(&incoming, &HashSet::default(), &HashSet::default());
         }
         Ok(contents)
     }
@@ -796,7 +800,7 @@ impl Storage {
         selection: &mir::RetainedStorageSelection,
         span: Span,
     ) -> Result<HashSet<mir::RetainedStorageSelector>, BackendError> {
-        let mut result = HashSet::new();
+        let mut result = HashSet::default();
         for selector in &selection.selectors {
             match selector {
                 mir::RetainedStorageSelector::All => {
@@ -891,10 +895,12 @@ impl Storage {
                 Ok(selectors)
             }
             mir::Rvalue::NullableScalar(mir::NullableScalarExpression::Null(_)) => {
-                Ok(HashSet::new())
+                Ok(HashSet::default())
             }
-            _ if is_key(value.ty()) => Ok(HashSet::from([mir::RetainedStorageSelector::Unknown])),
-            _ => Ok(HashSet::new()),
+            _ if is_key(value.ty()) => {
+                Ok(HashSet::from_iter([mir::RetainedStorageSelector::Unknown]))
+            }
+            _ => Ok(HashSet::default()),
         }
     }
 
@@ -916,7 +922,7 @@ impl Storage {
         args: CallInputs<'_>,
         span: Span,
     ) -> Result<HashSet<mir::RetainedStorageSelector>, BackendError> {
-        let mut selectors = HashSet::new();
+        let mut selectors = HashSet::default();
         for candidate in retained::possible_callees(
             program,
             callee.id,
@@ -939,7 +945,7 @@ impl Storage {
         args: CallInputs<'_>,
         span: Span,
     ) -> Result<HashSet<mir::RetainedStorageSelector>, BackendError> {
-        let mut selectors = HashSet::new();
+        let mut selectors = HashSet::default();
         {
             for selector in retained::contract(candidate)
                 .into_iter()
@@ -1015,7 +1021,7 @@ impl State {
             return;
         }
         for place in places.into_iter().filter(|place| !place.opaque) {
-            let selectors = HashSet::from([mir::RetainedStorageSelector::All]);
+            let selectors = HashSet::from_iter([mir::RetainedStorageSelector::All]);
             self.remove_sources(&place, &selectors);
             self.storage
                 .removals
@@ -1122,10 +1128,10 @@ impl State {
                     if let Some(origin) = origin.filter(|origin| !origin.unknown) {
                         let mut assignment = Assignment {
                             contents: Contents {
-                                direct: Some(HashSet::new()),
+                                direct: Some(HashSet::default()),
                                 ..Default::default()
                             },
-                            selectors: HashSet::new(),
+                            selectors: HashSet::default(),
                         };
                         for target in &origin.targets {
                             let callee = function_in(program, *target)?;
@@ -1138,9 +1144,11 @@ impl State {
                                 &self.roots,
                                 &self.loans,
                             )?;
-                            assignment
-                                .contents
-                                .join(&incoming, &HashSet::new(), &HashSet::new());
+                            assignment.contents.join(
+                                &incoming,
+                                &HashSet::default(),
+                                &HashSet::default(),
+                            );
                             assignment.selectors.extend(
                                 self.storage
                                     .candidate_selectors(program, callee, inputs, *span)?,
@@ -1182,10 +1190,10 @@ impl State {
                 };
                 let mut assignment = Assignment {
                     contents: Contents {
-                        direct: Some(HashSet::new()),
+                        direct: Some(HashSet::default()),
                         ..Default::default()
                     },
-                    selectors: HashSet::new(),
+                    selectors: HashSet::default(),
                 };
                 for table in &program.interface_vtables {
                     if table.interface == *interface {
@@ -1202,9 +1210,11 @@ impl State {
                             &self.roots,
                             &self.loans,
                         )?;
-                        assignment
-                            .contents
-                            .join(&incoming, &HashSet::new(), &HashSet::new());
+                        assignment.contents.join(
+                            &incoming,
+                            &HashSet::default(),
+                            &HashSet::default(),
+                        );
                         assignment
                             .selectors
                             .extend(self.storage.candidate_selectors(
@@ -1614,7 +1624,7 @@ impl State {
                 &self.loans,
             )?
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         let selectors = if let Some(key) = key {
             self.storage.value_selectors(
@@ -1624,7 +1634,7 @@ impl State {
                     .ok_or_else(|| malformed_mir("ownership selector has no caller input"))?,
             )?
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         self.membership_update(places, sources, selectors, operation, result, span);
         Ok(())
@@ -1652,12 +1662,12 @@ impl State {
             }
             if let Some(result) = result {
                 self.storage.selectors[result.0] =
-                    HashSet::from([mir::RetainedStorageSelector::Member(identity)]);
+                    HashSet::from_iter([mir::RetainedStorageSelector::Member(identity)]);
             }
         } else {
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             let mut selected = Contents {
-                direct: Some(HashSet::new()),
+                direct: Some(HashSet::default()),
                 ..Default::default()
             };
             let mut selectors = selectors;
@@ -1862,7 +1872,7 @@ fn map_call_sources(
     roots: &[HashSet<Place>],
     loans: &[HashSet<Source>],
 ) -> Result<HashSet<Source>, BackendError> {
-    let mut result = HashSet::new();
+    let mut result = HashSet::default();
     for source in sources {
         let Some(input) = inputs.get(callee, source.local)? else {
             continue;
@@ -1913,10 +1923,10 @@ pub(super) fn validate_returned_storage(
         return Ok(());
     }
     let summarize = |storages: &[mir::RetainedReturnedStorage]| {
-        let mut inputs = HashSet::<mir::LocalId>::new();
-        let mut direct = HashSet::new();
-        let mut members = std::collections::HashMap::new();
-        let mut selections = HashSet::new();
+        let mut inputs = HashSet::<mir::LocalId>::default();
+        let mut direct = HashSet::default();
+        let mut members = crate::collections::HashMap::default();
+        let mut selections = HashSet::default();
         for storage in storages {
             inputs.extend(storage.inputs.iter().copied());
             selections.extend(storage.selections.iter().cloned());
@@ -1924,7 +1934,7 @@ pub(super) fn validate_returned_storage(
             for member in &storage.members {
                 let (sources, repeated) = members
                     .entry((member.identity.clone(), member.path.clone()))
-                    .or_insert_with(|| (HashSet::new(), false));
+                    .or_insert_with(|| (HashSet::default(), false));
                 sources.extend(member.sources.iter().cloned());
                 *repeated |= member.repeated;
             }
@@ -1959,20 +1969,20 @@ mod tests {
 
     fn state(contents: Contents, loans: HashSet<Source>) -> State {
         State {
-            roots: vec![HashSet::from([Place::local(mir::LocalId(0))])],
+            roots: vec![HashSet::from_iter([Place::local(mir::LocalId(0))])],
             loans: vec![loans],
-            payload_loans: HashMap::new(),
-            parents: vec![HashSet::new()],
-            view_parents: vec![HashSet::new()],
+            payload_loans: HashMap::default(),
+            parents: vec![HashSet::default()],
+            view_parents: vec![HashSet::default()],
             view_access: vec![None],
-            carrier_fields: HashMap::new(),
-            ended: HashSet::new(),
+            carrier_fields: HashMap::default(),
+            ended: HashSet::default(),
             storage: Storage {
                 contents: vec![contents],
-                selectors: vec![HashSet::new()],
-                removals: HashSet::new(),
+                selectors: vec![HashSet::default()],
+                removals: HashSet::default(),
                 forwarding_site: None,
-                regions: HashSet::new(),
+                regions: HashSet::default(),
             },
         }
     }
@@ -1988,8 +1998,8 @@ mod tests {
         let source = Source::input(local, false, mir::RetainedLifetime::Cleanup);
         let state = state(
             Contents {
-                direct: Some(HashSet::new()),
-                inputs: HashSet::from([local]),
+                direct: Some(HashSet::default()),
+                inputs: HashSet::from_iter([local]),
                 selections: Vec::new(),
                 members: vec![Member {
                     identity: mir::RetainedStorageIdentity {
@@ -1997,11 +2007,11 @@ mod tests {
                         callers: Vec::new(),
                     },
                     path: Vec::new(),
-                    sources: HashSet::from([source.clone()]),
+                    sources: HashSet::from_iter([source.clone()]),
                     repeated: false,
                 }],
             },
-            HashSet::from([source.clone()]),
+            HashSet::from_iter([source.clone()]),
         );
         let payload = mir::ClassExpression::InterfacePayload {
             class,
@@ -2112,7 +2122,7 @@ mod tests {
             );
             assert_eq!(
                 retained::value_sources(&program, &value, &state.roots, &state.loans).unwrap(),
-                HashSet::from([source.clone()]),
+                HashSet::from_iter([source.clone()]),
                 "{value:?}"
             );
         }
@@ -2128,18 +2138,21 @@ mod tests {
         let opaque_source = Source::input(mir::LocalId(2), false, mir::RetainedLifetime::Cleanup);
         let known = state(
             Contents {
-                direct: Some(HashSet::new()),
+                direct: Some(HashSet::default()),
                 members: vec![Member {
                     identity: identity.clone(),
                     path: Vec::new(),
-                    sources: HashSet::from([known_source.clone()]),
+                    sources: HashSet::from_iter([known_source.clone()]),
                     repeated: false,
                 }],
                 ..Default::default()
             },
-            HashSet::from([known_source.clone()]),
+            HashSet::from_iter([known_source.clone()]),
         );
-        let opaque = state(Contents::default(), HashSet::from([opaque_source.clone()]));
+        let opaque = state(
+            Contents::default(),
+            HashSet::from_iter([opaque_source.clone()]),
+        );
         for reversed in [false, true] {
             let (mut joined, incoming) = if reversed {
                 (opaque.clone(), known.clone())
@@ -2149,13 +2162,13 @@ mod tests {
             joined.join(incoming);
             let removed = joined.remove_sources(
                 &Place::local(mir::LocalId(0)),
-                &HashSet::from([mir::RetainedStorageSelector::Member(identity.clone())]),
+                &HashSet::from_iter([mir::RetainedStorageSelector::Member(identity.clone())]),
             );
             assert_eq!(
                 removed,
-                HashSet::from([known_source.clone(), opaque_source.clone()])
+                HashSet::from_iter([known_source.clone(), opaque_source.clone()])
             );
-            assert_eq!(joined.loans[0], HashSet::from([opaque_source.clone()]));
+            assert_eq!(joined.loans[0], HashSet::from_iter([opaque_source.clone()]));
         }
     }
 }

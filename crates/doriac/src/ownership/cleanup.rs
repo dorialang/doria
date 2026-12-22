@@ -3,7 +3,7 @@
 //! A binding and its owned value have different identities: a transfer can
 //! empty a binding while a pending argument or return still owns that value.
 
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::source::Span;
 use crate::symbols::BindingId;
@@ -201,7 +201,7 @@ impl State {
         self.slots
             .entry(slot)
             .or_insert_with(|| Entry {
-                values: HashSet::new(),
+                values: HashSet::default(),
                 borrows: Vec::new(),
                 depth,
             })
@@ -288,7 +288,7 @@ impl State {
         &mut self,
         mut predicate: impl FnMut(&Slot, &Entry) -> bool,
     ) -> HashSet<ValueId> {
-        let mut values = HashSet::new();
+        let mut values = HashSet::default();
         self.slots.retain(|slot, entry| {
             if predicate(slot, entry) {
                 values.extend(&entry.values);
@@ -309,14 +309,14 @@ impl super::Checker<'_> {
         contents: HashSet<ValueId>,
     ) -> HashSet<ValueId> {
         let Some(owner) = self.cleanup_owner else {
-            return HashSet::new();
+            return HashSet::default();
         };
         if !super::resolved_type_is_move_type(&ty, &self.move_enum_names)
             && !super::resolved_type_requires_conservative_move(&ty)
         {
-            return HashSet::new();
+            return HashSet::default();
         }
-        HashSet::from([self.cleanup_analysis.acquire(owner, source, ty, contents)])
+        HashSet::from_iter([self.cleanup_analysis.acquire(owner, source, ty, contents)])
     }
 
     pub(super) fn cleanup_collection_roots(
@@ -441,9 +441,9 @@ impl super::Checker<'_> {
                     owner,
                     Source::Expression(target.span()),
                     ty,
-                    HashSet::new(),
+                    HashSet::default(),
                 );
-                self.cleanup_release(site, HashSet::from([old]), Cause::Replacement);
+                self.cleanup_release(site, HashSet::from_iter([old]), Cause::Replacement);
             }
         }
     }
@@ -471,10 +471,10 @@ impl super::Checker<'_> {
         }
         let value =
             self.cleanup_analysis
-                .acquire(owner, Source::Binding(binding), ty, HashSet::new());
+                .acquire(owner, Source::Binding(binding), ty, HashSet::default());
         scopes.1.put(
             Slot::Binding(binding),
-            HashSet::from([value]),
+            HashSet::from_iter([value]),
             scopes.lexical_depth(),
         );
     }
@@ -672,11 +672,11 @@ mod tests {
             call: Span::new(10, 20),
             index: 0,
         };
-        state.put(binding, HashSet::from([ValueId(0)]), 1);
+        state.put(binding, HashSet::from_iter([ValueId(0)]), 1);
         let transferred = state.take(&binding);
         state.put(pending, transferred, 1);
         assert!(state.values(&binding).is_empty());
-        assert_eq!(state.drain_from_depth(1), HashSet::from([ValueId(0)]));
+        assert_eq!(state.drain_from_depth(1), HashSet::from_iter([ValueId(0)]));
     }
 
     #[test]
@@ -684,41 +684,49 @@ mod tests {
         let mut state = State::default();
         state.put(
             Slot::PendingReturn(Span::new(10, 20)),
-            HashSet::from([ValueId(0)]),
+            HashSet::from_iter([ValueId(0)]),
             0,
         );
-        state.put(Slot::Binding(BindingId(1)), HashSet::from([ValueId(1)]), 1);
-        assert_eq!(state.drain_from_depth(1), HashSet::from([ValueId(1)]));
-        assert_eq!(state.drain_from_depth(0), HashSet::from([ValueId(0)]));
+        state.put(
+            Slot::Binding(BindingId(1)),
+            HashSet::from_iter([ValueId(1)]),
+            1,
+        );
+        assert_eq!(state.drain_from_depth(1), HashSet::from_iter([ValueId(1)]));
+        assert_eq!(state.drain_from_depth(0), HashSet::from_iter([ValueId(0)]));
     }
 
     #[test]
     fn repeatable_environment_survives_an_invocation_error() {
         let capture = Slot::Binding(BindingId(1));
         let mut state = State::default();
-        state.put(capture, HashSet::from([ValueId(0)]), 0);
-        state.put(Slot::Binding(BindingId(2)), HashSet::from([ValueId(1)]), 1);
+        state.put(capture, HashSet::from_iter([ValueId(0)]), 0);
+        state.put(
+            Slot::Binding(BindingId(2)),
+            HashSet::from_iter([ValueId(1)]),
+            1,
+        );
         state.put(
             Slot::PendingReturn(Span::new(10, 20)),
-            HashSet::from([ValueId(2)]),
+            HashSet::from_iter([ValueId(2)]),
             0,
         );
         assert_eq!(
             state.drain_for_exception(0),
-            HashSet::from([ValueId(1), ValueId(2)])
+            HashSet::from_iter([ValueId(1), ValueId(2)])
         );
-        assert_eq!(state.values(&capture), HashSet::from([ValueId(0)]));
+        assert_eq!(state.values(&capture), HashSet::from_iter([ValueId(0)]));
     }
 
     #[test]
     fn branch_merge_keeps_only_possibly_remaining_owners() {
         let slot = Slot::Binding(BindingId(1));
         let mut left = State::default();
-        left.put(slot, HashSet::from([ValueId(0)]), 1);
+        left.put(slot, HashSet::from_iter([ValueId(0)]), 1);
         let right = State::default();
         let mut joined = State::default();
         joined.merge_from(&left, &right);
-        assert_eq!(joined.take(&slot), HashSet::from([ValueId(0)]));
+        assert_eq!(joined.take(&slot), HashSet::from_iter([ValueId(0)]));
         joined.merge_from(&right, &right);
         assert!(joined.take(&slot).is_empty());
     }

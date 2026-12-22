@@ -7,7 +7,7 @@
 //! output that declares property defaults, and initializes the property
 //! with each operator's value.
 
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{BinaryOp, ClassMember, Expr, Item, Program, UnaryOp};
 use crate::const_eval::{evaluate_constant_default, ConstValue};
@@ -54,7 +54,7 @@ pub(super) fn collect(program: &Program, info: &SemanticInfo) -> ConstantPropert
             else {
                 continue;
             };
-            let mut values = HashMap::new();
+            let mut values = HashMap::default();
             if constant(initializer, &class.name, info, &mut values) {
                 defaults.initializers.insert(initializer.span());
                 defaults.values.extend(values);

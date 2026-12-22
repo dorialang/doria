@@ -478,7 +478,7 @@ pub struct BorrowHomeIndex {
     subclasses: Vec<Vec<crate::class_layout::ClassId>>,
     /// Concrete types with a view of the interface, by interface.
     implementers: Vec<Vec<mir::ImplementingType>>,
-    interfaces: std::collections::HashMap<mir::ImplementingType, Vec<mir::InterfaceTypeId>>,
+    interfaces: crate::collections::HashMap<mir::ImplementingType, Vec<mir::InterfaceTypeId>>,
 }
 
 impl BorrowHomeIndex {
@@ -1547,7 +1547,7 @@ mod tests {
                         .iter()
                         .map(|table| table.implementing_type),
                 )
-                .collect::<std::collections::HashSet<_>>();
+                .collect::<crate::collections::HashSet<_>>();
             let nominal = program
                 .classes
                 .iter()
@@ -1570,7 +1570,7 @@ mod tests {
                 let keys = sources
                     .iter()
                     .map(|source| source.key())
-                    .collect::<std::collections::HashSet<_>>();
+                    .collect::<crate::collections::HashSet<_>>();
                 assert_eq!(keys.len(), sources.len(), "{example}: a storage repeats");
                 for stored in &nominal {
                     let related = values.iter().any(|value| {
@@ -1634,7 +1634,7 @@ mod tests {
         let keys = storage
             .iter()
             .map(|storage| storage.key())
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<crate::collections::HashSet<_>>();
         assert_eq!(keys.len(), storage.len());
     }
 
