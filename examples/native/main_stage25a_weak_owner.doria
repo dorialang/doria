@@ -1,0 +1,128 @@
+// The last weak reference to each object here goes while that object is being
+// destroyed.
+
+class Node
+{
+    writable List<WritableSharedReference<Node>> $children = [];
+    writable List<WritableWeakReference<Node>> $owners = [];
+    writable List<WritableWeakReference<Node>> $selves = [];
+
+    function __construct(string $name)
+    {
+    }
+
+    function __destruct()
+    {
+        try {
+            foreach ($this->selves as WritableWeakReference<Node> $weak) {
+                if ($weak->acquire() == null) {
+                    echo "{$this->name} is going\n";
+                }
+            }
+            foreach ($this->owners as WritableWeakReference<Node> $owner) {
+                if ($owner->acquire() == null) {
+                    echo "{$this->name} has no parent\n";
+                }
+            }
+        } catch (Doria\Std\Io\IoError) {
+        }
+    }
+}
+
+// `Registry` keeps a weak reference to the readonly shared object that owns it.
+class Registry
+{
+    writable List<WeakReference<Catalog>> $owners = [];
+
+    function __destruct()
+    {
+        try {
+            foreach ($this->owners as WeakReference<Catalog> $owner) {
+                if ($owner->acquire() == null) {
+                    echo "registry has no owner\n";
+                }
+            }
+        } catch (Doria\Std\Io\IoError) {
+        }
+    }
+}
+
+class Catalog
+{
+    function __construct(take WritableSharedReference<Registry> $registry)
+    {
+    }
+
+    function register(take WeakReference<Catalog> $owner): void
+    {
+        let writable $registry = $this->registry->acquireWritableAccess();
+        $registry->owners->add($owner);
+    }
+
+    function __destruct()
+    {
+        try {
+            echo "catalog is going\n";
+        } catch (Doria\Std\Io\IoError) {
+        }
+    }
+}
+
+function node(string $name): WritableSharedReference<Node>
+{
+    let $node = new WritableSharedReference(new Node($name));
+    let writable $access = $node->acquireWritableAccess();
+    $access->selves->add($node->createWeakReference());
+    return $node;
+}
+
+function adopt(
+    WritableSharedReference<Node> $parent,
+    WritableSharedReference<Node> $child,
+): void
+{
+    let writable $childAccess = $child->acquireWritableAccess();
+    $childAccess->owners->add($parent->createWeakReference());
+    let writable $parentAccess = $parent->acquireWritableAccess();
+    $parentAccess->children->add($child->share());
+}
+
+function buildTree(): WritableWeakReference<Node>
+{
+    let $root = node("root");
+    let $left = node("left");
+    let $right = node("right");
+    let $leaf = node("leaf");
+    adopt($root, $left);
+    adopt($root, $right);
+    adopt($left, $leaf);
+    return $left->createWeakReference();
+}
+
+function buildCatalog(): WeakReference<Catalog>
+{
+    let $other = catalog();
+    let $catalog = catalog();
+    return $catalog->createWeakReference();
+}
+
+function catalog(): SharedReference<Catalog>
+{
+    let $catalog = shared new Catalog(
+        new WritableSharedReference(new Registry()),
+    );
+    $catalog->register($catalog->createWeakReference());
+    return $catalog;
+}
+
+function main(): void
+{
+    let $left = buildTree();
+    if ($left->acquire() == null) {
+        echo "left is gone\n";
+    }
+    let $catalog = buildCatalog();
+    if ($catalog->acquire() == null) {
+        echo "catalog is gone\n";
+    }
+}

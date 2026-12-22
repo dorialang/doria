@@ -1649,10 +1649,11 @@ pub unsafe extern "C" fn dr_v2_shared_release(
     if (*control).strong_references != 0 {
         return;
     }
-    let payload = (*control).payload;
+    // Destroying the payload can release the last weak reference. The payload
+    // stays recorded until then, which keeps the control block alive.
+    ((*control).drop_payload)(current_frame, (*control).payload);
     (*control).payload = ptr::null_mut();
     (*control).payload_descriptor = ptr::null_mut();
-    ((*control).drop_payload)(current_frame, payload);
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1686,7 +1687,9 @@ pub unsafe extern "C" fn dr_v1_shared_release_weak(control: *mut DrSharedControl
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    if (*control).weak_references == 0 && (*control).strong_references == 0 {
+    // A payload still recorded has an owner, or its release is under way and
+    // frees the control block.
+    if (*control).weak_references == 0 && (*control).payload.is_null() {
         deallocate(control.cast());
     }
 }
@@ -1817,10 +1820,11 @@ pub unsafe extern "C" fn dr_v2_writable_shared_release(
     }
     debug_assert_eq!((*control).readonly_accesses, 0);
     debug_assert!(!(*control).writable_access_active);
-    let payload = (*control).payload;
+    // Destroying the payload can release the last weak reference. The payload
+    // stays recorded until then, which keeps the control block alive.
+    ((*control).drop_payload)(current_frame, (*control).payload);
     (*control).payload = ptr::null_mut();
     (*control).payload_descriptor = ptr::null_mut();
-    ((*control).drop_payload)(current_frame, payload);
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1855,7 +1859,9 @@ pub unsafe extern "C" fn dr_v1_writable_shared_release_weak(
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    if (*control).weak_references == 0 && (*control).strong_references == 0 {
+    // A payload still recorded has an owner, or its release is under way and
+    // frees the control block.
+    if (*control).weak_references == 0 && (*control).payload.is_null() {
         deallocate(control.cast());
     }
 }
@@ -5121,6 +5127,106 @@ mod tests {
             assert!(dr_v2_shared_acquire(ptr::null(), control).is_null());
 
             dr_v1_shared_release_weak(control);
+        }
+    }
+
+    /// Allocates a block the size of the control block at `payload`'s first
+    /// word after releasing its last weak reference, and records whether the
+    /// control block was still in use.
+    fn release_own_weak_reference(
+        payload: *mut u8,
+        size: usize,
+        release_weak: impl FnOnce(*mut u8),
+    ) {
+        unsafe {
+            let control = *payload.cast::<*mut u8>();
+            release_weak(control);
+            let other = allocate(size);
+            SHARED_PAYLOAD_DROPS.set(if other == control { usize::MAX } else { 1 });
+            deallocate(other);
+            dr_v1_class_free(payload);
+        }
+    }
+
+    #[test]
+    fn a_payload_can_release_the_last_weak_reference_to_itself() {
+        unsafe extern "C" fn drop_readonly(_: *const DrStackFrameV2, payload: *mut u8) {
+            crate::test_callback::guard(|| {
+                release_own_weak_reference(
+                    payload,
+                    mem::size_of::<DrSharedControlV1>(),
+                    |control| dr_v1_shared_release_weak(control.cast()),
+                )
+            })
+        }
+        unsafe extern "C" fn drop_writable(_: *const DrStackFrameV2, payload: *mut u8) {
+            crate::test_callback::guard(|| {
+                release_own_weak_reference(
+                    payload,
+                    mem::size_of::<DrWritableSharedControlV1>(),
+                    |control| dr_v1_writable_shared_release_weak(control.cast()),
+                )
+            })
+        }
+        unsafe {
+            reset_shared_payload_drops();
+            let payload = dr_v2_class_allocate(ptr::null(), 8, 8);
+            let control = dr_v2_shared_create(ptr::null(), payload, drop_readonly);
+            *payload.cast::<*mut u8>() = control.cast();
+            dr_v2_shared_create_weak(ptr::null(), control);
+            dr_v2_shared_release(ptr::null(), control);
+            assert_eq!(shared_payload_drops(), 1);
+
+            reset_shared_payload_drops();
+            let payload = dr_v2_class_allocate(ptr::null(), 8, 8);
+            let control = dr_v2_writable_shared_create(ptr::null(), payload, drop_writable);
+            *payload.cast::<*mut u8>() = control.cast();
+            dr_v2_writable_shared_create_weak(ptr::null(), control);
+            dr_v2_writable_shared_release(ptr::null(), control);
+            assert_eq!(shared_payload_drops(), 1);
+        }
+    }
+
+    #[test]
+    fn weak_references_stop_at_the_count_limit() {
+        const CHILD: &str = "DORIA_RT_TEST_WEAK_LIMIT";
+        if let Ok(family) = std::env::var(CHILD) {
+            unsafe {
+                let payload = dr_v2_class_allocate(ptr::null(), 8, 8);
+                if family == "readonly" {
+                    let control =
+                        dr_v2_shared_create(ptr::null(), payload, drop_test_shared_payload);
+                    (*control).weak_references = usize::MAX - 1;
+                    dr_v2_shared_create_weak(ptr::null(), control);
+                    assert_eq!((*control).weak_references, usize::MAX);
+                    dr_v2_shared_create_weak(ptr::null(), control);
+                } else {
+                    let control = dr_v2_writable_shared_create(
+                        ptr::null(),
+                        payload,
+                        drop_test_shared_payload,
+                    );
+                    (*control).weak_references = usize::MAX - 1;
+                    dr_v2_writable_shared_create_weak(ptr::null(), control);
+                    assert_eq!((*control).weak_references, usize::MAX);
+                    dr_v2_writable_shared_create_weak(ptr::null(), control);
+                }
+            }
+            unreachable!("the count limit ends the process");
+        }
+        for family in ["readonly", "writable"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::weak_references_stop_at_the_count_limit",
+                    "--nocapture",
+                ])
+                .env(CHILD, family)
+                .output()
+                .unwrap();
+            let stderr = std::string::String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(101), "{family}: {stderr}");
+            assert!(stderr.contains("P1504"), "{family}: {stderr}");
         }
     }
 
