@@ -1,6 +1,6 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter), and had the shared runtime load PHP output's companion with its own folder searched for its dependencies in sections 19 and 22 on 2026-12-21 (Amendment: Loading The Companion With Its Folder Searched). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter), and had the shared runtime load PHP output's companion with its own folder searched for its dependencies in sections 19 and 22 on 2026-12-21 (Amendment: Loading The Companion With Its Folder Searched), and settled how `copyFrom` duplicates owned elements in section 8 on 2026-12-22 (Amendment: Copying Owned Elements Between Regions). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
@@ -415,6 +415,16 @@ with 0. Andrew ruled on a card on 2026-12-21: "Runtime loads it
   symbol, so it keeps its own call: loading the companion through the
   runtime would add a symbol lookup and remove no platform call.
 
+### Amendment: Copying Owned Elements Between Regions (2026-12-22)
+
+Section 8 gave `copyFrom(ArrayRegion<T> $source): int` for every element type
+and did not say what happens to an element that cannot be copied. Andrew
+answered the card on 2026-12-22: "Clone, as Set::from does (Recommended)".
+`copyFrom` leaves its source unchanged and follows the duplication rule of
+Decisions 0100 and 0134: Copy values are copied, immutable strings retained and
+`Cloneable` elements cloned, and each element it replaces is dropped. Any other
+element type, and an unconstrained type parameter `T`, is E0528.
+
 ## Context
 
 Stage 40 is the second item of the approved execution sequence (plan §13).
@@ -772,7 +782,8 @@ mirroring Decision 0110's byte regions:
   writable `$values->getWritableRegion(int $offset, int $length): WritableArrayRegion<T>`.
 - Both have readonly `int $length`, checked indexing, and `getRegion`; the
   writable form has `getWritableRegion`, indexed writes through a writable
-  binding, and `copyFrom(ArrayRegion<T> $source): int`.
+  binding, and `copyFrom(ArrayRegion<T> $source): int`, which duplicates the
+  elements (Amendment: Copying Owned Elements Between Regions).
 - `pointer` and `writablePointer` exist when `T` is FFI-safe (section 7).
 - Formation allocates nothing and copies nothing; bounds panic as `T[]`
   indexing does; borrow rules match the byte regions.
