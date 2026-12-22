@@ -221,6 +221,13 @@ pub const LAST_SYSTEM_CODE: &str = "dr_v1_last_system_code";
 /// and after every foreign call; the entry of a C-callable function, which checks
 /// the thread and links the function's frame to that record; and the
 /// recording of the thread running Doria code at process entry.
+/// The active span of a frame of `function`, relative to the function's own
+/// start, as the runtime's two 32-bit fields in one little-endian word.
+pub(crate) fn active_span_word(function: &crate::mir::Function, span: crate::source::Span) -> u64 {
+    let relative = |offset: usize| (offset as u32).wrapping_sub(function.source_span.start as u32);
+    u64::from(relative(span.start)) | u64::from(relative(span.end)) << 32
+}
+
 pub const FOREIGN_CALL_FRAME: &str = "dr_v1_foreign_call_frame";
 
 /// How generated code addresses a data symbol the runtime defines, such as

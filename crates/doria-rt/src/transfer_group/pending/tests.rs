@@ -59,7 +59,7 @@ struct ErrorPayload {
     progress: Option<i64>,
 }
 
-unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let payload = Box::from_raw(object.cast::<ErrorPayload>());
         payload.drops.set(payload.drops.get() + 1);
@@ -168,7 +168,7 @@ impl TestObject<Context> {
 }
 
 unsafe fn prepare(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     length: usize,
@@ -222,7 +222,7 @@ unsafe fn prepare(
 }
 
 unsafe extern "C" fn prepare_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -236,7 +236,7 @@ unsafe extern "C" fn prepare_read(
 }
 
 unsafe fn prepare_view(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -282,7 +282,7 @@ unsafe fn prepare_view(
 }
 
 unsafe extern "C" fn prepare_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -304,7 +304,7 @@ unsafe extern "C" fn prepare_write(
 }
 
 struct CompleteCall {
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     length: usize,
@@ -398,7 +398,7 @@ unsafe fn complete(call: CompleteCall) -> u8 {
 }
 
 unsafe extern "C" fn complete_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -425,7 +425,7 @@ unsafe extern "C" fn complete_read(
 }
 
 unsafe extern "C" fn complete_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -589,7 +589,7 @@ unsafe impl GroupDriver for Native {
         })
     }
 
-    fn set_call_frame(&mut self, frame: *const DrStackFrameV2) {
+    fn set_call_frame(&mut self, frame: *const DrStackFrameV3) {
         self.frame.set(frame as usize);
         record(&self.ledger, Event::Frame(frame as usize));
     }
@@ -1078,7 +1078,7 @@ fn batch_preparation_precedes_submission_and_immediate_outer_metering() {
             .unwrap();
     let native = Native::new(&events, &behavior);
     let frame_observer = Rc::clone(&native.frame);
-    let frame: DrStackFrameV2 = unsafe { mem::zeroed() };
+    let frame: DrStackFrameV3 = unsafe { mem::zeroed() };
     let driver = unsafe { PendingDriver::new(native, &mut states, &frame) };
     let mut group = TransferGroup::begin_prepared(
         &mut slots,
@@ -1326,7 +1326,7 @@ fn pending_query_retires_before_completion_and_reuses_stable_request_without_all
     )
     .unwrap();
     assert_eq!(unsafe { (*context.as_ptr()).completes }, 0);
-    let frame: DrStackFrameV2 = unsafe { mem::zeroed() };
+    let frame: DrStackFrameV3 = unsafe { mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| unsafe {
         let first = group.with_call_frame(&frame, |group| group.next()).unwrap();
         assert!(matches!(
@@ -1514,7 +1514,7 @@ fn query_and_wait_failures_still_cancel_and_retire_every_native_request() {
             Budget::new(&Rc::new(Cell::new(false))),
         )
         .unwrap();
-        let frame: DrStackFrameV2 = unsafe { mem::zeroed() };
+        let frame: DrStackFrameV3 = unsafe { mem::zeroed() };
         for _ in 0..2 {
             let completion =
                 unsafe { group.with_call_frame(&frame, |group| group.next()) }.unwrap();
@@ -1718,7 +1718,7 @@ fn drop_drains_pending_with_null_frame_and_leaves_request_reusable() {
     let mut states = records(&[&context]);
     let mut slots = RequestSlots::new(&[10], |_| NativeRequest::new()).unwrap();
     let original = slots.raw(0) as usize;
-    let frame: DrStackFrameV2 = unsafe { mem::zeroed() };
+    let frame: DrStackFrameV3 = unsafe { mem::zeroed() };
     let native = Native::new(&events, &behavior);
     let observed_frame = Rc::clone(&native.frame);
     let driver = unsafe { PendingDriver::new(native, &mut states, &frame) };

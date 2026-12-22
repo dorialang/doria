@@ -4,7 +4,7 @@ use core::ptr;
 mod core_ops;
 
 use crate::{
-    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, DrStackFrameV2,
+    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, DrStackFrameV3,
     DrStringV1,
 };
 
@@ -104,7 +104,7 @@ pub struct DrCollectionIteratorV1 {
 /// `source` must remain live and readonly until the returned cursor is dropped.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_collection_iterator_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: *const DrCollectionV1,
 ) -> *mut DrCollectionIteratorV1 {
     let cursor =
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn dr_v1_collection_iterator_new(
 /// `cursor` must be a live cursor allocated by `dr_v1_collection_iterator_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_collection_iterator_drop(
-    _frame: *const DrStackFrameV2,
+    _frame: *const DrStackFrameV3,
     cursor: *mut DrCollectionIteratorV1,
 ) {
     deallocate(cursor.cast());
@@ -233,7 +233,7 @@ unsafe fn write_nullable_value(
     }
 }
 
-unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV2, capacity: usize) -> *mut u64 {
+unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV3, capacity: usize) -> *mut u64 {
     if capacity == 0 {
         return ptr::null_mut();
     }
@@ -253,7 +253,7 @@ unsafe fn allocate_words(capacity: usize) -> *mut u64 {
 }
 
 unsafe fn allocate_values_with_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     capacity: usize,
     value_stride: usize,
 ) -> *mut u8 {
@@ -344,7 +344,7 @@ pub unsafe fn new(length: usize, keyed: bool, fixed: bool, value_width: u8) -> *
 }
 
 unsafe fn new_with_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     length: usize,
     keyed: bool,
     fixed: bool,
@@ -395,7 +395,7 @@ unsafe fn new_with_frame(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn new_aggregate(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     length: usize,
     keyed: bool,
     fixed: bool,
@@ -528,7 +528,7 @@ unsafe fn fill_values(collection: *mut DrCollectionV1, value: u64, count: usize)
 }
 
 pub unsafe fn fill_word(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: u64,
     count: usize,
     fixed: bool,
@@ -542,7 +542,7 @@ pub unsafe fn fill_word(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn fill_value(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const u8,
     count: usize,
     fixed: bool,
@@ -577,7 +577,7 @@ pub unsafe fn fill_value(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn construction_capacity(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     count: usize,
     fixed: bool,
     value_width: u8,
@@ -617,7 +617,7 @@ pub unsafe fn initialize_key(collection: *mut DrCollectionV1, key: u64) {
 }
 
 pub unsafe fn fill_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *mut DrStringV1,
     count: usize,
     fixed: bool,
@@ -684,7 +684,7 @@ pub unsafe fn reset_after_cleanup(collection: *mut DrCollectionV1) {
 /// into a private snapshot makes that re-entrant view empty and prevents a
 /// refill from overwriting entries whose drop glue has not run yet.
 pub unsafe fn detach_for_cleanup(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     detached: *mut DrCollectionV1,
 ) {
@@ -769,7 +769,7 @@ pub unsafe fn length(collection: *const DrCollectionV1) -> usize {
 /// `collection` is a live typed array whose elements need no cleanup, and
 /// `data` addresses `length` of its elements.
 pub(crate) unsafe fn replace_elements(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     data: *const u8,
     length: usize,
@@ -906,7 +906,7 @@ unsafe fn restore_priority_queue_order(collection: *mut DrCollectionV1) {
 }
 
 pub unsafe fn insert_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -931,7 +931,7 @@ pub unsafe fn insert_at(
 }
 
 pub unsafe fn insert_at_nullable(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: bool,
@@ -957,7 +957,7 @@ pub unsafe fn insert_at_nullable(
 }
 
 pub unsafe fn remove_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -1278,7 +1278,7 @@ pub unsafe fn pop_front(collection: *mut DrCollectionV1, found: *mut u8) -> u64 
 }
 
 pub unsafe fn value_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -1289,7 +1289,7 @@ pub unsafe fn value_at(
 }
 
 pub unsafe fn aggregate_value_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index_or_key: u64,
     positional: bool,
@@ -1313,7 +1313,7 @@ pub unsafe fn aggregate_value_at(
 /// its real slot. The caller's checked source loan keeps the backing storage
 /// stable for the lifetime of the returned address.
 pub unsafe fn borrow_slot(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     key: u64,
     key_kind: u8,
@@ -1378,7 +1378,7 @@ pub unsafe fn aggregate_push_front_slot(collection: *mut DrCollectionV1) -> *mut
 }
 
 pub unsafe fn aggregate_insert_slot(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> *mut u8 {
@@ -1403,7 +1403,7 @@ pub unsafe fn aggregate_insert_slot(
 }
 
 pub unsafe fn aggregate_remove_at_into(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     destination: *mut u8,
@@ -1627,7 +1627,7 @@ pub unsafe fn aggregate_nullable_access_into(
 }
 
 pub unsafe fn key_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -1641,7 +1641,7 @@ pub unsafe fn key_at(
 }
 
 pub unsafe fn set_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -1656,7 +1656,7 @@ pub unsafe fn set_at(
 }
 
 pub unsafe fn set_at_nullable(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: bool,
@@ -2501,11 +2501,11 @@ fn collection_panic(code: &'static [u8]) -> ! {
     collection_panic_with_frame(ptr::null(), code)
 }
 
-fn collection_panic_with_frame(frame: *const DrStackFrameV2, code: &'static [u8]) -> ! {
+fn collection_panic_with_frame(frame: *const DrStackFrameV3, code: &'static [u8]) -> ! {
     unsafe { dr_v2_panic_code(frame, code.as_ptr(), code.len(), ptr::null(), 0) }
 }
 
-fn collection_bounds_panic(frame: *const DrStackFrameV2, index: usize, length: usize) -> ! {
+fn collection_bounds_panic(frame: *const DrStackFrameV3, index: usize, length: usize) -> ! {
     unsafe { dr_v2_panic_index_out_of_bounds(frame, b"P1310".as_ptr(), 5, index as i64, length) }
 }
 

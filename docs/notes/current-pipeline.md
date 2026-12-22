@@ -13,6 +13,13 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Smaller diagnostic frames, 2026-12-22 (Decision 0044, Frame Records
+  amendment). A native function's frame holds its caller's frame, one
+  pointer to a static record of its name, source and span, and the active
+  span as two 32-bit offsets from the start of the function's span: 24
+  bytes on a 64-bit target, 88 before. The runtime ABI is version 22:
+  `DrStackFrameV3` and `DrCallableV1` replace `DrStackFrameV2`. Panic
+  output is unchanged.
 - Stage 40c, typed array regions of every element type, 2026-12-21
   (Decision 0148 section 8). `ArrayRegion<T>` and `WritableArrayRegion<T>`
   build for every element type a `T[]` holds, on the interpreter, both

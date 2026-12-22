@@ -33,7 +33,7 @@ impl TestObject<Writer> {
 }
 
 unsafe extern "C" fn prepare_write(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     request: *mut c_void,
     data: *const u8,
@@ -50,7 +50,7 @@ unsafe extern "C" fn prepare_write(
 }
 
 unsafe extern "C" fn complete_write(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     request: *mut c_void,
     data: *const u8,

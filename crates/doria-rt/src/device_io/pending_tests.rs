@@ -16,7 +16,7 @@ use crate::transfer_group::{Buffer, BufferList, FixedSlice};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::unix_readiness::pending::PendingSet;
 use crate::wait_budget::{dr_v1_wait_budget_init, DrWaitBudgetV1};
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3};
 
 #[path = "pending_tests/alias_tests.rs"]
 mod alias_tests;
@@ -32,7 +32,7 @@ struct Adapter {
 }
 
 unsafe extern "C" fn prepare(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     request: *mut c_void,
     _: *mut u8,
@@ -53,7 +53,7 @@ unsafe extern "C" fn prepare(
 }
 
 unsafe extern "C" fn complete(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     request: *mut c_void,
     destination: *mut u8,

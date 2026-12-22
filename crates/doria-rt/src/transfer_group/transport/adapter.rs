@@ -12,7 +12,7 @@ use crate::transfer_group::adapter::{AdapterTerminal, DrAdapterOutcomeV1, DrTran
 use crate::transfer_group::pending::{DrPendingTransferAdapterV1, PendingAdapter};
 use crate::transfer_group::source::{ResolveSourceCallback, SourceProvider};
 use crate::transfer_group::{SetupFailure, StableSlots};
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3};
 
 mod host;
 
@@ -47,7 +47,7 @@ impl<'s> AdapterSetMode<'s> {
 
     unsafe fn begin_selected<'b>(
         self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -64,7 +64,7 @@ impl<'s> AdapterSetMode<'s> {
 
     unsafe fn begin_selected_controlled<'b>(
         self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -87,7 +87,7 @@ enum AdapterGroupMode<'s, 'b> {
 }
 
 impl AdapterGroupMode<'_, '_> {
-    unsafe fn drop_in_frame(self, frame: *const DrStackFrameV2) {
+    unsafe fn drop_in_frame(self, frame: *const DrStackFrameV3) {
         match self {
             Self::Synchronous(group) => group.drop_in_frame(frame),
             Self::Pending(group) => group.drop_in_frame(frame),
@@ -96,7 +96,7 @@ impl AdapterGroupMode<'_, '_> {
 
     unsafe fn observe(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         budget: DrWaitBudgetV1,
     ) -> crate::transfer_group::Observation<AdapterTerminal> {
         match self {
@@ -107,7 +107,7 @@ impl AdapterGroupMode<'_, '_> {
 
     unsafe fn submit(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         index: usize,
         offset: usize,
         length: usize,
@@ -227,7 +227,7 @@ struct AdapterSetStorage<T> {
 }
 
 impl<T> AdapterSetStorage<T> {
-    unsafe fn clear_in_frame(&mut self, frame: *const DrStackFrameV2) {
+    unsafe fn clear_in_frame(&mut self, frame: *const DrStackFrameV3) {
         // Retire borrowed native metadata before complete values close their
         // underlying resources; cleanup borrows only its current caller frame.
         ManuallyDrop::drop(&mut self.native);
@@ -263,7 +263,7 @@ struct AdapterGroupOwner {
 }
 
 impl AdapterGroupOwner {
-    unsafe fn clear_in_frame(&mut self, frame: *const DrStackFrameV2) {
+    unsafe fn clear_in_frame(&mut self, frame: *const DrStackFrameV3) {
         // Retire every pending callback/watch and release buffer loans
         // before allowing membership edits or dropping retained owners.
         ManuallyDrop::take(&mut self.group).drop_in_frame(frame);
@@ -304,7 +304,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_outcome_layout(
 /// storage. Compiler drop glue releases this metadata before retained streams.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     cancellation: *mut DrCancellationV1,
     status: *mut DrIoStatusV1,
 ) -> *mut c_void {
@@ -315,7 +315,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_set_new(
 /// Same ownership and cancellation contract as the synchronous set constructor.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     cancellation: *mut DrCancellationV1,
     status: *mut DrIoStatusV1,
 ) -> *mut c_void {
@@ -323,7 +323,7 @@ pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_set_new(
 }
 
 unsafe fn adapter_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     cancellation: *mut DrCancellationV1,
     pending: bool,
     status: *mut DrIoStatusV1,
@@ -355,7 +355,7 @@ unsafe fn adapter_set_new(
 /// and native fits the runtime alignment. Owner heap failure is fatal P1601;
 /// identity and native-resource exhaustion retain their checked status contract.
 unsafe fn allocate_adapter_set<T>(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     native: Result<T, Failure>,
     identity: usize,
     pending: bool,
@@ -399,7 +399,7 @@ unsafe fn allocate_adapter_set<T>(
 /// groups must retire before removal or destruction.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_readiness_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     status: *mut DrIoStatusV1,
 ) -> *mut c_void {
     *status = DrIoStatusV1::default();
@@ -428,7 +428,7 @@ pub unsafe extern "C" fn dr_v1_readiness_set_new(
 /// context equal to the original object. Value/key/status follow owned admission.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_readiness_set_add_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     source: *const c_void,
     resolve: Option<ResolveSourceCallback>,
@@ -707,7 +707,7 @@ pub unsafe extern "C" fn dr_v1_readiness_set_remove_owned(
 /// Frame is null or live for this call, never retained. Set is null or uniquely
 /// owned readiness-set storage with no live group.
 #[no_mangle]
-pub unsafe extern "C" fn dr_v1_readiness_set_drop(frame: *const DrStackFrameV2, set: *mut c_void) {
+pub unsafe extern "C" fn dr_v1_readiness_set_drop(frame: *const DrStackFrameV3, set: *mut c_void) {
     dr_v1_transfer_adapter_set_drop(frame, set);
 }
 
@@ -761,7 +761,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_set_add_source(
 /// carrier home at each source-dependent boundary; no cached fallback exists.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_set_add_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     source: *const c_void,
     resolve: Option<ResolveSourceCallback>,
@@ -798,7 +798,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_set_add_owned(
 /// typed readiness value and adapter has the pending callback layout.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_set_add_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     source: *const c_void,
     resolve: Option<ResolveSourceCallback>,
@@ -828,7 +828,7 @@ pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_set_add_owned(
 }
 
 unsafe fn retain_admission(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     value: *mut DrInterfaceCarrierV1,
     key: *mut c_void,
@@ -1159,7 +1159,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_set_remove_owned(
 /// the original checked source-getter error. Status is disjoint writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_plan_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,
@@ -1176,7 +1176,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_plan_begin(
 /// error leaves the carrier empty and fills status. No failed setup submits I/O.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_plan_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,
@@ -1187,7 +1187,7 @@ pub unsafe extern "C" fn dr_v1_pending_transfer_adapter_plan_begin(
 }
 
 unsafe fn adapter_plan_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,
@@ -1228,7 +1228,7 @@ unsafe fn project_plan_begin(
 
 // Keep an adapter's original owned error until the caller selects its transport.
 pub(super) unsafe fn begin_adapter_plan(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,
@@ -1250,7 +1250,7 @@ pub(super) unsafe fn begin_adapter_plan(
 }
 
 pub(super) unsafe fn begin_adapter_plan_controlled(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: &DrWaitBudgetV1,
@@ -1271,7 +1271,7 @@ pub(super) unsafe fn begin_adapter_plan_controlled(
 }
 
 unsafe fn begin_adapter_plan_with(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     error: *const DrInterfaceCarrierV1,
@@ -1352,7 +1352,7 @@ unsafe fn begin_adapter_plan_with(
 /// error moves to it only on return 1 and is then caller-owned.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_group_next(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     key: *mut u64,
     index: *mut usize,
@@ -1382,7 +1382,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_group_next(
 /// initialized, live for this call and disjoint from outputs; never retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_group_observe(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     budget: *const DrWaitBudgetV1,
     key: *mut u64,
@@ -1419,7 +1419,7 @@ struct AdapterObservationOutputs {
 /// The same owner, frame, empty error carrier and disjoint output requirements
 /// as adapter_group_next apply. A budget is copied, never retained.
 unsafe fn observe_adapter_group(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     budget: Option<DrWaitBudgetV1>,
     outputs: AdapterObservationOutputs,
@@ -1533,7 +1533,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_group_read_region(
 /// Frame is current/null and is not retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_group_submit_key(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     key: *const c_void,
     reading: u8,
@@ -1581,7 +1581,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_group_rearm_watch(
 /// Frame is current/null. Status is disjoint writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_group_submit(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     index: usize,
     offset: usize,
@@ -1644,7 +1644,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_group_stop(owner: *mut c_void) -
 /// exclusive owned group storage, dropped exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_group_drop(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
 ) {
     if !owner.is_null() {
@@ -1660,7 +1660,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_group_drop(
 /// values drop; externally borrowed fixture values remain caller-owned.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_adapter_set_drop(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
 ) {
     if !owner.is_null() {
@@ -1676,7 +1676,7 @@ pub unsafe extern "C" fn dr_v1_transfer_adapter_set_drop(
     }
 }
 
-unsafe fn drop_set_storage<T>(frame: *const DrStackFrameV2, owner: *mut c_void) {
+unsafe fn drop_set_storage<T>(frame: *const DrStackFrameV3, owner: *mut c_void) {
     let storage = &mut *owner.cast::<AdapterSetStorage<T>>();
     storage.clear_in_frame(frame);
     // Native state is already retired; do not invoke its Rust Drop a second time.

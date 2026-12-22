@@ -13,7 +13,7 @@ use crate::io_status::DrIoStatusV1;
 use crate::platform_io::{Failure, Reason};
 use crate::transfer_group::pending::DrPendingTransferAdapterV1;
 use crate::wait_budget::DrWaitBudgetV1;
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2, DrStringV1};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3, DrStringV1};
 
 mod adapter;
 mod checked_group;
@@ -32,7 +32,7 @@ pub(crate) mod watch_fixture;
 /// slots, including the owner and any owned string fields.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_readiness_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut *mut c_void,
     message: *mut *mut DrStringV1,
     path: *mut *mut DrStringV1,
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn dr_v1_checked_readiness_set_new(
 /// disjoint from all inputs and outputs. Frame and output addresses are not retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_readiness_set_add_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     source: *const c_void,
     resolve: Option<crate::ResolveSourceCallback>,
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn dr_v1_checked_readiness_set_add_owned(
 /// and output. Frame and output addresses are not retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_readiness_set_remove_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     key: *const c_void,
     value: *mut DrInterfaceCarrierV1,
@@ -161,7 +161,7 @@ pub unsafe extern "C" fn dr_v1_checked_readiness_set_remove_owned(
 /// and output. Frame and output addresses are not retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_readiness_set_get_owned(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     key: *const c_void,
     value: *mut DrInterfaceCarrierV1,
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn dr_v1_checked_readiness_set_get_owned(
 }
 
 unsafe fn checked_readiness_membership_result(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     tag: u8,
     status: &DrIoStatusV1,
     operation: doria_diagnostic_catalogue::IoMessageOperation,
@@ -305,14 +305,14 @@ fn next_identity(counter: &AtomicUsize) -> Result<usize, Failure> {
 /// # Safety
 /// Frame is null or live for this call. T is a runtime-owned class payload; its
 /// storage is initialized before use and freed through the matching class free.
-unsafe fn allocate_owner<T>(frame: *const DrStackFrameV2) -> *mut T {
+unsafe fn allocate_owner<T>(frame: *const DrStackFrameV3) -> *mut T {
     crate::dr_v2_class_allocate(frame, mem::size_of::<T>(), mem::align_of::<T>()).cast()
 }
 
 /// # Safety
 /// Frame is null or live for allocation failure reporting during this call.
 pub(crate) unsafe fn allocate_set(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     native: NativeTransferSet,
 ) -> Result<*mut c_void, Failure> {
     let identity = next_identity(&NEXT_SET_IDENTITY)?;
@@ -383,7 +383,7 @@ impl Drop for GroupOwner {
 /// concurrently; it is dropped once before the set. Frame is null or live for this call only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_group_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     buffers: *const DrTransferBufferV1,
     count: usize,
@@ -429,7 +429,7 @@ pub unsafe extern "C" fn dr_v1_transfer_group_begin(
 /// Both entry paths finish validation and allocation before this single native
 /// group lifetime gate. Full-set callers need no selection allocation.
 unsafe fn begin_group(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut SetOwner,
     buffers: BufferList<'static>,
     selection: Option<FixedSlice<usize>>,

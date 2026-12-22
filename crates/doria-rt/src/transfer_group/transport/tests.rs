@@ -133,19 +133,13 @@ fn runtime_owner_allocation_panic_child() {
         .windows(expression.len())
         .position(|bytes| bytes == expression)
         .unwrap();
-    let frame = DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: name.as_ptr(),
-        function_name_length: name.len(),
-        source_path: path.as_ptr(),
-        source_path_length: path.len(),
-        source_text: source.as_ptr(),
-        source_text_length: source.len(),
-        function_span_start: 0,
-        function_span_end: source.len() - 1,
-        active_span_start: start,
-        active_span_end: start + expression.len(),
-    };
+    let frame = DrStackFrameV3::for_test(
+        name,
+        path,
+        source,
+        0..source.len() - 1,
+        start..start + expression.len(),
+    );
     unsafe { allocate_owner::<OverAlignedOwner>(&frame) };
     unreachable!("class allocation failure must not return a catchable result");
 }

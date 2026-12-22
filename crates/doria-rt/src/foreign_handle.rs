@@ -10,7 +10,7 @@
 //! exact dynamic type, and free the box. The allocator is the runtime's
 //! private one (Decision 0044); C only keeps and passes back the address.
 
-use crate::{allocate, deallocate, panic_catalogued, DrStackFrameV2};
+use crate::{allocate, deallocate, panic_catalogued, DrStackFrameV3};
 
 const ALLOCATION_FAILED: &[u8] = b"P1601";
 
@@ -32,7 +32,7 @@ pub struct DrHandleBoxV1 {
 /// a live, owned open class value or shared interface reference.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_handle_box_create(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     first: *mut u8,
     second: *const u8,
 ) -> *mut DrHandleBoxV1 {

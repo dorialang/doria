@@ -1921,100 +1921,23 @@ fn define_function(
         let current_frame = if function.owns_diagnostic_frame() {
             let frame_slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                pointer_bytes * 11,
+                pointer_bytes * 2 + 8,
                 pointer_bytes.trailing_zeros() as u8,
             ));
-            let callable_name = program.diagnostic_callable_name(function);
-            let doria_source = program
-                .source_for_span(function.source_span)
-                .unwrap_or(&program.source);
-            let frame_data = frame_data_symbols(function.id, doria_source);
-            let function_name = define_named_data(
-                &mut builder,
-                callable_name.as_bytes(),
-                1,
-                module,
-                &frame_data.name,
-            )?;
             builder
                 .ins()
                 .stack_store(pointer_type, parent_frame, frame_slot, 0);
-            builder.ins().stack_store(
-                pointer_type,
-                function_name,
-                frame_slot,
-                pointer_bytes as i32,
-            );
-            let function_name_length = builder
+            let callable = callable_record(module, program, function)?;
+            let callable = module.declare_data_in_func(callable, builder.func);
+            let callable = builder.ins().symbol_value(pointer_type, callable);
+            builder
                 .ins()
-                .iconst(pointer_type, callable_name.len() as i64);
-            builder.ins().stack_store(
-                pointer_type,
-                function_name_length,
-                frame_slot,
-                (pointer_bytes * 2) as i32,
-            );
-            let source_path = define_named_data(
-                &mut builder,
-                doria_source.path.as_bytes(),
-                1,
-                module,
-                &frame_data.path,
-            )?;
-            let source_text = define_named_data(
-                &mut builder,
-                doria_source.text.as_bytes(),
-                1,
-                module,
-                &frame_data.text,
-            )?;
-            for (word, value) in [
-                (3, source_path),
-                (
-                    4,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, doria_source.path.len() as i64),
-                ),
-                (5, source_text),
-                (
-                    6,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, doria_source.text.len() as i64),
-                ),
-                (
-                    7,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.start as i64),
-                ),
-                (
-                    8,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.end as i64),
-                ),
-                (
-                    9,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.start as i64),
-                ),
-                (
-                    10,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.end as i64),
-                ),
-            ] {
-                builder.ins().stack_store(
-                    pointer_type,
-                    value,
-                    frame_slot,
-                    (pointer_bytes * word) as i32,
-                );
-            }
+                .stack_store(pointer_type, callable, frame_slot, pointer_bytes as i32);
+            let active = active_span_word(function, function.source_span);
+            let active = builder.ins().iconst(types::I64, active as i64);
+            builder
+                .ins()
+                .stack_store(pointer_type, active, frame_slot, (pointer_bytes * 2) as i32);
             builder.ins().stack_addr(pointer_type, frame_slot, 0)
         } else {
             parent_frame
@@ -2103,6 +2026,58 @@ struct FrameDataSymbols {
     name: String,
     path: String,
     text: String,
+}
+
+use crate::native_abi::active_span_word;
+
+/// `DrCallableV1`: the static record every frame of `function` refers to.
+fn callable_record(
+    module: &mut ObjectModule,
+    program: &mir::Program,
+    function: &mir::Function,
+) -> Result<DataId, BackendError> {
+    let symbol = format!("__doria_callable_{}", function.id.0);
+    if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(&symbol) {
+        return Ok(id);
+    }
+    let width = usize::from(module.target_config().pointer_bytes());
+    let callable_name = program.diagnostic_callable_name(function);
+    let source = program
+        .source_for_span(function.source_span)
+        .unwrap_or(&program.source);
+    let symbols = frame_data_symbols(function.id, source);
+    let mut bytes = Vec::with_capacity(width * 8);
+    for word in [
+        0,
+        callable_name.len(),
+        0,
+        source.path.len(),
+        0,
+        source.text.len(),
+        function.source_span.start,
+        function.source_span.end,
+    ] {
+        append_target_word(&mut bytes, word as u64, width);
+    }
+    let mut description = DataDescription::new();
+    description.set_align(width as u64);
+    description.define(bytes.into_boxed_slice());
+    for (word, name, contents) in [
+        (0, &symbols.name, callable_name.as_bytes()),
+        (2, &symbols.path, source.path.as_bytes()),
+        (4, &symbols.text, source.text.as_bytes()),
+    ] {
+        let id = shared_named_data(module, contents, 1, name)?;
+        let reference = module.declare_data_in_data(id, &mut description);
+        description.write_data_addr((word * width) as u32, reference, 0);
+    }
+    let id = module
+        .declare_data(&symbol, Linkage::Local, false, false)
+        .map_err(|error| backend_failure(error.to_string()))?;
+    module
+        .define_data(id, &description)
+        .map_err(|error| backend_failure(error.to_string()))?;
+    Ok(id)
 }
 
 fn frame_data_symbols(
@@ -24032,20 +24007,17 @@ fn set_active_panic_site(
     span: crate::source::Span,
     resources: &LoweringResources<'_, '_>,
 ) {
-    if !resources.program.functions[resources.function_id.0].owns_diagnostic_frame() {
+    let function = &resources.program.functions[resources.function_id.0];
+    if !function.owns_diagnostic_frame() {
         return;
     }
-    let pointer = resources.module.target_config().pointer_type();
-    let pointer_bytes = pointer.bytes() as i32;
-    let flags = MemFlagsData::new();
-    let start = builder.ins().iconst(pointer, span.start as i64);
-    let end = builder.ins().iconst(pointer, span.end as i64);
+    let offset = resources.module.target_config().pointer_bytes() as i32 * 2;
+    let active = builder
+        .ins()
+        .iconst(types::I64, active_span_word(function, span) as i64);
     builder
         .ins()
-        .store(flags, start, resources.current_frame, pointer_bytes * 9);
-    builder
-        .ins()
-        .store(flags, end, resources.current_frame, pointer_bytes * 10);
+        .store(MemFlagsData::new(), active, resources.current_frame, offset);
 }
 
 fn append_virtual_receiver_abi(

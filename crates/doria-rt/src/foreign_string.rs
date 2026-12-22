@@ -10,7 +10,7 @@ use core::ptr;
 
 use crate::{
     allocate, allocate_string_with_frame, deallocate, panic_catalogued, string_bytes_mut,
-    DrStackFrameV2, DrStringV1,
+    DrStackFrameV3, DrStringV1,
 };
 
 const INTERIOR_NUL: &[u8] = b"P1705";
@@ -25,7 +25,7 @@ unsafe fn text<'a>(value: *const DrStringV1) -> &'a [u8] {
 
 /// A buffer of `units` code units of `unit_bytes` each plus a NUL unit.
 pub(crate) unsafe fn buffer(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     units: usize,
     unit_bytes: usize,
 ) -> *mut u8 {
@@ -41,7 +41,7 @@ pub(crate) unsafe fn buffer(
 }
 
 unsafe fn c_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     panics: bool,
 ) -> *mut u8 {
@@ -59,7 +59,7 @@ unsafe fn c_string(
 }
 
 unsafe fn utf16_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     panics: bool,
 ) -> *mut u8 {
@@ -88,7 +88,7 @@ unsafe fn utf16_string(
 /// `value` must be a live runtime string and `frame` null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_c_string_from(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut u8 {
     c_string(frame, value, true)
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn dr_v2_c_string_from(
 /// `value` must be a live runtime string and `frame` null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_c_string_try_from(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut u8 {
     c_string(frame, value, false)
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn dr_v2_c_string_try_from(
 /// `value` must be a live runtime string and `frame` null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_utf16_string_from(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut u8 {
     utf16_string(frame, value, true)
@@ -127,7 +127,7 @@ pub unsafe extern "C" fn dr_v2_utf16_string_from(
 /// `value` must be a live runtime string and `frame` null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_utf16_string_try_from(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut u8 {
     utf16_string(frame, value, false)
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn dr_v1_foreign_string_free(buffer: *mut u8) {
 /// `frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_from_c_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *const u8,
 ) -> *mut DrStringV1 {
     let mut length = 0;
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn dr_v2_string_from_c_string(
 /// and `frame` must be null or valid. `data` need not be aligned.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_from_utf16(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *const u16,
 ) -> *mut DrStringV1 {
     let mut units = 0;

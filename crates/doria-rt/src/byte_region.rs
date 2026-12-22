@@ -4,7 +4,7 @@ use doria_diagnostic_catalogue::{
 
 use crate::{
     bytes, collection, dr_v2_panic_code_with_facts, dr_v2_panic_index_out_of_bounds, DrBytesV1,
-    DrRuntimeFactV2, DrStackFrameV2, RUNTIME_FACT_SIGNED, RUNTIME_FACT_UNSIGNED,
+    DrRuntimeFactV2, DrStackFrameV3, RUNTIME_FACT_SIGNED, RUNTIME_FACT_UNSIGNED,
 };
 
 fn checked_offset(source_length: usize, offset: i64, length: i64) -> Option<usize> {
@@ -81,7 +81,7 @@ pub unsafe extern "C" fn dr_v1_host_byte_range_copy(
 /// `frame` must be null or a valid generated frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_bytes_region(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     bytes: *const DrBytesV1,
     offset: i64,
     length: i64,
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn dr_v2_bytes_region(
 /// returned region and enforce its access mode. `frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_byte_region_subregion(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *mut u8,
     source_length: usize,
     offset: i64,
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn dr_v2_byte_region_subregion(
 /// `frame` must be null or a valid generated frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_byte_region_get(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *const u8,
     length: usize,
     index: i64,
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn dr_v2_byte_region_get(
 /// `frame` must be null or a valid generated frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_byte_region_set(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *mut u8,
     length: usize,
     index: i64,
@@ -185,7 +185,7 @@ pub unsafe extern "C" fn dr_v1_byte_region_copy(
 /// borrow (null only when empty). `frame` must be null or a valid frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_byte_region_copy_within(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *mut u8,
     region_length: usize,
     offset: i64,
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn dr_v1_byte_region_copy_within(
 }
 
 unsafe fn region_panic(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     code: &[u8; 5],
     source_length: usize,
     offset: i64,
@@ -255,7 +255,7 @@ unsafe fn region_panic(
 /// `collection` is a live typed array and `frame` the caller's frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_array_region(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const collection::DrCollectionV1,
     offset: i64,
     length: i64,
@@ -278,7 +278,7 @@ pub unsafe extern "C" fn dr_v2_array_region(
 /// `frame` the caller's frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_writable_array_region(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut collection::DrCollectionV1,
     offset: i64,
     length: i64,
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn dr_v1_writable_array_region(
 }
 
 unsafe fn array_region(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     (data, stride): (*mut u8, usize),
     source_length: usize,
     offset: i64,
@@ -311,7 +311,7 @@ unsafe fn array_region(
 /// `data` addresses `source_length` elements of `stride` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_array_region_subregion(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     data: *mut u8,
     source_length: usize,
     offset: i64,

@@ -9,13 +9,13 @@ use std::fs;
 struct Metered {
     file: *mut c_void,
     calls: usize,
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     zero_data: bool,
     error: Option<crate::transfer_group::adapter::OwnedIoError>,
 }
 
 unsafe extern "C" fn transformed_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,
@@ -54,7 +54,7 @@ unsafe extern "C" fn transformed_read(
 }
 
 unsafe extern "C" fn transformed_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *const u8,
     length: usize,
@@ -265,7 +265,7 @@ pub(super) unsafe fn assert_checked_resubmit(
 }
 
 pub(super) unsafe fn checked_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     error: *mut DrInterfaceCarrierV1,
@@ -716,7 +716,7 @@ fn adapter_ffi_dispatches_the_complete_receiver_and_never_claims_its_file() {
             dropped_frame: &'a std::cell::Cell<usize>,
             progress: Option<i64>,
         }
-        unsafe extern "C" fn drop_error(frame: *const DrStackFrameV2, object: *mut u8) {
+        unsafe extern "C" fn drop_error(frame: *const DrStackFrameV3, object: *mut u8) {
             crate::test_callback::guard(|| {
                 let payload = Box::from_raw(object.cast::<ErrorPayload<'_>>());
                 payload.drops.set(payload.drops.get() + 1);
@@ -868,8 +868,8 @@ fn adapter_ffi_dispatches_the_complete_receiver_and_never_claims_its_file() {
                 &buffer,
                 &mut status,
             );
-            let acquisition = mem::zeroed::<DrStackFrameV2>();
-            let cleanup = mem::zeroed::<DrStackFrameV2>();
+            let acquisition = mem::zeroed::<DrStackFrameV3>();
+            let cleanup = mem::zeroed::<DrStackFrameV3>();
             let group = dr_v1_transfer_adapter_plan_begin(
                 &acquisition,
                 set,
@@ -1110,7 +1110,7 @@ fn forwarded_file_source_admission_preserves_origin_before_read_write_and_missin
         (result, tag, count)
     }
     unsafe extern "C" fn prepare_read(
-        _: *const DrStackFrameV2,
+        _: *const DrStackFrameV3,
         context: *const DrAdapterContextV1,
         view: *mut c_void,
         data: *mut u8,
@@ -1129,7 +1129,7 @@ fn forwarded_file_source_admission_preserves_origin_before_read_write_and_missin
         })
     }
     unsafe extern "C" fn prepare_write(
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         context: *const DrAdapterContextV1,
         view: *mut c_void,
         data: *const u8,
@@ -1150,7 +1150,7 @@ fn forwarded_file_source_admission_preserves_origin_before_read_write_and_missin
         })
     }
     unsafe extern "C" fn complete_read(
-        _: *const DrStackFrameV2,
+        _: *const DrStackFrameV3,
         context: *const DrAdapterContextV1,
         view: *mut c_void,
         _: *mut u8,
@@ -1174,7 +1174,7 @@ fn forwarded_file_source_admission_preserves_origin_before_read_write_and_missin
         })
     }
     unsafe extern "C" fn complete_write(
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         context: *const DrAdapterContextV1,
         view: *mut c_void,
         data: *const u8,

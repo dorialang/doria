@@ -49,7 +49,7 @@ impl TestObject<Context> {
 }
 
 unsafe extern "C" fn prepare(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -70,7 +70,7 @@ unsafe extern "C" fn prepare(
 }
 
 unsafe extern "C" fn complete(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -402,8 +402,8 @@ fn negative_fetch_budget_keeps_pending_transfer_live_for_a_later_wait() {
 #[test]
 fn pending_fetch_timeout_defers_completion_until_teardown_drains_once() {
     unsafe {
-        let acquisition = mem::zeroed::<DrStackFrameV2>();
-        let cleanup = mem::zeroed::<DrStackFrameV2>();
+        let acquisition = mem::zeroed::<DrStackFrameV3>();
+        let cleanup = mem::zeroed::<DrStackFrameV3>();
         let (leaf, mut peer) = leaf();
         let context = Context::new(leaf.native_handle_home());
         let mut status = DrIoStatusV1::default();
@@ -503,7 +503,7 @@ fn pending_fetch_timeout_defers_completion_until_teardown_drains_once() {
     }
 }
 
-unsafe extern "C" fn drop_progress_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_progress_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let payload = Box::from_raw(object.cast::<ProgressError>());
         payload.drops.set(payload.drops.get() + 1);
@@ -511,7 +511,7 @@ unsafe extern "C" fn drop_progress_error(_: *const DrStackFrameV2, object: *mut 
 }
 
 unsafe extern "C" fn complete_with_original_error(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -836,7 +836,7 @@ fn pending_ffi_failed_setup_preserves_original_error_and_releases_shared_active_
         (2, Some(-3)),
     ] {
         unsafe {
-            let acquisition = mem::zeroed::<DrStackFrameV2>();
+            let acquisition = mem::zeroed::<DrStackFrameV3>();
             let (first_leaf, mut first_peer) = leaf();
             let (second_leaf, mut second_peer) = leaf();
             let first = Context::new(first_leaf.native_handle_home());

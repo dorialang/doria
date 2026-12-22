@@ -64,7 +64,7 @@ fn process_entropy() -> u64 {
 /// Layouts and kind come from a validated concrete collection specialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_core_collection_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     capacity: usize,
     key_size: usize,
     value_size: usize,
@@ -148,7 +148,7 @@ unsafe fn key_address(collection: *const DrCollectionV1, position: usize) -> *mu
 /// Returns a borrowed address bounded by the caller's collection loan.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_core_collection_key_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     position: usize,
 ) -> *mut u8 {
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_key_at(
 /// Insertion transfers their ownership. `hash` is the checked raw uint64 hash.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_core_collection_insert(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     position: usize,
     key: *const u8,
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_insert(
 /// Removal transfers both owners to the caller; no destructor runs here.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_core_collection_remove(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     position: usize,
     key: *mut u8,
@@ -285,7 +285,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_remove(
 /// Both positions belong to the same exclusively borrowed collection.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_core_collection_swap(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     left: usize,
     right: usize,

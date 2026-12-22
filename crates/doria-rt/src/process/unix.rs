@@ -6,7 +6,7 @@ use core::{ffi::c_char, ptr};
 use super::Request;
 use crate::native_handle::{NativeHandle, OwnedHandle};
 use crate::platform_io::{last_failure, Failure};
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 pub(super) const SHELL: &[u8] = b"/bin/sh";
 const DEFAULT_PATH: &[u8] = b"/usr/bin:/bin";
@@ -224,7 +224,7 @@ struct CStrings {
 
 impl CStrings {
     unsafe fn new<'a>(
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         parts: impl Iterator<Item = (&'a [u8], &'a [u8], &'a [u8])> + Clone,
         borrowed: &[*const c_char],
     ) -> Self {
@@ -313,7 +313,7 @@ unsafe fn child_path<'a>(request: &Request<'a>) -> Option<&'a [u8]> {
 /// The executable: a name with a slash is used as written; otherwise the
 /// first executable regular file on the child's PATH.
 unsafe fn resolve(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     request: &Request<'_>,
 ) -> Result<CStrings, Failure> {
     let program = if request.shell {
@@ -407,7 +407,7 @@ unsafe extern "C" {
 /// Spawns the child with its own pipe ends on 0, 1 and 2 and returns the
 /// parent's ends: input, output, error output.
 pub(super) unsafe fn spawn(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     request: &Request<'_>,
 ) -> Result<(Process, [OwnedHandle; 3]), Failure> {
     let executable = resolve(frame, request)?;

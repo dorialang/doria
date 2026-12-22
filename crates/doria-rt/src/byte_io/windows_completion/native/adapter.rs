@@ -18,7 +18,7 @@ use crate::transfer_group::{
     Stop, Submission, TransferGroup, Wake,
 };
 use crate::wait_budget::DrWaitBudgetV1;
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 struct Request {
     registration: usize,
@@ -213,7 +213,7 @@ impl AdapterSet {
     /// shared group. No callback can move or mutate the set during execution.
     pub(crate) unsafe fn begin_selected<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -230,7 +230,7 @@ impl AdapterSet {
     /// state is live for acquisition; only the group retains the new claim.
     pub(crate) unsafe fn begin_selected_controlled<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -340,7 +340,7 @@ fn validate_source(source: NativeHandle) -> Result<(), Failure> {
 }
 
 struct Dispatcher<'s> {
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     cancellation: *mut DrCancellationV1,
     registrations: &'s mut StableSlots<Registered>,
     sources: &'s mut SourceRoutes<()>,
@@ -441,11 +441,11 @@ unsafe impl GroupDriver<AdapterTerminal> for Dispatcher<'_> {
         })
     }
 
-    fn set_call_frame(&mut self, frame: *const DrStackFrameV2) {
+    fn set_call_frame(&mut self, frame: *const DrStackFrameV3) {
         self.frame = frame;
     }
 
-    fn call_frame(&self) -> *const DrStackFrameV2 {
+    fn call_frame(&self) -> *const DrStackFrameV3 {
         self.frame
     }
 
@@ -582,7 +582,7 @@ pub(crate) struct AdapterGroup<'s, 'b> {
 impl AdapterGroup<'_, '_> {
     /// # Safety
     /// Frame is null or live throughout cleanup and is never retained.
-    pub(crate) unsafe fn drop_in_frame(self, frame: *const DrStackFrameV2) {
+    pub(crate) unsafe fn drop_in_frame(self, frame: *const DrStackFrameV3) {
         self.inner.drop_in_frame(frame);
     }
 
@@ -592,7 +592,7 @@ impl AdapterGroup<'_, '_> {
     #[cfg(test)]
     pub(crate) unsafe fn next(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
     ) -> Option<crate::transfer_group::Completion<AdapterTerminal>> {
         self.inner.with_call_frame(frame, |group| group.next())
     }
@@ -602,7 +602,7 @@ impl AdapterGroup<'_, '_> {
     /// Frame is null or live for this call; neither frame nor budget is retained.
     pub(crate) unsafe fn observe(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         mut budget: DrWaitBudgetV1,
     ) -> crate::transfer_group::Observation<AdapterTerminal> {
         self.inner
@@ -613,7 +613,7 @@ impl AdapterGroup<'_, '_> {
     /// Frame is null or live for this call; callback and byte loans remain valid.
     pub(crate) unsafe fn submit(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         index: usize,
         offset: usize,
         length: usize,

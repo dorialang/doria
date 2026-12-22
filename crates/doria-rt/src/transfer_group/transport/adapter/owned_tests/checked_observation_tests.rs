@@ -214,7 +214,7 @@ fn checked_group_controls_retain_state_copy_deadlines_and_do_not_leak_to_reused_
 }
 
 unsafe extern "C" fn fail_controlled_preparation(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     _: *mut c_void,
     _: *mut u8,
@@ -234,7 +234,7 @@ unsafe extern "C" fn fail_controlled_preparation(
 
 #[test]
 fn controlled_setup_failure_preserves_original_error_and_releases_group_state() {
-    unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+    unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
         crate::test_callback::guard(|| {
             drop(Box::from_raw(object.cast::<usize>()));
         })
@@ -374,7 +374,7 @@ fn checked_fetch_rejects_null_group_without_dereferencing_or_inventing_progress(
 }
 
 unsafe extern "C" fn prepare_ready<const TAG: u8>(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     _: *mut u8,
@@ -390,7 +390,7 @@ unsafe extern "C" fn prepare_ready<const TAG: u8>(
 }
 
 unsafe extern "C" fn prepare_ready_write<const TAG: u8>(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *const u8,
@@ -412,7 +412,7 @@ unsafe extern "C" fn prepare_ready_write<const TAG: u8>(
 }
 
 unsafe extern "C" fn complete_ready<const ABSENT: bool>(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     _: *mut u8,
@@ -443,7 +443,7 @@ unsafe extern "C" fn complete_ready<const ABSENT: bool>(
 }
 
 unsafe extern "C" fn complete_ready_write<const ABSENT: bool>(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *const u8,
@@ -634,7 +634,7 @@ fn checked_fetch_moves_the_original_error_once_without_reallocation_or_reconstru
         dropped: &'a std::cell::Cell<usize>,
         progress: i64,
     }
-    unsafe extern "C" fn drop_original(_: *const DrStackFrameV2, object: *mut u8) {
+    unsafe extern "C" fn drop_original(_: *const DrStackFrameV3, object: *mut u8) {
         crate::test_callback::guard(|| {
             let error = Box::from_raw(object.cast::<OriginalError<'_>>());
             error.dropped.set(error.dropped.get() + 1);
@@ -750,7 +750,7 @@ fn checked_fetch_distinguishes_absent_outcome_from_timeout_and_exhaustion() {
 }
 
 unsafe extern "C" fn deferred_read(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,

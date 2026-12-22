@@ -5,7 +5,7 @@
 use super::*;
 use crate::transfer_group::setup::GroupSetup;
 use crate::transfer_group::{transport, BufferList, GroupDriver, SetupFailure, TerminalOutcome};
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 pub(crate) type NativeTransferGroup<'s, 'b> = driver::NativeGroup<'s, 'b>;
 pub(in super::super) type PendingDispatcher<'s> = driver::Dispatcher<'s>;
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn dr_v1_windows_transfer_stream_drop(owner: *mut c_void) 
 /// Frame is null or live for owner-allocation failure reporting during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_windows_transfer_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     keys: *const u64,
     streams: *const *mut c_void,
     count: usize,

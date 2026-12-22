@@ -9,7 +9,7 @@ use crate::checked_io::{fail_named_io, fail_standard_io, IoFailureOutputs, OP_RE
 use crate::native_handle::PhysicalOrigin;
 use crate::platform_io::Failure;
 use crate::transfer_group::adapter::AdapterTerminal;
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2, DrStringV1};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3, DrStringV1};
 use core::{ffi::c_void, ptr};
 
 const PREPARATION: u8 = 0;
@@ -141,7 +141,7 @@ impl DrPendingRequestViewV1 {
 
     unsafe fn refresh_source(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         fresh_source: *const c_void,
     ) -> Result<(), AdapterTerminal> {
         if !self.can_configure() {
@@ -176,7 +176,7 @@ impl DrPendingRequestViewV1 {
 /// Data is a retained group/complete-owner loan. Frame is call-only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_pending_request_configure_file(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     view: *mut c_void,
     file: *mut c_void,
     fresh_source: *const c_void,
@@ -248,7 +248,7 @@ pub unsafe extern "C" fn dr_v1_checked_pending_request_configure_file(
 /// Same call-only view, retained region and empty output contracts as File.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_pending_request_configure_standard(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     view: *mut c_void,
     stream: u8,
     fresh_source: *const c_void,
@@ -495,7 +495,7 @@ pub unsafe extern "C" fn dr_v1_pending_request_complete(view: *mut c_void, tag: 
 /// raw private native fixtures are not a public checked-I/O admission path.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_pending_request_outcome(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     view: *const c_void,
     tag: *mut u64,
     count: *mut usize,

@@ -141,7 +141,7 @@ struct SwitchingStream {
     getter_error: Option<OwnedInterfaceValue>,
 }
 
-unsafe extern "C" fn drop_switching(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_switching(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         drop(Box::from_raw(object.cast::<SwitchingStream>()));
     })
@@ -156,7 +156,7 @@ fn switching_descriptor() -> DrInterfaceVtableV1 {
 }
 
 unsafe extern "C" fn resolve_switching(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     home: *const DrInterfaceCarrierV1,
     source_out: *mut *const c_void,
     context_out: *mut DrAdapterContextV1,
@@ -186,7 +186,7 @@ unsafe extern "C" fn resolve_switching(
 }
 
 unsafe extern "C" fn prepare_switching(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -233,7 +233,7 @@ unsafe extern "C" fn prepare_switching(
 }
 
 unsafe extern "C" fn complete_switching(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     _: *mut u8,
@@ -383,7 +383,7 @@ fn native_configuration_follows_replacement_during_prepare_and_retires_old_selec
 }
 
 unsafe extern "C" fn read_switching(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,
@@ -539,7 +539,7 @@ struct GetterFailure {
     drops: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
-unsafe extern "C" fn drop_getter_failure(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_getter_failure(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let error = Box::from_raw(object.cast::<GetterFailure>());
         crate::dr_v1_string_release(error.message);

@@ -30,7 +30,7 @@ struct ErrorPayload {
     progress: Option<i64>,
 }
 
-unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let object = Box::from_raw(object.cast::<ErrorPayload>());
         object.drops.set(object.drops.get() + 1);
@@ -109,7 +109,7 @@ impl TestObject<Context> {
 }
 
 unsafe fn callback(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     outcome: *mut DrAdapterOutcomeV1,
     error: *mut DrInterfaceCarrierV1,
@@ -133,7 +133,7 @@ unsafe fn callback(
 }
 
 unsafe extern "C" fn read_callback(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     _: *mut u8,
     _: usize,
@@ -144,7 +144,7 @@ unsafe extern "C" fn read_callback(
 }
 
 unsafe extern "C" fn write_callback(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     _: *const u8,
     _: usize,
@@ -495,7 +495,7 @@ impl Request {
 
 struct Driver {
     adapters: [DrTransferAdapterV1; 2],
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     observed_frame: Rc<Cell<usize>>,
     waits: Rc<Cell<usize>>,
 }
@@ -537,12 +537,12 @@ unsafe impl GroupDriver<AdapterTerminal> for Driver {
         })
     }
 
-    fn set_call_frame(&mut self, frame: *const DrStackFrameV2) {
+    fn set_call_frame(&mut self, frame: *const DrStackFrameV3) {
         self.frame = frame;
         self.observed_frame.set(frame as usize);
     }
 
-    fn call_frame(&self) -> *const DrStackFrameV2 {
+    fn call_frame(&self) -> *const DrStackFrameV3 {
         self.frame
     }
     unsafe fn reset_request(&mut self, _: usize, request: *mut Request) {
@@ -659,7 +659,7 @@ fn shared_group_dispatches_empty_adapters_and_clears_frames_even_on_host_unwind(
     .unwrap();
     assert_eq!(unsafe { (*a.as_ptr()).calls }, 1);
     assert_eq!(observed_frame.get(), 0);
-    let frame: DrStackFrameV2 = unsafe { mem::zeroed() };
+    let frame: DrStackFrameV3 = unsafe { mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| unsafe {
         let first = group.with_call_frame(&frame, |group| group.next()).unwrap();
         assert!(matches!(
@@ -850,7 +850,7 @@ fn shared_group_drop_releases_untaken_checked_errors_after_retiring_requests() {
     )
     .unwrap();
     assert_eq!(drops.get(), 0);
-    let cleanup = unsafe { mem::zeroed::<DrStackFrameV2>() };
+    let cleanup = unsafe { mem::zeroed::<DrStackFrameV3>() };
     unsafe { group.drop_in_frame(&cleanup) };
     assert_eq!(observed_frame.get(), 0);
     assert_eq!(drops.get(), 1);

@@ -16,7 +16,7 @@ struct HandoffState {
     aborts: [usize; 3],
     homes: [Option<(usize, usize, usize, bool)>; 3],
     fail_source: Option<usize>,
-    frame: *const crate::DrStackFrameV2,
+    frame: *const crate::DrStackFrameV3,
 }
 
 impl HandoffState {
@@ -147,13 +147,13 @@ unsafe impl GroupDriver for PreparedDriver {
     const MAXIMUM_TRANSFER_BYTES: usize = usize::MAX;
     const PREPARE_BEFORE_SUBMISSION: bool = true;
 
-    fn set_call_frame(&mut self, frame: *const crate::DrStackFrameV2) {
+    fn set_call_frame(&mut self, frame: *const crate::DrStackFrameV3) {
         if let Some(handoff) = &mut self.0.borrow_mut().handoff {
             handoff.frame = frame;
         }
     }
 
-    fn call_frame(&self) -> *const crate::DrStackFrameV2 {
+    fn call_frame(&self) -> *const crate::DrStackFrameV3 {
         self.0
             .borrow()
             .handoff
@@ -430,7 +430,7 @@ fn resumable_startup_preserves_homes_order_frames_and_single_preparation_without
     let buffers =
         BufferList::from_iter([Buffer::Write(b"ab"), Buffer::Read(&mut destination)].into_iter())
             .unwrap();
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut setup = setup(&mut slots, buffers, &state);
         assert!(unsafe { setup.poll(&frame) }.is_pending());
@@ -664,7 +664,7 @@ fn yielded_observation_keeps_loans_and_consumes_one_reply_before_fetch_expiry() 
     .unwrap();
     let expired = Cell::new(false);
     let calls = Cell::new(0);
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut group = TransferGroup::begin(
             &mut slots,
@@ -755,7 +755,7 @@ fn yielded_stop_drains_once_after_cancel_fanout_and_preserves_first_failure() {
     let calls = Cell::new(0);
     let failure = Failure::other();
     let stop = Stop::Failure(IoMessageOperation::Wait, failure);
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut group = TransferGroup::begin(
             &mut slots,
@@ -869,7 +869,7 @@ fn yielded_preparation_failure_cleanup_wins_cancellation_without_repreparing() {
     let mut slots = slots(2);
     let buffers =
         BufferList::from_iter([Buffer::Write(b"a"), Buffer::Write(b"b")].into_iter()).unwrap();
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut setup = setup(&mut slots, buffers, &state);
         assert!(unsafe { setup.poll(&frame) }.is_pending());
@@ -923,7 +923,7 @@ fn yielded_startup_stop_resumes_dispatch_without_repeating_admission_or_cleanup(
     let mut slots = slots(2);
     let buffers =
         BufferList::from_iter([Buffer::Write(b"a"), Buffer::Write(b"b")].into_iter()).unwrap();
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut setup = setup(&mut slots, buffers, &state);
         assert!(unsafe { setup.poll(&frame) }.is_pending());
@@ -966,7 +966,7 @@ fn yielded_resubmission_preserves_key_request_and_range_without_repreparing() {
     let mut slots = slots(1);
     let mut destination = [0u8; 4];
     let buffers = BufferList::from_iter([Buffer::Read(&mut destination)].into_iter()).unwrap();
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut group = TransferGroup::begin(
             &mut slots,
@@ -1033,7 +1033,7 @@ fn cancelled_yielded_resubmission_aborts_staging_and_resumes_sibling_cleanup() {
     let mut slots = slots(2);
     let buffers =
         BufferList::from_iter([Buffer::Write(b"a"), Buffer::Write(b"b")].into_iter()).unwrap();
-    let frame: crate::DrStackFrameV2 = unsafe { core::mem::zeroed() };
+    let frame: crate::DrStackFrameV3 = unsafe { core::mem::zeroed() };
     let ((), allocations) = crate::probe_runtime_allocations(|| {
         let mut group = TransferGroup::begin(
             &mut slots,

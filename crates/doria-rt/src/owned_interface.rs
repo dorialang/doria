@@ -28,11 +28,11 @@ impl OwnedInterfaceValue {
     /// # Safety
     /// Frame is null or live for this cleanup call only. Ownership never
     /// retains the frame from acquisition or an earlier callback.
-    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const crate::DrStackFrameV2) {
+    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const crate::DrStackFrameV3) {
         self.release(frame);
     }
 
-    unsafe fn release(&mut self, frame: *const crate::DrStackFrameV2) {
+    unsafe fn release(&mut self, frame: *const crate::DrStackFrameV3) {
         let carrier = mem::replace(&mut self.carrier, crate::empty_error_carrier());
         if !carrier.vtable.is_null() {
             ((*carrier.vtable).drop)(frame, carrier.object);
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn zero_payload_preserves_one_cleanup_claim_across_transfer_and_drop() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn release(frame: *const crate::DrStackFrameV2, payload: *mut u8) {
+        unsafe extern "C" fn release(frame: *const crate::DrStackFrameV3, payload: *mut u8) {
             crate::test_callback::guard(|| {
                 assert!(frame.is_null());
                 assert!(payload.is_null());

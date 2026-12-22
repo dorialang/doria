@@ -115,7 +115,7 @@ impl TestObject<Context> {
 }
 
 unsafe fn prepare(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     length: usize,
@@ -154,7 +154,7 @@ unsafe fn prepare(
 }
 
 unsafe extern "C" fn prepare_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -168,7 +168,7 @@ unsafe extern "C" fn prepare_read(
 }
 
 unsafe fn prepare_view(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -196,7 +196,7 @@ unsafe fn prepare_view(
 }
 
 unsafe extern "C" fn prepare_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -218,7 +218,7 @@ unsafe extern "C" fn prepare_write(
 }
 
 struct CompleteCall {
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     length: usize,
@@ -295,7 +295,7 @@ unsafe fn complete(call: CompleteCall, reading: bool) -> u8 {
 }
 
 unsafe extern "C" fn complete_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -325,7 +325,7 @@ unsafe extern "C" fn complete_read(
 }
 
 unsafe extern "C" fn complete_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -363,20 +363,8 @@ fn source() -> (Box<OwnedHandle>, UnixStream) {
     )
 }
 
-fn frame() -> DrStackFrameV2 {
-    DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: ptr::null(),
-        function_name_length: 0,
-        source_path: ptr::null(),
-        source_path_length: 0,
-        source_text: ptr::null(),
-        source_text_length: 0,
-        function_span_start: 0,
-        function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
-    }
+fn frame() -> DrStackFrameV3 {
+    DrStackFrameV3::for_test(b"", b"", b"", 0..0, 0..0)
 }
 
 fn budget(kind: u8) -> DrWaitBudgetV1 {
@@ -423,7 +411,7 @@ struct ExactError {
     drops: Rc<Cell<usize>>,
 }
 
-unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let error = Box::from_raw(object.cast::<ExactError>());
         error.drops.set(error.drops.get() + 1);

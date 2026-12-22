@@ -642,7 +642,7 @@ impl Dispatcher<'_> {
     unsafe fn resolve_source(
         &mut self,
         index: usize,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
         external: Option<*const c_void>,
         selecting: bool,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
@@ -794,7 +794,7 @@ unsafe impl PendingNativeDriver for Dispatcher<'_> {
         &mut self,
         index: usize,
         request: *mut Overlapped,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
         external: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         self.check_request(index, request);
@@ -805,7 +805,7 @@ unsafe impl PendingNativeDriver for Dispatcher<'_> {
         &mut self,
         index: usize,
         request: *mut Overlapped,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
         external: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         self.check_request(index, request);

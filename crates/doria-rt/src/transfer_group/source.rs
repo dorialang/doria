@@ -11,14 +11,14 @@ use super::{
 use crate::file_io::stream::transport::object::ResourcePin;
 use crate::native_handle::{NativeHandle, PhysicalOrigin, ReadinessProjection};
 use crate::platform_io::{Failure, Reason};
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3};
 
 /// One compiler-emitted ordinary getter dispatch thunk. The exact retained
 /// receiver home, caller frame, outputs and context are borrowed for this call.
 /// Zero returns a source/current dispatch context; one moves the original Error.
 /// No backend may substitute an admission-time source for this resolution.
 pub type ResolveSourceCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrInterfaceCarrierV1,
     *mut *const c_void,
     *mut DrAdapterContextV1,
@@ -61,7 +61,7 @@ impl SourceBinding {
     /// Fixed sources obey their explicit complete-owner loan. Frame is call-only.
     pub(crate) unsafe fn resolve(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         external: Option<*const c_void>,
     ) -> Result<ResolvedSource, AdapterTerminal> {
         match self.provider {

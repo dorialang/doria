@@ -3,7 +3,7 @@
 
 use crate::checked_io::{fail_standard_io, IoFailureOutputs, IoTransferOutputs, OP_READ, OP_WRITE};
 use crate::io_status::DrIoStatusV1;
-use crate::{panic_catalogued, DrStackFrameV2, DrStringV1};
+use crate::{panic_catalogued, DrStackFrameV3, DrStringV1};
 
 use super::stream::{dr_v1_standard_stream_read, dr_v1_standard_stream_write};
 use super::StandardStream;
@@ -16,7 +16,7 @@ const WRITE: u8 = 2;
 /// As `dr_v1_checked_standard_stream_io`, for the range `byte_region::host_range` forms.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_standard_stream_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     stream: u8,
     operation: u8,
     base: *mut u8,
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn dr_v1_host_standard_stream_io(
 /// borrowed storage. Device admission uses the shared process-device claim.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_standard_stream_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     stream: u8,
     operation: u8,
     data: *mut u8,

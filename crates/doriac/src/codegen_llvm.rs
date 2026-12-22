@@ -1476,8 +1476,6 @@ fn define_function<'ctx>(
         }
     }
 
-    let pointer = context.ptr_type(AddressSpace::default());
-    let usize_type = context.ptr_sized_int_type(target_data, None);
     let parent = llvm_function
         .get_nth_param(
             signature_plan
@@ -1487,78 +1485,15 @@ fn define_function<'ctx>(
         .ok_or_else(|| malformed_mir("LLVM function is missing its parent frame"))?
         .into_pointer_value();
     let current_frame = if function.owns_diagnostic_frame() {
-        let frame_type = context.struct_type(
-            &[
-                pointer.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-            ],
-            false,
-        );
-        let frame = build(builder.build_alloca(frame_type, "doria.frame.v2"))?;
-        let callable_name = program.diagnostic_callable_name(function);
-        let doria_source = program
-            .source_for_span(function.source_span)
-            .unwrap_or(&program.source);
-        let frame_data = frame_data_symbols(function.id, doria_source);
-        let function_name =
-            define_bytes(context, module, callable_name.as_bytes(), &frame_data.name);
-        let source_path = define_bytes(
-            context,
-            module,
-            doria_source.path.as_bytes(),
-            &frame_data.path,
-        );
-        let source_text = define_bytes(
-            context,
-            module,
-            doria_source.text.as_bytes(),
-            &frame_data.text,
-        );
-        let frame_values: [BasicValueEnum<'ctx>; 11] = [
-            parent.into(),
-            function_name.into(),
-            usize_type
-                .const_int(callable_name.len() as u64, false)
-                .into(),
-            source_path.into(),
-            usize_type
-                .const_int(doria_source.path.len() as u64, false)
-                .into(),
-            source_text.into(),
-            usize_type
-                .const_int(doria_source.text.len() as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.start as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.end as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.start as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.end as u64, false)
-                .into(),
-        ];
-        for (index, value) in frame_values.into_iter().enumerate() {
-            let field = build(builder.build_struct_gep(
-                frame_type,
-                frame,
-                index as u32,
-                "doria.frame.field",
-            ))?;
-            build(builder.build_store(field, value))?;
-        }
+        let frame_type = diagnostic_frame_type(context);
+        let frame = build(builder.build_alloca(frame_type, "doria.frame"))?;
+        let callable = callable_record(context, module, target_data, program, function);
+        build(builder.build_store(frame, parent))?;
+        let field = build(builder.build_struct_gep(frame_type, frame, 1, "doria.frame.callable"))?;
+        build(builder.build_store(field, callable))?;
+        let field = build(builder.build_struct_gep(frame_type, frame, 2, "doria.frame.active"))?;
+        let active = active_span_word(function, function.source_span);
+        build(builder.build_store(field, context.i64_type().const_int(active, false)))?;
         frame
     } else {
         parent
@@ -1599,6 +1534,7 @@ fn define_function<'ctx>(
         }
     }
     let mut lowerer = FunctionLowerer {
+        active_site: Default::default(),
         context,
         module,
         target_data,
@@ -1716,6 +1652,7 @@ fn define_class_drop_functions<'ctx>(
             .ok_or_else(|| malformed_mir("class drop function is missing its object"))?
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -1794,6 +1731,7 @@ fn define_collection_drop_functions<'ctx>(
             .ok_or_else(|| malformed_mir("collection drop function is missing its value"))?
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -1861,6 +1799,7 @@ fn define_closure_drop_functions<'ctx>(
             .into_pointer_value();
         let function = function_in(program, descriptor.entry_function)?;
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -2400,6 +2339,8 @@ fn define_immortal_string<'ctx>(
 }
 
 struct FunctionLowerer<'ctx, 'program> {
+    /// The block, span and store of the last active site written.
+    active_site: std::cell::Cell<Option<(BasicBlock<'ctx>, u64, InstructionValue<'ctx>)>>,
     context: &'ctx Context,
     module: &'program Module<'ctx>,
     target_data: &'program TargetData,
@@ -27344,36 +27285,35 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if !self.function.owns_diagnostic_frame() {
             return Ok(());
         }
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let frame_type = self.context.struct_type(
-            &[
-                pointer.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-            ],
-            false,
-        );
-        for (index, offset) in [(9, span.start), (10, span.end)] {
-            let field = build(self.builder.build_struct_gep(
-                frame_type,
-                self.current_frame,
-                index,
-                "doria.frame.active",
-            ))?;
-            build(
-                self.builder
-                    .build_store(field, usize_type.const_int(offset as u64, false)),
-            )?;
+        let block = self.builder.get_insert_block();
+        let active = active_span_word(self.function, span);
+        if let Some((written, value, store)) = self.active_site.get() {
+            if Some(written) == block {
+                if value == active {
+                    return Ok(());
+                }
+                if block.and_then(|block| block.get_last_instruction()) == Some(store) {
+                    // Nothing ran since the previous site was written.
+                    if !store.set_operand(0, self.context.i64_type().const_int(active, false)) {
+                        return Err(backend_failure("an active site store has no value"));
+                    }
+                    self.active_site.set(Some((written, active, store)));
+                    return Ok(());
+                }
+            }
         }
+        let field = build(self.builder.build_struct_gep(
+            diagnostic_frame_type(self.context),
+            self.current_frame,
+            2,
+            "doria.frame.active",
+        ))?;
+        let store = build(
+            self.builder
+                .build_store(field, self.context.i64_type().const_int(active, false)),
+        )?;
+        self.active_site
+            .set(block.map(|block| (block, active, store)));
         Ok(())
     }
 }
@@ -27814,6 +27754,58 @@ struct FrameDataSymbols {
     name: String,
     path: String,
     text: String,
+}
+
+/// `DrStackFrameV3`: the caller's frame, this function's record, and the
+/// active span as two 32-bit offsets.
+fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    context.struct_type(
+        &[pointer.into(), pointer.into(), context.i64_type().into()],
+        false,
+    )
+}
+
+pub(crate) use crate::native_abi::active_span_word;
+
+/// `DrCallableV1`: the static record every frame of `function` refers to.
+fn callable_record<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    target_data: &TargetData,
+    program: &mir::Program,
+    function: &mir::Function,
+) -> PointerValue<'ctx> {
+    let name = format!("__doria_callable_{}", function.id.0);
+    if let Some(global) = module.get_global(&name) {
+        return global.as_pointer_value();
+    }
+    let usize_type = context.ptr_sized_int_type(target_data, None);
+    let callable_name = program.diagnostic_callable_name(function);
+    let source = program
+        .source_for_span(function.source_span)
+        .unwrap_or(&program.source);
+    let symbols = frame_data_symbols(function.id, source);
+    let data = |name: &str, bytes: &[u8]| define_bytes(context, module, bytes, name);
+    let word = |value: usize| usize_type.const_int(value as u64, false).into();
+    let value = context.const_struct(
+        &[
+            data(&symbols.name, callable_name.as_bytes()).into(),
+            word(callable_name.len()),
+            data(&symbols.path, source.path.as_bytes()).into(),
+            word(source.path.len()),
+            data(&symbols.text, source.text.as_bytes()).into(),
+            word(source.text.len()),
+            word(function.source_span.start),
+            word(function.source_span.end),
+        ],
+        false,
+    );
+    let global = module.add_global(value.get_type(), None, &name);
+    global.set_initializer(&value);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.as_pointer_value()
 }
 
 fn frame_data_symbols(

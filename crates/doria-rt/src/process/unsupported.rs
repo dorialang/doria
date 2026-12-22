@@ -2,7 +2,7 @@
 use super::Request;
 use crate::native_handle::{NativeHandle, OwnedHandle};
 use crate::platform_io::Failure;
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 pub(super) const SHELL: &[u8] = b"sh";
 
@@ -13,7 +13,7 @@ pub(super) fn id(process: &Process) -> i64 {
 }
 
 pub(super) unsafe fn spawn(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     _: &Request<'_>,
 ) -> Result<(Process, [OwnedHandle; 3]), Failure> {
     Err(Failure::unsupported())

@@ -13,7 +13,7 @@ use crate::transfer_group::WatchSource;
 /// Frame is null or live for checked-error allocation during this call only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_key(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     plan: *const c_void,
     position: i64,
     kind: u8,
@@ -106,7 +106,7 @@ pub unsafe extern "C" fn dr_v1_transfer_key(
     )
 }
 
-unsafe fn allocate_plan(frame: *const DrStackFrameV2, plan: TransferPlan<'static>) -> *mut c_void {
+unsafe fn allocate_plan(frame: *const DrStackFrameV3, plan: TransferPlan<'static>) -> *mut c_void {
     let owner = allocate_owner::<TransferPlan<'static>>(frame);
     owner.write(plan);
     owner.cast()
@@ -130,7 +130,7 @@ pub(super) unsafe fn take_plan(owner: *mut c_void) -> Option<TransferPlan<'stati
 /// for owner-allocation failure reporting during this call only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_plan_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     key: *const c_void,
     buffer: *const DrTransferBufferV1,
     status: *mut DrIoStatusV1,
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn dr_v1_transfer_plan_new(
 /// Frame is null or live for owner-allocation failure reporting during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_plan_append(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     key: *const c_void,
     buffer: *const DrTransferBufferV1,
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn dr_v1_transfer_plan_append(
 /// slots, disjoint from inputs; neither frame nor output addresses are retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     key: *const c_void,
     data: *mut u8,
     length: usize,
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_plan_new(
 /// slots, disjoint from inputs; neither frame nor output addresses are retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_append(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     plan: *mut c_void,
     key: *const c_void,
     data: *mut u8,
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_plan_append(
 /// it, is dropped.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_watch_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: u64,
     result: *mut *mut c_void,
     message: *mut *mut DrStringV1,
@@ -331,7 +331,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_plan_watch_new(
 /// frame, source and outputs obey `dr_v1_checked_transfer_plan_watch_new`.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_watch_append(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     plan: *mut c_void,
     source: u64,
     result: *mut *mut c_void,
@@ -374,7 +374,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_plan_watch_append(
 /// As `dr_v1_checked_transfer_plan_new`, for the range `byte_region::host_range` forms.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_transfer_plan_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     key: *const c_void,
     base: *mut u8,
     capacity: usize,
@@ -408,7 +408,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_plan_new(
 /// As `dr_v1_checked_transfer_plan_append`, for the range `byte_region::host_range` forms.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_transfer_plan_append(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     plan: *mut c_void,
     key: *const c_void,
     base: *mut u8,
@@ -440,7 +440,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_plan_append(
 }
 
 unsafe fn checked_plan_result(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     status: &DrIoStatusV1,
     result: *mut *mut c_void,
@@ -486,7 +486,7 @@ pub unsafe extern "C" fn dr_v1_transfer_plan_drop(plan: *mut c_void) {
 /// Frame is null or live for owner-allocation failure reporting during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_plan_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,

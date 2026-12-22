@@ -47,7 +47,7 @@ impl Sites {
 /// no parameters.
 fn declarations(program: &mir::Program) -> String {
     let mut declarations = String::from(
-        "typedef struct DrStackFrameV2 {\n    const struct DrStackFrameV2 *parent;\n    const uint8_t *function_name; size_t function_name_length;\n    const uint8_t *source_path; size_t source_path_length;\n    const uint8_t *source_text; size_t source_text_length;\n    size_t function_span_start; size_t function_span_end;\n    size_t active_span_start; size_t active_span_end;\n} DrStackFrameV2;\ntypedef struct DrRuntimeFactV2 {\n    const uint8_t *name; size_t name_length; size_t kind; uint64_t value; size_t value_length;\n} DrRuntimeFactV2;\ntypedef struct DrRegionHostV1 {\n    int32_t (*call)(void *host, uint32_t operation, void *arguments, void *results);\n    void (*panic)(void *host, const DrStackFrameV2 *frame, const uint8_t *code, size_t code_length,\n        const uint8_t *message, size_t message_length, const DrRuntimeFactV2 *facts, size_t fact_count);\n} DrRegionHostV1;\n",
+        "typedef struct DrCallableV1 {\n    const uint8_t *function_name; size_t function_name_length;\n    const uint8_t *source_path; size_t source_path_length;\n    const uint8_t *source_text; size_t source_text_length;\n    size_t function_span_start; size_t function_span_end;\n} DrCallableV1;\ntypedef struct DrStackFrameV3 {\n    const struct DrStackFrameV3 *parent;\n    const DrCallableV1 *callable;\n    uint32_t active_start; uint32_t active_end;\n} DrStackFrameV3;\ntypedef struct DrRuntimeFactV2 {\n    const uint8_t *name; size_t name_length; size_t kind; uint64_t value; size_t value_length;\n} DrRuntimeFactV2;\ntypedef struct DrRegionHostV1 {\n    int32_t (*call)(void *host, uint32_t operation, void *arguments, void *results);\n    void (*panic)(void *host, const DrStackFrameV3 *frame, const uint8_t *code, size_t code_length,\n        const uint8_t *message, size_t message_length, const DrRuntimeFactV2 *facts, size_t fact_count);\n} DrRegionHostV1;\n",
     );
     let entries = program
         .companion
@@ -367,12 +367,12 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
         $site = null;
         while ($frame !== null && !FFI::isNull($frame)) {
             $record = $frame[0];
-            $path = $text($record->source_path, $record->source_path_length);
-            $source = $text($record->source_text, $record->source_text_length);
-            $start = $record->active_span_start;
-            $end = $record->active_span_end;
+            $path = $text($record->callable->source_path, $record->callable->source_path_length);
+            $source = $text($record->callable->source_text, $record->callable->source_text_length);
+            $start = (($record->callable->function_span_start + $record->active_start) & 0xffffffff);
+            $end = (($record->callable->function_span_start + $record->active_end) & 0xffffffff);
             $line = substr_count(substr($source, 0, $start), "\n") + 1;
-            $frames[] = [$text($record->function_name, $record->function_name_length), $path, $start, $end, $line];
+            $frames[] = [$text($record->callable->function_name, $record->callable->function_name_length), $path, $start, $end, $line];
             if ($site === null) {
                 $site = self::site($record, $location($path, $start), $location($path, $end), $line);
             }
@@ -412,8 +412,8 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
     {
         $runtime = __DoriaNativeIo::get();
         $excerpt = static fn ($out, int $capacity): int => $runtime->dr_v1_source_excerpt(
-            $record->source_text, $record->source_text_length,
-            $record->active_span_start, $record->active_span_end, $out, $capacity);
+            $record->callable->source_text, $record->callable->source_text_length,
+            (($record->callable->function_span_start + $record->active_start) & 0xffffffff), (($record->callable->function_span_start + $record->active_end) & 0xffffffff), $out, $capacity);
         $length = $excerpt(null, 0);
         $buffer = $runtime->new("uint8_t[" . max($length, 1) . "]");
         $excerpt($buffer, $length);
@@ -426,7 +426,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
             $at += 32 + $size;
         }
         return ["start" => $start, "end" => $end, "line" => $line, "gutter" => $gutter,
-            "known" => $record->source_text_length !== 0, "lines" => $lines];
+            "known" => $record->callable->source_text_length !== 0, "lines" => $lines];
     }
 
     /** Ends the process from inside a region call, where PHP cannot unwind. */
@@ -800,17 +800,20 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
             $site = $__doria_diagnostic_sites[$origin] ?? ["start" => 0, "end" => 0];
             [$path, $source, $start] = __doria_source_location($site["start"]);
             [, , $end] = __doria_source_location($site["end"]);
-            $record = $library->new("DrStackFrameV2");
-            $record->parent = $parent;
             $name = $__doria_frames[$base];
-            $record->function_name = $bytes($name);
-            $record->function_name_length = strlen($name);
-            $record->source_path = $bytes($path);
-            $record->source_path_length = strlen($path);
-            $record->source_text = $bytes($source);
-            $record->source_text_length = strlen($source);
-            $record->active_span_start = $start;
-            $record->active_span_end = $end;
+            $callable = $library->new("DrCallableV1");
+            $callable->function_name = $bytes($name);
+            $callable->function_name_length = strlen($name);
+            $callable->source_path = $bytes($path);
+            $callable->source_path_length = strlen($path);
+            $callable->source_text = $bytes($source);
+            $callable->source_text_length = strlen($source);
+            $callable->function_span_start = $start;
+            $kept[] = $callable;
+            $record = $library->new("DrStackFrameV3");
+            $record->parent = $parent;
+            $record->callable = FFI::addr($callable);
+            $record->active_end = $end - $start;
             $kept[] = $record;
             $parent = FFI::addr($record);
         }

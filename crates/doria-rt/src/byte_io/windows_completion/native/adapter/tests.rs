@@ -161,7 +161,7 @@ struct Metered {
     reads: usize,
     writes: usize,
     pointer: usize,
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     native_failure: Option<Failure>,
     cancel: *mut DrCancellationV1,
     cancel_failure: Option<u8>,
@@ -193,7 +193,7 @@ impl TestObject<Metered> {
 }
 
 unsafe extern "C" fn read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,
@@ -241,7 +241,7 @@ unsafe extern "C" fn read(
 }
 
 unsafe extern "C" fn write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *const u8,
     length: usize,
@@ -299,20 +299,8 @@ fn immediate() -> DrWaitBudgetV1 {
     }
 }
 
-fn frame(name: &'static [u8]) -> DrStackFrameV2 {
-    DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: name.as_ptr(),
-        function_name_length: name.len(),
-        source_path: ptr::null(),
-        source_path_length: 0,
-        source_text: ptr::null(),
-        source_text_length: 0,
-        function_span_start: 0,
-        function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
-    }
+fn frame(name: &'static [u8]) -> DrStackFrameV3 {
+    DrStackFrameV3::for_test(name, b"", b"", 0..0, 0..0)
 }
 
 #[test]
@@ -406,11 +394,11 @@ fn regular_source_dispatches_adapter_subset_without_copy_or_close_claim() {
     );
     assert_eq!(
         unsafe { (*a.as_ptr()).frame },
-        &next_frame as *const DrStackFrameV2
+        &next_frame as *const DrStackFrameV3
     );
     assert_eq!(
         unsafe { (*c.as_ptr()).frame },
-        &begin_frame as *const DrStackFrameV2
+        &begin_frame as *const DrStackFrameV3
     );
     assert!(
         unsafe { (*a.as_ptr()).native_failure.is_none() }

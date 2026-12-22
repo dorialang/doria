@@ -4,7 +4,7 @@
 use core::task::Poll;
 
 use super::{Buffer, Control, GroupDriver, TerminalOutcome, TransferGroup};
-use crate::{platform_io::Failure, DrStackFrameV2};
+use crate::{platform_io::Failure, DrStackFrameV3};
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -73,7 +73,7 @@ impl ResubmissionState {
     pub(crate) unsafe fn poll<D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>(
         &mut self,
         group: &mut TransferGroup<'_, '_, D, C, T>,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
     ) -> Poll<()> {
         group.with_call_frame(frame, |group| {
             ResubmissionCall::<D, C, T>::advance(group, self.index, &mut self.phase)
@@ -98,7 +98,7 @@ impl<'g, 's, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
     /// Frame is null or current for this poll only. Requested host work runs
     /// without reentry on this same thread. The group, its record and buffer
     /// loans remain retained until preparation or cleanup has returned.
-    pub(crate) unsafe fn poll(&mut self, frame: *const DrStackFrameV2) -> Poll<()> {
+    pub(crate) unsafe fn poll(&mut self, frame: *const DrStackFrameV3) -> Poll<()> {
         self.state.poll(self.group, frame)
     }
 

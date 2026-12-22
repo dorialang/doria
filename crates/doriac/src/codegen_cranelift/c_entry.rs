@@ -221,35 +221,18 @@ fn define_entry_frame(
     function: &mir::Function,
 ) -> Result<DataId, BackendError> {
     let width = usize::from(module.target_config().pointer_bytes());
-    let callable_name = program.diagnostic_callable_name(function);
-    let source = program
-        .source_for_span(function.source_span)
-        .unwrap_or(&program.source);
-    let mut words = vec![0_u64; 11];
-    words[2] = callable_name.len() as u64;
-    words[4] = source.path.len() as u64;
-    words[6] = source.text.len() as u64;
-    words[7] = function.source_span.start as u64;
-    words[8] = function.source_span.end as u64;
-    words[9] = function.source_span.start as u64;
-    words[10] = function.source_span.end as u64;
-    let mut bytes = Vec::with_capacity(width * words.len());
-    for word in words {
-        append_target_word(&mut bytes, word, width);
-    }
+    let mut bytes = vec![0; width * 2];
+    append_target_word(
+        &mut bytes,
+        active_span_word(function, function.source_span),
+        8,
+    );
+    let callable = callable_record(module, program, function)?;
     let mut description = DataDescription::new();
     description.set_align(width as u64);
     description.define(bytes.into_boxed_slice());
-    let symbols = frame_data_symbols(function.id, source);
-    for (word, name, contents) in [
-        (1, &symbols.name, callable_name.as_bytes()),
-        (3, &symbols.path, source.path.as_bytes()),
-        (5, &symbols.text, source.text.as_bytes()),
-    ] {
-        let id = shared_named_data(module, contents, 1, name)?;
-        let reference = module.declare_data_in_data(id, &mut description);
-        description.write_data_addr((word * width) as u32, reference, 0);
-    }
+    let reference = module.declare_data_in_data(callable, &mut description);
+    description.write_data_addr(width as u32, reference, 0);
     let id = module
         .declare_data(
             &entry_frame_symbol(function.id),
@@ -342,7 +325,7 @@ fn emit(
         };
         (symbol, [entry_frame, caller])
     } else {
-        let marker = slot(builder, pointer.bytes() * 11, pointer.bytes(), pointer);
+        let marker = slot(builder, pointer.bytes() * 2 + 8, pointer.bytes(), pointer);
         (crate::native_abi::ENTER_C_FUNCTION, [marker, entry_frame])
     };
     let mut enter = module.make_signature();

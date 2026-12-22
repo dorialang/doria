@@ -31,10 +31,18 @@ use crate::diagnostics::{
 use crate::mir;
 use crate::source::Span;
 
-/// `DrStackFrameV2`, the native frame a region entry links to.
+/// `DrStackFrameV3`, the native frame a region entry links to.
 #[repr(C)]
 struct StackFrame {
     parent: *const StackFrame,
+    callable: *const Callable,
+    active_start: u32,
+    active_end: u32,
+}
+
+/// `DrCallableV1`, what a frame says about its function.
+#[repr(C)]
+struct Callable {
     function_name: *const u8,
     function_name_length: usize,
     source_path: *const u8,
@@ -43,8 +51,24 @@ struct StackFrame {
     source_text_length: usize,
     function_span_start: usize,
     function_span_end: usize,
-    active_span_start: usize,
-    active_span_end: usize,
+}
+
+impl StackFrame {
+    /// The active span's offsets in the function's source.
+    fn active_span(&self) -> (usize, usize) {
+        // SAFETY: a live frame refers to a live record.
+        let start = unsafe { (*self.callable).function_span_start } as u32;
+        (
+            start.wrapping_add(self.active_start) as usize,
+            start.wrapping_add(self.active_end) as usize,
+        )
+    }
+}
+
+/// The storage native frames point into.
+struct FrameData {
+    _names: Vec<String>,
+    _callables: Vec<Box<Callable>>,
 }
 
 /// `DrRuntimeFactV2`, one fact of a panic the companion reports.
@@ -1303,7 +1327,7 @@ impl<'program> Interpreter<'program> {
     /// outbound foreign call's frames, or starts the chain anew when C
     /// called it outside any foreign call. The names the chain points into
     /// come with it.
-    fn native_frames(&self, depth: usize) -> (Vec<StackFrame>, Vec<String>) {
+    fn native_frames(&self, depth: usize) -> (Vec<StackFrame>, FrameData) {
         let program = self.program;
         let owned = self.frames[..depth]
             .iter()
@@ -1323,6 +1347,7 @@ impl<'program> Interpreter<'program> {
             .filter(|index| matches!(self.frames[**index].foreign_caller, Some(Some(_))))
             .count();
         let mut frames: Vec<StackFrame> = Vec::with_capacity(owned.len() + markers);
+        let mut callables = Vec::<Box<Callable>>::new();
         for (position, index) in owned.iter().enumerate() {
             match self.frames[*index].foreign_caller {
                 Some(Some(_)) => {
@@ -1330,8 +1355,7 @@ impl<'program> Interpreter<'program> {
                         .last()
                         .map_or(std::ptr::null(), |frame| frame as *const StackFrame);
                     let name = crate::foreign::FOREIGN_CALL_FRAME;
-                    frames.push(StackFrame {
-                        parent,
+                    callables.push(Box::new(Callable {
                         function_name: name.as_ptr(),
                         function_name_length: name.len(),
                         source_path: std::ptr::null(),
@@ -1340,8 +1364,13 @@ impl<'program> Interpreter<'program> {
                         source_text_length: 0,
                         function_span_start: 0,
                         function_span_end: 0,
-                        active_span_start: 0,
-                        active_span_end: 0,
+                    }));
+                    let callable: *const Callable = &**callables.last().expect("just pushed");
+                    frames.push(StackFrame {
+                        parent,
+                        callable,
+                        active_start: 0,
+                        active_end: 0,
                     });
                 }
                 Some(None) => frames.clear(),
@@ -1359,8 +1388,7 @@ impl<'program> Interpreter<'program> {
             let parent = frames
                 .last()
                 .map_or(std::ptr::null(), |frame| frame as *const StackFrame);
-            frames.push(StackFrame {
-                parent,
+            callables.push(Box::new(Callable {
                 function_name: names[position].as_ptr(),
                 function_name_length: names[position].len(),
                 source_path: source.path.as_ptr(),
@@ -1369,13 +1397,24 @@ impl<'program> Interpreter<'program> {
                 source_text_length: source.text.len(),
                 function_span_start: function.source_span.start,
                 function_span_end: function.source_span.end,
-                active_span_start: active.start,
-                active_span_end: active.end,
+            }));
+            let callable: *const Callable = &**callables.last().expect("just pushed");
+            frames.push(StackFrame {
+                parent,
+                callable,
+                active_start: (active.start as u32).wrapping_sub(function.source_span.start as u32),
+                active_end: (active.end as u32).wrapping_sub(function.source_span.start as u32),
             });
         }
         // Parents point into the vector, which reserved its whole length
         // first and so never moved.
-        (frames, names)
+        (
+            frames,
+            FrameData {
+                _names: names,
+                _callables: callables,
+            },
+        )
     }
 
     /// Runs host operation `operation` for the innermost region call.
@@ -1594,11 +1633,12 @@ impl<'program> Interpreter<'program> {
         }
         // SAFETY: the record holds a live frame for the length of the call.
         let frame = unsafe { &*frame };
-        let path = if frame.source_path.is_null() {
+        let callable = unsafe { &*frame.callable };
+        let path = if callable.source_path.is_null() {
             ""
         } else {
             std::str::from_utf8(unsafe {
-                std::slice::from_raw_parts(frame.source_path, frame.source_path_length)
+                std::slice::from_raw_parts(callable.source_path, callable.source_path_length)
             })
             .unwrap_or("")
         };
@@ -1611,8 +1651,8 @@ impl<'program> Interpreter<'program> {
             .unwrap_or(program.source.id);
         Some(Span::in_source(
             source,
-            frame.active_span_start,
-            frame.active_span_end,
+            frame.active_span().0,
+            frame.active_span().1,
         ))
     }
 
@@ -1681,8 +1721,9 @@ impl<'program> Interpreter<'program> {
                         .into_owned()
                 }
             };
-            let function = text(frame.function_name, frame.function_name_length);
-            let source_path = text(frame.source_path, frame.source_path_length);
+            let callable = unsafe { &*frame.callable };
+            let function = text(callable.function_name, callable.function_name_length);
+            let source_path = text(callable.source_path, callable.source_path_length);
             let source = program
                 .sources
                 .iter()
@@ -1698,8 +1739,8 @@ impl<'program> Interpreter<'program> {
                 },
                 span: Span::in_source(
                     source.unwrap_or_default(),
-                    frame.active_span_start,
-                    frame.active_span_end,
+                    frame.active_span().0,
+                    frame.active_span().1,
                 ),
             });
             current = frame.parent;

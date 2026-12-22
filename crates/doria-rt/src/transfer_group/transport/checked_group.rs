@@ -24,7 +24,7 @@ use doria_diagnostic_catalogue::IoMessageOperation;
 /// No region loan overlaps this mutation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_observe(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     wait_kind: u8,
     low: u64,
@@ -145,7 +145,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_group_observe(
 }
 
 unsafe fn checked_observation_failure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     failure: Failure,
     outputs: &IoFailureOutputs,
 ) -> u8 {
@@ -175,7 +175,7 @@ unsafe fn checked_observation_failure(
 /// is permitted only for unchanged checked rejection. No output is retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     owner: *mut *mut c_void,
@@ -219,7 +219,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_group_begin(
 /// null or carries a live state claim for acquisition during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_checked_transfer_group_begin(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     deadline: *const crate::deadline::DrDeadlineV1,
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn dr_v2_checked_transfer_group_begin(
 }
 
 unsafe fn checked_group_begin_result(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut *mut c_void,
     error: *mut DrInterfaceCarrierV1,
     outputs: IoFailureOutputs,
@@ -298,7 +298,7 @@ unsafe fn checked_group_begin_result(
 /// Frame is null or live for this call; no output address or frame is retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_read_region(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *const c_void,
     key: *const c_void,
     data: *mut *const u8,
@@ -353,7 +353,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_group_read_region(
 /// Frame is null or live for this call and is not retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_resubmit(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     key: *const c_void,
     reading: u8,
@@ -404,7 +404,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_group_resubmit(
 /// writable EMPTY error slots. Frame is null or live for this call only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_resubmit_watch(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     key: *const c_void,
     message: *mut *mut DrStringV1,
@@ -435,7 +435,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_group_resubmit_watch(
 }
 
 unsafe fn checked_group_result(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     tag: u8,
     status: &DrIoStatusV1,
     operation: IoMessageOperation,
