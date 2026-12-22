@@ -152,13 +152,10 @@ pub(crate) fn optimization_facts_with_metrics(
                 .collect();
             let mut stack_classes = HashMap::default();
             // Bound the total added frame, not each allocation independently. Large
-            // objects and repeated allocations keep the existing heap path.
+            // objects keep the heap path.
             let mut stack_bytes = 0_u32;
             for block in &function.blocks {
-                if iterator_storage::repeated_block(function, block.id) {
-                    continue;
-                }
-                for statement in &block.statements {
+                for (index, statement) in block.statements.iter().enumerate() {
                     let mir::Statement::AssignLocal {
                         target,
                         value:
@@ -177,6 +174,7 @@ pub(crate) fn optimization_facts_with_metrics(
                         || program.classes[class.0].runtime_payload.is_some()
                         || !function.locals[target.0].owned
                         || assignment_count(function, *target) != 1
+                        || !ends_before_next_construction(function, block.id, index, *target)
                         || root_effects(program, function, *target, &effects).captures
                         || constructor.is_some_and(|id| effects[id.0][0].captures)
                     {
@@ -247,6 +245,41 @@ pub(crate) fn optimization_facts_with_metrics(
         })
         .collect();
     OptimizationFacts { functions }
+}
+
+/// Whether every path from the object's construction back to that same
+/// construction drops the object first, so one storage serves them all.
+fn ends_before_next_construction(
+    function: &mir::Function,
+    block: mir::BlockId,
+    construction: usize,
+    object: mir::LocalId,
+) -> bool {
+    let ends = |statements: &[mir::Statement]| {
+        statements.iter().any(
+            |statement| matches!(statement, mir::Statement::DropClass { local, .. } if *local == object),
+        )
+    };
+    let body = &function.blocks[block.0];
+    if ends(&body.statements[construction + 1..]) {
+        return true;
+    }
+    let mut pending = body.terminator.targets();
+    let mut seen = HashSet::default();
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        let following = &function.blocks[next.0];
+        if next == block {
+            if !ends(&following.statements[..construction]) {
+                return false;
+            }
+        } else if !ends(&following.statements) {
+            pending.extend(following.terminator.targets());
+        }
+    }
+    true
 }
 
 fn assignment_count(function: &mir::Function, local: mir::LocalId) -> usize {

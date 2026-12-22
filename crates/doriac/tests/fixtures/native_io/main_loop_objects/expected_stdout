@@ -1,0 +1,23 @@
+visited 1
+drop continue 0 1 continue 0 visited
+drop continue 1 0 continue 1
+visited 3
+drop continue 2 3 continue 2 visited
+drop continue 3 0 continue 3
+visited 1
+drop fail 0 1 fail 0 visited
+visited 2
+drop fail 1 2 fail 1 visited
+visited 3
+drop fail 2 3 fail 2 visited
+caught stopped at 2
+total 2
+drop inner 00 1 inner 00 visited
+total 4
+drop inner 01 2 inner 01 visited
+drop outer 0 2 outer 0 visited
+total 3
+drop inner 10 1 inner 10 visited
+total 6
+drop inner 11 2 inner 11 visited
+drop outer 1 4 outer 1 visited
