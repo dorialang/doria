@@ -203,7 +203,11 @@ fn optimize_module(
     target_machine: &TargetMachine,
 ) -> Result<(), BackendError> {
     let pass_options = PassBuilderOptions::create();
-    pass_options.set_verify_each(true);
+    // `build_module` verified the module, and the result is verified below.
+    // Checking it after every pass as well finds which LLVM pass broke it. That
+    // walks the whole program each time, so only a compiler built with debug
+    // assertions does it.
+    pass_options.set_verify_each(cfg!(debug_assertions));
     module
         .run_passes("default<O3>", target_machine, pass_options)
         .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))?;
