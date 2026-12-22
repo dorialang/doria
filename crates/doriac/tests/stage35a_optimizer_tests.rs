@@ -356,6 +356,40 @@ function main(List<string> $args): void {
     );
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_captured_scalar_is_known_inside_the_loop_that_calls_the_closure() {
+    // `Int::parse` gives the program both an `int` and a `?int` home, so the
+    // closure has to tell them apart when it reads its capture.
+    let program = program(
+        r#"
+function main(List<string> $args): void {
+    let $count = $args->count > 0 ? Int::parse($args[0]) ?? 0 : 0;
+    let $unit = 1;
+    let $callback = fn() with ($unit) => $unit;
+    let writable $checksum = 0;
+    for (let writable $index = 0; $index < $count; $index++) {
+        $checksum += $callback();
+    }
+    echo "{$checksum}\n";
+}
+"#,
+    );
+    let main = function(&program, "main");
+    let closure = program
+        .functions
+        .iter()
+        .find(|function| function.closure.is_some())
+        .unwrap();
+    let raw = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let body = llvm_body(&raw, closure);
+    assert!(body.contains("borrow.home.is-nullable"), "{body}");
+    assert!(body.contains("call void @llvm.trap()"), "{body}");
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    let body = llvm_body(&optimized, main);
+    assert!(!body.contains("sadd.with.overflow"), "{body}");
+}
+
 #[test]
 fn generic_and_trait_calls_remain_static_and_primitive_constraints_do_not_box() {
     for source in [

@@ -4580,6 +4580,92 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    /// Reads a scalar whose home stores either `T` or `?T`: one load, at the
+    /// offset the storage key selects. With a load per storage type, LLVM
+    /// merges the loads before it knows the key, and a loop that calls an
+    /// inlined closure reads the capture again on every round.
+    fn load_scalar_home(
+        &self,
+        home: BorrowHome<'ctx>,
+        ty: mir::Type,
+    ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
+        use native_closure_abi::BorrowHomeStorage as Storage;
+        let mir::Type::Scalar(scalar) = ty else {
+            return Ok(None);
+        };
+        let plain = Storage::Value(ty);
+        let nullable = Storage::Value(mir::Type::NullableScalar(scalar));
+        let sources = self.borrow_homes.projection_storage(self.program, ty);
+        if native_closure_abi::nullable_scalar_is_zero_is_null(scalar)
+            || sources.len() != 2
+            || !sources.contains(&plain)
+            || !sources.contains(&nullable)
+        {
+            return Ok(None);
+        }
+        let word = self.context.ptr_sized_int_type(self.target_data, None);
+        let payload = scalar_type(self.context, scalar);
+        let payload_offset = self
+            .target_data
+            .offset_of_element(&self.nullable_type(payload), 1)
+            .ok_or_else(|| malformed_mir("nullable scalar storage has no payload"))?;
+        let function = current_function(&self.builder)?;
+        let block = |name| self.context.append_basic_block(function, name);
+        let (invalid, optional, read) = (
+            block("borrow.home.invalid"),
+            block("borrow.home.optional"),
+            block("borrow.home.read"),
+        );
+        let nullable_key = word.const_int(nullable.key(), false);
+        build(self.builder.build_switch(
+            home.source_type,
+            invalid,
+            &[
+                (word.const_int(plain.key(), false), read),
+                (nullable_key, optional),
+            ],
+        ))?;
+        self.builder.position_at_end(invalid);
+        self.trap_invalid_borrow_transport()?;
+        self.builder.position_at_end(optional);
+        let present = build(
+            self.builder
+                .build_load(word, home.address, "borrow.home.presence"),
+        )?
+        .into_int_value();
+        self.require_present_borrow(present)?;
+        build(self.builder.build_unconditional_branch(read))?;
+        self.builder.position_at_end(read);
+        let is_nullable = build(self.builder.build_int_compare(
+            IntPredicate::EQ,
+            home.source_type,
+            nullable_key,
+            "borrow.home.is-nullable",
+        ))?;
+        let offset = build(self.builder.build_select(
+            is_nullable,
+            word.const_int(payload_offset, false),
+            word.const_zero(),
+            "borrow.home.offset",
+        ))?
+        .into_int_value();
+        // SAFETY: the offset is zero or the payload's own offset in the
+        // storage type that the key names.
+        let address = unsafe {
+            build(self.builder.build_in_bounds_gep(
+                self.context.i8_type(),
+                home.address,
+                &[offset],
+                "borrow.home.value",
+            ))?
+        };
+        build(
+            self.builder
+                .build_load(payload, address, "borrow.home.original"),
+        )
+        .map(Some)
+    }
+
     fn bind_borrow_home(
         &self,
         home: BorrowHome<'ctx>,
@@ -4622,21 +4708,25 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.builder.position_at_end(present);
             Some(done)
         };
-        self.with_borrow_home_type(home, ty, |source| {
-            let source_ty = self.borrow_home_storage_type(source);
-            let value = build(self.builder.build_load(
-                source_ty,
-                home.address,
-                "borrow.home.original",
-            ))?;
-            let value = self.project_stored_value(
-                value,
-                source,
-                native_closure_abi::BorrowHomeStorage::Value(ty),
-            )?;
+        if let Some(value) = self.load_scalar_home(home, ty)? {
             build(self.builder.build_store(target, value))?;
-            Ok(())
-        })?;
+        } else {
+            self.with_borrow_home_type(home, ty, |source| {
+                let source_ty = self.borrow_home_storage_type(source);
+                let value = build(self.builder.build_load(
+                    source_ty,
+                    home.address,
+                    "borrow.home.original",
+                ))?;
+                let value = self.project_stored_value(
+                    value,
+                    source,
+                    native_closure_abi::BorrowHomeStorage::Value(ty),
+                )?;
+                build(self.builder.build_store(target, value))?;
+                Ok(())
+            })?;
+        }
         if let Some(done) = absent_done {
             build(self.builder.build_unconditional_branch(done))?;
             self.builder.position_at_end(done);
