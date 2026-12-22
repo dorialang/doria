@@ -27,7 +27,7 @@ decision.
   `Bytes` (byte buffer) — unchanged.
 - **Maps:** `Dictionary<K, V>` (default) and `SortedDictionary<K, V>`.
 - **Sets:** `Set<T>` (default) and `SortedSet<T>`.
-- **`PriorityQueue<T>`** — a binary-heap priority queue.
+- **`PriorityQueue<T>`** — a heap-based priority queue.
 - **`Deque<T>`** — a double-ended queue.
 
 The reserved `Queue<T>` and `Stack<T>` names are **retired**: `Deque<T>` serves
