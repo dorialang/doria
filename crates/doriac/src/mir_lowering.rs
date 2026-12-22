@@ -4729,7 +4729,9 @@ fn entry_process_body(function: &hir::FunctionDecl, prelude: &[hir::Stmt]) -> hi
 ///
 /// Ownership analyzes one declaration for every specialization of a generic
 /// class, so its paths name one specialization's properties. Each step here
-/// is the property of the same declaration in the class the value has.
+/// is the property of the same declaration in the class the value has, or in
+/// its ancestor of that declaration: a path through a parent's body names the
+/// parent's property, as the places that body borrows do.
 fn specialized_owned_path(
     classes: &[crate::semantics::ClassSemanticInfo],
     root: mir::Type,
@@ -4737,6 +4739,11 @@ fn specialized_owned_path(
 ) -> Vec<PropertyId> {
     use crate::types::ResolvedType;
     let class_with = |id: ClassId| classes.iter().find(|class| class.id == id);
+    let class_of = |ty: &ClassType<ResolvedType>| {
+        classes
+            .iter()
+            .find(|class| class.declaration_name == ty.name && class.arguments == ty.arguments)
+    };
     let mut owner = match root {
         mir::Type::Class(class) | mir::Type::NullableClass(class) => class_with(class),
         _ => None,
@@ -4751,8 +4758,18 @@ fn specialized_owned_path(
                 .properties
                 .iter()
                 .find(|property| property.id == *field);
-            let property = match (owner, named) {
-                (Some(owner), Some(named)) => owner.properties.iter().rev().find(|property| {
+            let specialized = owner.and_then(|owner| {
+                if owner.declaration_name == analyzed.declaration_name {
+                    return Some(owner);
+                }
+                let ancestor = owner
+                    .ancestors
+                    .iter()
+                    .find(|ancestor| ancestor.name == analyzed.declaration_name)?;
+                class_of(ancestor)
+            });
+            let property = match (specialized, named) {
+                (Some(class), Some(named)) => class.properties.iter().rev().find(|property| {
                     property.name == named.name && property.declaring_class == named.declaring_class
                 }),
                 _ => None,
@@ -4766,9 +4783,7 @@ fn specialized_owned_path(
                 let ResolvedType::Class(ty) = ty else {
                     return None;
                 };
-                classes.iter().find(|class| {
-                    class.declaration_name == ty.name && class.arguments == ty.arguments
-                })
+                class_of(ty)
             });
             property.map_or(*field, |property| property.id)
         })

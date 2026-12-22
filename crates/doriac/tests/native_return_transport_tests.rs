@@ -484,28 +484,62 @@ const REGION_REQUIREMENT_SHAPES_OUTPUT: &str = "\
 8\n8\n\
 7\nconsumed\n";
 
-#[test]
-fn region_requirements_reach_every_interface_and_generic_shape() {
+fn assert_every_target(file: &str, source: &str, expected: &str) {
     let program =
-        doriac::lower_source_to_mir("region-requirement-shapes.doria", REGION_REQUIREMENT_SHAPES)
-            .unwrap_or_else(|errors| panic!("{errors:#?}"));
+        doriac::lower_source_to_mir(file, source).unwrap_or_else(|errors| panic!("{errors:#?}"));
     let output = doriac::mir_interpreter::interpret(&program).unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        REGION_REQUIREMENT_SHAPES_OUTPUT
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert!(output.stderr.is_empty());
     assert_eq!(output.exit_status, 0);
     for &profile in NativeProfile::AVAILABLE {
-        native_execution::assert_native_execution(
-            &program,
-            profile,
-            REGION_REQUIREMENT_SHAPES_OUTPUT,
-        );
+        native_execution::assert_native_execution(&program, profile, expected);
     }
-    assert_php_execution(
+    assert_php_execution(file, source, expected);
+}
+
+#[test]
+fn region_requirements_reach_every_interface_and_generic_shape() {
+    assert_every_target(
         "region-requirement-shapes.doria",
         REGION_REQUIREMENT_SHAPES,
         REGION_REQUIREMENT_SHAPES_OUTPUT,
+    );
+}
+
+/// A child's inherited method borrows through the parent's field, so the
+/// contract of a function that returns the borrow names that field too, in
+/// the parent's own specialization.
+#[test]
+fn a_region_from_an_inherited_method_keeps_the_parents_field() {
+    assert_every_target(
+        "inherited-region.doria",
+        r#"open class Shelf<T> {
+    function __construct(take T[] $items) {}
+    function part(): ArrayRegion<T> { return $this->items->getRegion(1, 2); }
+}
+class Numbers extends Shelf<int> {
+    function __construct(parameter take int[] $items) { parent::__construct($items); }
+}
+class Words extends Shelf<string> {
+    function __construct(parameter take string[] $items) { parent::__construct($items); }
+}
+class Room {
+    function __construct(take Numbers $numbers, take Words $words) {}
+}
+function numbers(Numbers $shelf): ArrayRegion<int> { return $shelf->part(); }
+function words(Words $shelf): ArrayRegion<string> { return $shelf->part(); }
+function roomWords(Room $room): ArrayRegion<string> { return $room->words->part(); }
+function main(): void {
+    int[] $counts = [1, 2, 3];
+    string[] $names = ["a", "b", "c"];
+    let $numbers = new Numbers($counts);
+    echo numbers($numbers)[1] . "\n";
+    let $words = new Words($names);
+    echo words($words)[0] . "\n";
+    let $room = new Room($numbers, $words);
+    echo roomWords($room)[1] . "\n";
+}
+"#,
+        "3\nb\nc\n",
     );
 }
