@@ -2112,7 +2112,7 @@ fn collect_ordered_class_semantics_once(
             let ancestors = checker.specialized_ancestor_types(&instance);
             let mut hierarchy = ancestors.iter().rev().cloned().collect::<Vec<_>>();
             hierarchy.push(instance.clone());
-            let mut properties = Vec::new();
+            let mut properties = Vec::<PropertySemanticInfo>::new();
             for hierarchy_class in &hierarchy {
                 let Some(hierarchy_declaration) =
                     program.items.iter().find_map(|item| match item {
@@ -2170,22 +2170,39 @@ fn collect_ordered_class_semantics_once(
                     };
                     if property.hooks.as_ref().is_some_and(|hooks| {
                         hooks.storage == Some(crate::property_hooks::PropertyHookStorage::Computed)
-                    }) || backing_fields
+                    }) {
+                        continue;
+                    }
+                    if let Some(field) = backing_fields
                         .get(&property.declaration_span)
-                        .is_some_and(|field| field.declaration != property.declaration_span)
+                        .filter(|field| field.declaration != property.declaration_span)
                     {
+                        // An override stores into the field it inherits. Its
+                        // setter may change that field in this class even
+                        // where an ancestor only reads it.
+                        for stored in &mut properties {
+                            if stored.declaring_class == field.declaring_class
+                                && stored.name == field.property_name
+                            {
+                                stored.writable |= property.writable;
+                            }
+                        }
                         continue;
                     }
                     let ty = checker.substitute_type_id(property.ty, &substitutions);
-                    properties.push((
+                    properties.push(PropertySemanticInfo {
+                        id: PropertyId {
+                            class: id,
+                            index: properties.len(),
+                        },
                         declaring_class,
                         name,
-                        checker.types.resolved(ty),
-                        property.writable,
+                        ty: checker.types.resolved(ty),
+                        writable: property.writable,
                         promoted,
-                        property.borrowed_source,
-                        property.access,
-                    ));
+                        borrowed_source: property.borrowed_source,
+                        access: property.access,
+                    });
                 }
             }
             let class_type_id = checker.types.intern(TypeKind::Class(instance.clone()));
@@ -2231,35 +2248,7 @@ fn collect_ordered_class_semantics_once(
                     })
                     .collect(),
                 builtin_interfaces,
-                properties: properties
-                    .into_iter()
-                    .enumerate()
-                    .map(
-                        |(
-                            index,
-                            (
-                                declaring_class,
-                                name,
-                                ty,
-                                writable,
-                                promoted,
-                                borrowed_source,
-                                access,
-                            ),
-                        )| {
-                            PropertySemanticInfo {
-                                id: PropertyId { class: id, index },
-                                declaring_class,
-                                name,
-                                ty,
-                                writable,
-                                promoted,
-                                borrowed_source,
-                                access,
-                            }
-                        },
-                    )
-                    .collect(),
+                properties,
             });
         }
     }
