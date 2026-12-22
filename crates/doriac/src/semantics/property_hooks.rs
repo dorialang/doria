@@ -15,9 +15,29 @@ impl Checker<'_> {
         })
     }
 
+    /// The backing field each backed property reads and writes.
     pub(super) fn property_backing_fields(
         &mut self,
     ) -> HashMap<Span, crate::property_hooks::PropertyBackingField> {
+        self.backing_fields_and_conflicts().0
+    }
+
+    /// The same fields, reporting overrides that cannot share their root's.
+    pub(super) fn check_property_backing_fields(
+        &mut self,
+    ) -> HashMap<Span, crate::property_hooks::PropertyBackingField> {
+        let (fields, conflicts) = self.backing_fields_and_conflicts();
+        self.diagnostics.extend(conflicts);
+        fields
+    }
+
+    fn backing_fields_and_conflicts(
+        &mut self,
+    ) -> (
+        HashMap<Span, crate::property_hooks::PropertyBackingField>,
+        Vec<Diagnostic>,
+    ) {
+        let mut conflicts = Vec::new();
         let mut classes = self.classes.keys().cloned().collect::<Vec<_>>();
         classes.sort();
         let mut ordered = Vec::new();
@@ -54,7 +74,7 @@ impl Checker<'_> {
                         let root = self.classes[&ancestor.name].properties[name].clone();
                         let root = self.specialize_property_for_class(&root, ancestor);
                         if property.ty != root.ty {
-                            self.diagnostics.push(
+                            conflicts.push(
                                 Diagnostic::new(
                                     "E0729",
                                     format!(
@@ -84,7 +104,7 @@ impl Checker<'_> {
                 }
             }
         }
-        fields
+        (fields, conflicts)
     }
 
     pub(super) fn validate_property_hook_hierarchies(&mut self) {

@@ -21,7 +21,7 @@ pub(super) fn with_checked_program<R>(
     with_source_checked_program(declarations, |mut checker, initial_diagnostics| {
         let program = checker.program;
         let authored = checker.callable_body_program();
-        let fields = checker.property_backing_fields();
+        let fields = checker.check_property_backing_fields();
         let partial_cleanups = checker.check_constructor_initialization(&fields);
         let classes = super::collect_ordered_class_semantics_once(
             program,

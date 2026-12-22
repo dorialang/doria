@@ -392,6 +392,8 @@ impl Checker<'_> {
             entries: Vec::new(),
             valid: true,
         };
+        // The declaration's own check reports a type it cannot resolve.
+        let reported = self.diagnostics.len();
         for (ty, origin, clause, kind) in authored {
             // Declaration-bound checking may need identities before all of
             // its checked records exist. Completed records remain authoritative.
@@ -431,6 +433,7 @@ impl Checker<'_> {
                 obligations,
             });
         }
+        self.diagnostics.truncate(reported);
         self.type_parameter_scopes.pop();
         edges
     }

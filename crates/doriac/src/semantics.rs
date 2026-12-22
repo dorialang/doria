@@ -1443,7 +1443,7 @@ fn finish_checked_analysis(
             &checker.attributes,
             &checker.global_symbols,
         ));
-    let property_backing_fields = checker.property_backing_fields();
+    let property_backing_fields = checker.check_property_backing_fields();
     let mut call_provenance = checker.prepare_call_provenance(&property_backing_fields);
     let constructor_partial_cleanups =
         checker.check_constructor_initialization(&property_backing_fields);
