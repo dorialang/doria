@@ -795,15 +795,16 @@ pub(super) fn inferred_borrow(
                 owner: source,
                 ..
             },
-        ) => Ok(
-            infer_rvalue_return_borrow(program, function, source)?.map(|borrow| {
-                mir::ReturnBorrow {
-                    kind: mir::ReturnBorrowKind::Retained,
-                    writable: kind.is_writable(),
-                    ..borrow
-                }
-            }),
-        ),
+        ) => {
+            Ok(
+                infer_rvalue_return_borrow(program, function, &mut BorrowTrace::default(), source)?
+                    .map(|borrow| mir::ReturnBorrow {
+                        kind: mir::ReturnBorrowKind::Retained,
+                        writable: kind.is_writable(),
+                        ..borrow
+                    }),
+            )
+        }
         mir::Rvalue::Region(mir::RegionExpression::Call {
             function: callee,
             args,
@@ -815,7 +816,14 @@ pub(super) fn inferred_borrow(
             args,
             return_borrow: Some(borrow),
             ..
-        }) => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+        }) => infer_borrowed_rvalue_source(
+            program,
+            function,
+            &mut BorrowTrace::default(),
+            *callee,
+            args,
+            *borrow,
+        ),
         _ => return_contract(function),
     }
 }
