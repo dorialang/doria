@@ -8379,6 +8379,26 @@ pub struct RetainedReturnedStorage {
     pub selections: Vec<RetainedStorageSelection>,
 }
 
+impl RetainedReturnedStorage {
+    /// Describes a value taken from one of `owner`'s properties as keeping what
+    /// `owner` keeps. An interface value's properties have no name of their own.
+    pub(crate) fn keep_whole(&mut self, owner: LocalId) {
+        let selected = self.selections.len();
+        self.selections
+            .retain(|selection| selection.destination != owner || selection.path.is_empty());
+        let whole = RetainedSource {
+            local: owner,
+            inherited: true,
+            writable: false,
+            lifetime: RetainedLifetime::Cleanup,
+            owned_path: Vec::new(),
+        };
+        if self.selections.len() < selected && !self.direct.contains(&whole) {
+            self.direct.push(whole);
+        }
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct RetainedStorageSelection {
     pub destination: LocalId,

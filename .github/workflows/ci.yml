@@ -544,6 +544,7 @@ jobs:
           --test stage25a_tests
           --test stage27_tests
           --test return_borrow_alias_tests
+          --test removed_element_sources_tests
           --test writable_borrow_writeback_tests
           --test returned_closure_transport_tests
           --test stage35_runtime_tests

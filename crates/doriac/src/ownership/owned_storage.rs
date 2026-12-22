@@ -59,10 +59,29 @@ pub struct ReturnedMember {
 }
 
 impl ReturnedStorage {
-    pub(super) fn retain_whole_receivers(&mut self) {
-        retained::whole_receiver_sources(&mut self.direct);
+    /// Describes a receiver that is only known to have the properties `known`.
+    pub(super) fn name_receiver(&mut self, known: &HashSet<crate::class_layout::PropertyId>) {
+        retained::name_receiver(&mut self.direct, known);
+        // Selecting from another property is keeping what the receiver keeps.
+        let selected = self.selections.len();
+        self.selections.retain(|selection| {
+            selection.destination != BorrowSource::Receiver
+                || retained::names(known, &selection.path)
+        });
+        if self.selections.len() < selected {
+            retained::append_sources(
+                &mut self.direct,
+                [RetainedSource {
+                    source: BorrowSource::Receiver,
+                    inherited: true,
+                    writable: false,
+                    lifetime: RetainedLifetime::Cleanup,
+                    owned_path: Vec::new(),
+                }],
+            );
+        }
         for member in &mut self.members {
-            retained::whole_receiver_sources(&mut member.sources);
+            retained::name_receiver(&mut member.sources, known);
         }
     }
 
@@ -139,6 +158,31 @@ impl Contents {
         }
     }
 
+    /// Whether these contents hold something that none of `known` do.
+    pub(super) fn holds_beyond(&self, known: &[&Self]) -> bool {
+        self.direct.iter().flatten().any(|loan| {
+            !known
+                .iter()
+                .flat_map(|known| known.direct.iter().flatten())
+                .any(|known| known.same_owner(loan))
+        }) || self.members.iter().any(|member| {
+            let same = known
+                .iter()
+                .flat_map(|known| &known.members)
+                .filter(|known| known.identity == member.identity)
+                .collect::<Vec<_>>();
+            !same.iter().any(|known| known.repeated >= member.repeated)
+                || member.loans.iter().any(|loan| {
+                    !same
+                        .iter()
+                        .any(|known| known.loans.iter().any(|known| known.same_owner(loan)))
+                })
+        }) || self
+            .inputs
+            .iter()
+            .any(|input| !known.iter().any(|known| known.inputs.contains(input)))
+    }
+
     pub(super) fn input(&mut self, source: BorrowSource) {
         self.inputs.push(source);
     }
@@ -193,7 +237,7 @@ impl Contents {
         loans: Vec<RetainedLoan>,
         direct: &[RetainedLoan],
     ) {
-        self.direct.get_or_insert_with(|| direct.to_vec());
+        self.normalize(direct);
         if let Some(member) = self
             .members
             .iter_mut()
@@ -228,6 +272,7 @@ impl Contents {
                     ..Self::default()
                 };
             } else {
+                self.normalize(direct);
                 self.members.retain(|member| {
                     if member.path.starts_with(path) {
                         retained::append_loans(&mut loans, &member.loans);
@@ -241,19 +286,54 @@ impl Contents {
         }
         // Incoming owners can contain members whose acquisition is outside
         // this callable. Selection preserves those unpartitioned obligations.
-        let mut loans = self.direct.get_or_insert_with(|| direct.to_vec()).clone();
+        let mut loans = self.normalize(direct).clone();
         let unknown = selectors.is_empty() || selectors.contains(&Selector::Unknown);
         self.members.retain(|member| {
-            if member.path != path
-                || (!unknown && !selectors.contains(&Selector::Member(member.identity.clone())))
-            {
+            if member.path != path {
+                // What was stored as part of a larger or smaller place can be
+                // here too, and stays with its owner.
+                if member.path.starts_with(path) || path.starts_with(&member.path) {
+                    retained::append_loans(&mut loans, &member.loans);
+                }
+                return true;
+            }
+            if !unknown && !selectors.contains(&Selector::Member(member.identity.clone())) {
                 return true;
             }
             retained::append_loans(&mut loans, &member.loans);
             // Unknown or joined selectors cannot prove which single owner left.
             unknown || selectors.len() != 1 || member.repeated
         });
+        for (_, selected) in &self.selections {
+            retained::append_loans(&mut loans, selected);
+        }
         loans
+    }
+
+    /// Records `direct` as the loans no member is known to hold, unless that is
+    /// already known.
+    fn normalize(&mut self, direct: &[RetainedLoan]) -> &mut Vec<RetainedLoan> {
+        self.direct.get_or_insert_with(|| direct.to_vec())
+    }
+
+    /// The loans no member is known to hold.
+    fn unpartitioned(&self, direct: &[RetainedLoan]) -> Vec<RetainedLoan> {
+        let mut loans = self.direct.as_deref().unwrap_or(direct).to_vec();
+        for (_, selected) in &self.selections {
+            retained::append_loans(&mut loans, selected);
+        }
+        loans
+    }
+
+    /// What the owner's `property` holds. Loans without a known member can be
+    /// anywhere in the owner, so the property keeps them.
+    fn project(&mut self, property: crate::class_layout::PropertyId, direct: &[RetainedLoan]) {
+        self.normalize(direct);
+        self.members
+            .retain(|member| member.path.first().is_none_or(|first| *first == property));
+        for member in &mut self.members {
+            member.path.drain(..member.path.len().min(1));
+        }
     }
 
     fn select(&mut self, selection: Selection, loans: Vec<RetainedLoan>) {
@@ -277,6 +357,113 @@ impl Contents {
 }
 
 impl Checker<'_> {
+    /// What a stored property holds: the part of its owner's contents that is
+    /// kept there.
+    pub(super) fn stored_property_value(
+        &self,
+        expr: &Expr,
+        scopes: &Scopes,
+    ) -> Option<RetainedValueState> {
+        let Expr::PropertyAccess {
+            object, property, ..
+        } = ungroup_expr(expr)
+        else {
+            return None;
+        };
+        if !self.retained.carries_source(self.resolved_type(expr)?) {
+            return None;
+        }
+        let class = resolved_type_class(self.resolved_type(object)?)?;
+        let (property, _) = *self
+            .retained
+            .properties
+            .get(&(class.to_owned(), property.clone()))?;
+        let places = self.owner_places(self.borrow_root_keys(expr, scopes), scopes);
+        if !places.is_empty() {
+            return self.value_at(&places, scopes);
+        }
+        // A temporary owner is known only by its value.
+        let owner = self.retained_value_from_expr(object, scopes)?;
+        let mut value = retained::iterator_value(Vec::new());
+        value.storage = owner.storage;
+        value.storage.project(property, &owner.leases);
+        value.refresh_stored_loans();
+        Some(value)
+    }
+
+    /// What a binding that views another owner's storage holds: whatever that
+    /// storage holds.
+    pub(super) fn viewed_value(
+        &self,
+        name: &str,
+        binding: &Binding,
+        scopes: &Scopes,
+    ) -> Option<RetainedValueState> {
+        let own = BorrowPlace::from(binding_identity_key(binding.id, name));
+        let viewed = binding
+            .borrow_root
+            .as_ref()
+            .map_or_else(|| vec![own.clone()], |root| root.places().to_vec());
+        let mut places = self.owner_places(viewed, scopes);
+        places.retain(|place| place.owner != own.owner);
+        self.value_at(&places, scopes)
+    }
+
+    /// The places that keep what is at `places`. A foreach element is kept by
+    /// the collection being iterated.
+    fn owner_places(&self, places: Vec<BorrowPlace>, scopes: &Scopes) -> Vec<BorrowPlace> {
+        let mut owners = Vec::new();
+        for place in places {
+            let iterated = place_binding(scopes, &place)
+                .into_iter()
+                .flat_map(|binding| binding.iterated.iter().flatten().cloned())
+                .collect::<Vec<_>>();
+            if iterated.is_empty() {
+                writeback::append(&mut owners, &[place]);
+            } else {
+                writeback::append(&mut owners, &self.owner_places(iterated, scopes));
+            }
+        }
+        owners
+    }
+
+    /// What the storage at any of `places` holds.
+    fn value_at(&self, places: &[BorrowPlace], scopes: &Scopes) -> Option<RetainedValueState> {
+        let mut held = None;
+        for place in places {
+            let owner = match place_binding(scopes, place) {
+                Some(binding) => binding.retained_value.clone(),
+                None if place.owner == "$this" => {
+                    let span = Span::default();
+                    self.retained_value_from_expr(&Expr::This { span }, scopes)
+                }
+                None => None,
+            };
+            let Some(owner) = owner else {
+                continue;
+            };
+            let mut value = retained::iterator_value(Vec::new());
+            value.storage = owner.storage;
+            value.storage.normalize(&owner.leases);
+            for property in &place.fields {
+                value.storage.project(*property, &[]);
+            }
+            // Loans a caller keeps in a parameter are known to that caller by
+            // the property they are in.
+            if !place.fields.is_empty() && value.storage.inputs.is_empty() {
+                if let Some(selection) =
+                    self.selection_at(place, Span::default(), vec![Selector::Unknown], scopes)
+                {
+                    let direct = value.storage.direct.replace(Vec::new()).unwrap_or_default();
+                    value.storage.select(selection, direct);
+                }
+            }
+            value.refresh_stored_loans();
+            held = join_retained_value(held.as_ref(), Some(&value));
+        }
+        held
+    }
+
     /// Where a value stored into `destination` is kept. Each group is the
     /// candidates for one owner. A region owns nothing: a value stored through
     /// it is kept by the storage it views, and the region sees it there.
@@ -322,6 +509,19 @@ impl Checker<'_> {
         groups
     }
 
+    /// Where a value that replaces the `foreach` element `target` is kept: in
+    /// the collections being iterated. What the old element borrowed is left
+    /// alone, even when that element is a region.
+    fn element_places(&self, target: &Expr, scopes: &mut Scopes) -> Vec<Vec<BorrowPlace>> {
+        let places = self.borrow_root_keys(target, scopes);
+        let iterated = places
+            .iter()
+            .filter_map(|place| place_binding(scopes, place))
+            .flat_map(|binding| binding.iterated.iter().cloned())
+            .collect::<Vec<_>>();
+        std::iter::once(places).chain(iterated).collect()
+    }
+
     pub(super) fn validate_collection_destination(
         &mut self,
         collection: &Expr,
@@ -329,15 +529,21 @@ impl Checker<'_> {
         span: Span,
         scopes: &mut Scopes,
     ) -> bool {
-        let places = self
-            .stored_places(collection, scopes)
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+        let places = self.stored_places(collection, scopes);
+        self.validate_stored_places(&places, value, span, scopes)
+    }
+
+    fn validate_stored_places(
+        &mut self,
+        places: &[Vec<BorrowPlace>],
+        value: &RetainedValueState,
+        span: Span,
+        scopes: &mut Scopes,
+    ) -> bool {
         if !places.is_empty() {
             let mut valid = true;
-            for place in places {
-                valid &= if let Some(binding) = storage_binding(scopes, &place) {
+            for place in places.iter().flatten() {
+                valid &= if let Some(binding) = storage_binding(scopes, place) {
                     self.validate_collection_element(value, span, binding.scope_depth)
                 } else {
                     self.validate_owned_function_storage(value, span, "static collection storage")
@@ -389,27 +595,14 @@ impl Checker<'_> {
         site: Span,
         scopes: &mut Scopes,
     ) {
-        if !self.validate_collection_destination(collection, incoming, site, scopes)
+        let destinations = self.stored_places(collection, scopes);
+        if !self.validate_stored_places(&destinations, incoming, site, scopes)
             || incoming.leases.is_empty()
         {
             return;
         }
-        let destinations = self.stored_places(collection, scopes);
         if !destinations.is_empty() {
-            for places in destinations {
-                scopes.apply_place_alternatives(places, |place, branch| {
-                    self.store_retained_sources(
-                        place,
-                        Identity {
-                            origin: site,
-                            callers: Vec::new(),
-                        },
-                        incoming.leases.clone(),
-                        site,
-                        branch,
-                    )
-                });
-            }
+            self.store_sources_at(destinations, incoming, site, scopes);
         } else {
             let mut value = self
                 .retained_value_from_expr(collection, scopes)
@@ -421,6 +614,45 @@ impl Checker<'_> {
             self.retained
                 .expression_values
                 .insert(collection.span(), value);
+        }
+    }
+
+    /// Records a value that replaces the `foreach` element `target`.
+    pub(super) fn store_element_sources(
+        &mut self,
+        target: &Expr,
+        incoming: &RetainedValueState,
+        site: Span,
+        scopes: &mut Scopes,
+    ) {
+        let destinations = self.element_places(target, scopes);
+        if self.validate_stored_places(&destinations, incoming, site, scopes)
+            && !incoming.leases.is_empty()
+        {
+            self.store_sources_at(destinations, incoming, site, scopes);
+        }
+    }
+
+    fn store_sources_at(
+        &mut self,
+        destinations: Vec<Vec<BorrowPlace>>,
+        incoming: &RetainedValueState,
+        site: Span,
+        scopes: &mut Scopes,
+    ) {
+        for places in destinations {
+            scopes.apply_place_alternatives(places, |place, branch| {
+                self.store_retained_sources(
+                    place,
+                    Identity {
+                        origin: site,
+                        callers: Vec::new(),
+                    },
+                    incoming.leases.clone(),
+                    site,
+                    branch,
+                )
+            });
         }
     }
 
@@ -607,7 +839,18 @@ impl Checker<'_> {
         }
         for selection in &storage.selections {
             let input = self.storage_input(selection.destination, receiver, args, signature)?;
-            for mut place in self.borrow_root_keys(input, scopes) {
+            let places = self.borrow_root_keys(input, scopes);
+            if places.is_empty() {
+                // A temporary owner has no place to select a part of.
+                if let Some(incoming) = self.retained_value_from_expr(input, scopes) {
+                    retained::append_loans(
+                        value.storage.direct.as_mut().expect("normalized storage"),
+                        &incoming.leases,
+                    );
+                }
+            }
+            for mut place in places {
+                let input_fields = place.fields.len();
                 self.extend_retained_place(&mut place, &selection.path, signature);
                 let selectors = self.call_storage_selectors(
                     &selection.selectors,
@@ -620,15 +863,12 @@ impl Checker<'_> {
                 let Some(mut incoming) = self.retained_value_from_expr(input, scopes) else {
                     continue;
                 };
-                let inherited = incoming
-                    .storage
-                    .direct
-                    .as_deref()
-                    .unwrap_or(&incoming.leases)
-                    .to_vec();
-                let loans = incoming
-                    .storage
-                    .remove(&selectors, &place.fields, &incoming.leases);
+                let inherited = incoming.storage.unpartitioned(&incoming.leases);
+                let loans = incoming.storage.remove(
+                    &selectors,
+                    &place.fields[input_fields..],
+                    &incoming.leases,
+                );
                 if let Some(selection) = self.storage_selection(input, &place, selectors, scopes) {
                     let known = loans
                         .iter()
@@ -841,10 +1081,20 @@ impl Checker<'_> {
         selectors: Vec<Selector>,
         scopes: &Scopes,
     ) -> Option<Selection> {
+        self.selection_at(place, input.span(), selectors, scopes)
+    }
+
+    fn selection_at(
+        &self,
+        place: &BorrowPlace,
+        span: Span,
+        selectors: Vec<Selector>,
+        scopes: &Scopes,
+    ) -> Option<Selection> {
         let mut loan = self
             .retained_loans_at_source(
                 Some(BorrowSourceRoot::Place(place.clone())),
-                input.span(),
+                span,
                 scopes,
                 BorrowAccess::Readonly,
             )
@@ -1212,12 +1462,26 @@ fn is_region_binding(binding: &Binding) -> bool {
 fn storage_binding<'a>(scopes: &'a mut Scopes, place: &BorrowPlace) -> Option<&'a mut Binding> {
     scopes.0.iter_mut().rev().find_map(|scope| {
         scope.iter_mut().find_map(|(name, binding)| {
-            binding.as_mut().filter(|binding| {
-                binding_identity_key(binding.id, name) == place.owner
-                    || (name == "this" && place.owner == "$this")
-            })
+            binding
+                .as_mut()
+                .filter(|binding| is_place_owner(name, binding, place))
         })
     })
+}
+
+fn place_binding<'a>(scopes: &'a Scopes, place: &BorrowPlace) -> Option<&'a Binding> {
+    scopes.0.iter().rev().find_map(|scope| {
+        scope.iter().find_map(|(name, binding)| {
+            binding
+                .as_ref()
+                .filter(|binding| is_place_owner(name, binding, place))
+        })
+    })
+}
+
+fn is_place_owner(name: &str, binding: &Binding, place: &BorrowPlace) -> bool {
+    binding_identity_key(binding.id, name) == place.owner
+        || (name == "this" && place.owner == "$this")
 }
 
 #[cfg(test)]

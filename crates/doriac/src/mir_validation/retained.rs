@@ -511,7 +511,7 @@ pub(super) fn indirect_sources(
                 sources.extend(direct_call_sources(
                     program,
                     function,
-                    CallInputs { args, implicit: 1 },
+                    CallInputs::after(args, 1),
                     false,
                     roots,
                     loans,
@@ -654,14 +654,16 @@ pub(super) fn call_sources(
     loans: &[HashSet<Source>],
 ) -> Result<HashSet<Source>, BackendError> {
     let mut result = HashSet::new();
+    let inputs = if constructing {
+        CallInputs::after(args, 1)
+    } else {
+        CallInputs::to(function_in(program, callee)?, args)
+    };
     for callee in possible_callees(program, callee, receiver_class(args))? {
         result.extend(direct_call_sources(
             program,
             callee,
-            CallInputs {
-                args,
-                implicit: usize::from(constructing),
-            },
+            inputs,
             constructing,
             roots,
             loans,
@@ -674,9 +676,46 @@ pub(super) fn call_sources(
 pub(super) struct CallInputs<'a> {
     pub(super) args: &'a [mir::Rvalue],
     pub(super) implicit: usize,
+    /// The class whose method the call names. An override can run in its place.
+    named: Option<crate::class_layout::ClassId>,
 }
 
 impl<'a> CallInputs<'a> {
+    pub(super) fn after(args: &'a [mir::Rvalue], implicit: usize) -> Self {
+        Self {
+            args,
+            implicit,
+            named: None,
+        }
+    }
+
+    pub(super) fn to(named: &mir::Function, args: &'a [mir::Rvalue]) -> Self {
+        Self {
+            named: named.method.as_ref().map(|method| method.class),
+            ..Self::after(args, 0)
+        }
+    }
+
+    /// `path` below `local`, as far as this call can name it. A receiver is not
+    /// known to have the properties an override's class adds.
+    pub(super) fn owned_path<'p>(
+        self,
+        program: &mir::Program,
+        callee: &mir::Function,
+        local: mir::LocalId,
+        path: &'p [crate::class_layout::PropertyId],
+    ) -> &'p [crate::class_layout::PropertyId] {
+        match (self.named, path.first()) {
+            (Some(named), Some(property))
+                if callee.params.first() == Some(&local)
+                    && !class_is_subtype(program, named, property.class) =>
+            {
+                &[]
+            }
+            _ => path,
+        }
+    }
+
     pub(super) fn get(
         self,
         callee: &mir::Function,
@@ -699,7 +738,7 @@ impl<'a> CallInputs<'a> {
 
 impl<'a> From<&'a [mir::Rvalue]> for CallInputs<'a> {
     fn from(args: &'a [mir::Rvalue]) -> Self {
-        Self { args, implicit: 0 }
+        Self::after(args, 0)
     }
 }
 
@@ -752,7 +791,12 @@ pub(super) fn direct_call_sources(
                     .into_iter()
                     .map(|mut place| {
                         if !place.opaque {
-                            place.fields.extend(&source.owned_path);
+                            place.fields.extend(args.owned_path(
+                                program,
+                                callee,
+                                source.local,
+                                &source.owned_path,
+                            ));
                         }
                         Source::new(place, false, source.writable, source.lifetime)
                     }),
@@ -1738,10 +1782,7 @@ pub(super) fn validate_call_inputs(
             let sources = direct_call_sources(
                 program,
                 callee,
-                CallInputs {
-                    args: inputs,
-                    implicit: 1,
-                },
+                CallInputs::after(inputs, 1),
                 true,
                 roots,
                 loans,

@@ -1,6 +1,7 @@
 //! Source loans carried by iterators and byte regions, independently of carrier ownership.
 
 use super::*;
+use crate::class_layout::PropertyId;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct SourceTypes {
@@ -532,7 +533,7 @@ impl Analysis {
         }
     }
 
-    fn carries_source(&self, ty: &ResolvedType) -> bool {
+    pub(super) fn carries_source(&self, ty: &ResolvedType) -> bool {
         self.source_types.carries(ty)
     }
 
@@ -808,6 +809,28 @@ impl Checker<'_> {
                 self.retained.analyzed_callables.insert(*requirement);
             }
         }
+        // A requirement's implementations can include classes a receiver is
+        // not, so a call can only name what its own receiver has: the called
+        // class's properties, and none behind an interface.
+        let mut receivers = HashMap::<Span, HashSet<PropertyId>>::default();
+        for requirement in self.retained.implementations.keys() {
+            if self.retained.requirements.contains_key(requirement) {
+                receivers.insert(*requirement, HashSet::default());
+            }
+        }
+        for (function, receiver) in &callables {
+            let Some(receiver) = receiver else { continue };
+            if self.retained.implementations.contains_key(&function.span) {
+                receivers.entry(function.span).or_insert_with(|| {
+                    self.retained
+                        .properties
+                        .iter()
+                        .filter(|((class, _), _)| class == receiver)
+                        .map(|(_, (property, _))| *property)
+                        .collect()
+                });
+            }
+        }
         self.index_recursive_retained_calls(program);
         // Reuse the ownership pass's control-flow joins and canonical bindings.
         // Cyclic projected calls widen to their input subtree; finite paths stay exact.
@@ -871,12 +894,9 @@ impl Checker<'_> {
                         }
                     });
                     let mut returns = candidate.returns;
-                    // An interface receiver is opaque, and a requirement's
-                    // implementations can include classes this receiver is
-                    // not, so a path into one of them names nothing here.
-                    if self.retained.requirements.contains_key(requirement) {
-                        whole_receiver_sources(&mut returns);
-                        storage.retain_whole_receivers();
+                    if let Some(known) = receivers.get(requirement) {
+                        name_receiver(&mut returns, known);
+                        storage.name_receiver(known);
                     }
                     summary
                         .returned_storage
@@ -1718,7 +1738,9 @@ impl Checker<'_> {
                 return Some(iterator_value(loans));
             }
         }
-        let (signature, receiver, args) = self.retained_call(expr, scopes)?;
+        let Some((signature, receiver, args)) = self.retained_call(expr, scopes) else {
+            return self.stored_property_value(expr, scopes);
+        };
         // One join covers every specialization of a generic requirement. A
         // call whose own result cannot carry a loan keeps none of them.
         if self.calls_requirement(expr)
@@ -1736,34 +1758,11 @@ impl Checker<'_> {
                 .map(iterator_value);
         }
         if !matches!(ungroup_expr(expr), Expr::New { .. }) {
-            let info = signature
+            let storage = signature
                 .declaration
                 .and_then(|declaration| self.retained.callables.get(&declaration))
-                .map(RetainedCallableInfo::for_callers);
-            let mut storage = info.and_then(|info| info.returned_storage.clone());
-            for candidate in signature
-                .declaration
-                .and_then(|declaration| self.retained.implementations.get(&declaration))
-                .into_iter()
-                .flatten()
-                .filter_map(|candidate| self.retained.callables.get(candidate))
-            {
-                if storage.is_none() && candidate.returned_storage.is_some() {
-                    storage = Some(owned_storage::ReturnedStorage {
-                        direct: info.map(|info| info.returns.clone()).unwrap_or_default(),
-                        ..Default::default()
-                    });
-                }
-                if let Some(storage) = &mut storage {
-                    storage.merge(candidate.returned_storage.clone().unwrap_or_else(|| {
-                        owned_storage::ReturnedStorage {
-                            direct: candidate.returns.clone(),
-                            ..Default::default()
-                        }
-                    }));
-                }
-            }
-            if let Some(storage) = &storage {
+                .and_then(|info| info.for_callers().returned_storage.as_ref());
+            if let Some(storage) = storage {
                 return self.returned_storage_from_call(
                     storage,
                     expr.span(),
@@ -2359,9 +2358,15 @@ pub(super) fn append_loans(destination: &mut Vec<RetainedLoan>, incoming: &[Reta
     }
 }
 
-pub(super) fn whole_receiver_sources(sources: &mut [RetainedSource]) {
+/// Whether `path` names something in a value with the properties `known`.
+pub(super) fn names(known: &HashSet<PropertyId>, path: &[PropertyId]) -> bool {
+    path.first().is_none_or(|property| known.contains(property))
+}
+
+/// Widens a path the receiver is not known to have to the whole receiver.
+pub(super) fn name_receiver(sources: &mut [RetainedSource], known: &HashSet<PropertyId>) {
     for source in sources {
-        if source.source == BorrowSource::Receiver {
+        if source.source == BorrowSource::Receiver && !names(known, &source.owned_path) {
             source.owned_path.clear();
         }
     }

@@ -1095,6 +1095,23 @@ impl RetainedValueState {
             .collect()
     }
 
+    fn holds_beyond(&self, known: &[&Self]) -> bool {
+        self.leases.iter().any(|loan| {
+            !known
+                .iter()
+                .any(|value| value.leases.iter().any(|known| known.same_owner(loan)))
+        }) || self
+            .storage
+            .holds_beyond(&known.iter().map(|value| &value.storage).collect::<Vec<_>>())
+            || self.enum_payloads.iter().flatten().any(|(field, payload)| {
+                let known = known
+                    .iter()
+                    .filter_map(|value| value.enum_payloads.as_ref()?.get(field))
+                    .collect::<Vec<_>>();
+                payload.holds_beyond(&known)
+            })
+    }
+
     fn refresh_stored_loans(&mut self) {
         self.leases = self.storage.loans();
         self.provenance = retained::loan_provenance(&self.leases);
@@ -1144,6 +1161,16 @@ impl RetainedLoan {
             && self.pending_capture == other.pending_capture
             && self.carried == other.carried
             && self.root_key == other.root_key
+    }
+
+    /// Whether both borrow from one owner in the same way, whichever part of it
+    /// they borrow. A loop can reach ever longer paths, but only so many owners.
+    fn same_owner(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.access == other.access
+            && self.inherited == other.inherited
+            && self.lifetime == other.lifetime
+            && self.carried == other.carried
     }
 
     fn places(&self) -> impl Iterator<Item = (&BorrowPlace, BorrowAccess)> {
@@ -1613,6 +1640,28 @@ impl Scopes {
                 );
             }
         }
+    }
+}
+
+impl Scopes {
+    /// Whether a binding holds something here that it holds in none of `known`.
+    fn stores_beyond(&self, known: &[Self]) -> bool {
+        self.0.iter().enumerate().any(|(index, scope)| {
+            scope.iter().any(|(name, binding)| {
+                let Some(value) = binding
+                    .as_ref()
+                    .and_then(|binding| binding.retained_value.as_ref())
+                else {
+                    return false;
+                };
+                let known = known
+                    .iter()
+                    .filter_map(|state| state.0.get(index)?.get(name)?.as_ref())
+                    .filter_map(|binding| binding.retained_value.as_ref())
+                    .collect::<Vec<_>>();
+                value.holds_beyond(&known)
+            })
+        })
     }
 }
 
@@ -4895,7 +4944,7 @@ impl Checker<'_> {
                             if let Some(value) =
                                 pending_value.as_ref().filter(|_| target.is_iterated())
                             {
-                                self.store_collection_sources(
+                                self.store_element_sources(
                                     &assignment.target,
                                     value,
                                     assignment.span,
@@ -4931,7 +4980,7 @@ impl Checker<'_> {
                                 .as_ref()
                                 .filter(|_| target.as_ref().is_some_and(Binding::is_iterated))
                             {
-                                self.store_collection_sources(
+                                self.store_element_sources(
                                     &assignment.target,
                                     value,
                                     assignment.span,
@@ -5345,11 +5394,13 @@ impl Checker<'_> {
                     self.use_expr(&statement.condition, repeat, UseMode::Read);
                     self.cleanup_release_temporaries(repeat, statement.condition.span());
                 }
-                self.check_second_iteration(
+                let (breaks, backedges) = self.check_repeated_block(
                     &statement.body,
                     &body_flow.backedges,
                     return_move_type,
                 );
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let condition = constant_bool(&statement.condition);
                 let mut exits = body_flow.breaks;
                 let returns = body_flow.returns;
@@ -5407,7 +5458,10 @@ impl Checker<'_> {
                 for repeat in &mut body_flow.backedges {
                     self.check_for_tail(statement, repeat, return_move_type);
                 }
-                self.check_for_second_iteration(statement, &body_flow.backedges, return_move_type);
+                let (breaks, backedges) =
+                    self.check_repeated_for(statement, &body_flow.backedges, return_move_type);
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
                 let mut exits = body_flow.breaks;
                 if statement.condition.as_ref().and_then(constant_bool) != Some(true)
@@ -5437,11 +5491,10 @@ impl Checker<'_> {
                 if body_flow.falls_through {
                     body_flow.backedges.push(body);
                 }
-                self.check_foreach_second_iteration(
-                    statement,
-                    &body_flow.backedges,
-                    return_move_type,
-                );
+                let (breaks, backedges) =
+                    self.check_repeated_foreach(statement, &body_flow.backedges, return_move_type);
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
                 let mut exits = body_flow.backedges;
                 exits.extend(body_flow.breaks);
@@ -5735,7 +5788,10 @@ impl Checker<'_> {
             self.use_expr(&statement.condition, repeat, UseMode::Read);
             self.cleanup_release_temporaries(repeat, statement.condition.span());
         }
-        self.check_second_iteration(&statement.body, &body_flow.backedges, return_move_type);
+        let (breaks, backedges) =
+            self.check_repeated_block(&statement.body, &body_flow.backedges, return_move_type);
+        body_flow.breaks.extend(breaks);
+        body_flow.backedges.extend(backedges);
         let returns = body_flow.returns;
         let mut exits = body_flow.breaks;
         if constant_bool(&statement.condition) != Some(true) {
@@ -5845,57 +5901,79 @@ impl Checker<'_> {
         );
     }
 
-    fn check_foreach_second_iteration(
+    fn check_repeated_foreach(
         &mut self,
         statement: &ast::ForeachStmt,
         entries: &[Scopes],
         return_move_type: bool,
-    ) {
-        for entry in entries {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = entry.clone();
-            let _ =
-                self.check_foreach_iteration(statement, &mut second_iteration, return_move_type);
-            self.deduplicate_diagnostics_from(diagnostics_before);
-        }
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(entries, |checker, state| {
+            checker.check_foreach_iteration(statement, state, return_move_type)
+        })
     }
 
-    fn check_second_iteration(
+    fn check_repeated_block(
         &mut self,
         body: &ast::Block,
         backedges: &[Scopes],
         return_move_type: bool,
-    ) {
-        for backedge in backedges {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = backedge.clone();
-            let _ = self.check_block(body, &mut second_iteration, return_move_type, true);
-            self.deduplicate_diagnostics_from(diagnostics_before);
-        }
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(backedges, |checker, state| {
+            checker.check_block(body, state, return_move_type, true)
+        })
     }
 
-    fn check_for_second_iteration(
+    fn check_repeated_for(
         &mut self,
         statement: &ast::ForStmt,
         entries: &[Scopes],
         return_move_type: bool,
-    ) {
-        for entry in entries {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = entry.clone();
-            let mut flow = self.check_block(
-                &statement.body,
-                &mut second_iteration,
-                return_move_type,
-                true,
-            );
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(entries, |checker, state| {
+            let mut flow = checker.check_block(&statement.body, state, return_move_type, true);
             if flow.falls_through {
-                flow.backedges.push(second_iteration);
+                flow.backedges.push(state.clone());
+                flow.falls_through = false;
             }
             for backedge in &mut flow.backedges {
-                self.check_for_tail(statement, backedge, return_move_type);
+                checker.check_for_tail(statement, backedge, return_move_type);
             }
-            self.deduplicate_diagnostics_from(diagnostics_before);
+            flow
+        })
+    }
+
+    /// Checks a loop body again from each state that reaches its start, until
+    /// repeating it stores nothing new. What only a repeated body does, such as
+    /// storing at one site twice, is in the states this returns: those that
+    /// leave by `break`, and those that repeat.
+    fn check_repeated_body(
+        &mut self,
+        entries: &[Scopes],
+        mut check: impl FnMut(&mut Self, &mut Scopes) -> Flow,
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        let mut entries = std::borrow::Cow::Borrowed(entries);
+        let mut breaks = Vec::new();
+        let mut backedges = Vec::new();
+        loop {
+            let repeats = backedges.len();
+            for entry in entries.iter() {
+                let diagnostics_before = self.diagnostics.len();
+                let mut state = entry.clone();
+                let flow = check(self, &mut state);
+                self.deduplicate_diagnostics_from(diagnostics_before);
+                breaks.extend(flow.breaks);
+                backedges.extend(flow.backedges);
+                if flow.falls_through {
+                    backedges.push(state);
+                }
+            }
+            let repeats = &backedges[repeats..];
+            if !repeats.iter().any(|state| state.stores_beyond(&entries)) {
+                return (breaks, backedges);
+            }
+            let mut next = entries[0].clone();
+            merge_reachable_states(&mut next, &[entries.as_ref(), repeats].concat());
+            entries = std::borrow::Cow::Owned(vec![next]);
         }
     }
 
@@ -6415,9 +6493,15 @@ impl Checker<'_> {
                 .closure_values
                 .get(&ClosureId::from_span(closure.span))
                 .cloned(),
-            Expr::Variable { name, .. } => scopes
-                .get(name)
-                .and_then(|binding| binding.retained_value.clone()),
+            Expr::Variable { name, .. } => {
+                let binding = scopes.get(name)?;
+                binding.retained_value.clone().or_else(|| {
+                    self.resolved_type(expr)
+                        .is_some_and(|ty| self.retained.carries_source(ty))
+                        .then(|| self.viewed_value(name, binding, scopes))
+                        .flatten()
+                })
+            }
             Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
                 self.retained_value_from_expr(expr, scopes)
             }
