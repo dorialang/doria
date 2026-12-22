@@ -429,6 +429,7 @@ examples/native/main_graphemes_without_io.doria
 examples/native/main_term_value_constructors.doria
 examples/native/main_enum_core_conformance.doria
 examples/native/main_array_region_text_elements.doria
+examples/native/main_shared_access_assignments.doria
 examples/native/main_array_region_object_elements.doria
 examples/native/main_array_region_collection_elements.doria
 examples/native/main_array_region_element_bounds_panic.doria

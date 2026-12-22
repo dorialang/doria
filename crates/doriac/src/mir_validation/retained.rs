@@ -924,15 +924,36 @@ pub(super) fn source_roots(
             "retained source has no materialized lifetime owner",
         ));
     }
-    let opaque = value.direct_place_local().is_none();
+    // An access object lends exactly one object, so the class payload's stored
+    // properties are places below the access object, like those of a local.
+    let exact = value.direct_place_local().is_some()
+        || matches!(
+            value,
+            mir::Rvalue::Class(mir::ClassExpression::SharedAccessPayload { .. })
+        );
     Ok(locals
         .into_iter()
         .flat_map(|local| roots[local.0].iter().cloned())
         .map(|mut place| {
-            place.opaque |= opaque;
+            place.opaque |= !exact;
             place
         })
         .collect())
+}
+
+/// Whether a view of type `view` at `place` is the object an access object
+/// lends, seen through the access object stored at `place`.
+pub(super) fn views_access_payload(
+    program: &mir::Program,
+    function: &mir::Function,
+    view: mir::Type,
+    place: &Place,
+) -> Result<bool, BackendError> {
+    let stored = match place.fields.last() {
+        Some(field) => property_in(program, field.class, *field)?.ty,
+        None => local_in(function, place.local)?.ty,
+    };
+    Ok(stored.shared_access().is_some() && view.shared_access().is_none())
 }
 
 /// Structural checks do not have CFG alias facts. Keep syntactically proven

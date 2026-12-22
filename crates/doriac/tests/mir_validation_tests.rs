@@ -4752,6 +4752,149 @@ function main(): void
     assert!(error.message.contains("mismatched shared-handle rvalue"));
 }
 
+/// The statements of `main` that form the views `store` writes through, taken
+/// out of the program so that a test can form them too early.
+fn take_views_of_store(
+    program: &mut doriac::mir::Program,
+    property: &str,
+) -> Vec<doriac::mir::Statement> {
+    let named = |program: &doriac::mir::Program, id: doriac::class_layout::PropertyId| {
+        program.classes[id.class.0].properties[id.index].name == property
+    };
+    let main = program
+        .functions
+        .iter()
+        .position(|function| function.name == "main")
+        .expect("main should exist");
+    let (block, store) = program.functions[main]
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(block, contents)| {
+            contents
+                .statements
+                .iter()
+                .position(|statement| {
+                    matches!(statement, Statement::AssignProperty { property, .. }
+                        if named(program, *property))
+                })
+                .map(|store| (block, store))
+        })
+        .expect("the store should exist");
+    let Statement::AssignProperty { object, .. } =
+        program.functions[main].blocks[block].statements[store]
+    else {
+        unreachable!()
+    };
+    let mut wanted = vec![object];
+    let mut views = Vec::new();
+    while let Some(view) = wanted.pop() {
+        let statements = &mut program.functions[main].blocks[block].statements;
+        let Some(index) = statements.iter().position(|statement| {
+            matches!(statement, Statement::AssignLocal { target, value: Rvalue::Class(_) }
+                if *target == view)
+        }) else {
+            continue;
+        };
+        let statement = statements.remove(index);
+        if let Statement::AssignLocal {
+            value: Rvalue::Class(ClassExpression::Property { object, .. }),
+            ..
+        } = &statement
+        {
+            wanted.push(*object);
+        }
+        views.insert(0, statement);
+    }
+    assert!(!views.is_empty(), "the store writes through a view");
+    views
+}
+
+#[test]
+fn properties_of_a_shared_object_stay_exact_only_while_its_lease_is_unchanged() {
+    const SOURCE: &str = r#"
+class Label { function __construct(writable string $text) {} }
+class Counter
+{
+    writable int $value = 1;
+    writable int $step = 2;
+    writable Label $label = new Label("a");
+}
+function lease(
+    writable WritableSharedReferenceAccess<Counter> $current,
+    take WritableSharedReferenceAccess<Counter> $next,
+): void {
+    $current = $next;
+}
+function main(): void
+{
+    let $first = new WritableSharedReference(new Counter());
+    let $second = new WritableSharedReference(new Counter());
+    let writable $access = $first->acquireWritableAccess();
+    $access->value = $access->value + $access->step;
+    BETWEEN
+    STORE
+}
+"#;
+    for (between, store, property) in [
+        // Another lease: the view would write to an object nobody holds.
+        (
+            "lease($access, $second->acquireWritableAccess());",
+            "$access->step = 3;",
+            "step",
+        ),
+        (
+            "$access = $second->acquireWritableAccess();",
+            "$access->step = 3;",
+            "step",
+        ),
+        // The object that holds the destination is replaced.
+        (
+            "$access->label = new Label(\"b\");",
+            "$access->label->text = \"c\";",
+            "text",
+        ),
+    ] {
+        let source = SOURCE.replace("BETWEEN", between).replace("STORE", store);
+        let mut program = doriac::lower_source_to_mir("shared-lease.doria", source)
+            .unwrap_or_else(|diagnostics| panic!("{between}: {diagnostics:#?}"));
+        doriac::mir_validation::validate_program(&program)
+            .unwrap_or_else(|error| panic!("{between}: {}", error.message));
+
+        let views = take_views_of_store(&mut program, property);
+        let main = program
+            .functions
+            .iter_mut()
+            .find(|function| function.name == "main")
+            .unwrap();
+        // Directly after the first store, before the lease or label changes.
+        let (block, first) = main
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(block, contents)| {
+                contents
+                    .statements
+                    .iter()
+                    .position(|statement| matches!(statement, Statement::AssignProperty { .. }))
+                    .map(|index| (block, index))
+            })
+            .unwrap();
+        main.blocks[block]
+            .statements
+            .splice(first + 1..first + 1, views);
+        let error = doriac::mir_validation::validate_program(&program)
+            .expect_err("a view must not outlive the object it was formed over");
+        assert!(
+            error
+                .message
+                .contains("source access conflicts with a live borrowed view"),
+            "{between}: {}",
+            error.message
+        );
+    }
+}
+
 #[test]
 fn shared_validator_rejects_writable_operations_over_the_readonly_family() {
     let source = r#"
