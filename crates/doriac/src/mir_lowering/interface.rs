@@ -58,7 +58,7 @@ pub(super) fn call_plan_at(
         .call_targets
         .get(&span)
         .and_then(|target| {
-            target.specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+            target.specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
         });
     call_plan_target(span, target, context)
 }

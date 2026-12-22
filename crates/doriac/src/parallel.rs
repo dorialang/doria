@@ -45,6 +45,7 @@ fn run_batches<T: Sync>(items: &[T], batch: usize, work: impl Fn(usize, &T) + Sy
 }
 
 /// Runs `work` on every item. Each item is worth a thread of its own.
+#[cfg(feature = "llvm-backend")]
 pub(crate) fn for_each<T: Sync>(items: &[T], work: impl Fn(usize, &T) + Sync) {
     run_batches(items, 1, work);
 }

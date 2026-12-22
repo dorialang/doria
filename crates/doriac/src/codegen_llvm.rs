@@ -27784,7 +27784,7 @@ struct FrameDataSymbols {
     text: String,
 }
 
-/// `DrStackFrameV2`: the caller's frame, this function's record, and the
+/// `DrStackFrameV3`: the caller's frame, this function's record, and the
 /// active span as two 32-bit offsets.
 fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());

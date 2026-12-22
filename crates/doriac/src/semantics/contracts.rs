@@ -1245,10 +1245,14 @@ impl Checker<'_> {
     pub(super) fn specialization_sites(&self) -> SpecializationSites {
         use crate::source::SpanIndex;
         SpecializationSites {
-            iterations: SpanIndex::new(self.foreach_loops.iter().filter_map(|(span, foreach)| {
-                (foreach.iterable_family == ForeachIterableFamily::PublicIterable)
-                    .then(|| (*span, foreach.iterable_type.clone()))
-            })),
+            iterations: SpanIndex::new(
+                self.foreach_loops
+                    .iter()
+                    .filter(|(_, foreach)| {
+                        foreach.iterable_family == ForeachIterableFamily::PublicIterable
+                    })
+                    .map(|(span, foreach)| (*span, foreach.iterable_type.clone())),
+            ),
             core_operations: SpanIndex::new(
                 self.core_operation_calls.keys().map(|span| (*span, ())),
             ),

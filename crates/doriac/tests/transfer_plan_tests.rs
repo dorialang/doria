@@ -116,7 +116,7 @@ fn completion_and_wait_results_are_nominal_nested_inline_copy_values() {
         .iter()
         .filter(|function| names.contains(&function.name.as_str()))
     {
-        for label in ["function_name", "source_path", "source_text"] {
+        for label in ["callable", "function_name", "source_path", "source_text"] {
             allowed.insert(format!("doria_{label}_{}", function.id.0));
         }
     }

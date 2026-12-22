@@ -229,7 +229,7 @@ fn region_identity(fact: &UnsafeContextFact, context: &LoweringContext) -> Strin
         .compilation_contexts
         .get(&fact.span.source)
         .unwrap_or(&context.semantic_info.compilation_context);
-    crate::foreign::region_identity(compilation, fact.span, &context.type_substitutions)
+    crate::foreign::region_identity(compilation, fact.span, context.type_substitutions)
 }
 
 /// The function's regions with their exits, once every block is final. A

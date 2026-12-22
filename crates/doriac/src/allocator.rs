@@ -142,7 +142,7 @@ mod tests {
         let mark = next(state) as u8;
         // SAFETY: the layout has a size, and the block is written before use.
         let address = unsafe {
-            if next(state) % 2 == 0 {
+            if next(state).is_multiple_of(2) {
                 let address = CompilerAllocator.alloc_zeroed(layout);
                 Block {
                     address,
@@ -201,7 +201,7 @@ mod tests {
                             _ => {
                                 let index = next(&mut state) % live.len();
                                 let block = live.swap_remove(index);
-                                if next(&mut state) % 2 == 0 {
+                                if next(&mut state).is_multiple_of(2) {
                                     sender.send(block).unwrap();
                                 } else {
                                     free(block);

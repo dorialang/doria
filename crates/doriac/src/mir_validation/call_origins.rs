@@ -11,6 +11,7 @@ use retained::possible_callees;
 
 #[path = "writeback.rs"]
 mod writeback;
+#[cfg(feature = "llvm-backend")]
 pub(crate) use writeback::{call_graph, runtime_entries};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -68,7 +68,7 @@ impl StackFrame {
 /// The storage native frames point into.
 struct FrameData {
     _names: Vec<String>,
-    _callables: Vec<Box<Callable>>,
+    _callables: Vec<Callable>,
 }
 
 /// `DrRuntimeFactV2`, one fact of a panic the companion reports.
@@ -1347,7 +1347,7 @@ impl<'program> Interpreter<'program> {
             .filter(|index| matches!(self.frames[**index].foreign_caller, Some(Some(_))))
             .count();
         let mut frames: Vec<StackFrame> = Vec::with_capacity(owned.len() + markers);
-        let mut callables = Vec::<Box<Callable>>::new();
+        let mut callables = Vec::<Callable>::with_capacity(owned.len() + markers);
         for (position, index) in owned.iter().enumerate() {
             match self.frames[*index].foreign_caller {
                 Some(Some(_)) => {
@@ -1355,7 +1355,7 @@ impl<'program> Interpreter<'program> {
                         .last()
                         .map_or(std::ptr::null(), |frame| frame as *const StackFrame);
                     let name = crate::foreign::FOREIGN_CALL_FRAME;
-                    callables.push(Box::new(Callable {
+                    callables.push(Callable {
                         function_name: name.as_ptr(),
                         function_name_length: name.len(),
                         source_path: std::ptr::null(),
@@ -1364,8 +1364,8 @@ impl<'program> Interpreter<'program> {
                         source_text_length: 0,
                         function_span_start: 0,
                         function_span_end: 0,
-                    }));
-                    let callable: *const Callable = &**callables.last().expect("just pushed");
+                    });
+                    let callable: *const Callable = callables.last().expect("just pushed");
                     frames.push(StackFrame {
                         parent,
                         callable,
@@ -1388,7 +1388,7 @@ impl<'program> Interpreter<'program> {
             let parent = frames
                 .last()
                 .map_or(std::ptr::null(), |frame| frame as *const StackFrame);
-            callables.push(Box::new(Callable {
+            callables.push(Callable {
                 function_name: names[position].as_ptr(),
                 function_name_length: names[position].len(),
                 source_path: source.path.as_ptr(),
@@ -1397,8 +1397,8 @@ impl<'program> Interpreter<'program> {
                 source_text_length: source.text.len(),
                 function_span_start: function.source_span.start,
                 function_span_end: function.source_span.end,
-            }));
-            let callable: *const Callable = &**callables.last().expect("just pushed");
+            });
+            let callable: *const Callable = callables.last().expect("just pushed");
             frames.push(StackFrame {
                 parent,
                 callable,

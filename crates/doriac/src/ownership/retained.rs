@@ -2592,14 +2592,14 @@ mod order_tests {
         // Every graph of four callables without self calls.
         for edges in 0_u32..1 << 12 {
             let mut graph = HashMap::<Span, HashSet<Span>>::default();
-            let mut reaches = [[false; 4]; 4];
+            let mut reaches = HashSet::<(usize, usize)>::default();
             let mut bit = 0;
             for caller in 0..4 {
                 graph.entry(span(caller)).or_default();
                 for callee in (0..4).filter(|callee| *callee != caller) {
                     if edges >> bit & 1 == 1 {
                         graph.entry(span(caller)).or_default().insert(span(callee));
-                        reaches[caller][callee] = true;
+                        reaches.insert((caller, callee));
                     }
                     bit += 1;
                 }
@@ -2607,7 +2607,9 @@ mod order_tests {
             for middle in 0..4 {
                 for from in 0..4 {
                     for to in 0..4 {
-                        reaches[from][to] |= reaches[from][middle] && reaches[middle][to];
+                        if reaches.contains(&(from, middle)) && reaches.contains(&(middle, to)) {
+                            reaches.insert((from, to));
+                        }
                     }
                 }
             }
@@ -2623,9 +2625,9 @@ mod order_tests {
                 for to in (0..4).filter(|to| *to != from) {
                     assert_eq!(
                         position(from) == position(to),
-                        reaches[from][to] && reaches[to][from]
+                        reaches.contains(&(from, to)) && reaches.contains(&(to, from))
                     );
-                    if reaches[from][to] {
+                    if reaches.contains(&(from, to)) {
                         assert!(position(to) <= position(from));
                     }
                 }

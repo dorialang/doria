@@ -13,7 +13,7 @@ pub(super) fn builtin_acquire(
         .call_targets
         .get(span)
         .and_then(|target| {
-            target.specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+            target.specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
         })
     else {
         return Ok(None);

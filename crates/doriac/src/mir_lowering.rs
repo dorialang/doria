@@ -6918,7 +6918,7 @@ fn lower_assertion_callable_operand(
     resolved: &ResolvedType,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::AssertionOperandPlan> {
-    let resolved = substitute_resolved_type(resolved, &context.type_substitutions);
+    let resolved = substitute_resolved_type(resolved, context.type_substitutions);
     let Some(mir::Type::Function(function_type)) = context.mir_resolved_type(&resolved) else {
         return Err(vec![Diagnostic::new(
             "I7101",
@@ -7301,7 +7301,7 @@ fn lower_assertion_operand(
         return Ok(mir::AssertionOperandPlan::Null);
     }
     materialize_nested_collection_places(expression, false, context)?;
-    let resolved = substitute_resolved_type(resolved, &context.type_substitutions);
+    let resolved = substitute_resolved_type(resolved, context.type_substitutions);
     let ty = context.mir_resolved_type(&resolved).ok_or_else(|| {
         vec![Diagnostic::new(
             "I7101",
@@ -11783,7 +11783,7 @@ impl<'semantic> LoweringContext<'semantic> {
             .semantic_info
             .call_targets
             .get(&span)?
-            .specialize(|ty| substitute_resolved_type(ty, &self.type_substitutions))?
+            .specialize(|ty| substitute_resolved_type(ty, self.type_substitutions))?
         else {
             return None;
         };
@@ -12014,7 +12014,7 @@ impl<'semantic> LoweringContext<'semantic> {
     fn lowering_type_ref(&self, ty: &crate::types::TypeRef) -> Option<ResolvedType> {
         let resolved = crate::types::resolved_type_ref_with_checked_functions(
             ty,
-            &self.type_substitutions,
+            self.type_substitutions,
             &|span| {
                 self.collection_registry
                     .checked_function_types
@@ -12067,7 +12067,7 @@ impl<'semantic> LoweringContext<'semantic> {
         // A C boundary value is the target's integer of its width, and its
         // tag keeps it distinct from that integer (section 5).
         if let Some(ResolvedType::Foreign(foreign)) =
-            checked.map(|checked| substitute_resolved_type(checked, &self.type_substitutions))
+            checked.map(|checked| substitute_resolved_type(checked, self.type_substitutions))
         {
             if let crate::foreign::ForeignType::Boundary(boundary) = *foreign {
                 let tag = mir::MixedTag::Boundary(boundary);
@@ -12112,7 +12112,7 @@ impl<'semantic> LoweringContext<'semantic> {
                 specialization
                     .arguments
                     .iter()
-                    .map(|argument| substitute_generic_argument(argument, &self.type_substitutions))
+                    .map(|argument| substitute_generic_argument(argument, self.type_substitutions))
                     .collect()
             })
             .unwrap_or_default()
@@ -12168,7 +12168,7 @@ impl<'semantic> LoweringContext<'semantic> {
                     expr.span(),
                 )]
             })?;
-        Ok(substitute_resolved_type(resolved, &self.type_substitutions))
+        Ok(substitute_resolved_type(resolved, self.type_substitutions))
     }
 
     fn materialized_enum_case(
@@ -12289,7 +12289,7 @@ impl<'semantic> LoweringContext<'semantic> {
             ResolvedType::Interface(interface) => {
                 let ResolvedType::Interface(interface) = substitute_resolved_type(
                     &ResolvedType::Interface(interface.clone()),
-                    &self.type_substitutions,
+                    self.type_substitutions,
                 ) else {
                     return None;
                 };
@@ -12327,7 +12327,7 @@ impl<'semantic> LoweringContext<'semantic> {
                 }),
             ResolvedType::Function(_) => {
                 let ResolvedType::Function(function) =
-                    substitute_resolved_type(ty, &self.type_substitutions)
+                    substitute_resolved_type(ty, self.type_substitutions)
                 else {
                     unreachable!("substituting a function type preserves its outer type")
                 };
@@ -12339,7 +12339,7 @@ impl<'semantic> LoweringContext<'semantic> {
             }
             ResolvedType::Enum(_) => {
                 let ResolvedType::Enum(enum_type) =
-                    substitute_resolved_type(ty, &self.type_substitutions)
+                    substitute_resolved_type(ty, self.type_substitutions)
                 else {
                     unreachable!("substituting an enum type preserves its outer type")
                 };
@@ -21173,7 +21173,7 @@ fn lower_function_expression(
                 let ty = context
                     .mir_resolved_type(&substitute_resolved_type(
                         &capture.source_type,
-                        &context.type_substitutions,
+                        context.type_substitutions,
                     ))
                     .ok_or_else(|| {
                         vec![Diagnostic::new(
@@ -21642,7 +21642,7 @@ fn materialize_indirect_call(
         .callable_value_calls
         .get(&call.span)
         .expect("checked callable-value call has semantic metadata");
-    let resolved = substitute_resolved_type(&info.function_type, &context.type_substitutions);
+    let resolved = substitute_resolved_type(&info.function_type, context.type_substitutions);
     if let Some(result) = foreign::function_pointer_call(call, &resolved, context)? {
         return Ok(result);
     }
@@ -22742,7 +22742,7 @@ fn materialize_list_algorithm_call(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<(mir::LocalId, mir::Type)> {
     let concrete = |ty: &crate::types::ResolvedType, context: &LoweringContext<'_>| {
-        let ty = substitute_resolved_type(ty, &context.type_substitutions);
+        let ty = substitute_resolved_type(ty, context.type_substitutions);
         context.mir_resolved_type(&ty)
     };
     let mir::Type::Collection(source_type) =
