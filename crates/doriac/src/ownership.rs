@@ -2029,59 +2029,10 @@ fn check_selected_program(
     let mut retained_analysis =
         retained::Analysis::new(class_semantics, contracts, move_enum_names, source_types);
     retained_analysis.seed_callables(retained_callable_seed, composition);
-    let early_constructors = program
-        .items
-        .iter()
-        .filter_map(|item| {
-            let Item::Class(class) = item else {
-                return None;
-            };
-            let constructor = class.members.iter().find_map(|member| match member {
-                ClassMember::Method(method) if method.name == "__construct" => Some(method),
-                _ => None,
-            });
-            Some((
-                class.name.clone(),
-                constructor.map(|constructor| {
-                    signature(
-                        constructor,
-                        &classes,
-                        &move_nominal_names,
-                        inferred_move_returns,
-                        return_borrows,
-                        Some(&class.name),
-                        &class.type_params,
-                    )
-                }),
-            ))
-        })
-        .collect::<HashMap<_, _>>();
-    let constructor_sources = |expr: &Expr| {
-        let Expr::New { args, .. } = expr else {
-            return None;
-        };
-        let ResolvedType::Class(class) = resolved_types.get(&expr.span())? else {
-            return None;
-        };
-        let Some(constructor) = early_constructors.get(&class.name)? else {
-            return Some(Vec::new());
-        };
-        let bound = constructor.bind_arguments(args);
-        constructor
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| parameter.borrow)
-            .map(|(index, _)| bound.param_to_arg.get(index).copied().flatten())
-            .collect::<Option<Vec<_>>>()
-    };
-    let source_lifetime = |ty: &ResolvedType| retained_analysis.source_lifetime(ty);
-
-    let mut resolved_return_borrows = return_borrows.clone();
     for item in &program.items {
         match item {
             Item::Function(function) => {
-                let mut function_signature = signature(
+                let function_signature = signature(
                     function,
                     &classes,
                     &move_nominal_names,
@@ -2090,29 +2041,6 @@ fn check_selected_program(
                     None,
                     &[],
                 );
-                if let Some(ReturnedClosureProvenance::Retained(borrow)) =
-                    returned_retained_provenance(
-                        function,
-                        closures,
-                        binding_resolution,
-                        &mut |_| ReturnBorrowLookup::Unresolved,
-                        &source_lifetime,
-                        &constructor_sources,
-                    )
-                    .filter(|_| {
-                        function_signature
-                            .return_borrow
-                            .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
-                            || function
-                                .return_type
-                                .as_ref()
-                                .is_some_and(|ty| ty.function.is_some())
-                    })
-                {
-                    function_signature.return_borrow = Some(borrow);
-                    function_signature.returns_move_type = true;
-                    resolved_return_borrows.insert(function.span, Some(borrow));
-                }
                 signatures.insert(function.name.clone(), function_signature);
             }
             Item::Class(_) | Item::Trait(_) => {
@@ -2194,7 +2122,7 @@ fn check_selected_program(
                         | ClassMember::Method(_) => {}
                     }
                     for callable in crate::property_hooks::member_callables(member, class.context) {
-                        let mut method_signature = signature(
+                        let method_signature = signature(
                             &callable,
                             &classes,
                             &move_nominal_names,
@@ -2203,29 +2131,6 @@ fn check_selected_program(
                             Some(class.name.as_str()),
                             class.type_params,
                         );
-                        if let Some(ReturnedClosureProvenance::Retained(borrow)) =
-                            returned_retained_provenance(
-                                &callable,
-                                closures,
-                                binding_resolution,
-                                &mut |_| ReturnBorrowLookup::Unresolved,
-                                &source_lifetime,
-                                &constructor_sources,
-                            )
-                            .filter(|_| {
-                                method_signature
-                                    .return_borrow
-                                    .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
-                                    || callable
-                                        .return_type
-                                        .as_ref()
-                                        .is_some_and(|ty| ty.function.is_some())
-                            })
-                        {
-                            method_signature.return_borrow = Some(borrow);
-                            method_signature.returns_move_type = true;
-                            resolved_return_borrows.insert(callable.span, Some(borrow));
-                        }
                         methods.insert(
                             (class.name.clone(), callable.name.clone()),
                             method_signature.clone(),
@@ -2337,7 +2242,7 @@ fn check_selected_program(
         properties,
         static_properties,
         inferred_move_returns: inferred_move_returns.clone(),
-        return_borrows: resolved_return_borrows,
+        return_borrows: return_borrows.clone(),
         specialized_return_borrows,
         resolved_types,
         interface_conversion_types,

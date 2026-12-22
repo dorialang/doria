@@ -198,9 +198,7 @@ function main(): void {
             matches!(
                 function.return_type,
                 mir::ReturnType::Value(mir::Type::Interface(_))
-            ) && function
-                .return_borrow
-                .is_some_and(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained)
+            )
         })
         .flat_map(|function| &mut function.blocks)
         .flat_map(|block| &mut block.statements)

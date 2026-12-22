@@ -1,5 +1,5 @@
-//! An element taken out of a collection keeps borrowing what it borrowed while
-//! it was stored, however the collection was reached.
+//! A value keeps borrowing what it borrowed when it is taken out of a
+//! collection, or returned through other calls.
 
 #[path = "common/execution_directory.rs"]
 mod execution_directory;
@@ -446,6 +446,81 @@ fn views_lend_a_collection_with_what_its_elements_borrow() {
         ));
     }
     assert_execution(&format!("{source}{main}}}\n"), &"7".repeat(VIEWS.len()));
+}
+
+/// Calls that return a cursor over a list of `$numbers` or `$other`.
+const FORWARDED: &[&str] = &[
+    "$numbers->cursor()",
+    "$numbers->again()",
+    "Numbers::through($numbers)",
+    "forward($numbers)",
+    "make($numbers)",
+    "twice($numbers)",
+    "recurse($numbers, 3)",
+    "either($numbers, $other, false)",
+    "generic(4, $numbers)",
+    "optional($numbers)",
+    "conditional($numbers)",
+    "taken(make($numbers))",
+];
+
+const FORWARDING: &str = r#"
+open class Numbers {
+    List<int> $values = [7];
+    open function cursor(): Cursor { return new Cursor($this->values); }
+    function again(): Cursor { return $this->cursor(); }
+    function perhaps(): ?Cursor { if ($this->values->count > 0) { return $this->cursor(); } return null; }
+    static function of(Numbers $numbers): Cursor { return new Cursor($numbers->values); }
+    static function through(Numbers $numbers): Cursor { return Numbers::of($numbers); }
+}
+class More extends Numbers {
+    List<int> $added = [7];
+    override function cursor(): Cursor { return new Cursor($this->added); }
+}
+function forward(Numbers $numbers): Cursor { return $numbers->cursor(); }
+function make(Numbers $numbers): Cursor { return new Cursor($numbers->values); }
+function twice(Numbers $numbers): Cursor { return forward($numbers); }
+function recurse(Numbers $numbers, int $left): Cursor {
+    if ($left == 0) { return $numbers->cursor(); }
+    return recurseBack($numbers, $left - 1);
+}
+function recurseBack(Numbers $numbers, int $left): Cursor { return recurse($numbers, $left); }
+function either(Numbers $first, Numbers $second, bool $useFirst): Cursor {
+    if ($useFirst) { return $first->cursor(); }
+    return $second->cursor();
+}
+function generic<T>(T $value, Numbers $numbers): Cursor { return make($numbers); }
+function optional(Numbers $numbers): Cursor { return $numbers->perhaps() ?? make($numbers); }
+function conditional(Numbers $numbers): Cursor {
+    return $numbers->values[0] == 1 ? $numbers->cursor() : make($numbers);
+}
+function taken(take Cursor $cursor): Cursor { return $cursor; }
+"#;
+
+#[test]
+fn a_returned_call_keeps_what_its_result_borrows() {
+    let mut main =
+        "function main(): void { let $numbers = new More(); let $other = new Numbers();\n"
+            .to_owned();
+    for call in FORWARDED {
+        main.push_str(&format!("echo {call}->getCurrent();\n"));
+        let source = format!(
+            "{DECLARATIONS}{FORWARDING}
+             function escape(): Cursor {{
+                 let $numbers = new More(); let $other = new Numbers(); return {call};
+             }}
+             function main(): void {{}}"
+        );
+        let errors = lower(&source).expect_err(call);
+        assert!(
+            errors.iter().all(|error| error.code == "E0762"),
+            "{call}: {errors:#?}"
+        );
+    }
+    assert_execution(
+        &format!("{DECLARATIONS}{FORWARDING}{main}}}\n"),
+        &"7".repeat(FORWARDED.len()),
+    );
 }
 
 /// Validation finds what an element borrows from the program itself, so it
