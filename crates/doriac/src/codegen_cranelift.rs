@@ -1,5 +1,6 @@
 use crate::collections::{HashMap, HashSet};
 
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::{Ieee32, Ieee64};
 use cranelift_codegen::ir::{
@@ -1833,15 +1834,6 @@ fn define_function(
             .collect::<Result<Vec<_>, BackendError>>()?;
         let pointer_type = module.target_config().pointer_type();
         let pointer_bytes = pointer_type.bytes();
-        let deferred_class_temporary_slots = (0..mir::class_temporary_capacity(function))
-            .map(|_| {
-                builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    pointer_bytes * 2,
-                    pointer_bytes.trailing_zeros() as u8,
-                ))
-            })
-            .collect::<Vec<_>>();
         builder.switch_to_block(entry);
         initialize_locals(
             &mut builder,
@@ -1850,10 +1842,6 @@ fn define_function(
             &local_slots,
             module.target_config(),
         )?;
-        let zero = builder.ins().iconst(pointer_type, 0);
-        for slot in &deferred_class_temporary_slots {
-            builder.ins().stack_store(pointer_type, zero, *slot, 0);
-        }
         let mut writable_parameter_addresses = bind_parameters(
             &mut builder,
             program,
@@ -1962,8 +1950,6 @@ fn define_function(
             writable_parameter_addresses,
             static_ids,
             local_slots: &local_slots,
-            deferred_class_temporary_slots,
-            deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
@@ -2162,8 +2148,6 @@ fn define_class_drop_function(
             writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
-            deferred_class_temporary_slots: Vec::new(),
-            deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
@@ -2250,8 +2234,6 @@ fn define_collection_drop_function(
             writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
-            deferred_class_temporary_slots: Vec::new(),
-            deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
@@ -2337,8 +2319,6 @@ fn define_closure_drop_function(
             writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
-            deferred_class_temporary_slots: Vec::new(),
-            deferred_class_temporary_slot_cursor: 0,
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
@@ -2834,6 +2814,43 @@ fn emit_deferred_class_temporary_drops(
     Ok(())
 }
 
+/// Holds an owned temporary until the current MIR statement or terminator has
+/// finished reading it. The slot starts null in the entry block, so a path that
+/// never produced the temporary releases nothing.
+fn defer_temporary(
+    builder: &mut FunctionBuilder,
+    value: Value,
+    descriptor: Option<Value>,
+    temporary: DeferredOwnedTemporary,
+    resources: &mut LoweringResources<'_, '_>,
+) {
+    let pointer = resources.module.target_config().pointer_type();
+    let words = std::iter::once(value).chain(descriptor).collect::<Vec<_>>();
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        pointer.bytes() * words.len() as u32,
+        pointer.bytes().trailing_zeros() as u8,
+    ));
+    let entry = builder
+        .func
+        .layout
+        .entry_block()
+        .expect("a function being lowered has an entry block");
+    let mut cursor = FuncCursor::new(builder.func).at_first_insertion_point(entry);
+    let zero = cursor.ins().iconst(pointer, 0);
+    for index in 0..words.len() as i32 {
+        let offset = index * pointer.bytes() as i32;
+        cursor.ins().stack_store(pointer, zero, slot, offset);
+    }
+    for (index, word) in words.into_iter().enumerate() {
+        let offset = index as i32 * pointer.bytes() as i32;
+        builder.ins().stack_store(pointer, word, slot, offset);
+    }
+    resources
+        .deferred_class_temporary_drops
+        .push((slot, temporary));
+}
+
 fn defer_or_drop_class_carrier_temporary(
     builder: &mut FunctionBuilder,
     value: LoweredValue,
@@ -2843,22 +2860,14 @@ fn defer_or_drop_class_carrier_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_drop_class_carrier_checked(builder, value, class, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("class temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
     let (object, descriptor) = value.class_parts()?;
-    builder.ins().stack_store(pointer, object, slot, 0);
-    if let Some(descriptor) = descriptor {
-        builder
-            .ins()
-            .stack_store(pointer, descriptor, slot, pointer.bytes() as i32);
-    }
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::Class(class)));
+    defer_temporary(
+        builder,
+        object,
+        descriptor,
+        DeferredOwnedTemporary::Class(class),
+        resources,
+    );
     Ok(())
 }
 
@@ -2871,16 +2880,13 @@ fn defer_or_drop_collection_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_drop_collection_value(builder, value, collection, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("owned temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
-    builder.ins().stack_store(pointer, value, slot, 0);
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::Collection(collection)));
+    defer_temporary(
+        builder,
+        value,
+        None,
+        DeferredOwnedTemporary::Collection(collection),
+        resources,
+    );
     Ok(())
 }
 
@@ -2893,16 +2899,13 @@ fn defer_or_cleanup_mixed_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_cleanup_mixed_temporary(builder, value, ownership, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("owned temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
-    builder.ins().stack_store(pointer, value, slot, 0);
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::Mixed(ownership)));
+    defer_temporary(
+        builder,
+        value,
+        None,
+        DeferredOwnedTemporary::Mixed(ownership),
+        resources,
+    );
     Ok(())
 }
 
@@ -2916,16 +2919,13 @@ fn defer_or_drop_payload_enum_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_drop_payload_enum_at(builder, address, ty, nullable, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("owned temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
-    builder.ins().stack_store(pointer, address, slot, 0);
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::PayloadEnum(ty, nullable)));
+    defer_temporary(
+        builder,
+        address,
+        None,
+        DeferredOwnedTemporary::PayloadEnum(ty, nullable),
+        resources,
+    );
     Ok(())
 }
 
@@ -2938,16 +2938,13 @@ fn defer_or_drop_shared_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_drop_shared_value(builder, value, weak, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("owned temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
-    builder.ins().stack_store(pointer, value, slot, 0);
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::Shared(weak)));
+    defer_temporary(
+        builder,
+        value,
+        None,
+        DeferredOwnedTemporary::Shared(weak),
+        resources,
+    );
     Ok(())
 }
 
@@ -2960,16 +2957,13 @@ fn defer_or_drop_writable_shared_temporary(
     if !resources.defer_class_temporary_drops {
         return lower_drop_writable_shared_value(builder, value, symbol, resources);
     }
-    let slot = *resources
-        .deferred_class_temporary_slots
-        .get(resources.deferred_class_temporary_slot_cursor)
-        .ok_or_else(|| malformed_mir("owned temporary stack-slot capacity was exhausted"))?;
-    resources.deferred_class_temporary_slot_cursor += 1;
-    let pointer = resources.module.target_config().pointer_type();
-    builder.ins().stack_store(pointer, value, slot, 0);
-    resources
-        .deferred_class_temporary_drops
-        .push((slot, DeferredOwnedTemporary::WritableShared(symbol)));
+    defer_temporary(
+        builder,
+        value,
+        None,
+        DeferredOwnedTemporary::WritableShared(symbol),
+        resources,
+    );
     Ok(())
 }
 
@@ -3394,8 +3388,6 @@ struct LoweringResources<'module, 'program> {
     writable_parameter_addresses: HashMap<mir::LocalId, Value>,
     static_ids: &'program [DataId],
     local_slots: &'program [Option<StackSlot>],
-    deferred_class_temporary_slots: Vec<StackSlot>,
-    deferred_class_temporary_slot_cursor: usize,
     write_stdout_func_id: Option<FuncId>,
     panic_func_id: Option<FuncId>,
     runtime_functions: HashMap<&'static str, FuncId>,
@@ -6384,22 +6376,35 @@ fn lower_terminator(
             then_block,
             else_block,
         } => {
-            if mir::bool_class_temporary_capacity(condition) == 0 {
-                return lower_condition_to_branch(
-                    builder,
-                    condition,
-                    block_for(blocks, *then_block)?,
-                    block_for(blocks, *else_block)?,
-                    resources,
-                );
-            }
             debug_assert!(resources.deferred_class_temporary_drops.is_empty());
             let cleanup_then = builder.create_block();
             let cleanup_else = builder.create_block();
             resources.defer_class_temporary_drops = true;
+            let start = builder
+                .current_block()
+                .expect("a terminator is lowered inside a block");
             lower_condition_to_branch(builder, condition, cleanup_then, cleanup_else, resources)?;
             resources.defer_class_temporary_drops = false;
             let drops = std::mem::take(&mut resources.deferred_class_temporary_drops);
+            if drops.is_empty() {
+                // Nothing to release: the condition selects its targets directly.
+                let targets = [
+                    (cleanup_then, block_for(blocks, *then_block)?),
+                    (cleanup_else, block_for(blocks, *else_block)?),
+                ];
+                let mut emitted = Some(start);
+                while let Some(block) = emitted {
+                    if let Some(branch) = builder.func.layout.last_inst(block) {
+                        for (cleanup, target) in targets {
+                            builder
+                                .func
+                                .rewrite_branch_destination(branch, cleanup, target);
+                        }
+                    }
+                    emitted = builder.func.layout.next_block(block);
+                }
+                return Ok(());
+            }
 
             builder.switch_to_block(cleanup_then);
             emit_deferred_class_temporary_drops(builder, &drops, resources)?;
@@ -18036,71 +18041,6 @@ fn lower_shared_expression(
                 builder.ins().select(present, view, zero)
             });
             Ok(shared_value(result, view))
-        }
-        O::Coalesce {
-            left,
-            right,
-            transfer,
-        } => {
-            let left_value = lower_shared_expression(builder, left, resources)?;
-            let left_home = resources
-                .evaluated_borrow_homes
-                .get(&left_value.borrow_identity())
-                .copied();
-            let (left_control, _) = shared_parts(left_value)?;
-            let zero = builder.ins().iconst(pointer, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, left_control, zero);
-            let some = builder.create_block();
-            let none = builder.create_block();
-            let done = builder.create_block();
-            for _ in 0..(if paired { 3 } else { 2 }) {
-                builder.append_block_param(done, pointer);
-            }
-            builder.append_block_param(done, pointer);
-            builder.ins().brif(present, some, &[], none, &[]);
-            builder.switch_to_block(some);
-            let mut values = Vec::new();
-            left_value.append_to(&mut values);
-            values.push(if left.owned() && !transfer {
-                left_control
-            } else {
-                zero
-            });
-            values.push(left_home.unwrap_or(zero));
-            builder.ins().jump(
-                done,
-                &values.into_iter().map(BlockArg::Value).collect::<Vec<_>>(),
-            );
-            builder.switch_to_block(none);
-            let right_value = lower_shared_expression(builder, right, resources)?;
-            let right_home = resources
-                .evaluated_borrow_homes
-                .get(&right_value.borrow_identity())
-                .copied();
-            let (right_control, _) = shared_parts(right_value)?;
-            let mut values = Vec::new();
-            right_value.append_to(&mut values);
-            values.push(if right.owned() && !transfer {
-                right_control
-            } else {
-                zero
-            });
-            values.push(right_home.unwrap_or(zero));
-            builder.ins().jump(
-                done,
-                &values.into_iter().map(BlockArg::Value).collect::<Vec<_>>(),
-            );
-            builder.switch_to_block(done);
-            let params = builder.block_params(done).to_vec();
-            if !transfer && left_home.is_some() && right_home.is_some() {
-                resources
-                    .evaluated_borrow_homes
-                    .insert(params[0], *params.last().unwrap());
-            }
-            if !transfer && (left.owned() || right.owned()) {
-                defer_shared_expression(builder, params[params.len() - 2], expression, resources)?;
-            }
-            Ok(shared_value(params[0], paired.then(|| params[1])))
         }
         O::Index {
             ref index_span,

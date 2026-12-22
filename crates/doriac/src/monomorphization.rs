@@ -76,13 +76,16 @@ pub(crate) fn synthetic_constructors(program: &hir::Program) -> Vec<(String, hir
                 }
                 _ => None,
             }) {
-                for (span, effects) in &program.semantic_info.checked_effect_sites {
-                    if initializer.span().contains(*span) {
-                        for effect in effects {
-                            if !checked_effects.contains(effect) {
-                                checked_effects.push(effect.clone());
-                            }
-                        }
+                let mut sites = program
+                    .semantic_info
+                    .checked_effect_sites
+                    .iter()
+                    .filter(|(span, _)| initializer.span().contains(**span))
+                    .collect::<Vec<_>>();
+                sites.sort_by_key(|(span, _)| **span);
+                for effect in sites.into_iter().flat_map(|(_, effects)| effects) {
+                    if !checked_effects.contains(effect) {
+                        checked_effects.push(effect.clone());
                     }
                 }
             }

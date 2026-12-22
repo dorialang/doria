@@ -8400,24 +8400,6 @@ fn validate_shared_reference_expression(
             }
             validate_shared_reference_expression(program, function, value)
         }
-        mir::SharedReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != class || right.payload() != class {
-                return Err(malformed_mir("shared coalesce changes payload class"));
-            }
-            if *transfer && (left.owned_temporary().is_none() || right.owned_temporary().is_none())
-            {
-                return Err(malformed_mir(
-                    "shared coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_shared_reference_expression(program, function, left)?;
-            validate_shared_reference_expression(program, function, right)
-        }
         mir::SharedReferenceExpression::CollectionIndex {
             collection,
             index,
@@ -8519,24 +8501,6 @@ fn validate_weak_reference_expression(
                 ));
             }
             validate_shared_reference_expression(program, function, value)
-        }
-        mir::WeakReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != class || right.payload() != class {
-                return Err(malformed_mir("weak coalesce changes payload class"));
-            }
-            if *transfer && (left.owned_temporary().is_none() || right.owned_temporary().is_none())
-            {
-                return Err(malformed_mir(
-                    "weak coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_weak_reference_expression(program, function, left)?;
-            validate_weak_reference_expression(program, function, right)
         }
         mir::WeakReferenceExpression::CollectionIndex {
             collection,
@@ -8649,28 +8613,6 @@ fn validate_nullable_shared_reference_expression(
                 ));
             }
             validate_nullable_weak_reference_expression(program, function, value)
-        }
-        mir::NullableSharedReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != class || right.payload() != class {
-                return Err(malformed_mir(
-                    "nullable shared coalesce changes payload class",
-                ));
-            }
-            if *transfer
-                && (!nullable_shared_transfer_source_is_owned(left)
-                    || !nullable_shared_transfer_source_is_owned(right))
-            {
-                return Err(malformed_mir(
-                    "nullable shared coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_shared_reference_expression(program, function, left)?;
-            validate_nullable_shared_reference_expression(program, function, right)
         }
         mir::NullableSharedReferenceExpression::DictionaryGet {
             collection,
@@ -8788,28 +8730,6 @@ fn validate_nullable_weak_reference_expression(
                 ));
             }
             validate_nullable_shared_reference_expression(program, function, value)
-        }
-        mir::NullableWeakReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != class || right.payload() != class {
-                return Err(malformed_mir(
-                    "nullable weak coalesce changes payload class",
-                ));
-            }
-            if *transfer
-                && (!nullable_weak_transfer_source_is_owned(left)
-                    || !nullable_weak_transfer_source_is_owned(right))
-            {
-                return Err(malformed_mir(
-                    "nullable weak coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_weak_reference_expression(program, function, left)?;
-            validate_nullable_weak_reference_expression(program, function, right)
         }
         mir::NullableWeakReferenceExpression::DictionaryGet {
             collection,
@@ -8997,25 +8917,6 @@ fn validate_writable_shared_reference_expression(
             }
             validate_writable_shared_reference_expression(program, function, value)
         }
-        mir::WritableSharedReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != payload || right.payload() != payload {
-                return Err(malformed_mir(
-                    "writable shared coalesce changes payload type",
-                ));
-            }
-            if *transfer && (!left.owned_temporary() || !right.owned_temporary()) {
-                return Err(malformed_mir(
-                    "writable shared coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_writable_shared_reference_expression(program, function, left)?;
-            validate_writable_shared_reference_expression(program, function, right)
-        }
         mir::WritableSharedReferenceExpression::CollectionIndex {
             collection,
             index,
@@ -9107,23 +9008,6 @@ fn validate_writable_weak_reference_expression(
                 return Err(malformed_mir("writable weak creation changes payload type"));
             }
             validate_writable_shared_reference_expression(program, function, value)
-        }
-        mir::WritableWeakReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != payload || right.payload() != payload {
-                return Err(malformed_mir("writable weak coalesce changes payload type"));
-            }
-            if *transfer && (!left.owned_temporary() || !right.owned_temporary()) {
-                return Err(malformed_mir(
-                    "writable weak coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_writable_weak_reference_expression(program, function, left)?;
-            validate_writable_weak_reference_expression(program, function, right)
         }
         mir::WritableWeakReferenceExpression::CollectionIndex {
             collection,
@@ -9223,25 +9107,6 @@ fn validate_nullable_writable_shared_reference_expression(
             }
             validate_nullable_writable_weak_reference_expression(program, function, value)
         }
-        mir::NullableWritableSharedReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != payload || right.payload() != payload {
-                return Err(malformed_mir(
-                    "nullable writable shared coalesce changes payload type",
-                ));
-            }
-            if *transfer && (!left.owned_temporary() || !right.owned_temporary()) {
-                return Err(malformed_mir(
-                    "nullable writable shared coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_writable_shared_reference_expression(program, function, left)?;
-            validate_nullable_writable_shared_reference_expression(program, function, right)
-        }
         mir::NullableWritableSharedReferenceExpression::DictionaryGet {
             collection,
             key,
@@ -9326,25 +9191,6 @@ fn validate_nullable_writable_weak_reference_expression(
                 ));
             }
             validate_nullable_writable_shared_reference_expression(program, function, value)
-        }
-        mir::NullableWritableWeakReferenceExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            if left.payload() != payload || right.payload() != payload {
-                return Err(malformed_mir(
-                    "nullable writable weak coalesce changes payload type",
-                ));
-            }
-            if *transfer && (!left.owned_temporary() || !right.owned_temporary()) {
-                return Err(malformed_mir(
-                    "nullable writable weak coalesce operands must transfer owned handles",
-                ));
-            }
-            validate_nullable_writable_weak_reference_expression(program, function, left)?;
-            validate_nullable_writable_weak_reference_expression(program, function, right)
         }
         mir::NullableWritableWeakReferenceExpression::DictionaryGet {
             collection,
@@ -11834,21 +11680,6 @@ fn infer_shared_return_borrow(
             return_borrow: Some(borrow),
             ..
         } => infer_borrowed_rvalue_source(program, function, trace, callee, args, borrow),
-        Operation::Coalesce { left, right, .. } => {
-            let left_null = matches!(left.operation(), Operation::Null);
-            let right_null = matches!(right.operation(), Operation::Null);
-            let left = infer_shared_return_borrow(program, function, trace, left)?;
-            let right = infer_shared_return_borrow(program, function, trace, right)?;
-            match (left, right, left_null, right_null) {
-                (Some(borrow), None, _, true) | (None, Some(borrow), true, _) => Ok(Some(borrow)),
-                (Some(mut left), Some(right), _, _) if left.source == right.source => {
-                    left.writable &= right.writable;
-                    Ok(Some(left))
-                }
-                (None, None, _, _) => Ok(None),
-                _ => Err(malformed_mir("shared coalesce mixes return ownership")),
-            }
-        }
         Operation::New { .. }
         | Operation::Null
         | Operation::Runtime { .. }
@@ -14044,15 +13875,6 @@ fn collect_shared_handle_local_accesses<'a>(
             accesses.begin_call();
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(function, args, Some(span));
-        }
-        O::Coalesce { left, right, .. } => {
-            collect_shared_handle_local_accesses(left, accesses);
-            accesses.conditional(
-                shared_handle_presence(left).map(|present| !present),
-                |accesses| {
-                    collect_shared_handle_local_accesses(right, accesses);
-                },
-            );
         }
         O::Index {
             collection,
@@ -17452,6 +17274,24 @@ fn rvalue_reads_collection_value_at(
                 ..
             },
         )
+        | mir::Rvalue::SharedReferenceAccess(
+            mir::SharedReferenceAccessExpression::CollectionIndex {
+                collection,
+                index,
+                positional,
+                remove,
+                ..
+            },
+        )
+        | mir::Rvalue::NullableSharedReferenceAccess(
+            mir::NullableSharedReferenceAccessExpression::CollectionIndex {
+                collection,
+                index,
+                positional,
+                remove,
+                ..
+            },
+        )
         | mir::Rvalue::WritableWeakReference(
             mir::WritableWeakReferenceExpression::CollectionIndex {
                 collection,
@@ -17594,6 +17434,22 @@ fn rvalue_reads_collection_value_at(
             access,
             ..
         })
+        | mir::Rvalue::NullableWritableSharedReference(
+            mir::NullableWritableSharedReferenceExpression::DictionaryGet {
+                collection,
+                key,
+                access,
+                ..
+            },
+        )
+        | mir::Rvalue::NullableWritableWeakReference(
+            mir::NullableWritableWeakReferenceExpression::DictionaryGet {
+                collection,
+                key,
+                access,
+                ..
+            },
+        )
         | mir::Rvalue::NullableForeignAggregate(
             mir::NullableForeignAggregateExpression::CollectionGet {
                 collection,
@@ -19883,18 +19739,6 @@ fn nullable_mixed_expression_presence(value: &mir::NullableMixedExpression) -> O
     }
 }
 
-fn shared_handle_presence(value: crate::native_shared::Expression<'_>) -> Option<bool> {
-    use crate::native_shared::Operation;
-    match value.operation() {
-        Operation::Null => Some(false),
-        Operation::Present(_) => Some(true),
-        Operation::Coalesce { left, right, .. } => {
-            coalesced_presence(shared_handle_presence(left), shared_handle_presence(right))
-        }
-        _ => None,
-    }
-}
-
 fn apply_nullable_presence_condition(
     condition: &mir::BoolExpression,
     when_true: bool,
@@ -21901,10 +21745,6 @@ fn writable_shared_reference_observes_property(
         mir::WritableSharedReferenceExpression::Share { value, .. } => {
             writable_shared_reference_observes_property(value, receiver, property)
         }
-        mir::WritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_shared_reference_observes_property(left, receiver, property)
-                || writable_shared_reference_observes_property(right, receiver, property)
-        }
         mir::WritableSharedReferenceExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
         }
@@ -21929,10 +21769,6 @@ fn writable_weak_reference_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::WritableWeakReferenceExpression::Create { value, .. } => {
             writable_shared_reference_observes_property(value, receiver, property)
-        }
-        mir::WritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_weak_reference_observes_property(left, receiver, property)
-                || writable_weak_reference_observes_property(right, receiver, property)
         }
         mir::WritableWeakReferenceExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
@@ -21968,10 +21804,6 @@ fn nullable_writable_shared_reference_observes_property(
         mir::NullableWritableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
             nullable_writable_weak_reference_observes_property(value, receiver, property)
         }
-        mir::NullableWritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_shared_reference_observes_property(left, receiver, property)
-                || nullable_writable_shared_reference_observes_property(right, receiver, property)
-        }
         mir::NullableWritableSharedReferenceExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
         }
@@ -21999,10 +21831,6 @@ fn nullable_writable_weak_reference_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::NullableWritableWeakReferenceExpression::NullSafeCreate { value, .. } => {
             nullable_writable_shared_reference_observes_property(value, receiver, property)
-        }
-        mir::NullableWritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_weak_reference_observes_property(left, receiver, property)
-                || nullable_writable_weak_reference_observes_property(right, receiver, property)
         }
         mir::NullableWritableWeakReferenceExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
@@ -22088,10 +21916,6 @@ fn shared_reference_observes_property(
         mir::SharedReferenceExpression::Share { value, .. } => {
             shared_reference_observes_property(value, receiver, property)
         }
-        mir::SharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_shared_reference_observes_property(left, receiver, property)
-                || shared_reference_observes_property(right, receiver, property)
-        }
         mir::SharedReferenceExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
         }
@@ -22116,10 +21940,6 @@ fn weak_reference_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::WeakReferenceExpression::Create { value, .. } => {
             shared_reference_observes_property(value, receiver, property)
-        }
-        mir::WeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_weak_reference_observes_property(left, receiver, property)
-                || weak_reference_observes_property(right, receiver, property)
         }
         mir::WeakReferenceExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
@@ -22155,10 +21975,6 @@ fn nullable_shared_reference_observes_property(
         mir::NullableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
             nullable_weak_reference_observes_property(value, receiver, property)
         }
-        mir::NullableSharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_shared_reference_observes_property(left, receiver, property)
-                || nullable_shared_reference_observes_property(right, receiver, property)
-        }
         mir::NullableSharedReferenceExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
         }
@@ -22189,10 +22005,6 @@ fn nullable_weak_reference_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::NullableWeakReferenceExpression::NullSafeCreate { value, .. } => {
             nullable_shared_reference_observes_property(value, receiver, property)
-        }
-        mir::NullableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_weak_reference_observes_property(left, receiver, property)
-                || nullable_weak_reference_observes_property(right, receiver, property)
         }
         mir::NullableWeakReferenceExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
@@ -23241,7 +23053,12 @@ fn validate_call_args_for_params(
     for (index, (argument, parameter)) in args.iter().zip(params).enumerate() {
         let parameter_definition = local_in(callee, *parameter)?;
         let parameter_type = parameter_definition.ty;
-        if parameter_definition.writable {
+        let promoted_transfer = promoted_transfers.is_some_and(|indices| indices.contains(&index));
+        // `take writable` gives the argument to a writable property (Decision
+        // 0083). Only a borrow needs the caller's value to be writable.
+        let borrows_writable =
+            parameter_definition.writable && !parameter_definition.owned && !promoted_transfer;
+        if borrows_writable {
             require_writable_collection_argument(program, caller, argument)?;
         }
         if byte_regions::kind(parameter_type).is_some() {
@@ -23289,7 +23106,6 @@ fn validate_call_args_for_params(
                 | mir::Type::Interface(_)
                 | mir::Type::NullableInterface(_)
         );
-        let promoted_transfer = promoted_transfers.is_some_and(|indices| indices.contains(&index));
         require_tracked_interface_argument(
             argument,
             parameter_definition.owned || promoted_transfer,
@@ -23303,7 +23119,7 @@ fn validate_call_args_for_params(
                     "owning interface parameter receives a borrowed view",
                 ));
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_interface_argument(program, caller, argument)?;
             }
         }
@@ -23338,7 +23154,7 @@ fn validate_call_args_for_params(
             {
                 require_owned_synthetic_argument_temp(caller, *local, &callee.name, index + 1)?;
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_class_expression(
                     program,
                     caller,
@@ -23363,7 +23179,7 @@ fn validate_call_args_for_params(
             {
                 require_owned_synthetic_argument_temp(caller, *local, &callee.name, index + 1)?;
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_nullable_class_expression(
                     program,
                     caller,
@@ -23918,11 +23734,6 @@ fn escaping_shared_local_borrows(
             ),
             None => Ok(Vec::new()),
         },
-        Operation::Coalesce { left, right, .. } => {
-            let mut locals = escaping_shared_local_borrows(program, left)?;
-            extend_unique_locals(&mut locals, escaping_shared_local_borrows(program, right)?);
-            Ok(locals)
-        }
         Operation::New { .. } | Operation::Null | Operation::Runtime { .. } => Ok(Vec::new()),
     }
 }
@@ -25397,20 +25208,6 @@ fn validate_nullable_scalar_expression(
             Err(malformed_mir("nullable scalar wraps another scalar type"))
         }
     }
-}
-
-fn nullable_shared_transfer_source_is_owned(
-    expression: &mir::NullableSharedReferenceExpression,
-) -> bool {
-    matches!(expression, mir::NullableSharedReferenceExpression::Null(_))
-        || expression.owned_temporary().is_some()
-}
-
-fn nullable_weak_transfer_source_is_owned(
-    expression: &mir::NullableWeakReferenceExpression,
-) -> bool {
-    matches!(expression, mir::NullableWeakReferenceExpression::Null(_))
-        || expression.owned_temporary().is_some()
 }
 
 fn validate_nullable_class_expression(

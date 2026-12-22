@@ -1,0 +1,68 @@
+// Assignments through a shared access object read other properties of the
+// same object, and the destination itself, before they store.
+class Label
+{
+    function __construct(writable string $text) {}
+}
+
+class Counter
+{
+    writable int $value = 1;
+    writable int $step = 4;
+    writable string $name = "count";
+    writable Label $label = new Label("a");
+}
+
+class Session
+{
+    function __construct(take writable WritableSharedReferenceAccess<Counter> $counter) {}
+
+    writable function advance(): int
+    {
+        $this->counter->value = $this->counter->value + $this->counter->step;
+        return $this->counter->value;
+    }
+}
+
+function double(int $value): int
+{
+    return $value * 2;
+}
+
+function lease(
+    writable WritableSharedReferenceAccess<Counter> $current,
+    take WritableSharedReferenceAccess<Counter> $next,
+): void {
+    $current = $next;
+}
+
+function main(): void
+{
+    let $first = new WritableSharedReference(new Counter());
+    {
+        let writable $access = $first->acquireWritableAccess();
+        $access->value = $access->value + 1;
+        $access->value = ($access->value + $access->step) % 5;
+        $access->step = $access->value;
+        $access->value = double($access->value) + $access->step;
+        $access->name = $access->name . ":" . $access->label->text;
+        $access->label->text = $access->label->text . "{$access->value}";
+        for (let writable $index = 0; $index < 4; $index++) {
+            $access->value = ($access->value + ($index * 3) - $index) % 7;
+        }
+        echo "{$access->value} {$access->step} {$access->name} {$access->label->text}\n";
+    }
+
+    let $second = new WritableSharedReference(new Counter());
+    let writable $access = $first->acquireWritableAccess();
+    $access->value = $access->value + 10;
+    lease($access, $second->acquireWritableAccess());
+    $access->value = $access->value + 100;
+    let $read = $first->acquireReadonlyAccess();
+    echo "{$read->value} {$access->value}\n";
+
+    let $third = new WritableSharedReference(new Counter());
+    let writable $session = new Session($third->acquireWritableAccess());
+    $session->advance();
+    echo "{$session->advance()}\n";
+}

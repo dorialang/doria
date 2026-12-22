@@ -605,7 +605,6 @@ fn forwarded(value: &mir::Rvalue) -> bool {
             value.operation(),
             crate::native_shared::Operation::Present(_)
                 | crate::native_shared::Operation::Call { .. }
-                | crate::native_shared::Operation::Coalesce { .. }
         );
     }
     matches!(

@@ -1,0 +1,88 @@
+// `take writable` on a promoted parameter gives the argument to a new
+// property that can change, whatever kind of value it owns.
+interface Shape
+{
+    function area(): int;
+}
+
+class Square implements Shape
+{
+    function __construct(writable int $side) {}
+    function area(): int { return $this->side * $this->side; }
+}
+
+class Strip implements Shape
+{
+    function __construct(int $length) {}
+    function area(): int { return $this->length; }
+}
+
+enum Fill
+{
+    case Solid(Square $sample);
+    case Empty;
+}
+
+class Holder<T>
+{
+    function __construct(take writable T $value) {}
+}
+
+class Drawing
+{
+    function __construct(
+        take writable Square $square,
+        take writable ?Square $spare,
+        take writable Shape $shape,
+        take writable mixed $tag,
+        take writable List<Square> $squares,
+        take writable Fill $fill,
+        take writable function(int): int $scale,
+    ) {}
+
+    writable function grow(): void
+    {
+        $this->square->side += 1;
+        $this->spare = new Square(5);
+        $this->shape = new Strip(7);
+        $this->tag = "large";
+        $this->squares->add(new Square(6));
+        $this->fill = Fill::Empty;
+        $this->scale = fn(int $value) => $value * 10;
+    }
+
+    function show(): void
+    {
+        let $spare = $this->spare?->side ?? 0;
+        let $tag = $this->tag is string ? "text" : "number";
+        let $filled = match ($this->fill) {
+            Fill::Solid($sample) => $sample->side,
+            Fill::Empty => 0,
+        };
+        let $scaled = ($this->scale)(3);
+        echo "{$this->square->side} {$spare} {$this->shape->area()} {$tag} {$this->squares->count} {$filled} {$scaled}\n";
+    }
+}
+
+function main(): void
+{
+    let $kept = new Square(2);
+    let writable $drawing = new Drawing(
+        $kept,
+        null,
+        new Square(3),
+        4,
+        [new Square(1)],
+        Fill::Solid(new Square(9)),
+        fn(int $value) => $value + 1,
+    );
+    $drawing->show();
+    $drawing->grow();
+    $drawing->show();
+
+    let writable $holder = new Holder<Square>(new Square(8));
+    $holder->value->side += 1;
+    echo "{$holder->value->area()}\n";
+    $holder->value = new Square(1);
+    echo "{$holder->value->area()}\n";
+}

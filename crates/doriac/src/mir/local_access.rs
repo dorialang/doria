@@ -1678,10 +1678,6 @@ impl Walker<'_, '_> {
             SharedReferenceExpression::Property { object, .. } => self.read(*object),
             SharedReferenceExpression::Call { function, args, .. } => self.call(*function, args),
             SharedReferenceExpression::Share { value, .. } => self.shared(value),
-            SharedReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_shared(left);
-                self.shared(right);
-            }
             SharedReferenceExpression::CollectionIndex {
                 collection,
                 index,
@@ -1705,10 +1701,6 @@ impl Walker<'_, '_> {
             WeakReferenceExpression::Property { object, .. } => self.read(*object),
             WeakReferenceExpression::Call { function, args, .. } => self.call(*function, args),
             WeakReferenceExpression::Create { value, .. } => self.shared(value),
-            WeakReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_weak(left);
-                self.weak(right);
-            }
             WeakReferenceExpression::CollectionIndex {
                 collection,
                 index,
@@ -1738,10 +1730,6 @@ impl Walker<'_, '_> {
             }
             NullableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
                 self.nullable_weak(value)
-            }
-            NullableSharedReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_shared(left);
-                self.nullable_shared(right);
             }
             NullableSharedReferenceExpression::DictionaryGet {
                 collection, key, ..
@@ -1774,10 +1762,6 @@ impl Walker<'_, '_> {
             }
             NullableWeakReferenceExpression::NullSafeCreate { value, .. } => {
                 self.nullable_shared(value)
-            }
-            NullableWeakReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_weak(left);
-                self.nullable_weak(right);
             }
             NullableWeakReferenceExpression::DictionaryGet {
                 collection, key, ..
@@ -1813,10 +1797,6 @@ impl Walker<'_, '_> {
                 self.call(*function, args)
             }
             WritableSharedReferenceExpression::Share { value, .. } => self.writable_shared(value),
-            WritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_writable_shared(left);
-                self.writable_shared(right);
-            }
             WritableSharedReferenceExpression::CollectionIndex {
                 collection,
                 index,
@@ -1842,10 +1822,6 @@ impl Walker<'_, '_> {
                 self.call(*function, args)
             }
             WritableWeakReferenceExpression::Create { value, .. } => self.writable_shared(value),
-            WritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_writable_weak(left);
-                self.writable_weak(right);
-            }
             WritableWeakReferenceExpression::CollectionIndex {
                 collection,
                 index,
@@ -1880,10 +1856,6 @@ impl Walker<'_, '_> {
             NullableWritableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
                 self.nullable_writable_weak(value)
             }
-            NullableWritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_writable_shared(left);
-                self.nullable_writable_shared(right);
-            }
             NullableWritableSharedReferenceExpression::DictionaryGet {
                 collection, key, ..
             } => {
@@ -1906,10 +1878,6 @@ impl Walker<'_, '_> {
             }
             NullableWritableWeakReferenceExpression::NullSafeCreate { value, .. } => {
                 self.nullable_writable_shared(value)
-            }
-            NullableWritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-                self.nullable_writable_weak(left);
-                self.nullable_writable_weak(right);
             }
             NullableWritableWeakReferenceExpression::DictionaryGet {
                 collection, key, ..

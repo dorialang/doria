@@ -105,6 +105,7 @@ foreach ([
     'main_stage25a_referenced_value_collision',
     'main_stage25a_shared_stress',
     'main_stage25a_weak_cycle',
+    'main_stage25a_weak_owner',
     'main_stage25a_writable_shared_domains',
 ] as $fixture) {
     if (!str_contains($parity, $fixture)) {

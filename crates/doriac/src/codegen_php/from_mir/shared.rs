@@ -102,11 +102,6 @@ impl Walk<'_, '_> {
                 let value = self.shared_reference(value)?;
                 Ok(format!("{value}->share({})", self.handle_site()))
             }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_shared_reference(left)?;
-                let right = self.shared_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             E::CollectionIndex {
                 index_span,
                 collection,
@@ -150,11 +145,6 @@ impl Walk<'_, '_> {
                 let value = self.writable_shared_reference(value)?;
                 Ok(format!("{value}->share({})", self.handle_site()))
             }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_writable_shared_reference(left)?;
-                let right = self.writable_shared_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             E::CollectionIndex {
                 index_span,
                 collection,
@@ -193,11 +183,6 @@ impl Walk<'_, '_> {
             E::Create { value, .. } => {
                 let value = self.shared_reference(value)?;
                 Ok(format!("{value}->weak({})", self.handle_site()))
-            }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_weak_reference(left)?;
-                let right = self.weak_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
             }
             E::CollectionIndex {
                 index_span,
@@ -240,11 +225,6 @@ impl Walk<'_, '_> {
             E::Create { value, .. } => {
                 let value = self.writable_shared_reference(value)?;
                 Ok(format!("{value}->weak({})", self.handle_site()))
-            }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_writable_weak_reference(left)?;
-                let right = self.writable_weak_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
             }
             E::CollectionIndex {
                 index_span,
@@ -294,11 +274,6 @@ impl Walk<'_, '_> {
             E::NullSafeAcquire { value, .. } => {
                 let value = self.nullable_weak_reference(value)?;
                 Ok(format!("{value}?->acquire({})", self.handle_site()))
-            }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_shared_reference(left)?;
-                let right = self.nullable_shared_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
             }
             E::DictionaryGet {
                 index_span,
@@ -361,11 +336,6 @@ impl Walk<'_, '_> {
                 let value = self.nullable_writable_weak_reference(value)?;
                 Ok(format!("{value}?->acquire({})", self.handle_site()))
             }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_writable_shared_reference(left)?;
-                let right = self.nullable_writable_shared_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             E::DictionaryGet {
                 index_span,
                 collection,
@@ -404,11 +374,6 @@ impl Walk<'_, '_> {
             E::NullSafeCreate { value, .. } => {
                 let value = self.nullable_shared_reference(value)?;
                 Ok(format!("{value}?->weak({})", self.handle_site()))
-            }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_weak_reference(left)?;
-                let right = self.nullable_weak_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
             }
             E::DictionaryGet {
                 index_span,
@@ -462,11 +427,6 @@ impl Walk<'_, '_> {
             E::NullSafeCreate { value, .. } => {
                 let value = self.nullable_writable_shared_reference(value)?;
                 Ok(format!("{value}?->weak({})", self.handle_site()))
-            }
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_writable_weak_reference(left)?;
-                let right = self.nullable_writable_weak_reference(right)?;
-                Ok(format!("({left} ?? {right})"))
             }
             E::DictionaryGet {
                 index_span,

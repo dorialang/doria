@@ -4554,12 +4554,6 @@ pub enum SharedReferenceExpression {
         payload: SharedPayload,
         value: Box<SharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableSharedReferenceExpression>,
-        right: Box<SharedReferenceExpression>,
-        transfer: bool,
-    },
     CollectionIndex {
         index_span: Span,
         payload: SharedPayload,
@@ -4580,7 +4574,6 @@ impl SharedReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::Share { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
         }
     }
@@ -4588,13 +4581,6 @@ impl SharedReferenceExpression {
     pub const fn owned_temporary(&self) -> Option<OwnedSharedTemporary> {
         match self {
             Self::New { .. } | Self::Share { .. } => Some(OwnedSharedTemporary::Strong),
-            Self::Coalesce { transfer, .. } => {
-                if *transfer {
-                    Some(OwnedSharedTemporary::Strong)
-                } else {
-                    None
-                }
-            }
             Self::Local { transfer, .. } | Self::NullableLocalAssumeNonNull { transfer, .. } => {
                 if *transfer {
                     Some(OwnedSharedTemporary::Strong)
@@ -4655,12 +4641,6 @@ pub enum WeakReferenceExpression {
         payload: SharedPayload,
         value: Box<SharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWeakReferenceExpression>,
-        right: Box<WeakReferenceExpression>,
-        transfer: bool,
-    },
     CollectionIndex {
         index_span: Span,
         payload: SharedPayload,
@@ -4680,7 +4660,6 @@ impl WeakReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::Create { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
         }
     }
@@ -4688,13 +4667,6 @@ impl WeakReferenceExpression {
     pub const fn owned_temporary(&self) -> Option<OwnedSharedTemporary> {
         match self {
             Self::Create { .. } => Some(OwnedSharedTemporary::Weak),
-            Self::Coalesce { transfer, .. } => {
-                if *transfer {
-                    Some(OwnedSharedTemporary::Weak)
-                } else {
-                    None
-                }
-            }
             Self::Local { transfer, .. } | Self::NullableLocalAssumeNonNull { transfer, .. } => {
                 if *transfer {
                     Some(OwnedSharedTemporary::Weak)
@@ -4760,12 +4732,6 @@ pub enum NullableSharedReferenceExpression {
         payload: SharedPayload,
         value: Box<NullableWeakReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableSharedReferenceExpression>,
-        right: Box<NullableSharedReferenceExpression>,
-        transfer: bool,
-    },
     DictionaryGet {
         index_span: Span,
         payload: SharedPayload,
@@ -4795,7 +4761,6 @@ impl NullableSharedReferenceExpression {
             | Self::Acquire { payload, .. }
             | Self::NullSafeShare { payload, .. }
             | Self::NullSafeAcquire { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::DictionaryGet { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
             Self::Shared(value) => value.payload(),
@@ -4828,13 +4793,6 @@ impl NullableSharedReferenceExpression {
             Self::Acquire { .. } => Some(OwnedSharedTemporary::Strong),
             Self::NullSafeShare { .. } | Self::NullSafeAcquire { .. } => {
                 Some(OwnedSharedTemporary::Strong)
-            }
-            Self::Coalesce { transfer, .. } => {
-                if *transfer {
-                    Some(OwnedSharedTemporary::Strong)
-                } else {
-                    None
-                }
             }
             Self::DictionaryGet { access, .. } => {
                 if access.removes_element() {
@@ -4880,12 +4838,6 @@ pub enum NullableWeakReferenceExpression {
         payload: SharedPayload,
         value: Box<NullableSharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWeakReferenceExpression>,
-        right: Box<NullableWeakReferenceExpression>,
-        transfer: bool,
-    },
     DictionaryGet {
         index_span: Span,
         payload: SharedPayload,
@@ -4913,7 +4865,6 @@ impl NullableWeakReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::NullSafeCreate { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::DictionaryGet { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
             Self::Weak(value) => value.payload(),
@@ -4944,13 +4895,6 @@ impl NullableWeakReferenceExpression {
                 }
             }
             Self::NullSafeCreate { .. } => Some(OwnedSharedTemporary::Weak),
-            Self::Coalesce { transfer, .. } => {
-                if *transfer {
-                    Some(OwnedSharedTemporary::Weak)
-                } else {
-                    None
-                }
-            }
             Self::DictionaryGet { access, .. } => {
                 if access.removes_element() {
                     Some(OwnedSharedTemporary::Weak)
@@ -5002,12 +4946,6 @@ pub enum WritableSharedReferenceExpression {
         payload: SharedPayload,
         value: Box<WritableSharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWritableSharedReferenceExpression>,
-        right: Box<WritableSharedReferenceExpression>,
-        transfer: bool,
-    },
     CollectionIndex {
         index_span: Span,
         payload: SharedPayload,
@@ -5028,7 +4966,6 @@ impl WritableSharedReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::Share { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
         }
     }
@@ -5036,9 +4973,9 @@ impl WritableSharedReferenceExpression {
     pub const fn owned_temporary(&self) -> bool {
         match self {
             Self::New { .. } | Self::Share { .. } => true,
-            Self::Local { transfer, .. }
-            | Self::NullableLocalAssumeNonNull { transfer, .. }
-            | Self::Coalesce { transfer, .. } => *transfer,
+            Self::Local { transfer, .. } | Self::NullableLocalAssumeNonNull { transfer, .. } => {
+                *transfer
+            }
             Self::Call { return_borrow, .. } => !matches!(
                 return_borrow,
                 Some(ReturnBorrow {
@@ -5080,12 +5017,6 @@ pub enum WritableWeakReferenceExpression {
         payload: SharedPayload,
         value: Box<WritableSharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWritableWeakReferenceExpression>,
-        right: Box<WritableWeakReferenceExpression>,
-        transfer: bool,
-    },
     CollectionIndex {
         index_span: Span,
         payload: SharedPayload,
@@ -5105,7 +5036,6 @@ impl WritableWeakReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::Create { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::CollectionIndex { payload, .. } => *payload,
         }
     }
@@ -5113,9 +5043,9 @@ impl WritableWeakReferenceExpression {
     pub const fn owned_temporary(&self) -> bool {
         match self {
             Self::Create { .. } => true,
-            Self::Local { transfer, .. }
-            | Self::NullableLocalAssumeNonNull { transfer, .. }
-            | Self::Coalesce { transfer, .. } => *transfer,
+            Self::Local { transfer, .. } | Self::NullableLocalAssumeNonNull { transfer, .. } => {
+                *transfer
+            }
             Self::Call { return_borrow, .. } => !matches!(
                 return_borrow,
                 Some(ReturnBorrow {
@@ -5162,12 +5092,6 @@ pub enum NullableWritableSharedReferenceExpression {
         payload: SharedPayload,
         value: Box<NullableWritableWeakReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWritableSharedReferenceExpression>,
-        right: Box<NullableWritableSharedReferenceExpression>,
-        transfer: bool,
-    },
     DictionaryGet {
         index_span: Span,
         payload: SharedPayload,
@@ -5188,7 +5112,6 @@ impl NullableWritableSharedReferenceExpression {
             | Self::Acquire { payload, .. }
             | Self::NullSafeShare { payload, .. }
             | Self::NullSafeAcquire { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::DictionaryGet { payload, .. } => *payload,
             Self::Strong(value) => value.payload(),
         }
@@ -5197,7 +5120,7 @@ impl NullableWritableSharedReferenceExpression {
     pub const fn owned_temporary(&self) -> bool {
         match self {
             Self::Strong(value) => value.owned_temporary(),
-            Self::Local { transfer, .. } | Self::Coalesce { transfer, .. } => *transfer,
+            Self::Local { transfer, .. } => *transfer,
             Self::Call { return_borrow, .. } => !matches!(
                 return_borrow,
                 Some(ReturnBorrow {
@@ -5239,12 +5162,6 @@ pub enum NullableWritableWeakReferenceExpression {
         payload: SharedPayload,
         value: Box<NullableWritableSharedReferenceExpression>,
     },
-    Coalesce {
-        payload: SharedPayload,
-        left: Box<NullableWritableWeakReferenceExpression>,
-        right: Box<NullableWritableWeakReferenceExpression>,
-        transfer: bool,
-    },
     DictionaryGet {
         index_span: Span,
         payload: SharedPayload,
@@ -5263,7 +5180,6 @@ impl NullableWritableWeakReferenceExpression {
             | Self::Property { payload, .. }
             | Self::Call { payload, .. }
             | Self::NullSafeCreate { payload, .. }
-            | Self::Coalesce { payload, .. }
             | Self::DictionaryGet { payload, .. } => *payload,
             Self::Weak(value) => value.payload(),
         }
@@ -5272,7 +5188,7 @@ impl NullableWritableWeakReferenceExpression {
     pub const fn owned_temporary(&self) -> bool {
         match self {
             Self::Weak(value) => value.owned_temporary(),
-            Self::Local { transfer, .. } | Self::Coalesce { transfer, .. } => *transfer,
+            Self::Local { transfer, .. } => *transfer,
             Self::Call { return_borrow, .. } => !matches!(
                 return_borrow,
                 Some(ReturnBorrow {
@@ -9456,1222 +9372,6 @@ impl UnsafeRegionExitKind {
         }
     }
 }
-pub(crate) fn class_temporary_capacity(function: &Function) -> usize {
-    function
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .statements
-                .iter()
-                .map(statement_class_temporary_capacity)
-                .sum::<usize>()
-                + terminator_class_temporary_capacity(&block.terminator)
-        })
-        .sum()
-}
-
-fn statement_class_temporary_capacity(statement: &Statement) -> usize {
-    match statement {
-        Statement::SetDiagnosticSite { .. } => 0,
-        Statement::CompletePendingRequest { .. } => 0,
-        Statement::CoreCollection { .. } => 0,
-        Statement::AssignLocal { value, .. }
-        | Statement::AssignLocalGroup { value, .. }
-        | Statement::AssignProperty { value, .. }
-        | Statement::AssignStatic { value, .. } => rvalue_class_temporary_capacity(value),
-        Statement::CollectionAdd { value, .. } => rvalue_class_temporary_capacity(value),
-        Statement::CollectionSet { key, value, .. } => {
-            rvalue_class_temporary_capacity(key) + rvalue_class_temporary_capacity(value)
-        }
-        Statement::AssignRegionIndex { index, value, .. }
-        | Statement::AssignCollectionIndex { index, value, .. } => {
-            rvalue_class_temporary_capacity(index) + rvalue_class_temporary_capacity(value)
-        }
-        Statement::CopyWithinByteRegion {
-            offset,
-            length,
-            destination,
-            ..
-        } => {
-            rvalue_class_temporary_capacity(offset)
-                + rvalue_class_temporary_capacity(length)
-                + rvalue_class_temporary_capacity(destination)
-        }
-        Statement::EndBorrow { .. }
-        | Statement::AdvanceCollectionIterator { .. }
-        | Statement::EchoStringLiteral(_)
-        | Statement::BindClosureEnvironment { .. }
-        | Statement::BindPayloadEnumFields { .. }
-        | Statement::MatchResultPlan { .. }
-        | Statement::ControlFlowPlan(_)
-        | Statement::DropClass { .. }
-        | Statement::CleanupConstructorPhase { .. }
-        | Statement::DropSharedReference { .. }
-        | Statement::DropWeakReference { .. }
-        | Statement::DropWritableSharedReference { .. }
-        | Statement::DropWritableWeakReference { .. }
-        | Statement::DropSharedReferenceAccess { .. }
-        | Statement::DropString { .. }
-        | Statement::DropMixed { .. }
-        | Statement::EnsureErrorOrigin { .. }
-        | Statement::ExtractErrorObject { .. }
-        | Statement::TakeProperty { .. }
-        | Statement::DropError { .. }
-        | Statement::DropPayloadEnum { .. }
-        | Statement::DropInlineValue { .. }
-        | Statement::CollectionClear { .. }
-        | Statement::DropCollection { .. }
-        | Statement::DropFunction { .. } => 0,
-        Statement::ForeignCall { .. }
-        | Statement::HostRecord { .. }
-        | Statement::RegionSlot { .. }
-        | Statement::CallHost { .. } => 0,
-        Statement::ForeignField { access, .. } => match access {
-            ForeignFieldAccess::Read { .. } | ForeignFieldAccess::Region { .. } => 0,
-            ForeignFieldAccess::Write { value, .. } => rvalue_class_temporary_capacity(value),
-        },
-        Statement::Pointer { operation, .. } => match operation {
-            PointerOperation::Write { value, .. } | PointerOperation::CreateHandle { value } => {
-                rvalue_class_temporary_capacity(value)
-            }
-            PointerOperation::Offset { count, .. } => integer_class_temporary_capacity(count),
-            PointerOperation::FromAddress { address } => integer_class_temporary_capacity(address),
-            PointerOperation::ForeignRange { length, .. } => {
-                integer_class_temporary_capacity(length)
-            }
-            PointerOperation::Read { .. }
-            | PointerOperation::Address { .. }
-            | PointerOperation::AddressOf { .. }
-            | PointerOperation::RegionData { .. }
-            | PointerOperation::ForeignStringData { .. }
-            | PointerOperation::ReadForeignString { .. }
-            | PointerOperation::CEntryAddress { .. }
-            | PointerOperation::FromHandle { .. } => 0,
-        },
-        Statement::EchoString(value) | Statement::WriteStderr(value) => {
-            string_class_temporary_capacity(value)
-        }
-        Statement::CallVoid { args, .. } | Statement::CallBorrowed { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        Statement::CallNullSafe { object, args, .. } => {
-            nullable_class_temporary_capacity(object)
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        Statement::Printf(format) => format_class_temporary_capacity(format),
-    }
-}
-
-fn terminator_class_temporary_capacity(terminator: &Terminator) -> usize {
-    match terminator {
-        Terminator::Return(value) => rvalue_class_temporary_capacity(value),
-        Terminator::Panic { message, .. } => string_class_temporary_capacity(message),
-        Terminator::Branch { condition, .. } => bool_class_temporary_capacity(condition),
-        Terminator::CheckedCall { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        Terminator::IndirectCall { callee, args, .. }
-        | Terminator::CheckedIndirectCall { callee, args, .. } => {
-            (match callee {
-                IndirectCallee::Closure(value) => function_class_temporary_capacity(value),
-                IndirectCallee::InterfaceMethod { .. } => 0,
-            }) + args
-                .iter()
-                .map(rvalue_class_temporary_capacity)
-                .sum::<usize>()
-        }
-        Terminator::CheckedConstruct {
-            properties, args, ..
-        } => {
-            properties
-                .iter()
-                .map(|property| match &property.source {
-                    PropertyValueSource::Expression(value) => {
-                        rvalue_class_temporary_capacity(value)
-                    }
-                    PropertyValueSource::ConstructorArgument(_)
-                    | PropertyValueSource::ConstructorBody => 0,
-                })
-                .sum::<usize>()
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        Terminator::CheckedIo { operation, .. } => checked_io_class_temporary_capacity(operation),
-        Terminator::CheckedDeadlineFromNow { .. }
-        | Terminator::CheckedCancellationRequest { .. } => 0,
-        Terminator::ErrorSwitch { .. } | Terminator::PropagateError { .. } => 0,
-        Terminator::ReturnVoid | Terminator::Unreachable | Terminator::Jump(_) => 0,
-    }
-}
-
-fn checked_io_class_temporary_capacity(operation: &CheckedIoOperation) -> usize {
-    match operation {
-        CheckedIoOperation::ObserveTransferGroup { .. } => 0,
-        CheckedIoOperation::ConfigureTransferPlan { .. }
-        | CheckedIoOperation::WatchTransferPlan { .. }
-        | CheckedIoOperation::BeginTransferGroup { .. }
-        | CheckedIoOperation::TransferGroupReadRegion { .. }
-        | CheckedIoOperation::ResubmitTransfer { .. }
-        | CheckedIoOperation::ResubmitWatch { .. }
-        | CheckedIoOperation::TransferPlanKey { .. } => 0,
-        CheckedIoOperation::NewReadinessSet { .. }
-        | CheckedIoOperation::RegisterReadinessStream { .. }
-        | CheckedIoOperation::UnregisterReadinessStream { .. }
-        | CheckedIoOperation::BorrowReadinessStream { .. }
-        | CheckedIoOperation::PendingRequestOutcome { .. } => 0,
-        CheckedIoOperation::OpenOwnedFile { path, .. } => string_class_temporary_capacity(path),
-        CheckedIoOperation::ReadOwnedFile { .. }
-        | CheckedIoOperation::WriteOwnedFile { .. }
-        | CheckedIoOperation::TransferStandardBytes { .. }
-        | CheckedIoOperation::PreparePendingFile { .. }
-        | CheckedIoOperation::PreparePendingStandard { .. }
-        | CheckedIoOperation::CloseOwnedFile { .. }
-        | CheckedIoOperation::ControlOwnedFile { .. }
-        | CheckedIoOperation::Process { .. } => 0,
-        CheckedIoOperation::ReadLine { prompt } => string_class_temporary_capacity(prompt),
-        CheckedIoOperation::ReadFile { path, .. } => string_class_temporary_capacity(path),
-        CheckedIoOperation::ReadStdinBytes => 0,
-        CheckedIoOperation::WriteFile { path, contents, .. } => {
-            string_class_temporary_capacity(path) + io_contents_class_temporary_capacity(contents)
-        }
-        CheckedIoOperation::WriteStream { contents, .. } => {
-            io_contents_class_temporary_capacity(contents)
-        }
-    }
-}
-
-fn io_contents_class_temporary_capacity(contents: &IoContents) -> usize {
-    match contents {
-        IoContents::String(value) => string_class_temporary_capacity(value),
-        IoContents::Format(value) => format_class_temporary_capacity(value),
-        IoContents::Bytes(_) => 0,
-    }
-}
-
-fn rvalue_class_temporary_capacity(value: &Rvalue) -> usize {
-    usize::from(value.owned_temporary_shared().is_some())
-        + usize::from(value.owned_temporary_payload_enum().is_some())
-        + usize::from(
-            value.mixed_ownership().has_shell() && value.transferred_owned_local().is_none(),
-        )
-        + match value {
-            Rvalue::Value(value) => value_class_temporary_capacity(value),
-            Rvalue::Region(value) => byte_region_class_temporary_capacity(value),
-            Rvalue::NullableRegion(value) => nullable_byte_region_class_temporary_capacity(value),
-            Rvalue::String(value) => string_class_temporary_capacity(value),
-            Rvalue::Mixed(value) => mixed_class_temporary_capacity(value),
-            Rvalue::NullableScalar(value) => nullable_scalar_class_temporary_capacity(value),
-            Rvalue::NullableString(value) => nullable_string_class_temporary_capacity(value),
-            Rvalue::NullableMixed(value) => nullable_mixed_class_temporary_capacity(value),
-            Rvalue::Interface(InterfaceExpression { value, .. }) => match value {
-                InterfaceValue::SharedPayload { .. }
-                | InterfaceValue::NewCollectionIterator { .. } => 0,
-                InterfaceValue::FromValue { value, .. } => rvalue_class_temporary_capacity(value),
-                InterfaceValue::Upcast { source, .. } => {
-                    rvalue_class_temporary_capacity(&Rvalue::Interface(*source.clone()))
-                }
-                InterfaceValue::FromClass { object, .. } => {
-                    class_expression_temporary_capacity(object)
-                }
-                InterfaceValue::FromNullableClass { object, .. } => {
-                    nullable_class_temporary_capacity(object)
-                }
-                InterfaceValue::Call { args, .. } => {
-                    args.iter().map(rvalue_class_temporary_capacity).sum()
-                }
-                InterfaceValue::NarrowedLocal { .. }
-                | InterfaceValue::Local { .. }
-                | InterfaceValue::NullableLocalAssumeNonNull { .. }
-                | InterfaceValue::Property { .. }
-                | InterfaceValue::CollectionIndex { .. } => 0,
-            },
-            Rvalue::NullableInterface(NullableInterfaceExpression { value, .. }) => match value {
-                NullableInterfaceValue::SharedPayload { .. } => 0,
-                NullableInterfaceValue::Upcast { source, .. } => {
-                    rvalue_class_temporary_capacity(&Rvalue::NullableInterface(*source.clone()))
-                }
-                NullableInterfaceValue::Present(value) => {
-                    rvalue_class_temporary_capacity(&Rvalue::error(value.clone()))
-                }
-                NullableInterfaceValue::Call { args, .. } => {
-                    args.iter().map(rvalue_class_temporary_capacity).sum()
-                }
-                NullableInterfaceValue::Null
-                | NullableInterfaceValue::Local { .. }
-                | NullableInterfaceValue::Property { .. }
-                | NullableInterfaceValue::DictionaryGet { .. }
-                | NullableInterfaceValue::CollectionIndex { .. } => 0,
-            },
-            Rvalue::Class(value) => class_expression_temporary_capacity(value),
-            Rvalue::NullableClass(value) => nullable_class_temporary_capacity(value),
-            Rvalue::SharedReference(value) => shared_class_temporary_capacity(value),
-            Rvalue::WeakReference(value) => weak_class_temporary_capacity(value),
-            Rvalue::NullableSharedReference(value) => {
-                nullable_shared_class_temporary_capacity(value)
-            }
-            Rvalue::NullableWeakReference(value) => nullable_weak_class_temporary_capacity(value),
-            Rvalue::WritableSharedReference(value) => match value {
-                WritableSharedReferenceExpression::New { value, .. } => {
-                    rvalue_class_temporary_capacity(value)
-                }
-                WritableSharedReferenceExpression::Call { args, .. } => {
-                    args.iter().map(rvalue_class_temporary_capacity).sum()
-                }
-                WritableSharedReferenceExpression::Share { value, .. } => {
-                    writable_shared_class_temporary_capacity(value)
-                }
-                WritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-                    nullable_writable_shared_class_temporary_capacity(left)
-                        + writable_shared_class_temporary_capacity(right)
-                }
-                WritableSharedReferenceExpression::CollectionIndex { index, .. } => {
-                    rvalue_class_temporary_capacity(index)
-                }
-                WritableSharedReferenceExpression::Local { .. }
-                | WritableSharedReferenceExpression::NullableLocalAssumeNonNull { .. }
-                | WritableSharedReferenceExpression::Property { .. } => 0,
-            },
-            Rvalue::WritableWeakReference(value) => match value {
-                WritableWeakReferenceExpression::Call { args, .. } => {
-                    args.iter().map(rvalue_class_temporary_capacity).sum()
-                }
-                WritableWeakReferenceExpression::Create { value, .. } => {
-                    writable_shared_class_temporary_capacity(value)
-                }
-                WritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-                    nullable_writable_weak_class_temporary_capacity(left)
-                        + writable_weak_class_temporary_capacity(right)
-                }
-                WritableWeakReferenceExpression::CollectionIndex { index, .. } => {
-                    rvalue_class_temporary_capacity(index)
-                }
-                WritableWeakReferenceExpression::Local { .. }
-                | WritableWeakReferenceExpression::NullableLocalAssumeNonNull { .. }
-                | WritableWeakReferenceExpression::Property { .. } => 0,
-            },
-            Rvalue::NullableWritableSharedReference(value) => {
-                nullable_writable_shared_class_temporary_capacity(value)
-            }
-            Rvalue::NullableWritableWeakReference(value) => {
-                nullable_writable_weak_class_temporary_capacity(value)
-            }
-            Rvalue::SharedReferenceAccess(value) => match value {
-                SharedReferenceAccessExpression::Call { args, .. } => {
-                    args.iter().map(rvalue_class_temporary_capacity).sum()
-                }
-                SharedReferenceAccessExpression::Acquire { value, .. } => {
-                    writable_shared_class_temporary_capacity(value)
-                }
-                SharedReferenceAccessExpression::CollectionIndex { index, .. } => {
-                    rvalue_class_temporary_capacity(index)
-                }
-                SharedReferenceAccessExpression::Local { .. }
-                | SharedReferenceAccessExpression::NullableLocalAssumeNonNull { .. }
-                | SharedReferenceAccessExpression::Property { .. } => 0,
-            },
-            Rvalue::NullableSharedReferenceAccess(value) => {
-                nullable_shared_access_class_temporary_capacity(value)
-            }
-            Rvalue::Collection(value) => collection_class_temporary_capacity(value),
-            Rvalue::NullableCollection(value) => {
-                nullable_collection_class_temporary_capacity(value)
-            }
-            Rvalue::PayloadEnum(value) => payload_enum_class_temporary_capacity(value),
-            Rvalue::NullablePayloadEnum(value) => {
-                nullable_payload_enum_class_temporary_capacity(value)
-            }
-            Rvalue::Function(value) => function_class_temporary_capacity(value),
-            Rvalue::NullableFunction(value) => nullable_function_class_temporary_capacity(value),
-            Rvalue::ForeignAggregate(value) => foreign_aggregate_class_temporary_capacity(value),
-            Rvalue::NullableForeignAggregate(value) => {
-                nullable_foreign_aggregate_class_temporary_capacity(value)
-            }
-        }
-}
-
-fn foreign_aggregate_class_temporary_capacity(value: &ForeignAggregateExpression) -> usize {
-    match value {
-        ForeignAggregateExpression::Construct { fields, .. } => fields
-            .iter()
-            .map(|field| rvalue_class_temporary_capacity(&field.value))
-            .sum(),
-        ForeignAggregateExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        ForeignAggregateExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        ForeignAggregateExpression::Local { .. }
-        | ForeignAggregateExpression::Property { .. }
-        | ForeignAggregateExpression::Static { .. }
-        | ForeignAggregateExpression::NullableLocalAssumeNonNull { .. }
-        | ForeignAggregateExpression::MixedPayload { .. } => 0,
-    }
-}
-
-fn nullable_foreign_aggregate_class_temporary_capacity(
-    value: &NullableForeignAggregateExpression,
-) -> usize {
-    match value {
-        NullableForeignAggregateExpression::Present(value) => {
-            foreign_aggregate_class_temporary_capacity(value)
-        }
-        NullableForeignAggregateExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableForeignAggregateExpression::CollectionIndex { index: key, .. }
-        | NullableForeignAggregateExpression::CollectionGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableForeignAggregateExpression::Null(_)
-        | NullableForeignAggregateExpression::Local { .. }
-        | NullableForeignAggregateExpression::Property { .. }
-        | NullableForeignAggregateExpression::Static { .. } => 0,
-    }
-}
-
-fn byte_region_class_temporary_capacity(value: &RegionExpression) -> usize {
-    match value {
-        RegionExpression::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-        RegionExpression::Region {
-            source,
-            offset,
-            length,
-            ..
-        } => {
-            rvalue_class_temporary_capacity(source)
-                + rvalue_class_temporary_capacity(offset)
-                + rvalue_class_temporary_capacity(length)
-        }
-        RegionExpression::Local { .. } => 0,
-        RegionExpression::Foreign { owner, .. } => rvalue_class_temporary_capacity(owner),
-        RegionExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        RegionExpression::AssumePresent { value, .. } => {
-            nullable_byte_region_class_temporary_capacity(value)
-        }
-        RegionExpression::Coalesce { left, right, .. } => {
-            nullable_byte_region_class_temporary_capacity(left)
-                + byte_region_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn nullable_byte_region_class_temporary_capacity(value: &NullableRegionExpression) -> usize {
-    match value {
-        NullableRegionExpression::CollectionIndex { index: key, .. }
-        | NullableRegionExpression::CollectionGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableRegionExpression::Null { .. } | NullableRegionExpression::Local { .. } => 0,
-        NullableRegionExpression::Present(value) => byte_region_class_temporary_capacity(value),
-        NullableRegionExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-    }
-}
-
-fn function_class_temporary_capacity(value: &FunctionExpression) -> usize {
-    match value {
-        FunctionExpression::Create { captures, .. } => captures
-            .iter()
-            .map(|capture| match capture {
-                ClosureCaptureOperand::BorrowLocal { .. } => 0,
-                ClosureCaptureOperand::CopyValue(value)
-                | ClosureCaptureOperand::MoveValue(value) => rvalue_class_temporary_capacity(value),
-            })
-            .sum(),
-        FunctionExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        FunctionExpression::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-        FunctionExpression::AssumePresent { value, .. } => {
-            nullable_function_class_temporary_capacity(value)
-        }
-        FunctionExpression::Local { .. }
-        | FunctionExpression::Property { .. }
-        | FunctionExpression::MixedPayload { .. } => 0,
-    }
-}
-
-fn nullable_function_class_temporary_capacity(value: &NullableFunctionExpression) -> usize {
-    match value {
-        NullableFunctionExpression::Present(value) => function_class_temporary_capacity(value),
-        NullableFunctionExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableFunctionExpression::DictionaryGet { key, .. }
-        | NullableFunctionExpression::CollectionIndex { index: key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableFunctionExpression::Null { .. }
-        | NullableFunctionExpression::Local { .. }
-        | NullableFunctionExpression::Property { .. } => 0,
-    }
-}
-
-fn payload_enum_class_temporary_capacity(value: &PayloadEnumExpression) -> usize {
-    match value {
-        PayloadEnumExpression::Construct { fields, .. }
-        | PayloadEnumExpression::Call { args: fields, .. } => {
-            fields.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        PayloadEnumExpression::Use { place, .. } => payload_enum_place_class_capacity(place),
-        PayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum_class_temporary_capacity(left)
-                + payload_enum_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn nullable_payload_enum_class_temporary_capacity(value: &NullablePayloadEnumExpression) -> usize {
-    match value {
-        NullablePayloadEnumExpression::Null(_) => 0,
-        NullablePayloadEnumExpression::Value(value) => payload_enum_class_temporary_capacity(value),
-        NullablePayloadEnumExpression::Use { place, .. } => {
-            payload_enum_place_class_capacity(place)
-        }
-        NullablePayloadEnumExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullablePayloadEnumExpression::CollectionGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum_class_temporary_capacity(left)
-                + nullable_payload_enum_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn payload_enum_place_class_capacity(place: &PayloadEnumPlace) -> usize {
-    match place {
-        PayloadEnumPlace::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-        PayloadEnumPlace::Local(_)
-        | PayloadEnumPlace::NullableLocalAssumeNonNull(_)
-        | PayloadEnumPlace::Static(_)
-        | PayloadEnumPlace::Property { .. }
-        | PayloadEnumPlace::MixedPayload { .. } => 0,
-    }
-}
-
-fn nullable_collection_class_temporary_capacity(value: &NullableCollectionExpression) -> usize {
-    match value {
-        NullableCollectionExpression::Collection(value) => {
-            collection_class_temporary_capacity(value)
-        }
-        NullableCollectionExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableCollectionExpression::Index { index, .. }
-        | NullableCollectionExpression::CollectionGet { key: index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        NullableCollectionExpression::Coalesce { left, right, .. } => {
-            nullable_collection_class_temporary_capacity(left)
-                + nullable_collection_class_temporary_capacity(right)
-        }
-        NullableCollectionExpression::TryForeignString { text, .. } => {
-            string_class_temporary_capacity(text)
-        }
-        NullableCollectionExpression::Null(_)
-        | NullableCollectionExpression::Local { .. }
-        | NullableCollectionExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_shared_access_class_temporary_capacity(
-    value: &NullableSharedReferenceAccessExpression,
-) -> usize {
-    match value {
-        NullableSharedReferenceAccessExpression::Access(value) => match value.as_ref() {
-            SharedReferenceAccessExpression::Call { args, .. } => {
-                args.iter().map(rvalue_class_temporary_capacity).sum()
-            }
-            SharedReferenceAccessExpression::Acquire { value, .. } => {
-                writable_shared_class_temporary_capacity(value)
-            }
-            SharedReferenceAccessExpression::CollectionIndex { index, .. } => {
-                rvalue_class_temporary_capacity(index)
-            }
-            SharedReferenceAccessExpression::Local { .. }
-            | SharedReferenceAccessExpression::NullableLocalAssumeNonNull { .. }
-            | SharedReferenceAccessExpression::Property { .. } => 0,
-        },
-        NullableSharedReferenceAccessExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableSharedReferenceAccessExpression::NullSafeAcquire { value, .. } => {
-            nullable_writable_shared_class_temporary_capacity(value)
-        }
-        NullableSharedReferenceAccessExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        NullableSharedReferenceAccessExpression::CollectionGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableSharedReferenceAccessExpression::Null { .. }
-        | NullableSharedReferenceAccessExpression::Local { .. }
-        | NullableSharedReferenceAccessExpression::Property { .. } => 0,
-    }
-}
-
-fn writable_shared_class_temporary_capacity(value: &WritableSharedReferenceExpression) -> usize {
-    match value {
-        WritableSharedReferenceExpression::New { value, .. } => {
-            rvalue_class_temporary_capacity(value)
-        }
-        WritableSharedReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        WritableSharedReferenceExpression::Share { value, .. } => {
-            writable_shared_class_temporary_capacity(value)
-        }
-        WritableSharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_shared_class_temporary_capacity(left)
-                .max(writable_shared_class_temporary_capacity(right))
-        }
-        WritableSharedReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        WritableSharedReferenceExpression::Local { .. }
-        | WritableSharedReferenceExpression::NullableLocalAssumeNonNull { .. }
-        | WritableSharedReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn writable_weak_class_temporary_capacity(value: &WritableWeakReferenceExpression) -> usize {
-    match value {
-        WritableWeakReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        WritableWeakReferenceExpression::Create { value, .. } => {
-            writable_shared_class_temporary_capacity(value)
-        }
-        WritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_weak_class_temporary_capacity(left)
-                .max(writable_weak_class_temporary_capacity(right))
-        }
-        WritableWeakReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        WritableWeakReferenceExpression::Local { .. }
-        | WritableWeakReferenceExpression::NullableLocalAssumeNonNull { .. }
-        | WritableWeakReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_writable_shared_class_temporary_capacity(
-    value: &NullableWritableSharedReferenceExpression,
-) -> usize {
-    match value {
-        NullableWritableSharedReferenceExpression::Strong(value) => {
-            writable_shared_class_temporary_capacity(value)
-        }
-        NullableWritableSharedReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableWritableSharedReferenceExpression::Acquire { value, .. } => {
-            writable_weak_class_temporary_capacity(value)
-        }
-        NullableWritableSharedReferenceExpression::NullSafeShare { value, .. }
-        | NullableWritableSharedReferenceExpression::Coalesce { left: value, .. } => {
-            nullable_writable_shared_class_temporary_capacity(value)
-        }
-        NullableWritableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
-            nullable_writable_weak_class_temporary_capacity(value)
-        }
-        NullableWritableSharedReferenceExpression::DictionaryGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableWritableSharedReferenceExpression::Null(_)
-        | NullableWritableSharedReferenceExpression::Local { .. }
-        | NullableWritableSharedReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_writable_weak_class_temporary_capacity(
-    value: &NullableWritableWeakReferenceExpression,
-) -> usize {
-    match value {
-        NullableWritableWeakReferenceExpression::Weak(value) => {
-            writable_weak_class_temporary_capacity(value)
-        }
-        NullableWritableWeakReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableWritableWeakReferenceExpression::NullSafeCreate { value, .. } => {
-            nullable_writable_shared_class_temporary_capacity(value)
-        }
-        NullableWritableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_writable_weak_class_temporary_capacity(left)
-                .max(nullable_writable_weak_class_temporary_capacity(right))
-        }
-        NullableWritableWeakReferenceExpression::DictionaryGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableWritableWeakReferenceExpression::Null(_)
-        | NullableWritableWeakReferenceExpression::Local { .. }
-        | NullableWritableWeakReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn shared_class_temporary_capacity(value: &SharedReferenceExpression) -> usize {
-    match value {
-        SharedReferenceExpression::New { value, .. } => rvalue_class_temporary_capacity(value),
-        SharedReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        SharedReferenceExpression::Share { value, .. } => shared_class_temporary_capacity(value),
-        SharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_shared_class_temporary_capacity(left)
-                .max(shared_class_temporary_capacity(right))
-        }
-        SharedReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        SharedReferenceExpression::Local { .. }
-        | SharedReferenceExpression::NullableLocalAssumeNonNull { .. }
-        | SharedReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn weak_class_temporary_capacity(value: &WeakReferenceExpression) -> usize {
-    match value {
-        WeakReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        WeakReferenceExpression::Create { value, .. } => shared_class_temporary_capacity(value),
-        WeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_weak_class_temporary_capacity(left).max(weak_class_temporary_capacity(right))
-        }
-        WeakReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        WeakReferenceExpression::Local { .. }
-        | WeakReferenceExpression::NullableLocalAssumeNonNull { .. }
-        | WeakReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_shared_class_temporary_capacity(value: &NullableSharedReferenceExpression) -> usize {
-    match value {
-        NullableSharedReferenceExpression::Shared(value) => shared_class_temporary_capacity(value),
-        NullableSharedReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableSharedReferenceExpression::Acquire { value, .. } => {
-            weak_class_temporary_capacity(value)
-        }
-        NullableSharedReferenceExpression::NullSafeShare { value, .. } => {
-            nullable_shared_class_temporary_capacity(value)
-        }
-        NullableSharedReferenceExpression::NullSafeAcquire { value, .. } => {
-            nullable_weak_class_temporary_capacity(value)
-        }
-        NullableSharedReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_shared_class_temporary_capacity(left)
-                .max(nullable_shared_class_temporary_capacity(right))
-        }
-        NullableSharedReferenceExpression::DictionaryGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableSharedReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        NullableSharedReferenceExpression::Null(_)
-        | NullableSharedReferenceExpression::Local { .. }
-        | NullableSharedReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_weak_class_temporary_capacity(value: &NullableWeakReferenceExpression) -> usize {
-    match value {
-        NullableWeakReferenceExpression::Weak(value) => weak_class_temporary_capacity(value),
-        NullableWeakReferenceExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableWeakReferenceExpression::NullSafeCreate { value, .. } => {
-            nullable_shared_class_temporary_capacity(value)
-        }
-        NullableWeakReferenceExpression::Coalesce { left, right, .. } => {
-            nullable_weak_class_temporary_capacity(left)
-                .max(nullable_weak_class_temporary_capacity(right))
-        }
-        NullableWeakReferenceExpression::DictionaryGet { key, .. } => {
-            rvalue_class_temporary_capacity(key)
-        }
-        NullableWeakReferenceExpression::CollectionIndex { index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        NullableWeakReferenceExpression::Null(_)
-        | NullableWeakReferenceExpression::Local { .. }
-        | NullableWeakReferenceExpression::Property { .. } => 0,
-    }
-}
-
-fn mixed_class_temporary_capacity(value: &MixedExpression) -> usize {
-    match value {
-        MixedExpression::BoxValue { value, .. } => value_class_temporary_capacity(value),
-        MixedExpression::BoxForeignAggregate(value) => {
-            foreign_aggregate_class_temporary_capacity(value)
-        }
-        MixedExpression::BoxString { value, .. } => string_class_temporary_capacity(value),
-        MixedExpression::BoxClass { value, .. } => class_expression_temporary_capacity(value),
-        MixedExpression::BoxInterface { value, .. } => {
-            rvalue_class_temporary_capacity(&Rvalue::Interface((**value).clone()))
-        }
-        MixedExpression::BoxPayloadEnum { value } => payload_enum_class_temporary_capacity(value),
-        MixedExpression::BoxFunction { value, .. } => function_class_temporary_capacity(value),
-        MixedExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        MixedExpression::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-        MixedExpression::Local { transfer, .. } => usize::from(*transfer),
-        MixedExpression::Null | MixedExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_mixed_class_temporary_capacity(value: &NullableMixedExpression) -> usize {
-    match value {
-        NullableMixedExpression::Mixed(value) => mixed_class_temporary_capacity(value),
-        NullableMixedExpression::BoxNullablePayloadEnum(value) => {
-            nullable_payload_enum_class_temporary_capacity(value)
-        }
-        NullableMixedExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableMixedExpression::CollectionIndex { index, .. }
-        | NullableMixedExpression::CollectionGet { key: index, .. } => {
-            rvalue_class_temporary_capacity(index)
-        }
-        NullableMixedExpression::Coalesce { left, right, .. } => {
-            nullable_mixed_class_temporary_capacity(left)
-                + nullable_mixed_class_temporary_capacity(right)
-        }
-        NullableMixedExpression::Local { transfer, .. } => usize::from(*transfer),
-        NullableMixedExpression::Null | NullableMixedExpression::Property { .. } => 0,
-    }
-}
-
-fn collection_class_temporary_capacity(value: &CollectionExpression) -> usize {
-    usize::from(value.owned_temporary_collection().is_some())
-        + match value {
-            CollectionExpression::Local { .. }
-            | CollectionExpression::InterfaceReceiver { .. }
-            | CollectionExpression::IteratorSource { .. } => 0,
-            CollectionExpression::From { .. }
-            | CollectionExpression::FinishConstruction { .. }
-            | CollectionExpression::FromBytes { .. }
-            | CollectionExpression::BytesFromArray { .. }
-            | CollectionExpression::ReadStdinBytes { .. } => 0,
-            CollectionExpression::Call { args, .. } => {
-                args.iter().map(rvalue_class_temporary_capacity).sum()
-            }
-            CollectionExpression::StringIntrinsic(call) => {
-                call.args.iter().map(rvalue_class_temporary_capacity).sum()
-            }
-            CollectionExpression::Literal { entries, .. } => entries
-                .iter()
-                .map(|entry| {
-                    entry
-                        .key
-                        .as_ref()
-                        .map_or(0, rvalue_class_temporary_capacity)
-                        + rvalue_class_temporary_capacity(&entry.value)
-                })
-                .sum(),
-            CollectionExpression::Fill { value, count, .. } => {
-                rvalue_class_temporary_capacity(value) + integer_class_temporary_capacity(count)
-            }
-            CollectionExpression::ConstructionCapacity { count, .. }
-            | CollectionExpression::BytesAllocate { length: count, .. } => {
-                integer_class_temporary_capacity(count)
-            }
-            CollectionExpression::Index { index, .. } => rvalue_class_temporary_capacity(index),
-            CollectionExpression::Property { .. }
-            | CollectionExpression::SharedAccessPayload { .. } => 0,
-            CollectionExpression::ReadFileBytes { path, .. }
-            | CollectionExpression::ForeignString { text: path, .. } => {
-                string_class_temporary_capacity(path)
-            }
-        }
-}
-
-fn value_class_temporary_capacity(value: &ValueExpression) -> usize {
-    match value {
-        ValueExpression::Integer(value) => integer_class_temporary_capacity(value),
-        ValueExpression::Float(value) => float_class_temporary_capacity(value),
-        ValueExpression::Bool(value) => bool_class_temporary_capacity(value),
-        ValueExpression::Enum(value) => enum_class_temporary_capacity(value),
-        ValueExpression::Inline(value) => inline_class_temporary_capacity(value),
-    }
-}
-
-fn inline_class_temporary_capacity(value: &InlineValueExpression) -> usize {
-    match value {
-        InlineValueExpression::FromWord { word, .. } => integer_class_temporary_capacity(word),
-        InlineValueExpression::CancellationToken { .. }
-        | InlineValueExpression::InterfaceReceiver { .. }
-        | InlineValueExpression::Use { .. } => 0,
-        InlineValueExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        InlineValueExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_class_temporary_capacity(left) + inline_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn enum_class_temporary_capacity(value: &EnumExpression) -> usize {
-    match value {
-        EnumExpression::Use { .. } | EnumExpression::Case(_) => 0,
-        EnumExpression::Call { args, .. } => args.iter().map(rvalue_class_temporary_capacity).sum(),
-        EnumExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_class_temporary_capacity(left) + enum_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn integer_class_temporary_capacity(value: &IntegerExpression) -> usize {
-    match value {
-        IntegerExpression::InlineWord(value) => inline_class_temporary_capacity(value),
-        IntegerExpression::Use { .. } | IntegerExpression::LastSystemCode => 0,
-        IntegerExpression::Unary { operand, .. }
-        | IntegerExpression::Convert { value: operand, .. } => {
-            integer_class_temporary_capacity(operand)
-        }
-        IntegerExpression::Binary { left, right, .. } => {
-            integer_class_temporary_capacity(left) + integer_class_temporary_capacity(right)
-        }
-        IntegerExpression::FloatToInt { value, .. } => float_class_temporary_capacity(value),
-        IntegerExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        IntegerExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_class_temporary_capacity(left) + integer_class_temporary_capacity(right)
-        }
-        IntegerExpression::EnumBacking { value, .. } => enum_class_temporary_capacity(value),
-        IntegerExpression::CopyRegion {
-            destination,
-            source,
-            ..
-        } => rvalue_class_temporary_capacity(destination) + rvalue_class_temporary_capacity(source),
-        IntegerExpression::Terminal { .. } => 0,
-    }
-}
-
-fn float_class_temporary_capacity(value: &FloatExpression) -> usize {
-    match value {
-        FloatExpression::Use { .. } => 0,
-        FloatExpression::Negate { operand, .. } => float_class_temporary_capacity(operand),
-        FloatExpression::Binary { left, right, .. } => {
-            float_class_temporary_capacity(left) + float_class_temporary_capacity(right)
-        }
-        FloatExpression::IntToFloat { value } => integer_class_temporary_capacity(value),
-        FloatExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        FloatExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_class_temporary_capacity(left) + float_class_temporary_capacity(right)
-        }
-    }
-}
-
-fn string_class_temporary_capacity(value: &StringExpression) -> usize {
-    match value {
-        StringExpression::Concat(parts) => parts.iter().map(string_class_temporary_capacity).sum(),
-        StringExpression::Display(value) => value_class_temporary_capacity(value),
-        StringExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        StringExpression::Format(format) => format_class_temporary_capacity(format),
-        StringExpression::Coalesce { left, right } => {
-            nullable_string_class_temporary_capacity(left) + string_class_temporary_capacity(right)
-        }
-        StringExpression::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-        StringExpression::CollectionKeyAt { offset, .. } => rvalue_class_temporary_capacity(offset),
-        StringExpression::Intrinsic(call) => {
-            call.args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        StringExpression::EnumBacking { value, .. } => enum_class_temporary_capacity(value),
-        StringExpression::ErrorMessage(value) => {
-            rvalue_class_temporary_capacity(&Rvalue::error((**value).clone()))
-        }
-        StringExpression::Literal(_)
-        | StringExpression::Constant { .. }
-        | StringExpression::Local(_)
-        | StringExpression::NullableLocalAssumeNonNull(_)
-        | StringExpression::MixedPayload(_)
-        | StringExpression::Static(_)
-        | StringExpression::Property { .. } => 0,
-    }
-}
-
-fn nullable_string_class_temporary_capacity(value: &NullableStringExpression) -> usize {
-    match value {
-        NullableStringExpression::String(value) => string_class_temporary_capacity(value),
-        NullableStringExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableStringExpression::EnumBacking { value, .. } => {
-            nullable_scalar_class_temporary_capacity(value)
-        }
-        NullableStringExpression::Intrinsic(call) => {
-            call.args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableStringExpression::NullSafeProperty { object, .. } => {
-            nullable_class_temporary_capacity(object)
-        }
-        NullableStringExpression::NullSafeCall { object, args, .. } => {
-            nullable_class_temporary_capacity(object)
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        NullableStringExpression::Coalesce { left, right } => {
-            nullable_string_class_temporary_capacity(left)
-                + nullable_string_class_temporary_capacity(right)
-        }
-        NullableStringExpression::DictionaryGet { key, .. } => rvalue_class_temporary_capacity(key),
-        NullableStringExpression::ReadLine { prompt, .. } => {
-            string_class_temporary_capacity(prompt)
-        }
-        NullableStringExpression::Null
-        | NullableStringExpression::Local(_)
-        | NullableStringExpression::Static(_)
-        | NullableStringExpression::Property { .. } => 0,
-    }
-}
-
-fn class_expression_temporary_capacity(value: &ClassExpression) -> usize {
-    match value {
-        ClassExpression::Upcast { value, .. } => class_expression_temporary_capacity(value),
-        ClassExpression::FileReadinessSource { .. }
-        | ClassExpression::StandardReadinessSource { .. }
-        | ClassExpression::InterfacePayload { .. }
-        | ClassExpression::InterfaceReceiver { .. }
-        | ClassExpression::Local { .. }
-        | ClassExpression::Property { .. }
-        | ClassExpression::NullableLocalAssumeNonNull { .. }
-        | ClassExpression::MixedPayload { .. }
-        | ClassExpression::SharedAccessPayload { .. } => 0,
-        ClassExpression::SharedPayload { reference, .. } => {
-            usize::from(reference.owned_temporary().is_some())
-                + shared_class_temporary_capacity(reference)
-        }
-        ClassExpression::Call { args, .. } => {
-            usize::from(value.owned_temporary_class().is_some())
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        ClassExpression::New {
-            properties, args, ..
-        } => {
-            1 + properties
-                .iter()
-                .filter_map(|property| match &property.source {
-                    PropertyValueSource::Expression(value) => {
-                        Some(rvalue_class_temporary_capacity(value))
-                    }
-                    PropertyValueSource::ConstructorArgument(_)
-                    | PropertyValueSource::ConstructorBody => None,
-                })
-                .sum::<usize>()
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        ClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_temporary_capacity(left) + class_expression_temporary_capacity(right)
-        }
-        ClassExpression::CollectionIndex { index, .. } => rvalue_class_temporary_capacity(index),
-    }
-}
-
-fn nullable_scalar_class_temporary_capacity(value: &NullableScalarExpression) -> usize {
-    match value {
-        NullableScalarExpression::InlineClaim { value, .. } => {
-            nullable_scalar_class_temporary_capacity(value)
-        }
-        NullableScalarExpression::Value(value) => value_class_temporary_capacity(value),
-        NullableScalarExpression::Call { args, .. } => {
-            args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableScalarExpression::EnumBacking { value, .. } => {
-            nullable_scalar_class_temporary_capacity(value)
-        }
-        NullableScalarExpression::NullSafeProperty { object, .. } => {
-            nullable_class_temporary_capacity(object)
-        }
-        NullableScalarExpression::NullSafeCall { object, args, .. } => {
-            nullable_class_temporary_capacity(object)
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        NullableScalarExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_class_temporary_capacity(left)
-                + nullable_scalar_class_temporary_capacity(right)
-        }
-        NullableScalarExpression::DictionaryGet { key, .. } => rvalue_class_temporary_capacity(key),
-        NullableScalarExpression::CollectionIndexOf { value, .. } => {
-            rvalue_class_temporary_capacity(value)
-        }
-        NullableScalarExpression::TryConvert { value, .. } => {
-            integer_class_temporary_capacity(value)
-        }
-        NullableScalarExpression::StringIntrinsic(call) => {
-            call.args.iter().map(rvalue_class_temporary_capacity).sum()
-        }
-        NullableScalarExpression::Parse { .. }
-        | NullableScalarExpression::TransferGroupKey { .. }
-        | NullableScalarExpression::Null(_)
-        | NullableScalarExpression::Local { .. }
-        | NullableScalarExpression::Property { .. }
-        | NullableScalarExpression::Static { .. } => 0,
-    }
-}
-
-fn nullable_class_temporary_capacity(value: &NullableClassExpression) -> usize {
-    match value {
-        NullableClassExpression::Upcast { value, .. } => nullable_class_temporary_capacity(value),
-        NullableClassExpression::Class(value) => class_expression_temporary_capacity(value),
-        NullableClassExpression::Call { args, .. } => {
-            usize::from(value.owned_temporary_class().is_some())
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        NullableClassExpression::NullSafeCall { object, args, .. } => {
-            usize::from(value.owned_temporary_class().is_some())
-                + nullable_class_temporary_capacity(object)
-                + args
-                    .iter()
-                    .map(rvalue_class_temporary_capacity)
-                    .sum::<usize>()
-        }
-        NullableClassExpression::NullSafeProperty { object, .. } => {
-            nullable_class_temporary_capacity(object)
-        }
-        NullableClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_temporary_capacity(left) + nullable_class_temporary_capacity(right)
-        }
-        NullableClassExpression::DictionaryGet { key, .. } => rvalue_class_temporary_capacity(key),
-        NullableClassExpression::SharedPayload { reference, .. } => {
-            usize::from(reference.owned_temporary().is_some())
-                + nullable_shared_class_temporary_capacity(reference)
-        }
-        NullableClassExpression::Null(_)
-        | NullableClassExpression::Local { .. }
-        | NullableClassExpression::Property { .. } => 0,
-    }
-}
-
-pub(crate) fn bool_class_temporary_capacity(value: &BoolExpression) -> usize {
-    match value {
-        BoolExpression::CancellationRequested { .. } | BoolExpression::NominalIs { .. } => 0,
-        BoolExpression::Use { .. } => 0,
-        BoolExpression::Compare { left, right, .. } => {
-            value_class_temporary_capacity(left) + value_class_temporary_capacity(right)
-        }
-        BoolExpression::StringCompare { left, right, .. } => {
-            string_class_temporary_capacity(left) + string_class_temporary_capacity(right)
-        }
-        BoolExpression::NullableStringCompare { left, right, .. } => {
-            nullable_string_class_temporary_capacity(left)
-                + nullable_string_class_temporary_capacity(right)
-        }
-        BoolExpression::ClassIdentityCompare { .. } => 0,
-        BoolExpression::NullableErrorIsPresent(value) => {
-            rvalue_class_temporary_capacity(&Rvalue::NullableInterface((**value).clone()))
-        }
-        BoolExpression::NullableScalarIsPresent(value) => {
-            nullable_scalar_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableClassIsPresent(value) => nullable_class_temporary_capacity(value),
-        BoolExpression::ClassIs { value, .. } => nullable_class_temporary_capacity(value),
-        BoolExpression::NullableCollectionIsPresent(value) => {
-            nullable_collection_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableByteRegionIsPresent(value) => {
-            nullable_byte_region_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableSharedReferenceIsPresent(value) => {
-            nullable_shared_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableWeakReferenceIsPresent(value) => {
-            nullable_weak_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableWritableSharedReferenceIsPresent(value) => {
-            nullable_writable_shared_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableWritableWeakReferenceIsPresent(value) => {
-            nullable_writable_weak_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableSharedReferenceAccessIsPresent(value) => {
-            nullable_shared_access_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableMixedIsPresent(value) => {
-            nullable_mixed_class_temporary_capacity(value)
-        }
-        BoolExpression::NullablePayloadEnumIsPresent(value) => {
-            nullable_payload_enum_class_temporary_capacity(value)
-        }
-        BoolExpression::NullableFunctionIsPresent(_) => 0,
-        BoolExpression::NullableForeignAggregateIsPresent(value) => {
-            nullable_foreign_aggregate_class_temporary_capacity(value)
-        }
-        BoolExpression::PayloadEnumCompare { left, right, .. } => {
-            payload_enum_class_temporary_capacity(left)
-                + payload_enum_class_temporary_capacity(right)
-        }
-        BoolExpression::NullablePayloadEnumCompare { left, right, .. } => {
-            nullable_payload_enum_class_temporary_capacity(left)
-                + nullable_payload_enum_class_temporary_capacity(right)
-        }
-        BoolExpression::PayloadEnumIsCase { .. } => 0,
-        BoolExpression::Not(value) => bool_class_temporary_capacity(value),
-        BoolExpression::Binary { left, right, .. } => {
-            bool_class_temporary_capacity(left) + bool_class_temporary_capacity(right)
-        }
-        BoolExpression::Call { args, .. } => args.iter().map(rvalue_class_temporary_capacity).sum(),
-        BoolExpression::Coalesce { left, right } => {
-            nullable_scalar_class_temporary_capacity(left) + bool_class_temporary_capacity(right)
-        }
-        BoolExpression::CollectionHas { value, .. } => rvalue_class_temporary_capacity(value),
-        BoolExpression::CollectionIsEmpty { .. } => 0,
-        BoolExpression::CollectionEqual { .. } => 0,
-        BoolExpression::MixedIs { mixed, .. } => mixed_class_temporary_capacity(mixed),
-    }
-}
-
-fn format_class_temporary_capacity(format: &FormatExpression) -> usize {
-    format
-        .arguments
-        .iter()
-        .map(|argument| match argument {
-            FormatArgument::Value(value) => value_class_temporary_capacity(value),
-            FormatArgument::String(value) | FormatArgument::ClassDisplay(value) => {
-                string_class_temporary_capacity(value)
-            }
-        })
-        .sum()
-}
-
 impl fmt::Display for Program {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self
@@ -11762,7 +10462,6 @@ impl fmt::Display for SharedReferenceExpression {
             ),
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
             Self::Share { value, .. } => write!(formatter, "share({value})"),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::CollectionIndex {
                 collection, index, ..
             } => write!(formatter, "local{}[{index}]", collection.0),
@@ -11798,7 +10497,6 @@ impl fmt::Display for WeakReferenceExpression {
             ),
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
             Self::Create { value, .. } => write!(formatter, "weak({value})"),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::CollectionIndex {
                 collection, index, ..
             } => write!(formatter, "local{}[{index}]", collection.0),
@@ -11821,7 +10519,6 @@ impl fmt::Display for NullableSharedReferenceExpression {
             Self::NullSafeAcquire { value, .. } => {
                 write!(formatter, "null_safe_acquire({value})")
             }
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::DictionaryGet {
                 collection, key, ..
             } => write!(formatter, "local{}.get({key})", collection.0),
@@ -11845,7 +10542,6 @@ impl fmt::Display for NullableWeakReferenceExpression {
             Self::NullSafeCreate { value, .. } => {
                 write!(formatter, "null_safe_create_weak({value})")
             }
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::DictionaryGet {
                 collection, key, ..
             } => write!(formatter, "local{}.get({key})", collection.0),

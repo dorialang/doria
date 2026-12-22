@@ -21828,7 +21828,10 @@ impl<'program> Checker<'program> {
             } else if param.writable {
                 self.record_capture_requirement_for_expr(arg, scopes, CaptureRequirement::Writable);
             }
+            // `take writable` gives the argument to a writable property
+            // (Decision 0083), so the caller's value need not be writable.
             if param.writable
+                && !param.take
                 && (parameter_is_class_like
                     || matches!(self.types.kind(param.ty), TypeKind::Mixed)
                         && self.writable_mixed_requires_semantic_check(got, arg, method_context))

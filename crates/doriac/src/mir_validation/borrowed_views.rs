@@ -73,9 +73,21 @@ fn merge_holds(target: &mut Holds, incoming: &Holds) {
 }
 
 /// A writable borrow of `written` can restructure storage below it but cannot
-/// replace the object at `written` or any of its ancestors.
-fn identity_survives_write(root: &Place, written: &Place) -> bool {
-    !root.opaque && root.local == written.local && written.fields.starts_with(&root.fields)
+/// replace the object at `written` or any of its ancestors. An access object is
+/// the exception: a writable borrow can give it another lease, which ends every
+/// view of the object it lent before.
+fn identity_survives_write(
+    program: &mir::Program,
+    function: &mir::Function,
+    view: mir::Type,
+    root: &Place,
+    written: &Place,
+) -> Result<bool, BackendError> {
+    if root.opaque || root.local != written.local || !written.fields.starts_with(&root.fields) {
+        return Ok(false);
+    }
+    Ok(written.fields.len() > root.fields.len()
+        || !retained::views_access_payload(program, function, view, root)?)
 }
 
 type PayloadLoans = HashMap<(crate::enums::EnumCaseId, usize), PayloadFieldLoans>;
@@ -749,16 +761,20 @@ impl State {
                     // views into that storage. Views of the argument's own
                     // object or its ancestors keep their object (Decision 0136).
                     for local in &function.locals {
-                        if !local.owned
-                            && !function.params.contains(&local.id)
-                            && !direct_inputs.contains(&local.id)
-                            && self.roots[local.id.0].iter().any(|root| {
-                                mutated.iter().any(|place| {
-                                    root.overlaps(place) && !identity_survives_write(root, place)
-                                })
-                            })
+                        if local.owned
+                            || function.params.contains(&local.id)
+                            || direct_inputs.contains(&local.id)
                         {
-                            self.ended.insert(local.id);
+                            continue;
+                        }
+                        for root in &self.roots[local.id.0] {
+                            for place in mutated.iter().filter(|place| root.overlaps(place)) {
+                                if !identity_survives_write(
+                                    program, function, local.ty, root, place,
+                                )? {
+                                    self.ended.insert(local.id);
+                                }
+                            }
                         }
                     }
                     if let Some((_, span)) = accesses
@@ -2345,6 +2361,49 @@ mod worklist_tests {
         let loan = nested.sources.iter().next().unwrap();
         assert!(loan.place.opaque);
         assert_eq!(loan.contract.owned_path, loan.place.fields);
+    }
+
+    #[test]
+    fn a_writable_access_object_can_lend_another_object() {
+        let program = crate::lower_source_to_mir(
+            "lease.doria",
+            r#"
+class Item { writable int $value = 1; }
+function store(writable WritableSharedReferenceAccess<Item> $access, writable Item $item): void {
+    $access->value = 2;
+    $item->value = 3;
+}
+function main(): void {
+    let $owner = new WritableSharedReference(new Item());
+    let writable $access = $owner->acquireWritableAccess();
+    let writable $item = new Item();
+    store($access, $item);
+}
+"#,
+        )
+        .unwrap();
+        let function = program
+            .functions
+            .iter()
+            .find(|f| f.name == "store")
+            .unwrap();
+        let [access, item] = [0, 1].map(|index| &function.locals[function.params[index].0]);
+        let value = program
+            .classes
+            .iter()
+            .flat_map(|class| &class.properties)
+            .find(|property| property.name == "value")
+            .unwrap()
+            .id;
+        let survives = |view: mir::Type, root: &Place, written: &Place| {
+            identity_survives_write(&program, function, view, root, written).unwrap()
+        };
+        let lease = Place::local(access.id);
+        assert!(!survives(item.ty, &lease, &lease));
+        assert!(survives(item.ty, &lease, &lease.project(value)));
+        assert!(survives(access.ty, &lease, &lease));
+        let object = Place::local(item.id);
+        assert!(survives(item.ty, &object, &object));
     }
 
     #[test]
