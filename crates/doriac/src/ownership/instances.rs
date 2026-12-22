@@ -3,9 +3,9 @@
 //!
 //! An instance differs from its template only inside its own declaration. A
 //! callee's retained summary depends on the instance only when that callee can
-//! call back into the declaration, so an instance analyzes its declaration and
-//! the callables that are recursive with it. Everything else keeps the
-//! program's summaries.
+//! call back into the declaration or call a closure the declaration contains,
+//! so an instance analyzes its declaration and those callees. Everything else
+//! keeps the program's summaries.
 
 use super::*;
 
@@ -22,7 +22,11 @@ pub(crate) struct InstanceChecker<'a> {
     early_constructors: EarlyConstructors,
     callables: HashMap<Span, Callable<'a>>,
     components: HashMap<Span, std::rc::Rc<HashSet<Span>>>,
+    /// The dependent callees of declarations with selected closures.
+    with_closures: HashMap<Span, std::rc::Rc<HashSet<Span>>>,
     closures: crate::source::SpanIndex<()>,
+    /// Closures that a call elsewhere can select.
+    selected_closures: HashSet<Span>,
     /// Calls whose possible targets are known closures and functions.
     callback_calls: crate::source::SpanIndex<()>,
     whole_program: bool,
@@ -76,12 +80,20 @@ impl<'a> InstanceChecker<'a> {
                 components.insert(*member, component.clone());
             }
         }
+        let selected_closures = context
+            .callback_capture_targets
+            .values()
+            .flatten()
+            .map(|target| target.declaration)
+            .collect();
         Self {
             program,
+            selected_closures,
             tables: Some(tables),
             early_constructors,
             callables,
             components,
+            with_closures: HashMap::default(),
             closures: crate::source::SpanIndex::new(
                 context
                     .closures
@@ -138,6 +150,15 @@ impl<'a> InstanceChecker<'a> {
             None => tables.return_borrows.remove(&declaration),
         };
         let previous_signature = selected.replace_signature(&mut tables, signature);
+        let origins = self.origins(declaration);
+        let dependent = if origins.len() == 1 {
+            self.components.get(&declaration).cloned()
+        } else {
+            let graph = &tables.retained.call_graph;
+            let members = || std::rc::Rc::new(path_members(graph, declaration, &origins));
+            let known = self.with_closures.entry(declaration);
+            Some(known.or_insert_with(members).clone())
+        };
 
         let mut checker = Checker::new(context, tables);
         let previous_calls = {
@@ -149,7 +170,9 @@ impl<'a> InstanceChecker<'a> {
             let calls = checker.retained_callees(body);
             checker.retained.call_graph.insert(declaration, calls)
         };
-        let recursive = self.recursive_with(
+        let dependent = self.with_selected_callees(
+            dependent.as_deref().cloned().unwrap_or_default(),
+            &origins,
             &checker.retained.call_graph,
             previous_calls.as_ref(),
             declaration,
@@ -158,12 +181,12 @@ impl<'a> InstanceChecker<'a> {
         checker
             .retained
             .recursive_calls
-            .retain(|(caller, _)| !recursive.contains(caller));
-        for (caller, callee) in recursive_edges(&checker.retained.call_graph, &recursive) {
+            .retain(|(caller, _)| !dependent.contains(caller));
+        for (caller, callee) in recursive_edges(&checker.retained.call_graph, &dependent) {
             checker.retained.recursive_calls.insert((caller, callee));
         }
 
-        let mut order = recursive.iter().copied().collect::<Vec<_>>();
+        let mut order = dependent.iter().copied().collect::<Vec<_>>();
         order.sort();
         let callables = order
             .iter()
@@ -243,30 +266,36 @@ impl<'a> InstanceChecker<'a> {
         analysis
     }
 
-    /// The declarations that `declaration` calls and that call it, under
-    /// either its template's calls or this instance's.
-    fn recursive_with(
+    /// What a callee must reach for its summary to depend on `declaration`:
+    /// the declaration, or a closure inside it. A call reaches a closure
+    /// without reaching the declaration that contains it.
+    fn origins(&self, declaration: Span) -> HashSet<Span> {
+        let closures = self.closures.within(declaration).map(|(span, ())| *span);
+        closures
+            .filter(|closure| self.selected_closures.contains(closure))
+            .chain([declaration])
+            .collect()
+    }
+
+    /// Adds `declaration` and the dependent callees that only this instance
+    /// selects.
+    fn with_selected_callees(
         &self,
+        mut dependent: HashSet<Span>,
+        origins: &HashSet<Span>,
         graph: &HashMap<Span, HashSet<Span>>,
         template_calls: Option<&HashSet<Span>>,
         declaration: Span,
     ) -> HashSet<Span> {
-        let mut recursive = self
-            .components
-            .get(&declaration)
-            .map(|component| component.as_ref().clone())
-            .unwrap_or_default();
-        recursive.insert(declaration);
-        // The template's own callees are in its component when they call back.
-        // Only a callee this instance alone selects needs a search.
+        dependent.insert(declaration);
         for callee in graph.get(&declaration).into_iter().flatten() {
             let selected_by_template =
                 template_calls.is_some_and(|template| template.contains(callee));
-            if !selected_by_template && !recursive.contains(callee) {
-                recursive.extend(path_members(graph, *callee, declaration));
+            if !selected_by_template && !dependent.contains(callee) {
+                dependent.extend(path_members(graph, *callee, origins));
             }
         }
-        recursive
+        dependent
     }
 }
 
@@ -339,19 +368,31 @@ fn reaches(graph: &HashMap<Span, HashSet<Span>>, from: Span, target: Span) -> bo
     false
 }
 
-/// The declarations on some path from `from` to `target`.
-fn path_members(graph: &HashMap<Span, HashSet<Span>>, from: Span, target: Span) -> HashSet<Span> {
-    let mut pending = vec![from];
+/// The declarations on some path from `from` to one of `targets`.
+fn path_members(
+    graph: &HashMap<Span, HashSet<Span>>,
+    from: Span,
+    targets: &HashSet<Span>,
+) -> HashSet<Span> {
+    let mut callers = HashMap::<Span, Vec<Span>>::default();
     let mut visited = HashSet::default();
-    while let Some(next) = pending.pop() {
-        if visited.insert(next) {
-            pending.extend(graph.get(&next).into_iter().flatten().copied());
+    let mut pending = vec![from];
+    while let Some(caller) = pending.pop() {
+        if visited.insert(caller) {
+            for callee in graph.get(&caller).into_iter().flatten() {
+                callers.entry(*callee).or_default().push(caller);
+                pending.push(*callee);
+            }
         }
     }
-    visited
-        .into_iter()
-        .filter(|span| reaches(graph, *span, target))
-        .collect()
+    let mut members = HashSet::default();
+    let mut pending = targets.intersection(&visited).copied().collect::<Vec<_>>();
+    while let Some(member) = pending.pop() {
+        if members.insert(member) {
+            pending.extend(callers.get(&member).into_iter().flatten());
+        }
+    }
+    members
 }
 
 fn recursive_edges(
@@ -471,5 +512,57 @@ mod tests {
             }
         }
         assert!(COMPARED.load(Ordering::Relaxed) > 100);
+    }
+
+    /// Summaries of callees that call a closure of the instance follow that
+    /// closure, whose sources differ between the template and the instance.
+    #[test]
+    fn a_callee_that_runs_an_instances_closure_has_the_instances_summary() {
+        const TYPES: &str = "
+            class Cursor { function __construct(borrow List<int> $source) {} }
+            class Plain { function __construct(int $value) {} }
+            function apply<T>(function(take T): T $step, take T $value): T { return $step($value); }
+            function second<T>(function(take T): T $step, take T $value): T { return apply($step, $value); }
+            function direct<T>(take T $value): T { return apply(fn(take T $item) => $item, $value); }
+            function nested<T>(take T $value): T { return second(fn(take T $item) => $item, $value); }
+            function push<T>(function(take T, writable List<T>): void $step, take T $value, writable List<T> $into): void {
+                $step($value, $into);
+            }
+            function store<T>(take T $value, writable List<T> $into): void {
+                push(function(take T $item, writable List<T> $items): void { $items->add($item); }, $value, $into);
+            }
+        ";
+        let check = |body: &str| {
+            let found = crate::check_source("instances.doria", format!("{TYPES}{body}"));
+            found.err().map(|error| format!("{error:?}"))
+        };
+        for helper in ["direct", "nested"] {
+            let kept = format!(
+                "function main(): void {{
+                    let $values = [1];
+                    let $cursor = {helper}(new Cursor($values));
+                    let $plain = {helper}(new Plain(2));
+                    echo \"{{$cursor->source[0]}} {{$plain->value}}\\n\";
+                }}"
+            );
+            assert_eq!(check(&kept), None);
+            let escaped = format!(
+                "function leak(): Cursor {{
+                    let $values = [1];
+                    return {helper}(new Cursor($values));
+                }}
+                function main(): void {{ let $cursor = leak(); }}"
+            );
+            let error = check(&escaped).expect("the cursor outlives its source");
+            assert!(error.contains("E0762"), "{error}");
+        }
+        let stored = "function main(): void {
+            let $values = [1];
+            writable List<Cursor> $cursors = [];
+            writable List<Plain> $plains = [];
+            store(new Cursor($values), $cursors);
+            store(new Plain(2), $plains);
+        }";
+        assert_eq!(check(stored), None);
     }
 }
