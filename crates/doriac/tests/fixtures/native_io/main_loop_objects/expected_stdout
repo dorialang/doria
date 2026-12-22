@@ -21,3 +21,27 @@ drop inner 10 1 inner 10 visited
 total 6
 drop inner 11 2 inner 11 visited
 drop outer 1 4 outer 1 visited
+total 7
+drop int right 00 3 int right 00 visited
+drop int left 00 4 int left 00 visited
+total 7
+drop int right 01 3 int right 01 visited
+drop int left 01 4 int left 01 visited
+total 7
+drop int right 10 3 int right 10 visited
+drop int left 10 4 int left 10 visited
+total 7
+drop int right 00 3 int right 00 visited
+drop int left 00 4 int left 00 visited
+total 7
+drop int right 01 3 int right 01 visited
+drop int left 01 4 int left 01 visited
+total 7
+drop int right 11 3 int right 11 visited
+drop int left 11 4 int left 11 visited
+total 7
+drop string right 00 3 string right 00 visited
+drop string left 00 4 string left 00 visited
+total 7
+drop string right 01 3 string right 01 visited
+drop string left 01 4 string left 01 visited

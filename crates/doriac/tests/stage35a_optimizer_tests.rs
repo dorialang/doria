@@ -456,6 +456,10 @@ fn loop_objects_use_stack_storage_only_when_every_pass_drops_them() {
         include_bytes!("fixtures/native_io/main_loop_objects/expected_stdout")
     );
     let facts = mir_validation::optimization_facts(&program);
+    // Each generic instance keeps one storage for each of its two objects.
+    let pairs = program.functions.iter().filter(|body| body.name == "pairs");
+    let objects = pairs.map(|body| facts.functions[body.id.0].stack_classes.len());
+    assert_eq!(objects.collect::<Vec<_>>(), [2, 2]);
     for (name, objects) in [("continues", 1), ("fails", 1), ("nests", 2)] {
         let function = function(&program, name).id.0;
         assert_eq!(

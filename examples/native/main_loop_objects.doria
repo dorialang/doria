@@ -49,8 +49,21 @@ function nests(): void {
     }
 }
 
+// Both objects are alive in each pass, and each call has its own two.
+function pairs<T>(string $name, T $value, int $depth): void {
+    foreach (0..1 as int $index) {
+        let writable $left = new Entry("{$name} left {$depth}{$index}", 1);
+        let writable $right = new Entry("{$name} right {$depth}{$index}", 2);
+        $left->visit();
+        if ($depth > 0) { pairs($name, $value, $depth - 1); }
+        echo "total {$left->visit() + $right->visit()}\n";
+    }
+}
+
 function main(): void {
     continues();
     try { fails(); } catch (Failure $error) { echo "caught {$error->message}\n"; }
     nests();
+    pairs("int", 7, 1);
+    pairs("string", "text", 0);
 }
