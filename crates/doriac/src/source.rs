@@ -155,6 +155,54 @@ impl Span {
     }
 }
 
+/// Facts keyed by source position, for finding the ones a declaration covers
+/// or the declaration that covers one without visiting the whole program.
+pub(crate) struct SpanIndex<T> {
+    entries: Vec<(Span, T)>,
+}
+
+impl<T> SpanIndex<T> {
+    pub(crate) fn new(entries: impl IntoIterator<Item = (Span, T)>) -> Self {
+        let mut entries = entries.into_iter().collect::<Vec<_>>();
+        entries.sort_by_key(|(span, _)| Self::position(*span));
+        Self { entries }
+    }
+
+    fn position(span: Span) -> (SourceId, ExpansionId, usize, usize) {
+        (span.source, span.expansion, span.start, span.end)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(Span, T)> {
+        self.entries.iter()
+    }
+
+    /// The entries `outer` contains, in source order.
+    pub(crate) fn within(&self, outer: Span) -> impl Iterator<Item = &(Span, T)> {
+        let first = self.entries.partition_point(|(span, _)| {
+            Self::position(*span) < (outer.source, outer.expansion, outer.start, 0)
+        });
+        self.entries[first..]
+            .iter()
+            .take_while(move |(span, _)| {
+                (span.source, span.expansion) == (outer.source, outer.expansion)
+                    && span.start <= outer.end
+            })
+            .filter(move |(span, _)| outer.contains(*span))
+    }
+
+    /// The entry that contains `inner`, for entries that do not overlap.
+    pub(crate) fn enclosing(&self, inner: Span) -> Option<&T> {
+        let next = self.entries.partition_point(|(span, _)| {
+            (span.source, span.expansion, span.start)
+                <= (inner.source, inner.expansion, inner.start)
+        });
+        self.entries[..next]
+            .last()
+            .filter(|(span, _)| span.contains(inner))
+            .map(|(_, value)| value)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub id: SourceId,
@@ -217,5 +265,58 @@ impl SourceFile {
             .get(line.saturating_sub(1))
             .copied()
             .unwrap_or(self.text.len())
+    }
+}
+
+#[cfg(test)]
+mod span_index_tests {
+    use super::*;
+
+    fn span(source: u32, expansion: u32, start: usize, end: usize) -> Span {
+        Span {
+            source: SourceId(source),
+            start,
+            end,
+            expansion: ExpansionId(expansion),
+        }
+    }
+
+    #[test]
+    fn finds_what_a_visit_to_every_position_finds() {
+        let mut spans = Vec::new();
+        for source in 0..2 {
+            for expansion in 0..2 {
+                for start in 0..7 {
+                    spans.extend((start..7).map(|end| span(source, expansion, start, end)));
+                }
+            }
+        }
+        let index = SpanIndex::new(spans.iter().rev().map(|span| (*span, *span)));
+        let effects = spans
+            .iter()
+            .map(|span| (*span, Vec::new()))
+            .collect::<crate::checked_effects::EffectSiteMap>();
+        for outer in &spans {
+            let mut expected = spans.clone();
+            expected.retain(|span| outer.contains(*span));
+            let found = index.within(*outer).map(|(span, _)| *span);
+            assert_eq!(found.collect::<Vec<_>>(), expected);
+            let found = crate::checked_effects::effect_sites_within(&effects, *outer);
+            let mut found = found.map(|(span, _)| *span).collect::<Vec<_>>();
+            found.sort();
+            expected.sort();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn finds_the_declaration_around_a_position() {
+        let declarations = [(0, 10), (10, 20), (25, 30)].map(|(start, end)| span(0, 0, start, end));
+        let index = SpanIndex::new(declarations.map(|span| (span, span)));
+        assert_eq!(index.enclosing(span(0, 0, 3, 8)), Some(&declarations[0]));
+        assert_eq!(index.enclosing(span(0, 0, 10, 20)), Some(&declarations[1]));
+        assert_eq!(index.enclosing(span(0, 0, 22, 24)), None);
+        assert_eq!(index.enclosing(span(0, 0, 18, 26)), None);
+        assert_eq!(index.enclosing(span(1, 0, 3, 8)), None);
     }
 }

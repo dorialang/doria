@@ -689,6 +689,7 @@ struct DeclarationRecord {
 
 struct Resolver<'a> {
     authored: &'a Program,
+    name_positions: crate::source::SpanIndex<&'a QualifiedNameRef>,
     context: &'a CompilationContext,
     namespace: Option<String>,
     declarations: BTreeMap<String, DeclarationRecord>,
@@ -705,6 +706,12 @@ impl<'a> Resolver<'a> {
     fn new(authored: &'a Program, context: &'a CompilationContext) -> Self {
         Self {
             authored,
+            name_positions: crate::source::SpanIndex::new(
+                authored
+                    .qualified_names
+                    .iter()
+                    .map(|name| (name.span, name)),
+            ),
             context,
             namespace: authored
                 .namespace
@@ -1376,12 +1383,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn occurrence_span(&self, source_name: &str, within: Span) -> Span {
-        self.authored
-            .qualified_names
-            .iter()
-            .filter(|name| name.canonical() == source_name && within.contains(name.span))
-            .min_by_key(|name| name.span.start)
-            .map_or(within, |name| name.span)
+        self.name_positions
+            .within(within)
+            .find(|(_, name)| name.canonical() == source_name)
+            .map_or(within, |(span, _)| *span)
     }
 
     fn normalize_program(&mut self, program: &mut Program) {

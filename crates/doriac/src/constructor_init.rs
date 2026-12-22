@@ -1258,7 +1258,7 @@ class Example {
                 _ => None,
             })
             .unwrap();
-        let effects = EffectSiteMap::from_iter([
+        let effects = EffectSiteMap::from([
             (
                 source_span(source, "caughtFailure()"),
                 vec![ResolvedType::Error],
@@ -1319,7 +1319,7 @@ class Child extends Parent {
         let program = crate::parse_source("constructor-cleanup.doria", source).unwrap();
         let parent = class(&program, "Parent");
         let child = class(&program, "Child");
-        let effects = EffectSiteMap::from_iter([
+        let effects = EffectSiteMap::from([
             (source_span(source, "failBase()"), vec![ResolvedType::Error]),
             (
                 source_span(source, "failChild()"),

@@ -744,12 +744,13 @@ impl Checker<'_> {
     pub(super) fn specialize_constrained_property_accessors(
         &mut self,
         body: &super::callable_contracts::BodyInstance,
+        sites: &crate::source::SpanIndex<()>,
     ) {
         let mut calls = std::mem::take(&mut self.property_accessor_calls);
-        for (span, accessors) in &mut calls {
-            if !body.declaration.contains(*span) {
+        for (span, ()) in sites.within(body.declaration) {
+            let Some(accessors) = calls.get_mut(span) else {
                 continue;
-            }
+            };
             for (kind, call) in [
                 (PropertyHookKind::Get, accessors.getter.as_mut()),
                 (PropertyHookKind::Set, accessors.setter.as_mut()),

@@ -18,44 +18,123 @@ pub(crate) struct Facts {
 pub(crate) type FactsByInstance = HashMap<Instance, Arc<Facts>>;
 
 impl SemanticInfo {
-    pub(crate) fn with_callable_ownership(
-        &self,
+    pub(crate) fn callable_views(&self) -> CallableViews<'_> {
+        CallableViews {
+            program: self,
+            view: None,
+            applied: Vec::new(),
+        }
+    }
+}
+
+/// The checked program as one concrete callable sees it: its own bindings,
+/// closures and retained sources, and every other declaration's facts as the
+/// program has them.
+pub(crate) struct CallableViews<'a> {
+    program: &'a SemanticInfo,
+    /// One copy for the whole program, made at the first callable that has
+    /// facts of its own. Selecting another callable restores what this one
+    /// replaced.
+    view: Option<Box<SemanticInfo>>,
+    applied: Vec<Applied>,
+}
+
+struct Applied {
+    declaration: Span,
+    facts: Option<Arc<Facts>>,
+}
+
+impl CallableViews<'_> {
+    pub(crate) fn select(
+        &mut self,
         declaration: Span,
         substitutions: &HashMap<String, ResolvedType>,
-    ) -> Cow<'_, Self> {
+    ) -> &SemanticInfo {
         let instance = Instance::new(declaration, substitutions);
-        let facts = self.specialized_ownership.get(&instance);
-        let returned = self.specialized_return_borrows.get(&instance);
+        let facts = self.program.specialized_ownership.get(&instance);
+        let returned = self.program.specialized_return_borrows.get(&instance);
         if facts.is_none() && returned.is_none() {
-            return Cow::Borrowed(self);
+            return self.program;
         }
-        let mut info = self.clone();
-        if let Some(returned) = returned {
-            match returned {
-                Some(borrow) => {
-                    info.return_borrows.insert(declaration, *borrow);
-                }
-                None => {
-                    info.return_borrows.remove(&declaration);
+        let program = self.program;
+        let view = self.view.get_or_insert_with(|| Box::new(program.clone()));
+        for applied in self.applied.drain(..) {
+            applied.restore(program, view);
+        }
+        match returned {
+            Some(Some(borrow)) => {
+                view.return_borrows.insert(declaration, *borrow);
+            }
+            Some(None) => {
+                view.return_borrows.remove(&declaration);
+            }
+            None => {}
+        }
+        if let Some(facts) = facts {
+            for (id, ownership) in &facts.bindings {
+                if let Some(binding) = view.binding_resolution.declarations_by_id.get_mut(id) {
+                    binding.ownership = *ownership;
                 }
             }
+            view.closure_ownership.extend(facts.closures.clone());
+            view.retained_callables
+                .extend(facts.retained_callables.clone());
+            view.writable_borrow_sources
+                .retain(|span| !declaration.contains(*span));
+            view.writable_borrow_sources
+                .extend(&facts.writable_borrow_sources);
         }
-        let Some(facts) = facts else {
-            return Cow::Owned(info);
-        };
-        for (id, ownership) in &facts.bindings {
-            if let Some(binding) = info.binding_resolution.declarations_by_id.get_mut(id) {
-                binding.ownership = *ownership;
-            }
+        self.applied.push(Applied {
+            declaration,
+            facts: facts.cloned(),
+        });
+        view
+    }
+}
+
+impl Applied {
+    fn restore(self, program: &SemanticInfo, view: &mut SemanticInfo) {
+        fn entry<K: Copy + Eq + std::hash::Hash, V: Clone>(
+            view: &mut HashMap<K, V>,
+            program: &HashMap<K, V>,
+            key: K,
+        ) {
+            match program.get(&key) {
+                Some(value) => view.insert(key, value.clone()),
+                None => view.remove(&key),
+            };
         }
-        info.closure_ownership.extend(facts.closures.clone());
-        info.retained_callables
-            .extend(facts.retained_callables.clone());
-        info.writable_borrow_sources
-            .retain(|span| !declaration.contains(*span));
-        info.writable_borrow_sources
-            .extend(&facts.writable_borrow_sources);
-        Cow::Owned(info)
+        entry(
+            &mut view.return_borrows,
+            &program.return_borrows,
+            self.declaration,
+        );
+        let Some(facts) = self.facts else { return };
+        for id in facts.bindings.keys() {
+            entry(
+                &mut view.binding_resolution.declarations_by_id,
+                &program.binding_resolution.declarations_by_id,
+                *id,
+            );
+        }
+        for id in facts.closures.keys() {
+            entry(&mut view.closure_ownership, &program.closure_ownership, *id);
+        }
+        for span in facts.retained_callables.keys() {
+            entry(
+                &mut view.retained_callables,
+                &program.retained_callables,
+                *span,
+            );
+        }
+        view.writable_borrow_sources
+            .retain(|span| !self.declaration.contains(*span));
+        view.writable_borrow_sources.extend(
+            program
+                .writable_borrow_sources
+                .iter()
+                .filter(|span| self.declaration.contains(**span)),
+        );
     }
 }
 

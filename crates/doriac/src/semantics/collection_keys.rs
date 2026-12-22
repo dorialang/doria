@@ -78,16 +78,22 @@ impl Checker<'_> {
         );
     }
 
+    pub(super) fn symbolic_collection_key_sites(&self) -> crate::source::SpanIndex<SymbolicKey> {
+        crate::source::SpanIndex::new(
+            self.symbolic_collection_keys
+                .iter()
+                .map(|key| (key.span, key.clone())),
+        )
+    }
+
     /// Rechecks the recorded type-parameter keys inside `body` at its
     /// concrete type arguments.
     pub(super) fn check_specialized_collection_keys(
         &mut self,
         body: &super::callable_contracts::BodyInstance,
+        keys: &crate::source::SpanIndex<SymbolicKey>,
     ) {
-        for key in self.symbolic_collection_keys.clone() {
-            if !body.declaration.contains(key.span) {
-                continue;
-            }
+        for (_, key) in keys.within(body.declaration) {
             let ty = body.substitute_id(key.ty, &mut self.types);
             if ty != key.ty && !self.type_is_symbolic(ty) {
                 self.check_collection_key_storage(ty, key.span, &key.role, key.contract);

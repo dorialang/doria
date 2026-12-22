@@ -1736,7 +1736,7 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
     let resolved_types = HashMap::default();
     let move_enum_names = MoveEnums::default();
     let given_preludes = HashMap::default();
-    let checked_effect_sites = HashMap::default();
+    let checked_effect_sites = crate::checked_effects::EffectSiteMap::default();
     let catch_error_types = HashMap::default();
     let catch_coverage = HashMap::default();
     let binding_resolution = BindingResolution::default();

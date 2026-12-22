@@ -319,7 +319,7 @@ fn lower_foreach_in_scope(
                 pending_owned_rvalue(temporary, actual, false),
                 ty,
                 span,
-                &context.collection_registry,
+                context.collection_registry,
             )?
         };
         let owned = user_local_type_owns_value(ty) && !ty.has_move_ownership();

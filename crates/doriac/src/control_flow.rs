@@ -180,7 +180,7 @@ struct Builder<'a> {
     graph: ControlFlowGraph,
     loops: Vec<LoopContext>,
     finalizers: Vec<Block>,
-    given_preludes: GivenSemanticInfoMap,
+    given_preludes: &'a GivenSemanticInfoMap,
     checked_effect_sites: &'a EffectSiteMap,
     catch_error_types: &'a CatchTypeMap,
     catch_coverage: &'a CatchCoverageMap,
@@ -247,7 +247,7 @@ pub(crate) fn build_function_cfg_with_checked_effects(
         graph,
         loops: Vec::new(),
         finalizers: Vec::new(),
-        given_preludes: given_preludes.clone(),
+        given_preludes,
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
@@ -373,10 +373,11 @@ impl Builder<'_> {
                     NodeAction::Statement(Stmt::Throw(statement.clone())),
                     &incoming,
                 );
-                let has_checked_effect = self
-                    .checked_effect_sites
-                    .iter()
-                    .any(|(span, effects)| statement.span.contains(*span) && !effects.is_empty());
+                let has_checked_effect = crate::checked_effects::effect_sites_within(
+                    self.checked_effect_sites,
+                    statement.span,
+                )
+                .any(|(_, effects)| !effects.is_empty());
                 if has_checked_effect {
                     self.connect_checked_effects_except(
                         statement.span,
@@ -1182,13 +1183,11 @@ impl Builder<'_> {
         completed_action: Option<NodeId>,
         exclusions: &[Span],
     ) {
-        let sites = self
-            .checked_effect_sites
-            .iter()
-            .filter(|(span, _)| action_span.contains(**span))
-            .filter(|(span, _)| !exclusions.iter().any(|excluded| excluded.contains(**span)))
-            .map(|(span, effects)| (*span, effects.clone()))
-            .collect::<Vec<_>>();
+        let sites =
+            crate::checked_effects::effect_sites_within(self.checked_effect_sites, action_span)
+                .filter(|(span, _)| !exclusions.iter().any(|excluded| excluded.contains(**span)))
+                .map(|(span, effects)| (*span, effects.clone()))
+                .collect::<Vec<_>>();
         for (site_span, effects) in sites {
             let completed = completed_action.filter(|_| site_span == action_span);
             let sources = completed

@@ -1623,6 +1623,7 @@ fn lower_program_impl(
         .collect::<Vec<_>>();
     origin_spans.sort_by_key(|span| *span);
     origin_spans.dedup();
+    let origin_callables = error_origin_callables(program);
     let error_origins = origin_spans
         .iter()
         .copied()
@@ -1630,7 +1631,9 @@ fn lower_program_impl(
         .map(|(index, span)| mir::ErrorOrigin {
             id: mir::ErrorOriginId(index),
             span,
-            callable: error_origin_callable(program, span)
+            callable: origin_callables
+                .enclosing(span)
+                .cloned()
                 .unwrap_or_else(|| "<source>".to_string()),
         })
         .collect::<Vec<_>>();
@@ -1646,14 +1649,17 @@ fn lower_program_impl(
     let mut static_ids = HashMap::default();
     let mut statics = Vec::new();
     let mut constants = Vec::new();
+    let class_declarations = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            hir::Item::Class(class) => Some((class.name.as_str(), class)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
     for class_info in &program.semantic_info.classes {
-        let class = program
-            .items
-            .iter()
-            .find_map(|item| match item {
-                hir::Item::Class(class) if class.name == class_info.declaration_name => Some(class),
-                _ => None,
-            })
+        let class = *class_declarations
+            .get(class_info.declaration_name.as_str())
             .expect("specialized class has a declaration");
         let class_id = class_info.id;
         let substitutions = class
@@ -1777,13 +1783,8 @@ fn lower_program_impl(
     intern_aggregate_storage_types(&program.semantic_info, &class_ids, &mut collection_registry);
     let mut property_initializers = HashMap::default();
     for class_info in &program.semantic_info.classes {
-        let class = program
-            .items
-            .iter()
-            .find_map(|item| match item {
-                hir::Item::Class(class) if class.name == class_info.declaration_name => Some(class),
-                _ => None,
-            })
+        let class = *class_declarations
+            .get(class_info.declaration_name.as_str())
             .expect("specialized hierarchy class has a declaration");
         let substitutions = class
             .type_params
@@ -1923,13 +1924,21 @@ fn lower_program_impl(
     {
         let _ = intern_resolved_collection_types(argument, &class_ids, &mut collection_registry);
     }
+    let body_types = crate::source::SpanIndex::new(
+        program
+            .semantic_info
+            .expression_types
+            .iter()
+            .chain(&program.semantic_info.collection_construction_types)
+            .chain(&program.semantic_info.type_test_types)
+            .map(|(span, ty)| (*span, ty)),
+    );
+    let mut callable_semantics = program.semantic_info.callable_views();
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
         let function = declaration.function;
         let substitutions = type_substitutions(declaration, &instance.arguments)?;
-        let signature_semantics = program
-            .semantic_info
-            .with_callable_ownership(function.span, &substitutions);
+        let signature_semantics = callable_semantics.select(function.span, &substitutions);
         let entry_body = main_indices
             .contains(&instance.declaration)
             .then(|| entry_process_body(function, &selected_entry_statements));
@@ -1939,30 +1948,13 @@ fn lower_program_impl(
             &mut collection_registry,
             &substitutions,
         );
-        for (span, ty) in program
-            .semantic_info
-            .expression_types
-            .iter()
-            .chain(&program.semantic_info.collection_construction_types)
-        {
-            if function.span.contains(*span) {
-                let specialized = substitute_resolved_type(ty, &substitutions);
-                let _ = intern_resolved_collection_types(
-                    &specialized,
-                    &class_ids,
-                    &mut collection_registry,
-                );
-            }
-        }
-        for (span, ty) in &program.semantic_info.type_test_types {
-            if function.span.contains(*span) {
-                let specialized = substitute_resolved_type(ty, &substitutions);
-                let _ = intern_resolved_collection_types(
-                    &specialized,
-                    &class_ids,
-                    &mut collection_registry,
-                );
-            }
+        for (_, ty) in body_types.within(function.span) {
+            let specialized = substitute_resolved_type(ty, &substitutions);
+            let _ = intern_resolved_collection_types(
+                &specialized,
+                &class_ids,
+                &mut collection_registry,
+            );
         }
         let mut signature = collect_function_signature(
             function,
@@ -1970,7 +1962,7 @@ fn lower_program_impl(
             &mut collection_registry,
             SignatureContext {
                 class_ids: &class_ids,
-                semantic_info: &signature_semantics,
+                semantic_info: signature_semantics,
                 substitutions: &substitutions,
                 executable_effects: program
                     .semantic_info
@@ -2114,9 +2106,7 @@ fn lower_program_impl(
         instances.iter().zip(&instance_substitutions).enumerate()
     {
         let declaration = declarations[instance.declaration];
-        let semantic_info = program
-            .semantic_info
-            .with_callable_ownership(declaration.function.span, substitutions);
+        let semantic_info = callable_semantics.select(declaration.function.span, substitutions);
         let containing_name = inputs_method_name(
             declaration.function,
             declaration.class,
@@ -2137,7 +2127,7 @@ fn lower_program_impl(
                 source: program
                     .source(declaration.function.span.source)
                     .unwrap_or(&source),
-                semantic_info: &semantic_info,
+                semantic_info,
                 substitutions,
                 class_ids: &class_ids,
                 registry: &mut collection_registry,
@@ -2237,13 +2227,11 @@ fn lower_program_impl(
         if declaration.origin == crate::monomorphization::CallableOrigin::SyntheticConstructor {
             implicit_constructors.insert(signature.id);
         }
-        let semantic_info = program
-            .semantic_info
-            .with_callable_ownership(declaration.function.span, substitutions);
+        let semantic_info = callable_semantics.select(declaration.function.span, substitutions);
         let inputs = FunctionLoweringInputs {
             signatures: &signatures,
             method_signatures: &method_signatures,
-            semantic_info: &semantic_info,
+            semantic_info,
             property_initializers: &property_initializers,
             static_ids: &static_ids,
             constant_ids: &constant_ids,
@@ -2952,53 +2940,30 @@ fn specialize_retained_sources(program: &mut mir::Program) {
     program.functions = functions;
 }
 
-fn error_origin_callable(program: &hir::Program, origin: Span) -> Option<String> {
-    let contains = |outer: Span| outer.contains(origin);
-    program
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            hir::Item::Function(function) if contains(function.span) => Some((
-                function.span.end.saturating_sub(function.span.start),
-                function.name.clone(),
-            )),
-            hir::Item::Class(class) => class
-                .members
-                .iter()
-                .flat_map(hir::ClassMember::callables)
-                .filter(|method| contains(method.span))
-                .map(|method| {
-                    (
-                        method.span.end.saturating_sub(method.span.start),
-                        format!("{}::{}", class.name, method.name),
-                    )
-                })
-                .chain(class.members.iter().filter_map(|member| {
-                    match member {
-                        hir::ClassMember::Property(property)
-                            if property
-                                .initializer
-                                .as_ref()
-                                .is_some_and(|initializer| contains(initializer.span())) =>
-                        {
-                            Some((
-                                property.span.end.saturating_sub(property.span.start),
-                                format!("{}::__construct", class.name),
-                            ))
-                        }
-                        hir::ClassMember::Property(_)
-                        | hir::ClassMember::Method(_)
-                        | hir::ClassMember::Constant(_) => None,
+/// The callable each source position belongs to, by the callables' own spans.
+/// A property initializer runs in its class's constructor.
+fn error_origin_callables(program: &hir::Program) -> crate::source::SpanIndex<String> {
+    let mut callables = Vec::new();
+    for item in &program.items {
+        match item {
+            hir::Item::Function(function) => callables.push((function.span, function.name.clone())),
+            hir::Item::Class(class) => {
+                for member in &class.members {
+                    for method in member.callables() {
+                        callables.push((method.span, format!("{}::{}", class.name, method.name)));
                     }
-                }))
-                .min_by_key(|(width, _)| *width),
-            hir::Item::Function(_)
-            | hir::Item::Enum(_)
-            | hir::Item::Constant(_)
-            | hir::Item::Statement(_) => None,
-        })
-        .min_by_key(|(width, _)| *width)
-        .map(|(_, callable)| callable)
+                    if let hir::ClassMember::Property(property) = member {
+                        if let Some(initializer) = &property.initializer {
+                            callables
+                                .push((initializer.span(), format!("{}::__construct", class.name)));
+                        }
+                    }
+                }
+            }
+            hir::Item::Enum(_) | hir::Item::Constant(_) | hir::Item::Statement(_) => {}
+        }
+    }
+    crate::source::SpanIndex::new(callables)
 }
 
 /// The MIR form of a foreign type (Decision 0148). A C boundary value is the
@@ -5817,20 +5782,19 @@ fn lower_constructor_phase_initializers(
                 let parameter = context.lookup_local(&property.name, span)?;
                 read_local_as_rvalue(parameter, property_type, property.borrowed_source.is_none())
             } else {
-                let initializer = context
-                    .property_initializers
+                let initializers = context.property_initializers;
+                let initializer = initializers
                     .get(&property.id)
-                    .expect("initializer presence was checked")
-                    .clone();
+                    .expect("initializer presence was checked");
                 if initializer.replaces_inherited {
                     kind = mir::PropertyWriteKind::InitializeOverride;
                 }
                 let caller_substitutions = std::mem::replace(
                     &mut context.type_substitutions,
-                    initializer.type_substitutions,
+                    &initializer.type_substitutions,
                 );
                 let caller_closure_plans =
-                    std::mem::replace(&mut context.closure_plans, initializer.closure_plans);
+                    std::mem::replace(&mut context.closure_plans, &initializer.closure_plans);
                 let value =
                     lower_rvalue_as_expected(&initializer.expression, property_type, context)
                         .and_then(|value| {
@@ -7412,7 +7376,7 @@ fn assertion_condition(
             }
         }
     }
-    let collection_registry = &context.collection_registry;
+    let collection_registry = context.collection_registry;
     let comparison = match matcher {
         Matcher::Null => assertion_operand_is_null(actual, span)?,
         Matcher::True | Matcher::False => {
@@ -10337,20 +10301,20 @@ enum CoalesceSelection {
 }
 
 struct LoweringContext<'semantic> {
-    signatures: HashMap<FunctionInstanceKey, FunctionSignature>,
-    method_signatures: HashMap<MethodInstanceKey, FunctionSignature>,
+    signatures: &'semantic HashMap<FunctionInstanceKey, FunctionSignature>,
+    method_signatures: &'semantic HashMap<MethodInstanceKey, FunctionSignature>,
     semantic_info: &'semantic SemanticInfo,
     executable_effects: Option<&'semantic InstanceEffects>,
-    property_initializers: HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
-    static_ids: HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
+    property_initializers: &'semantic HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
+    static_ids: &'semantic HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
     constant_ids: &'semantic HashMap<(Option<ClassId>, String), mir::ConstantId>,
-    collection_registry: NativeTypeRegistry,
-    enum_types: HashMap<crate::enums::EnumId, mir::PayloadEnumType>,
-    enum_instances: HashMap<crate::enums::EnumType, crate::enums::EnumId>,
-    type_substitutions: HashMap<String, crate::types::ResolvedType>,
-    error_descriptor_ids: HashMap<ClassId, mir::ErrorDescriptorId>,
-    error_origin_ids: HashMap<Span, mir::ErrorOriginId>,
-    closure_plans: HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>,
+    collection_registry: &'semantic NativeTypeRegistry,
+    enum_types: &'semantic HashMap<crate::enums::EnumId, mir::PayloadEnumType>,
+    enum_instances: &'semantic HashMap<crate::enums::EnumType, crate::enums::EnumId>,
+    type_substitutions: &'semantic HashMap<String, crate::types::ResolvedType>,
+    error_descriptor_ids: &'semantic HashMap<ClassId, mir::ErrorDescriptorId>,
+    error_origin_ids: &'semantic HashMap<Span, mir::ErrorOriginId>,
+    closure_plans: &'semantic HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>,
     current_class: Option<ClassId>,
     construction_root: Option<mir::LocalId>,
     locals: Vec<mir::Local>,
@@ -10515,20 +10479,20 @@ fn drop_obligation_for_pending_payload(
 impl<'semantic> LoweringContext<'semantic> {
     fn new(inputs: &FunctionLoweringInputs<'semantic>) -> Self {
         Self {
-            signatures: inputs.signatures.clone(),
-            method_signatures: inputs.method_signatures.clone(),
+            signatures: inputs.signatures,
+            method_signatures: inputs.method_signatures,
             semantic_info: inputs.semantic_info,
             executable_effects: inputs.executable_effects,
-            property_initializers: inputs.property_initializers.clone(),
-            static_ids: inputs.static_ids.clone(),
+            property_initializers: inputs.property_initializers,
+            static_ids: inputs.static_ids,
             constant_ids: inputs.constant_ids,
-            collection_registry: inputs.collection_registry.clone(),
-            enum_types: inputs.enum_types.clone(),
-            enum_instances: inputs.enum_instances.clone(),
-            type_substitutions: inputs.type_substitutions.clone(),
-            error_descriptor_ids: inputs.error_descriptor_ids.clone(),
-            error_origin_ids: inputs.error_origin_ids.clone(),
-            closure_plans: inputs.closure_plans.clone(),
+            collection_registry: inputs.collection_registry,
+            enum_types: inputs.enum_types,
+            enum_instances: inputs.enum_instances,
+            type_substitutions: inputs.type_substitutions,
+            error_descriptor_ids: inputs.error_descriptor_ids,
+            error_origin_ids: inputs.error_origin_ids,
+            closure_plans: inputs.closure_plans,
             current_class: None,
             construction_root: None,
             locals: Vec::new(),
@@ -12075,7 +12039,7 @@ impl<'semantic> LoweringContext<'semantic> {
         Some(lowering_nominal_kinds(
             resolved,
             &enum_types,
-            &self.collection_registry,
+            self.collection_registry,
         ))
     }
 
@@ -12341,7 +12305,7 @@ impl<'semantic> LoweringContext<'semantic> {
             ResolvedType::Bool => Some(mir::Type::Scalar(mir::ScalarType::Bool)),
             ResolvedType::String => Some(mir::Type::String),
             ResolvedType::Mixed => Some(mir::Type::Mixed),
-            ResolvedType::Foreign(foreign) => foreign_mir_type(foreign, &self.collection_registry),
+            ResolvedType::Foreign(foreign) => foreign_mir_type(foreign, self.collection_registry),
             ResolvedType::Error => Some(mir::Type::ERROR),
             ResolvedType::ByteRegion(kind) => {
                 Some(mir::Type::Region(mir::RegionType::bytes(*kind)))
@@ -17024,7 +16988,7 @@ fn lower_branching_rvalue(
             mir::Rvalue::Mixed(boxed)
         });
     }
-    adapt_return_value(value, expected, expr.span(), &context.collection_registry)
+    adapt_return_value(value, expected, expr.span(), context.collection_registry)
 }
 
 /// The `mixed` box of `value`, the lowered value of `expr` in its own
@@ -17270,7 +17234,7 @@ fn lower_coalesce_rvalue(
             present_value,
             expected,
             left.span(),
-            &context.collection_registry,
+            context.collection_registry,
         )?
     } else {
         present_value
@@ -22741,7 +22705,7 @@ fn convert_call_result(
             local_rvalue(local, source, transfer),
             target,
             span,
-            &context.collection_registry,
+            context.collection_registry,
         );
     }
     widen_checked_null_safe_result(local, source, target, transfer, span)

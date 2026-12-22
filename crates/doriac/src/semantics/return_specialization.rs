@@ -277,7 +277,8 @@ impl Checker<'_> {
             let Some((function, class)) = functions.get(&body.declaration) else {
                 continue;
             };
-            let Some(graph) = self.return_borrow_graph(function) else {
+            let Some(graph) = self.return_borrow_graph(function, &self.terminal_assertion_spans())
+            else {
                 continue;
             };
             let concrete_parameters = signature
