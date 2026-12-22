@@ -687,3 +687,17 @@ fn forwarded(value: &mir::Rvalue) -> bool {
             )
     )
 }
+
+#[cfg(test)]
+#[test]
+fn a_replacement_needs_known_storage() {
+    let program = crate::lower_source_to_mir("guard.doria", "function main(): void {}").unwrap();
+    let int = mir::Type::Scalar(mir::ScalarType::Integer(crate::numeric::IntegerType::Int64));
+    let known = HashSet::from_iter([Some(int)]);
+    validate_replacement(&program, &known, &known).unwrap();
+    let error =
+        validate_replacement(&program, &HashSet::from_iter([None, Some(int)]), &known).unwrap_err();
+    assert!(error
+        .message
+        .contains("writable replacement has unresolved storage"));
+}

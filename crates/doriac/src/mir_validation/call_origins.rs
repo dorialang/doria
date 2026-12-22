@@ -140,7 +140,7 @@ mod scheduling_tests {
         }
     }
 
-    fn solve(program: &mir::Program, exhaustive: bool) -> (Proof<'_>, usize) {
+    pub(super) fn solve(program: &mir::Program, exhaustive: bool) -> (Proof<'_>, usize) {
         let function = program.selected_entry.unwrap();
         assert!(program.functions[function.0].params.is_empty());
         let mut proof = Proof::new(program, Purpose::Writeback).unwrap();
@@ -614,6 +614,309 @@ function main(): void {
         let output = crate::mir_interpreter::interpret(&program).unwrap();
         assert_eq!(output.exit_status, 0);
         assert_eq!(output.stdout, b"424242424242424242424242");
+    }
+}
+
+/// Guards behind the checks that reject malformed MIR first, and on the names
+/// one analysis gives another's storage.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    const KEEP: &str = r#"
+class Counter { writable int $value = 7; }
+function defer(writable Counter $owner): function writable(): void {
+    return function(): void with (writable $owner) { $owner->value++; };
+}
+function same(Counter $owner): Counter { return $owner; }
+function main(): void {
+    let writable $owner = new Counter();
+    echo same($owner)->value;
+    let writable $pending = defer($owner);
+    $pending();
+}
+"#;
+
+    fn program(source: &str) -> mir::Program {
+        crate::lower_source_to_mir("guard.doria", source).unwrap()
+    }
+
+    /// The proof of a whole program, before its final checks.
+    fn solved(program: &mir::Program) -> Proof<'_> {
+        scheduling_tests::solve(program, false).0
+    }
+
+    fn flow() -> Flow {
+        Flow {
+            values: LocalValues::new(0),
+            fields: HashMap::default().into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
+        }
+    }
+
+    const SITE: Site = Site {
+        block: mir::BlockId(0),
+        statement: usize::MAX,
+        call: 0,
+    };
+
+    #[track_caller]
+    fn rejects<T>(answer: Result<T, BackendError>, message: &str) {
+        let Err(error) = answer else {
+            panic!("expected `{message}`");
+        };
+        assert!(error.message.contains(message), "{}", error.message);
+    }
+
+    #[test]
+    fn unbalanced_access_markers_are_rejected() {
+        let program = program("function main(): void {}");
+        let mut proof = solved(&program);
+        for marker in [
+            ClassLocalAccess::BeginConditional,
+            ClassLocalAccess::EndConditional,
+        ] {
+            let mut accesses = ClassLocalAccesses::default();
+            accesses.accesses.push(marker);
+            rejects(
+                proof.calls_in(0, SITE, &mut flow(), &accesses, false),
+                "conditional access markers are unbalanced",
+            );
+        }
+    }
+
+    #[test]
+    fn an_operand_and_a_receiver_need_an_evaluation_position() {
+        rejects(
+            value_site(
+                SITE,
+                &ClassLocalAccesses::default(),
+                &mir::Rvalue::NullableString(mir::NullableStringExpression::Null),
+            ),
+            "pending operand has no canonical evaluation position",
+        );
+        let program = program(KEEP);
+        let callee = program.selected_entry.unwrap();
+        let mut proof = solved(&program);
+        let argument = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match statement {
+                mir::Statement::AssignLocal { value, .. } if value_call_count(value) > 0 => {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let receiver = mir::NullableClassExpression::Null(crate::class_layout::ClassId(0));
+        let mut accesses = ClassLocalAccesses::default();
+        accesses.accesses.push(ClassLocalAccess::Call(
+            CallTarget::Direct {
+                function: callee,
+                parameter_offset: 1,
+            },
+            std::slice::from_ref(argument),
+        ));
+        accesses.method_receivers.push((0, callee, &receiver));
+        // The argument's own call comes first, and nothing recorded it.
+        rejects(
+            proof.calls_in(0, SITE, &mut flow(), &accesses, false),
+            "pending receiver call order is inconsistent",
+        );
+    }
+
+    #[test]
+    fn a_call_passes_no_more_than_its_callee_takes() {
+        let program = program("function next(): void {} function main(): void { next(); }");
+        let main = program.selected_entry.unwrap();
+        let next = program
+            .functions
+            .iter()
+            .find(|function| function.name == "next")
+            .unwrap()
+            .id;
+        let mut proof = solved(&program);
+        for callee in [main, next] {
+            rejects(
+                proof.context(0, SITE, callee, None, &[Value::default()], &flow()),
+                "pending proof call argument does not match its callee",
+            );
+        }
+        let closure = Closure {
+            creator: OWN,
+            descriptor: mir::ClosureDescriptorId(0),
+            home: Owner::new(Root::Group),
+        };
+        rejects(
+            proof.context(0, SITE, next, Some(closure), &[], &flow()),
+            "pending callback has no environment input",
+        );
+    }
+
+    #[test]
+    fn a_callback_needs_the_captures_its_environment_holds() {
+        let mut program = program(KEEP);
+        let (index, descriptor) = program
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(index, function)| Some((index, function.closure.as_ref()?.descriptor)))
+            .unwrap();
+        let closure = Closure {
+            creator: OWN,
+            descriptor,
+            home: Owner::new(Root::Group),
+        };
+        let bind = |program: &mir::Program| {
+            solved_context(program)
+                .bind_captures(
+                    0,
+                    mir::FunctionId(index),
+                    &closure,
+                    OWN,
+                    false,
+                    &mut HashMap::default(),
+                    &mut HashMap::default(),
+                )
+                .map(|_| ())
+        };
+        bind(&program).unwrap();
+        let metadata = program.functions[index].closure.as_mut().unwrap();
+        for (field, _) in &mut metadata.capture_locals {
+            field.0 += 100;
+        }
+        rejects(bind(&program), "pending capture field is missing");
+        program.functions[index].closure = None;
+        rejects(
+            bind(&program),
+            "pending callback lacks validated capture metadata",
+        );
+    }
+
+    /// A proof that has only started: nothing in `program` was read yet.
+    fn solved_context(program: &mir::Program) -> Proof<'_> {
+        let mut proof = Proof::new(program, Purpose::Writeback).unwrap();
+        proof.contexts.push(Context::new(
+            program.selected_entry.unwrap(),
+            None,
+            Kind::Root,
+            OWN,
+            0,
+            Vec::new(),
+        ));
+        proof
+    }
+
+    #[test]
+    fn a_call_reads_only_a_summary_whose_names_it_can_resolve() {
+        let program = program(KEEP);
+        let mut proof = solved(&program);
+        let mut outside = 0;
+        for record in 0..proof.records.len() {
+            if proof.records[record].summary.is_none() {
+                continue;
+            }
+            proof.instantiated(record).unwrap();
+            // Forget which caller storage the summary's entry names.
+            proof.records[record].sigma.clear();
+            proof.records[record].sigma_roots.clear();
+            proof.records[record].rebased.clear();
+            proof.records[record].exit = None;
+            if let Err(error) = proof.instantiated(record) {
+                assert!(error
+                    .message
+                    .contains("call summary names storage outside its entry"));
+                outside += 1;
+            }
+        }
+        assert!(outside > 0);
+        let environments = proof
+            .definitions
+            .iter()
+            .map(|((_, descriptor), definition)| (definition.closure.creator, *descriptor))
+            .chain(proof.contexts.iter().flat_map(|context| {
+                context
+                    .fields
+                    .values()
+                    .chain(&context.inputs)
+                    .chain([&context.returned])
+                    .flat_map(|value| &value.closures)
+                    .map(|closure| (closure.creator, closure.descriptor))
+            }))
+            .chain(
+                (0..proof.scopes.entries.len()).map(|scope| (scope, mir::ClosureDescriptorId(0))),
+            )
+            .collect::<Vec<_>>();
+        let errors = environments
+            .into_iter()
+            .filter_map(|(creator, descriptor)| proof.environment(0, creator, descriptor).err())
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("callback environment names storage outside its call")),
+            "{errors:?}"
+        );
+        proof.records[0].summary = None;
+        rejects(proof.instantiated(0), "call record has no summary");
+    }
+
+    #[test]
+    fn only_a_collection_has_elements_and_only_a_keyed_one_has_keys() {
+        let program = program(
+            r#"
+function main(): void {
+    writable List<int> $list = [1];
+    writable int $value = 7;
+    $value++;
+    $list->add($value);
+    echo $list->count;
+}
+"#,
+        );
+        let proof = solved(&program);
+        let function = &program.functions[program.selected_entry.unwrap().0];
+        let mut flow = flow();
+        flow.values = LocalValues::new(function.locals.len());
+        let mut lists = 0;
+        for local in &function.locals {
+            if matches!(local.ty, mir::Type::Collection(_)) {
+                lists += 1;
+                proof.collection_value(0, &flow, local.id).unwrap();
+                rejects(
+                    proof.collection_projection(0, &flow, local.id, Projection::Key),
+                    "collection has no key storage",
+                );
+            } else {
+                rejects(
+                    proof.collection_value(0, &flow, local.id),
+                    "indexed storage has no collection type",
+                );
+            }
+        }
+        assert!(lists > 0 && lists < function.locals.len());
+    }
+
+    #[test]
+    fn a_transfer_plan_needs_the_preparation_entries_of_its_streams() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/native/main_write_transfer_plan.doria"
+        ))
+        .unwrap();
+        let mut program = program(&source);
+        assert!(!preparation_entries(&program).unwrap().is_empty());
+        for table in &mut program.interface_vtables {
+            table.methods.clear();
+        }
+        rejects(
+            preparation_entries(&program),
+            "pending preparation vtable entry is missing",
+        );
     }
 }
 

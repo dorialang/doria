@@ -2681,3 +2681,246 @@ function main(): void { graph(); }"#,
         assert_eq!(checked_calls, 1);
     }
 }
+
+/// Guards behind the checks that reject malformed MIR first. They keep a gap
+/// in those checks from reaching a wrong answer or a crash.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn example(name: &str) -> mir::Program {
+        let path = format!(
+            "{}/../../examples/native/{name}.doria",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let source = std::fs::read_to_string(path).unwrap();
+        crate::lower_source_to_mir("guard.doria", &source).unwrap()
+    }
+
+    /// The answers for every normal edge of an indirect call that
+    /// `damage` changed.
+    fn edge_errors(
+        program: &mir::Program,
+        origins: &call_origins::CallbackOrigins,
+        damage: impl Fn(&mut Vec<mir::Rvalue>),
+    ) -> HashSet<String> {
+        let mut errors = HashSet::default();
+        for function in &program.functions {
+            for block in &function.blocks {
+                let mut call = block.terminator.clone();
+                let (args, target) = match &mut call {
+                    mir::Terminator::IndirectCall {
+                        args,
+                        continuation: target,
+                        ..
+                    }
+                    | mir::Terminator::CheckedIndirectCall {
+                        args,
+                        success: target,
+                        ..
+                    } => (args, *target),
+                    _ => continue,
+                };
+                damage(args);
+                if let Err(error) = State::new(program, function)
+                    .edge(program, function, block.id, &call, target, origins)
+                {
+                    errors.insert(error.message);
+                }
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn an_indirect_result_needs_the_argument_it_borrows() {
+        // Calls that lend an argument, where the borrowed result is itself a
+        // callback.
+        let mut forwards = example("main_temporary_returned_borrows");
+        for index in 0..forwards.function_types.len() {
+            let signature = &mut forwards.function_types[index];
+            if let Some(borrow) = &mut signature.return_borrow {
+                borrow.kind = mir::ReturnBorrowKind::Value;
+                signature.return_type =
+                    mir::ReturnType::Value(mir::Type::Function(mir::FunctionTypeId(index)));
+            }
+        }
+        let origins = call_origins::CallbackOrigins::default();
+        for (program, message) in [
+            (
+                example("main_stage35_interface_public_iteration"),
+                "retained indirect parent argument is missing",
+            ),
+            (forwards, "returned callback storage source is missing"),
+        ] {
+            let errors = edge_errors(&program, &origins, Vec::clear);
+            assert!(
+                errors.iter().any(|error| error.contains(message)),
+                "expected `{message}`, found {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interface_call_needs_an_entry_in_every_table() {
+        let mut program = example("main_stage35_interface_inherited_generic");
+        for table in &mut program.interface_vtables {
+            table.methods.clear();
+        }
+        let origins = call_origins::CallbackOrigins::default();
+        let errors = edge_errors(&program, &origins, |_| {});
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("returned storage interface call has no method entry")),
+            "{errors:?}"
+        );
+        let mut calls = 0;
+        for function in &program.functions {
+            for block in &function.blocks {
+                let (mir::Terminator::IndirectCall {
+                    callee: mir::IndirectCallee::InterfaceMethod { .. },
+                    continuation: target,
+                    ..
+                }
+                | mir::Terminator::CheckedIndirectCall {
+                    callee: mir::IndirectCallee::InterfaceMethod { .. },
+                    success: target,
+                    ..
+                }) = &block.terminator
+                else {
+                    continue;
+                };
+                if let Err(error) = State::new(&program, function).stored_call_edge(
+                    &program,
+                    &block.terminator,
+                    *target,
+                ) {
+                    assert!(error
+                        .message
+                        .contains("ownership selector interface call has no method entry"));
+                    calls += 1;
+                }
+            }
+        }
+        assert!(calls > 0);
+    }
+
+    #[test]
+    fn unbalanced_access_markers_are_rejected() {
+        let program =
+            crate::lower_source_to_mir("guard.doria", "function main(): void {}").unwrap();
+        let function = function_in(&program, program.selected_entry.unwrap()).unwrap();
+        for (marker, message) in [
+            (
+                ClassLocalAccess::BeginConditional,
+                "conditional access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::EndConditional,
+                "conditional access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::BeginCall,
+                "call access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::Call(
+                    CallTarget::Direct {
+                        function: function.id,
+                        parameter_offset: 0,
+                    },
+                    &[],
+                ),
+                "call access markers are unbalanced",
+            ),
+        ] {
+            let mut accesses = ClassLocalAccesses::default();
+            accesses.accesses.push(marker);
+            let error = State::new(&program, function)
+                .accesses(&program, function, &accesses, false)
+                .unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn a_returned_borrow_needs_its_source_argument() {
+        let program = example("main_temporary_returned_borrows");
+        let function = function_in(&program, program.selected_entry.unwrap()).unwrap();
+        let state = State::new(&program, function);
+        let mut checked = 0;
+        for index in 0..program.function_types.len() {
+            if program.function_types[index].return_borrow.is_none() {
+                continue;
+            }
+            let error = state
+                .temporary_call_sources(
+                    &program,
+                    &ClassLocalAccesses::default(),
+                    0,
+                    CallTarget::Indirect(mir::FunctionTypeId(index)),
+                    &[],
+                )
+                .unwrap_err();
+            assert!(error
+                .message
+                .contains("indirect returned borrow source is missing"));
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn a_collection_cannot_keep_a_loan_of_an_ended_owner() {
+        let program = crate::lower_source_to_mir(
+            "guard.doria",
+            r#"
+class Owner {}
+function keep(writable List<function(): int> $list, take function(): int $run, Owner $owner): void {
+    $list->add($run);
+}
+function main(): void {
+    writable List<function(): int> $list = [];
+    keep($list, fn() => 1, new Owner());
+}
+"#,
+        )
+        .unwrap();
+        let function = program
+            .functions
+            .iter()
+            .find(|function| function.name == "keep")
+            .unwrap();
+        let [_, run, owner] = function.params.as_slice() else {
+            panic!("expected a list, a callback and an owner");
+        };
+        let mut state = State::new(&program, function);
+        // The callback keeps a loan of an owner that has already ended.
+        state.loans[run.0] = HashSet::from_iter([Source::new(
+            Place::local(*owner),
+            false,
+            false,
+            mir::RetainedLifetime::Cleanup,
+        )]);
+        state.ended.insert(*owner);
+        let errors = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|statement| {
+                state
+                    .clone()
+                    .statement(&program, function, statement, true, None)
+                    .err()
+            })
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("collection retains an ended source owner")),
+            "{errors:?}"
+        );
+    }
+}

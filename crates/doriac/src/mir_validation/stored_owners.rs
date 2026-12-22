@@ -2172,3 +2172,64 @@ mod tests {
         }
     }
 }
+
+/// Guards behind the checks that reject malformed MIR first.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_owner_needs_the_argument_its_contract_names() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/native/main_readiness_membership.doria"
+        ))
+        .unwrap();
+        let program = crate::lower_source_to_mir("guard.doria", &source).unwrap();
+        let mut found = HashSet::default();
+        for function in &program.functions {
+            for block in &function.blocks {
+                let mir::Terminator::CheckedIo {
+                    operation, span, ..
+                } = &block.terminator
+                else {
+                    continue;
+                };
+                let (set, other, message) = match operation {
+                    mir::CheckedIoOperation::RegisterReadinessStream { set, stream, .. } => {
+                        (*set, *stream, "registered stream has no caller input")
+                    }
+                    mir::CheckedIoOperation::UnregisterReadinessStream { set, key, .. } => {
+                        (*set, *key, "ownership selector has no caller input")
+                    }
+                    _ => continue,
+                };
+                // The second input becomes the hidden one no caller passes.
+                let mut callee = function.clone();
+                callee.params = vec![other, set];
+                let args = [mir::Rvalue::Class(mir::ClassExpression::Local {
+                    class: crate::class_layout::ClassId(0),
+                    local: set,
+                    transfer: false,
+                })];
+                let mut check = |args: &[mir::Rvalue], implicit, message: &'static str| {
+                    let error = State::new(&program, function)
+                        .membership_edge(
+                            &program,
+                            &callee,
+                            operation,
+                            CallInputs { args, implicit },
+                            None,
+                            *span,
+                        )
+                        .unwrap_err();
+                    assert!(error.message.contains(message), "{}", error.message);
+                    found.insert(message);
+                };
+                check(&args, 1, message);
+                check(&[], 0, "stored owner contract has no actual input");
+            }
+        }
+        assert_eq!(found.len(), 3, "{found:?}");
+    }
+}

@@ -575,3 +575,46 @@ fn a_writable_access_cannot_cross_a_live_view() {
         message: "source access conflicts with a live borrowed view",
     }]);
 }
+
+/// The proofs behind these checks read the missing part without asking again
+/// where it should be; their own guards are tested beside them.
+#[test]
+fn a_missing_part_is_rejected_before_a_proof_needs_it() {
+    check_all(&[
+        Case {
+            example: "main_stage35_interface_inherited_generic",
+            function: None,
+            place: "/interface_vtables/*/methods",
+            change: Change::Set("[]"),
+            message: "interface vtable does not match its contract shape",
+        },
+        Case {
+            example: "main_ambient_io_callbacks",
+            function: Some("main"),
+            place: "/blocks/*/terminator/CheckedIndirectCall/args",
+            change: Change::Set("[]"),
+            message: "indirect call expects",
+        },
+        Case {
+            example: "main_byte_region_nullable",
+            function: Some("__doria_closure_1"),
+            place: "/closure",
+            change: Change::Set("null"),
+            message: "closure descriptor entry function lacks closure metadata",
+        },
+        Case {
+            example: "main_byte_region_nullable",
+            function: Some("__doria_closure_1"),
+            place: "/closure/capture_locals/*/0",
+            change: Change::Set("99"),
+            message: "synthetic closure capture local has the wrong field or type",
+        },
+        Case {
+            example: "main_checked_error_collections",
+            function: None,
+            place: "/collection_types/*/key",
+            change: Change::Set("null"),
+            message: "has an invalid key-type shape",
+        },
+    ]);
+}
