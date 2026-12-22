@@ -102,7 +102,6 @@ pub(crate) const TRANSFER_COMPLETION_CASES: [(u8, usize); 3] = [
     (TRANSFER_KIND_WATCH, 2),
 ];
 
-pub const STRING_FROM_UTF8: &str = "dr_v1_string_from_utf8";
 pub const PROCESS_EXIT: &str = "dr_v1_exit_process";
 pub const STRING_RETAIN: &str = "dr_v1_string_retain";
 pub const STRING_RELEASE: &str = "dr_v1_string_release";

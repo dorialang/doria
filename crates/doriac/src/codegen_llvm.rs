@@ -71,7 +71,7 @@ use crate::native_abi::{
     STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
     STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
     STRING_FROM_BYTES, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
-    STRING_FROM_UTF8, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -6375,7 +6375,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::Statement::EchoStringLiteral(value) => self.lower_echo(value.as_bytes())?,
             mir::Statement::EchoString(value) => {
-                let value = self.lower_string_expression(value)?;
+                let (value, owned) = self.lower_string_operand(value, true)?;
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let _ = self.call_runtime(
                     STRING_WRITE_STDOUT,
@@ -6383,7 +6383,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     None,
                     &[self.current_frame.into(), value.into()],
                 )?;
-                self.release_string(value)?;
+                self.release_string_operand(owned)?;
             }
             mir::Statement::CallVoid {
                 function,
@@ -6407,7 +6407,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.lower_null_safe_statement_call(object, *function, args, *span)?
             }
             mir::Statement::WriteStderr(value) => {
-                let value = self.lower_string_expression(value)?;
+                let (value, owned) = self.lower_string_operand(value, true)?;
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let _ = self.call_runtime(
                     STRING_WRITE_STDERR,
@@ -6415,7 +6415,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     None,
                     &[self.current_frame.into(), value.into()],
                 )?;
-                self.release_string(value)?;
+                self.release_string_operand(owned)?;
             }
             mir::Statement::Printf(format) => {
                 let value = self.lower_format_expression(format)?;
@@ -9259,8 +9259,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(PointerValue<'ctx>, bool), BackendError> {
         match contents {
             mir::IoContents::String(value) => {
-                let value = self.lower_string_expression(value)?;
-                owned_strings.push(value);
+                let (value, owned) = self.lower_string_operand(value, true)?;
+                owned_strings.extend(owned);
                 Ok((value, false))
             }
             mir::IoContents::Format(value) => {
@@ -19543,7 +19543,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::NullableScalarExpression::Parse { value, .. } => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
-                let text = self.lower_string_expression(value)?;
+                let (text, owned) = self.lower_string_operand(value, true)?;
                 let found_slot = self.entry_alloca(self.context.i8_type(), "parse.found")?;
                 let symbol = match ty {
                     mir::ScalarType::Integer(_) => INT_PARSE,
@@ -19566,7 +19566,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     )?
                     .ok_or_else(|| backend_failure("parse produced no result"))?
                     .into_int_value();
-                self.release_string(text)?;
+                self.release_string_operand(owned)?;
                 let found = build(self.builder.build_load(
                     self.context.i8_type(),
                     found_slot,
@@ -19767,6 +19767,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    fn release_string_operand(
+        &self,
+        owned: Option<PointerValue<'ctx>>,
+    ) -> Result<(), BackendError> {
+        owned.map_or(Ok(()), |value| self.release_string(value))
+    }
+
     fn retain_string(&self, value: PointerValue<'ctx>) -> Result<PointerValue<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         Ok(self
@@ -19936,16 +19943,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let i64_type = self.context.i64_type();
         let mut arguments = Vec::with_capacity(call.args.len());
         let mut owned_strings = Vec::new();
-        for argument in &call.args {
+        for (index, argument) in call.args.iter().enumerate() {
+            if let mir::Rvalue::String(string) = argument {
+                let in_place = call.args[index + 1..]
+                    .iter()
+                    .all(mir::Rvalue::keeps_stored_strings);
+                let (value, owned) = self.lower_string_operand(string, in_place)?;
+                owned_strings.extend(owned);
+                arguments.push(value.into());
+                continue;
+            }
             let value = self.lower_rvalue(argument)?;
-            match argument.ty() {
-                mir::Type::String => owned_strings.push(value.into_pointer_value()),
-                mir::Type::NullableString => owned_strings.push(
-                    self.nullable_parts(value.into_struct_value())?
-                        .1
-                        .into_pointer_value(),
-                ),
-                _ => {}
+            if argument.ty() == mir::Type::NullableString {
+                owned_strings.push(self.borrowed_string_pointer(value, argument.ty())?);
             }
             arguments.push(value);
         }
@@ -22498,56 +22508,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
-    fn lower_string_expression(
+    /// The string a place holds, which keeps its reference.
+    fn load_stored_string(
         &mut self,
         expression: &mir::StringExpression,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        if let mir::StringExpression::Local(local)
-        | mir::StringExpression::NullableLocalAssumeNonNull(local) = expression
-        {
-            self.refresh_borrowed_local(*local)?;
-        }
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        match expression {
-            mir::StringExpression::Intrinsic(call) => {
-                Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
-            }
-            mir::StringExpression::Literal(value)
-            | mir::StringExpression::Constant { value, .. } => {
-                let data = define_bytes(
-                    self.context,
-                    self.module,
-                    value.as_bytes(),
-                    &format!(
-                        "__doria_string_{}_{}",
-                        self.function.id.0, self.next_data_id
-                    ),
-                );
-                self.next_data_id += 1;
-                Ok(self
-                    .call_runtime(
-                        STRING_FROM_UTF8,
-                        &[pointer.into(), usize_type.into()],
-                        Some(pointer.into()),
-                        &[
-                            data.into(),
-                            usize_type.const_int(value.len() as u64, false).into(),
-                        ],
-                    )?
-                    .ok_or_else(|| backend_failure("string allocation produced no result"))?
-                    .into_pointer_value())
-            }
+        let (address, name) = match expression {
             mir::StringExpression::Local(local) => {
-                let value = build(self.builder.build_load(
-                    pointer,
-                    local_slot(&self.local_slots, *local)?,
-                    "string.local",
-                ))?
-                .into_pointer_value();
-                self.retain_string(value)
+                self.refresh_borrowed_local(*local)?;
+                (local_slot(&self.local_slots, *local)?, "string.local")
             }
             mir::StringExpression::NullableLocalAssumeNonNull(local) => {
+                self.refresh_borrowed_local(*local)?;
                 let value = build(self.builder.build_load(
                     llvm_type(
                         self.context,
@@ -22557,29 +22530,72 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ),
                     local_slot(&self.local_slots, *local)?,
                     "nullable-string.local",
-                ))?
-                .into_struct_value();
-                let payload = self.nullable_parts(value)?.1.into_pointer_value();
-                self.retain_string(payload)
+                ))?;
+                return self.borrowed_string_pointer(value, mir::Type::NullableString);
             }
-            mir::StringExpression::Static(id) => {
-                let value = build(self.builder.build_load(
-                    pointer,
-                    self.static_address(*id)?,
-                    "string.static",
-                ))?
-                .into_pointer_value();
+            mir::StringExpression::Static(id) => (self.static_address(*id)?, "string.static"),
+            mir::StringExpression::Property { object, property } => (
+                self.lower_property_address(*object, *property)?,
+                "string.property",
+            ),
+            _ => return Err(malformed_mir("string operand has no place")),
+        };
+        Ok(build(self.builder.build_load(pointer, address, name))?.into_pointer_value())
+    }
+
+    /// Lowers a string that the next operation only reads, and what has to be
+    /// released after it. A stored string is read in place when `in_place`
+    /// says that nothing evaluated before that operation can replace it.
+    fn lower_string_operand(
+        &mut self,
+        expression: &mir::StringExpression,
+        in_place: bool,
+    ) -> Result<(PointerValue<'ctx>, Option<PointerValue<'ctx>>), BackendError> {
+        if in_place && expression.is_stored() {
+            return Ok((self.load_stored_string(expression)?, None));
+        }
+        let value = self.lower_string_expression(expression)?;
+        let owned = !matches!(
+            expression,
+            mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+        );
+        Ok((value, owned.then_some(value)))
+    }
+
+    fn lower_string_expression(
+        &mut self,
+        expression: &mir::StringExpression,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        match expression {
+            mir::StringExpression::Intrinsic(call) => {
+                Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
+            }
+            mir::StringExpression::Literal(value)
+            | mir::StringExpression::Constant { value, .. } => {
+                let symbol = format!(
+                    "__doria_string_{}_{}",
+                    self.function.id.0, self.next_data_id
+                );
+                self.next_data_id += 1;
+                Ok(define_immortal_string(
+                    self.context,
+                    self.module,
+                    self.target_data,
+                    value,
+                    &symbol,
+                ))
+            }
+            mir::StringExpression::Local(_)
+            | mir::StringExpression::NullableLocalAssumeNonNull(_)
+            | mir::StringExpression::Static(_)
+            | mir::StringExpression::Property { .. } => {
+                let value = self.load_stored_string(expression)?;
                 self.retain_string(value)
             }
             mir::StringExpression::MixedPayload(local) => {
                 let value = self
                     .lower_mixed_payload(*local, mir::MixedTag::String)?
-                    .into_pointer_value();
-                self.retain_string(value)
-            }
-            mir::StringExpression::Property { object, property } => {
-                let address = self.lower_property_address(*object, *property)?;
-                let value = build(self.builder.build_load(pointer, address, "string.property"))?
                     .into_pointer_value();
                 self.retain_string(value)
             }
@@ -22614,14 +22630,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.retain_string(value)
             }
             mir::StringExpression::Concat(parts) => {
-                let mut parts = parts.iter();
-                let Some(first) = parts.next() else {
+                let Some((first, parts)) = parts.split_first() else {
                     return self
                         .lower_string_expression(&mir::StringExpression::Literal(String::new()));
                 };
-                let mut value = self.lower_string_expression(first)?;
+                let Some(second) = parts.first() else {
+                    return self.lower_string_expression(first);
+                };
+                let (mut value, mut owned) =
+                    self.lower_string_operand(first, second.keeps_stored_strings())?;
                 for part in parts {
-                    let right = self.lower_string_expression(part)?;
+                    let (right, owned_right) = self.lower_string_operand(part, true)?;
                     let concatenated = self
                         .call_runtime(
                             STRING_CONCAT,
@@ -22631,9 +22650,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         )?
                         .ok_or_else(|| backend_failure("string concat produced no result"))?
                         .into_pointer_value();
-                    self.release_string(value)?;
-                    self.release_string(right)?;
-                    value = concatenated;
+                    self.release_string_operand(owned)?;
+                    self.release_string_operand(owned_right)?;
+                    (value, owned) = (concatenated, Some(concatenated));
                 }
                 Ok(value)
             }
@@ -22929,34 +22948,42 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         format: &mir::FormatExpression,
     ) -> Result<PointerValue<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let mut result =
-            self.lower_string_expression(&mir::StringExpression::Literal(String::new()))?;
+        let mut result = None;
         for piece in &format.pieces {
-            let next =
-                match piece {
-                    FormatPiece::Literal(value) => self
-                        .lower_string_expression(&mir::StringExpression::Literal(value.clone()))?,
-                    FormatPiece::Argument { index, spec } => {
-                        let argument = format.arguments.get(*index as usize).ok_or_else(|| {
-                            malformed_mir("format argument index is out of bounds")
-                        })?;
-                        self.lower_format_argument(argument, *spec)?
-                    }
-                };
+            let (next, owned_next) = match piece {
+                FormatPiece::Literal(value) => {
+                    self.lower_string_operand(&mir::StringExpression::Literal(value.clone()), true)?
+                }
+                FormatPiece::Argument { index, spec } => {
+                    let argument = format
+                        .arguments
+                        .get(*index as usize)
+                        .ok_or_else(|| malformed_mir("format argument index is out of bounds"))?;
+                    let value = self.lower_format_argument(argument, *spec)?;
+                    (value, Some(value))
+                }
+            };
+            let Some((text, owned)) = result else {
+                result = Some((next, owned_next));
+                continue;
+            };
             let concatenated = self
                 .call_runtime(
                     STRING_CONCAT,
                     &[pointer.into(), pointer.into()],
                     Some(pointer.into()),
-                    &[result.into(), next.into()],
+                    &[BasicMetadataValueEnum::from(text), next.into()],
                 )?
                 .ok_or_else(|| backend_failure("format concatenation produced no result"))?
                 .into_pointer_value();
-            self.release_string(result)?;
-            self.release_string(next)?;
-            result = concatenated;
+            self.release_string_operand(owned)?;
+            self.release_string_operand(owned_next)?;
+            result = Some((concatenated, Some(concatenated)));
         }
-        Ok(result)
+        match result {
+            Some((text, _)) => Ok(text),
+            None => self.lower_string_expression(&mir::StringExpression::Literal(String::new())),
+        }
     }
 
     fn lower_format_argument(
@@ -22973,12 +23000,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let flags = i8_type.const_int(u64::from(flags_value), false);
 
         if spec.conversion == FormatConversion::Display {
-            let string = match argument {
+            let (string, owned) = match argument {
                 mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value) => {
-                    self.lower_string_expression(value)?
+                    self.lower_string_operand(value, true)?
                 }
                 mir::FormatArgument::Value(value) => {
-                    self.lower_string_expression(&mir::StringExpression::Display(value.clone()))?
+                    self.lower_string_operand(&mir::StringExpression::Display(value.clone()), true)?
                 }
             };
             let formatted = self
@@ -22990,7 +23017,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?
                 .ok_or_else(|| backend_failure("string formatting produced no result"))?
                 .into_pointer_value();
-            self.release_string(string)?;
+            self.release_string_operand(owned)?;
             return Ok(formatted);
         }
 
@@ -25799,8 +25826,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::BoolExpression::StringCompare { op, left, right } => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
-                let left = self.lower_string_expression(left)?;
-                let right = self.lower_string_expression(right)?;
+                let (left, owned_left) =
+                    self.lower_string_operand(left, right.keeps_stored_strings())?;
+                let (right, owned_right) = self.lower_string_operand(right, true)?;
                 let compared = self
                     .call_runtime(
                         STRING_COMPARE,
@@ -25810,8 +25838,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     )?
                     .ok_or_else(|| backend_failure("string comparison produced no result"))?
                     .into_int_value();
-                self.release_string(left)?;
-                self.release_string(right)?;
+                self.release_string_operand(owned_left)?;
+                self.release_string_operand(owned_right)?;
                 let predicate = match op {
                     mir::CompareOp::Equal => IntPredicate::EQ,
                     mir::CompareOp::NotEqual => IntPredicate::NE,

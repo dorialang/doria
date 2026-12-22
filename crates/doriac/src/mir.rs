@@ -8,6 +8,7 @@ pub mod companion;
 pub mod escape;
 pub mod local_access;
 pub(crate) mod return_adaptation;
+mod string_operand;
 pub mod structure;
 pub(crate) mod value_factory;
 

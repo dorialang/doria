@@ -62,7 +62,7 @@ use crate::native_abi::{
     STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
     STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
     STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
-    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64, STRING_FROM_UTF8,
+    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
     STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
@@ -3234,17 +3234,8 @@ fn initialize_payload_static_value(
             store_nullable_scalar(builder, expected, address, value, flags, pointer)?;
         }
         (mir::StaticValue::String(value), mir::Type::String | mir::Type::NullableString) => {
-            let mut bytes = Vec::with_capacity(pointer.bytes() as usize * 2 + value.len());
-            append_target_word(&mut bytes, u64::MAX, pointer.bytes() as usize);
-            append_target_word(&mut bytes, value.len() as u64, pointer.bytes() as usize);
-            bytes.extend_from_slice(value.as_bytes());
-            let string = define_named_data(
-                builder,
-                &bytes,
-                u64::from(pointer.bytes()),
-                module,
-                &format!("{symbol}_string"),
-            )?;
+            let string =
+                define_immortal_string(builder, u64::from(pointer.bytes()), module, value, symbol)?;
             if matches!(ty, mir::Type::NullableString) {
                 let present = builder.ins().iconst(pointer, 1);
                 builder.ins().store(flags, present, address, 0);
@@ -4881,7 +4872,7 @@ fn lower_statement(
             lower_echo_bytes(builder, value.as_bytes(), resources)?;
         }
         mir::Statement::EchoString(value) => {
-            let string = lower_string_expression(builder, value, resources)?;
+            let (string, owned) = lower_string_operand(builder, value, true, resources)?;
             let pointer_type = resources.module.target_config().pointer_type();
             let write_id = resources.declare_runtime(
                 STRING_WRITE_STDOUT,
@@ -4894,7 +4885,7 @@ fn lower_statement(
             builder
                 .ins()
                 .call(write, &[resources.current_frame, string]);
-            release_string(builder, string, resources)?;
+            release_string_operand(builder, owned, resources)?;
         }
         mir::Statement::CallVoid {
             function,
@@ -4918,7 +4909,7 @@ fn lower_statement(
             lower_null_safe_statement_call(builder, object, *function, args, *span, resources)?
         }
         mir::Statement::WriteStderr(value) => {
-            let string = lower_string_expression(builder, value, resources)?;
+            let (string, owned) = lower_string_operand(builder, value, true, resources)?;
             let pointer = resources.module.target_config().pointer_type();
             let _ = runtime_call(
                 builder,
@@ -4928,7 +4919,7 @@ fn lower_statement(
                 &[resources.current_frame, string],
                 resources,
             )?;
-            release_string(builder, string, resources)?;
+            release_string_operand(builder, owned, resources)?;
         }
         mir::Statement::Printf(format) => {
             let string = lower_format_expression(builder, format, resources)?;
@@ -8148,8 +8139,8 @@ fn lower_checked_io_contents(
 ) -> Result<(Value, bool), BackendError> {
     match contents {
         mir::IoContents::String(value) => {
-            let value = lower_string_expression(builder, value, resources)?;
-            owned_strings.push(value);
+            let (value, owned) = lower_string_operand(builder, value, true, resources)?;
+            owned_strings.extend(owned);
             Ok((value, false))
         }
         mir::IoContents::Format(value) => {
@@ -18909,6 +18900,14 @@ fn retain_string(
     .ok_or_else(|| backend_failure("string retain produced no result"))
 }
 
+fn release_string_operand(
+    builder: &mut FunctionBuilder,
+    owned: Option<Value>,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    owned.map_or(Ok(()), |value| release_string(builder, value, resources))
+}
+
 fn release_string(
     builder: &mut FunctionBuilder,
     value: Value,
@@ -20192,75 +20191,87 @@ fn lower_mixed_is(
     Ok(result)
 }
 
+/// The string a place holds, which keeps its reference.
+fn load_stored_string(
+    builder: &mut FunctionBuilder,
+    expression: &mir::StringExpression,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<Value, BackendError> {
+    let pointer = resources.module.target_config().pointer_type();
+    let address = match expression {
+        mir::StringExpression::Local(local)
+        | mir::StringExpression::NullableLocalAssumeNonNull(local) => {
+            refresh_borrowed_local(builder, *local, resources)?;
+            let offset = match expression {
+                mir::StringExpression::Local(_) => 0,
+                _ => pointer.bytes() as i32,
+            };
+            let slot = local_slot(resources.local_slots, *local)?;
+            return Ok(builder.ins().stack_load(pointer, pointer, slot, offset));
+        }
+        mir::StringExpression::Static(id) => lower_static_address(builder, *id, resources)?,
+        mir::StringExpression::Property { object, property } => {
+            lower_property_address(builder, *object, *property, resources)?
+        }
+        _ => return Err(malformed_mir("string operand has no place")),
+    };
+    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
+    Ok(builder.ins().load(pointer, flags, address, 0))
+}
+
+/// Lowers a string that the next operation only reads, and what has to be
+/// released after it. A stored string is read in place when `in_place` says
+/// that nothing evaluated before that operation can replace it.
+fn lower_string_operand(
+    builder: &mut FunctionBuilder,
+    expression: &mir::StringExpression,
+    in_place: bool,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(Value, Option<Value>), BackendError> {
+    if in_place && expression.is_stored() {
+        return Ok((load_stored_string(builder, expression, resources)?, None));
+    }
+    let value = lower_string_expression(builder, expression, resources)?;
+    let owned = !matches!(
+        expression,
+        mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+    );
+    Ok((value, owned.then_some(value)))
+}
+
 fn lower_string_expression(
     builder: &mut FunctionBuilder,
     expression: &mir::StringExpression,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
-    if let mir::StringExpression::Local(local)
-    | mir::StringExpression::NullableLocalAssumeNonNull(local) = expression
-    {
-        refresh_borrowed_local(builder, *local, resources)?;
-    }
     let pointer = resources.module.target_config().pointer_type();
     match expression {
         mir::StringExpression::Intrinsic(call) => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
         mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
-            let data = define_data(builder, value.as_bytes(), resources)?;
-            let length = builder.ins().iconst(pointer, value.len() as i64);
-            runtime_call(
+            let symbol = format!(
+                "__doria_string_{}_{}",
+                resources.function_id.0, resources.next_data_id
+            );
+            resources.next_data_id += 1;
+            define_immortal_string(
                 builder,
-                STRING_FROM_UTF8,
-                &[pointer, pointer],
-                Some(pointer),
-                &[data, length],
-                resources,
-            )?
-            .ok_or_else(|| backend_failure("string allocation produced no result"))
+                u64::from(pointer.bytes()),
+                resources.module,
+                value,
+                &symbol,
+            )
         }
-        mir::StringExpression::Local(local) => {
-            let value = builder.ins().stack_load(
-                pointer,
-                pointer,
-                local_slot(resources.local_slots, *local)?,
-                0,
-            );
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::Static(id) => {
-            let address = lower_static_address(builder, *id, resources)?;
-            let value = builder.ins().load(
-                pointer,
-                cranelift_codegen::ir::MachMemFlags::trusted(),
-                address,
-                0,
-            );
+        mir::StringExpression::Local(_)
+        | mir::StringExpression::NullableLocalAssumeNonNull(_)
+        | mir::StringExpression::Static(_)
+        | mir::StringExpression::Property { .. } => {
+            let value = load_stored_string(builder, expression, resources)?;
             retain_string(builder, value, resources)
         }
         mir::StringExpression::MixedPayload(local) => {
             let value = lower_mixed_payload(builder, *local, mir::MixedTag::String, resources)?;
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::NullableLocalAssumeNonNull(local) => {
-            let pointer = resources.module.target_config().pointer_type();
-            let value = builder.ins().stack_load(
-                pointer,
-                pointer,
-                local_slot(resources.local_slots, *local)?,
-                pointer.bytes() as i32,
-            );
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::Property { object, property } => {
-            let address = lower_property_address(builder, *object, *property, resources)?;
-            let value = builder.ins().load(
-                pointer,
-                cranelift_codegen::ir::MachMemFlags::trusted(),
-                address,
-                0,
-            );
             retain_string(builder, value, resources)
         }
         mir::StringExpression::ErrorMessage(error) => {
@@ -20282,17 +20293,20 @@ fn lower_string_expression(
             retain_string(builder, value, resources)
         }
         mir::StringExpression::Concat(parts) => {
-            let mut parts = parts.iter();
-            let Some(first) = parts.next() else {
+            let Some((first, parts)) = parts.split_first() else {
                 return lower_string_expression(
                     builder,
                     &mir::StringExpression::Literal(String::new()),
                     resources,
                 );
             };
-            let mut value = lower_string_expression(builder, first, resources)?;
+            let Some(second) = parts.first() else {
+                return lower_string_expression(builder, first, resources);
+            };
+            let (mut value, mut owned) =
+                lower_string_operand(builder, first, second.keeps_stored_strings(), resources)?;
             for part in parts {
-                let right = lower_string_expression(builder, part, resources)?;
+                let (right, owned_right) = lower_string_operand(builder, part, true, resources)?;
                 let concatenated = runtime_call(
                     builder,
                     STRING_CONCAT,
@@ -20302,9 +20316,9 @@ fn lower_string_expression(
                     resources,
                 )?
                 .ok_or_else(|| backend_failure("string concat produced no result"))?;
-                release_string(builder, value, resources)?;
-                release_string(builder, right, resources)?;
-                value = concatenated;
+                release_string_operand(builder, owned, resources)?;
+                release_string_operand(builder, owned_right, resources)?;
+                (value, owned) = (concatenated, Some(concatenated));
             }
             Ok(value)
         }
@@ -20949,7 +20963,7 @@ fn lower_nullable_scalar_expression(
             ))
         }
         mir::NullableScalarExpression::Parse { value, .. } => {
-            let text = lower_string_expression(builder, value, resources)?;
+            let (text, owned) = lower_string_operand(builder, value, true, resources)?;
             let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 1,
@@ -20977,7 +20991,7 @@ fn lower_nullable_scalar_expression(
                 resources,
             )?
             .ok_or_else(|| backend_failure("parse produced no result"))?;
-            release_string(builder, text, resources)?;
+            release_string_operand(builder, owned, resources)?;
             let found = builder.ins().stack_load(pointer, types::I8, found_slot, 0);
             let present = builder.ins().uextend(pointer, found);
             let payload = collection_word_to_value(builder, word, mir::Type::Scalar(ty), pointer)?;
@@ -21210,16 +21224,13 @@ fn lower_format_expression(
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
-    let mut result = lower_string_expression(
-        builder,
-        &mir::StringExpression::Literal(String::new()),
-        resources,
-    )?;
+    let mut result = None;
     for piece in &format.pieces {
-        let next = match piece {
-            FormatPiece::Literal(value) => lower_string_expression(
+        let (next, owned_next) = match piece {
+            FormatPiece::Literal(value) => lower_string_operand(
                 builder,
                 &mir::StringExpression::Literal(value.clone()),
+                true,
                 resources,
             )?,
             FormatPiece::Argument { index, spec } => {
@@ -21227,23 +21238,35 @@ fn lower_format_expression(
                     .arguments
                     .get(*index as usize)
                     .ok_or_else(|| malformed_mir("format argument index is out of bounds"))?;
-                lower_format_argument(builder, argument, *spec, resources)?
+                let value = lower_format_argument(builder, argument, *spec, resources)?;
+                (value, Some(value))
             }
+        };
+        let Some((text, owned)) = result else {
+            result = Some((next, owned_next));
+            continue;
         };
         let concatenated = runtime_call(
             builder,
             STRING_CONCAT,
             &[pointer, pointer],
             Some(pointer),
-            &[result, next],
+            &[text, next],
             resources,
         )?
         .ok_or_else(|| backend_failure("format concatenation produced no result"))?;
-        release_string(builder, result, resources)?;
-        release_string(builder, next, resources)?;
-        result = concatenated;
+        release_string_operand(builder, owned, resources)?;
+        release_string_operand(builder, owned_next, resources)?;
+        result = Some((concatenated, Some(concatenated)));
     }
-    Ok(result)
+    match result {
+        Some((text, _)) => Ok(text),
+        None => lower_string_expression(
+            builder,
+            &mir::StringExpression::Literal(String::new()),
+            resources,
+        ),
+    }
 }
 
 fn lower_format_argument(
@@ -21259,13 +21282,14 @@ fn lower_format_argument(
     let flags_value = u8::from(spec.left_align) | (u8::from(spec.zero_pad) << 1);
     let flags = builder.ins().iconst(types::I8, i64::from(flags_value));
     if spec.conversion == FormatConversion::Display {
-        let string = match argument {
+        let (string, owned) = match argument {
             mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value) => {
-                lower_string_expression(builder, value, resources)?
+                lower_string_operand(builder, value, true, resources)?
             }
-            mir::FormatArgument::Value(value) => lower_string_expression(
+            mir::FormatArgument::Value(value) => lower_string_operand(
                 builder,
                 &mir::StringExpression::Display(value.clone()),
+                true,
                 resources,
             )?,
         };
@@ -21278,7 +21302,7 @@ fn lower_format_argument(
             resources,
         )?
         .ok_or_else(|| backend_failure("string formatting produced no result"))?;
-        release_string(builder, string, resources)?;
+        release_string_operand(builder, owned, resources)?;
         return Ok(formatted);
     }
 
@@ -23483,10 +23507,26 @@ fn lower_string_intrinsic_call(
 
     set_active_panic_site(builder, call.span, resources);
     let pointer = resources.module.target_config().pointer_type();
-    let lowered = lower_call_args(builder, &call.args, resources)?;
+    let mut arguments = Vec::with_capacity(call.args.len());
+    let mut owned_strings = Vec::new();
+    for (index, argument) in call.args.iter().enumerate() {
+        if let mir::Rvalue::String(string) = argument {
+            let in_place = call.args[index + 1..]
+                .iter()
+                .all(mir::Rvalue::keeps_stored_strings);
+            let (value, owned) = lower_string_operand(builder, string, in_place, resources)?;
+            owned_strings.extend(owned);
+            arguments.push(LoweredValue::Single(value));
+            continue;
+        }
+        let value = lower_rvalue(builder, argument, resources)?;
+        if argument.ty() == mir::Type::NullableString {
+            owned_strings.push(borrowed_string_pointer(value, argument.ty())?);
+        }
+        arguments.push(value);
+    }
     let argument = |index: usize| -> Result<Value, BackendError> {
-        lowered
-            .arguments
+        arguments
             .get(index)
             .ok_or_else(|| malformed_mir("String intrinsic argument is missing"))?
             .single()
@@ -23758,8 +23798,7 @@ fn lower_string_intrinsic_call(
             resources,
         )?),
         Kind::Slice => {
-            let (has_length, length) = lowered
-                .arguments
+            let (has_length, length) = arguments
                 .get(2)
                 .ok_or_else(|| malformed_mir("String::slice length argument is missing"))?
                 .nullable()?;
@@ -23926,14 +23965,14 @@ fn lower_string_intrinsic_call(
         }
     };
 
-    for (_, string) in lowered.owned_strings {
+    for string in owned_strings {
         release_string(builder, string, resources)?;
     }
     for index in ordered_owned_argument_indices(&call.args) {
         if let Some(collection) = call.args[index].owned_temporary_collection() {
             defer_or_drop_collection_temporary(
                 builder,
-                lowered.arguments[index].single()?,
+                arguments[index].single()?,
                 collection,
                 resources,
             )?;
@@ -24693,8 +24732,9 @@ fn lower_condition_to_branch(
         }
         mir::BoolExpression::StringCompare { op, left, right } => {
             let pointer = resources.module.target_config().pointer_type();
-            let left = lower_string_expression(builder, left, resources)?;
-            let right = lower_string_expression(builder, right, resources)?;
+            let (left, owned_left) =
+                lower_string_operand(builder, left, right.keeps_stored_strings(), resources)?;
+            let (right, owned_right) = lower_string_operand(builder, right, true, resources)?;
             let compared = runtime_call(
                 builder,
                 STRING_COMPARE,
@@ -24704,8 +24744,8 @@ fn lower_condition_to_branch(
                 resources,
             )?
             .ok_or_else(|| backend_failure("string comparison produced no result"))?;
-            release_string(builder, left, resources)?;
-            release_string(builder, right, resources)?;
+            release_string_operand(builder, owned_left, resources)?;
+            release_string_operand(builder, owned_right, resources)?;
             let zero = builder.ins().iconst(types::I32, 0);
             let code = match op {
                 mir::CompareOp::Equal => IntCC::Equal,
@@ -26017,6 +26057,21 @@ fn lower_runtime_panic_code(
         .ins()
         .trap(TrapCode::unwrap_user(RUNTIME_RETURNED_TRAP));
     Ok(())
+}
+
+/// A string whose reference count never changes, in the program's data.
+fn define_immortal_string(
+    builder: &mut FunctionBuilder,
+    word: u64,
+    module: &mut ObjectModule,
+    value: &str,
+    symbol: &str,
+) -> Result<Value, BackendError> {
+    let mut bytes = Vec::with_capacity(word as usize * 2 + value.len());
+    append_target_word(&mut bytes, u64::MAX, word as usize);
+    append_target_word(&mut bytes, value.len() as u64, word as usize);
+    bytes.extend_from_slice(value.as_bytes());
+    define_named_data(builder, &bytes, word, module, &format!("{symbol}_string"))
 }
 
 fn define_named_data(
