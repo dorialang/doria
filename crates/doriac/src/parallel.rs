@@ -1,6 +1,7 @@
 //! Independent compiler work on the machine's cores.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// Address space for one worker's stack. Checks recurse as deep as the source
 /// nests, so a worker must take whatever the main thread can.
@@ -23,6 +24,31 @@ pub(crate) fn worker_count(tasks: usize) -> usize {
         .max(1)
 }
 
+/// Runs `work` on every item, taking `batch` neighbors at a time.
+fn run_batches<T: Sync>(items: &[T], batch: usize, work: impl Fn(usize, &T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let run = || loop {
+        let start = next.fetch_add(batch, Ordering::Relaxed);
+        let Some(rest) = items.get(start..).filter(|rest| !rest.is_empty()) else {
+            return;
+        };
+        for (offset, item) in rest.iter().take(batch).enumerate() {
+            work(start + offset, item);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..worker_count(items.len() / batch) {
+            spawn(scope, run);
+        }
+        run();
+    });
+}
+
+/// Runs `work` on every item. Each item is worth a thread of its own.
+pub(crate) fn for_each<T: Sync>(items: &[T], work: impl Fn(usize, &T) + Sync) {
+    run_batches(items, 1, work);
+}
+
 /// Runs `check` on every item. Of several failures it reports the first
 /// item's, so the outcome does not depend on timing.
 pub(crate) fn check_all<T: Sync, E: Send>(
@@ -31,44 +57,22 @@ pub(crate) fn check_all<T: Sync, E: Send>(
 ) -> Result<(), E> {
     // Threads cost more than a small batch saves.
     const BATCH: usize = 8;
-    let workers = worker_count(items.len() / BATCH);
-    if workers == 1 {
-        return items
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, item)| check(index, item));
-    }
-    let next = AtomicUsize::new(0);
-    let run = || {
-        let mut failure = None::<(usize, E)>;
-        loop {
-            let start = next.fetch_add(BATCH, Ordering::Relaxed);
-            if start >= items.len() {
-                return failure;
-            }
-            let end = (start + BATCH).min(items.len());
-            for (offset, item) in items[start..end].iter().enumerate() {
-                let index = start + offset;
-                if let Err(error) = check(index, item) {
-                    if failure.as_ref().is_none_or(|(first, _)| index < *first) {
-                        failure = Some((index, error));
-                    }
-                    break;
-                }
+    let failed = AtomicUsize::new(usize::MAX);
+    let failure = Mutex::new(None::<(usize, E)>);
+    run_batches(items, BATCH, |index, item| {
+        // Only an earlier item can still change the outcome.
+        if index > failed.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Err(error) = check(index, item) {
+            let mut first = failure.lock().expect("no check panicked");
+            if first.as_ref().is_none_or(|(known, _)| index < *known) {
+                *first = Some((index, error));
+                failed.store(index, Ordering::Relaxed);
             }
         }
-    };
-    let failure = std::thread::scope(|scope| {
-        let others = (1..workers).map(|_| spawn(scope, run)).collect::<Vec<_>>();
-        let own = run();
-        others
-            .into_iter()
-            .map(|worker| worker.join().expect("compiler worker panicked"))
-            .chain([own])
-            .flatten()
-            .min_by_key(|(index, _)| *index)
     });
-    match failure {
+    match failure.into_inner().expect("no check panicked") {
         Some((_, error)) => Err(error),
         None => Ok(()),
     }

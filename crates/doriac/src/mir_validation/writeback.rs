@@ -82,7 +82,11 @@ fn converge(proof: &mut Proof<'_>) -> Result<(), BackendError> {
         proof.changed = true;
     }
 }
-fn runtime_entries(program: &mir::Program) -> Result<Vec<mir::FunctionId>, BackendError> {
+/// The functions generated support code calls: destructors, and the methods
+/// behind streams.
+pub(crate) fn runtime_entries(
+    program: &mir::Program,
+) -> Result<Vec<mir::FunctionId>, BackendError> {
     // These bodies are also called by native drop glue and nominal stream
     // thunks, not only by authored MIR calls. Declaration identity owns the
     // stream boundary; an authored method spelling is never evidence.
@@ -104,7 +108,8 @@ fn runtime_entries(program: &mir::Program) -> Result<Vec<mir::FunctionId>, Backe
     Ok(entries)
 }
 
-fn call_graph(program: &mir::Program) -> Result<Vec<HashSet<usize>>, BackendError> {
+/// The functions each function can call, by function number.
+pub(crate) fn call_graph(program: &mir::Program) -> Result<Vec<HashSet<usize>>, BackendError> {
     let mut graph = vec![HashSet::default(); program.functions.len()];
     for function in &program.functions {
         let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
