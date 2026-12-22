@@ -4162,8 +4162,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         build(self.builder.build_switch(home.source_type, invalid, &cases))?;
         self.builder.position_at_end(invalid);
         // Keys are private compiler-generated ABI data. No source-level
-        // recovery or alternative ownership rule exists for an invalid key.
-        build(self.builder.build_unreachable())?;
+        // recovery or alternative ownership rule exists for an invalid key,
+        // so the program stops, as the fast profile's does.
+        self.trap_invalid_borrow_transport()?;
         for (source, (_, block)) in sources.into_iter().zip(cases) {
             self.builder.position_at_end(block);
             operation(source)?;

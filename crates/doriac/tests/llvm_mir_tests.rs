@@ -1413,3 +1413,23 @@ function main(): void
     assert!(ir.contains("Doria collection header"));
     assert!(ir.contains("Doria collection values"));
 }
+
+#[test]
+fn a_borrowed_value_of_an_unexpected_storage_type_stops_the_program() {
+    for source in [
+        include_str!("../../../examples/native/main_returned_move_borrows.doria"),
+        include_str!("../../../examples/native/main_stage36_writable_getters.doria"),
+        include_str!("../../../examples/native/main_array_region_object_elements.doria"),
+    ] {
+        let program = doriac::lower_source_to_mir("borrow-home.doria", source).unwrap();
+        let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+        let blocks = ir
+            .split("\n\n")
+            .filter(|block| block.starts_with("borrow.home.invalid"))
+            .collect::<Vec<_>>();
+        assert!(!blocks.is_empty(), "the program dispatches on no storage");
+        for block in blocks {
+            assert!(block.contains("call void @llvm.trap()"), "{block}");
+        }
+    }
+}
