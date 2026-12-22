@@ -374,6 +374,52 @@ mod tests {
         }
     }
 
+    /// Equal elements cannot be told apart, so the heap's arrangement cannot
+    /// show in the order a queue returns them.
+    #[test]
+    fn only_identical_elements_compare_as_equal() {
+        unsafe fn check<Type: Element>(words: &[u64]) {
+            for left in words {
+                for right in words {
+                    let order = Type::from_word(*left).order(Type::from_word(*right));
+                    assert_eq!(order == Ordering::Equal, left == right, "{left} {right}");
+                }
+            }
+        }
+        let words = |comparator, width| {
+            let mut words = words(200, comparator, width);
+            words.extend([0, 1, 1 << (width * 8 - 1), u64::MAX >> (64 - width * 8)]);
+            words
+        };
+        unsafe {
+            check::<i8>(&words(COMPARE_SIGNED_8, 1));
+            check::<i16>(&words(COMPARE_SIGNED_16, 2));
+            check::<i32>(&words(COMPARE_SIGNED_32, 4));
+            check::<i64>(&words(COMPARE_SIGNED_64, 8));
+            check::<u8>(&words(COMPARE_UNSIGNED_8, 1));
+            check::<u16>(&words(COMPARE_UNSIGNED_16, 2));
+            check::<u32>(&words(COMPARE_UNSIGNED_32, 4));
+            check::<u64>(&words(COMPARE_UNSIGNED_64, 8));
+            check::<Key<i8>>(&words(COMPARE_SIGNED_8, 1));
+            check::<Key<i16>>(&words(COMPARE_SIGNED_16, 2));
+            check::<Key<i32>>(&words(COMPARE_SIGNED_32, 4));
+
+            // One letter written two ways, a prefix and a zero byte.
+            let texts = ["", "a", "ab", "a\0", "\u{e9}", "e\u{301}"];
+            let strings =
+                texts.map(|text| crate::dr_v1_string_from_utf8(text.as_ptr(), text.len()));
+            for (left, left_text) in strings.iter().zip(texts) {
+                for (right, right_text) in strings.iter().zip(texts) {
+                    let order = Text(*left).order(Text(*right));
+                    assert_eq!(order, left_text.as_bytes().cmp(right_text.as_bytes()));
+                }
+            }
+            for string in strings {
+                crate::dr_v1_string_release(string);
+            }
+        }
+    }
+
     #[test]
     fn queues_and_sorted_sets_order_every_integer_type() {
         for (comparator, width, signed) in INTEGERS {
