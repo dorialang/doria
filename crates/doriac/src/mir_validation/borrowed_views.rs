@@ -1196,6 +1196,18 @@ impl State {
                 &self.roots,
                 &self.loans,
             )?;
+            let incoming = match statement {
+                mir::Statement::AssignCollectionIndex {
+                    positional: true,
+                    value,
+                    ..
+                } => {
+                    let sources = incoming.sources();
+                    self.storage
+                        .written_back(collection, value, incoming, sources)
+                }
+                _ => incoming,
+            };
             Ok::<_, BackendError>((collection, origin, incoming))
         })
         .transpose()?;
@@ -1261,7 +1273,7 @@ impl State {
             {
                 return Err(malformed_mir("collection retains an ended source owner"));
             }
-            self.store_collection_sources(collection, origin, incoming, function)?;
+            self.store_collection_sources(collection, origin, incoming, program, function)?;
         }
         if let mir::Statement::CollectionClear { collection, .. } = statement {
             self.clear_collection_sources(*collection);
@@ -1270,6 +1282,7 @@ impl State {
             if checking {
                 self.conflicting_definition(function, target)?;
             }
+            let element = self.storage.copied_element(target, statement);
             self.assign(function, target, roots);
             self.view_parents[target.0] = assigned_view_parents;
             self.loans[target.0] = assigned_loans.clone();
@@ -1283,6 +1296,10 @@ impl State {
                 if let Some(sources) = value.normalized_sources() {
                     self.loans[target.0] = sources;
                 }
+            }
+            if let Some(element) = element {
+                self.storage
+                    .hold_element(target, element, &self.loans[target.0]);
             }
         }
         match statement {

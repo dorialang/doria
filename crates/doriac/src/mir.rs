@@ -3946,6 +3946,52 @@ impl Rvalue {
     /// rather than a detached value snapshot, across the callable ABI. A
     /// narrowed nullable payload re-wrapped as nullable still has its local's
     /// exact type and storage; `direct_borrow_home_place` resolves the same home.
+    /// The collection this reads an element from, when the element is copied
+    /// and stays there.
+    pub fn copied_element_collection(&self) -> Option<LocalId> {
+        match self {
+            Self::Region(RegionExpression::CollectionIndex {
+                collection,
+                remove: false,
+                ..
+            })
+            | Self::NullableRegion(NullableRegionExpression::CollectionIndex {
+                collection,
+                remove: false,
+                ..
+            })
+            | Self::Interface(InterfaceExpression {
+                value:
+                    InterfaceValue::CollectionIndex {
+                        collection,
+                        remove: false,
+                        ..
+                    },
+                ..
+            })
+            | Self::NullableInterface(NullableInterfaceExpression {
+                value:
+                    NullableInterfaceValue::CollectionIndex {
+                        collection,
+                        remove: false,
+                        ..
+                    },
+                ..
+            })
+            | Self::Function(FunctionExpression::CollectionIndex {
+                collection,
+                remove: false,
+                ..
+            })
+            | Self::NullableFunction(NullableFunctionExpression::CollectionIndex {
+                collection,
+                remove: false,
+                ..
+            }) => Some(*collection),
+            _ => None,
+        }
+    }
+
     pub fn direct_place_local(&self) -> Option<LocalId> {
         let operand_local = |operand: &Operand| match operand {
             Operand::Local(local) | Operand::NullablePayload(local) => Some(*local),
@@ -8316,6 +8362,7 @@ impl RetainedSourcesPlan {
         let store = |store: &RetainedStore| RetainedStore {
             destination: parameter(store.destination),
             path: store.path.clone(),
+            through_region: store.through_region,
             identity: store.identity.clone(),
             sources: store.sources.iter().map(source).collect(),
         };
@@ -8447,6 +8494,9 @@ impl RetainedStorageIdentity {
 pub struct RetainedStore {
     pub destination: LocalId,
     pub path: Vec<PropertyId>,
+    /// Whether the value went through a writable region that `destination`
+    /// holds. The storage that region views receives the loans.
+    pub through_region: bool,
     pub identity: RetainedStorageIdentity,
     pub sources: Vec<RetainedSource>,
 }

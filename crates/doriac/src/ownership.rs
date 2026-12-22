@@ -1043,7 +1043,7 @@ struct Binding {
     writeback_homes: Vec<writeback::Home>,
     /// Where the element a `foreach` binding names stays, grouped by owner. A
     /// value stored through the binding is kept there.
-    iterated: Vec<Vec<BorrowPlace>>,
+    iterated: owned_storage::Destinations,
     writable: bool,
     state: State,
     function_type: Option<crate::types::SemanticFunctionType<ResolvedType>>,
@@ -1528,13 +1528,25 @@ impl Scopes {
         if let Some(required) = &mut required {
             // A live borrowed carrier keeps its source carrier's dependencies
             // live too, even when that source is never invoked directly again.
+            // So does a view of the source, and a loop over it until it ends.
             loop {
                 let before = required.len();
+                let mut viewed = HashSet::new();
                 for binding in self.0.iter().flat_map(|scope| scope.values()).flatten() {
                     if matches!(binding.state, State::Given { .. }) {
                         continue;
                     }
                     let live = binding.canonical_id.is_none_or(|id| required.contains(&id));
+                    viewed.extend(binding.iterated.places().map(|place| &place.owner));
+                    if live {
+                        viewed.extend(
+                            binding
+                                .borrow_root
+                                .iter()
+                                .flat_map(BorrowSourceRoot::places)
+                                .map(|place| &place.owner),
+                        );
+                    }
                     for loan in binding
                         .retained_value
                         .iter()
@@ -1542,6 +1554,17 @@ impl Scopes {
                     {
                         if live || loan.lifetime == RetainedLifetime::Cleanup {
                             if let BorrowRoot::Binding(id) = loan.root {
+                                required.insert(id);
+                            }
+                        }
+                    }
+                }
+                if !viewed.is_empty() {
+                    for (name, binding) in self.0.iter().flatten() {
+                        if let Some(binding) = binding {
+                            if let Some(id) = binding.canonical_id.filter(|_| {
+                                viewed.contains(&binding_identity_key(binding.id, name))
+                            }) {
                                 required.insert(id);
                             }
                         }
@@ -4066,7 +4089,7 @@ impl Checker<'_> {
                     borrow_root: Some(BorrowSourceRoot::Place("$this".into())),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: false,
                     state: State::Owned,
                     function_type: None,
@@ -4146,7 +4169,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: param.writable,
                     state: if promotion_transfers_parameter {
                         State::Given { at: param.span }
@@ -4550,7 +4573,7 @@ impl Checker<'_> {
                                     Vec::new()
                                 },
                                 writeback_homes,
-                                iterated: Vec::new(),
+                                iterated: owned_storage::Destinations::default(),
                                 writable: decl.writable,
                                 state: if function_type.is_some() && index > 0 {
                                     State::Given { at: decl.span }
@@ -4967,10 +4990,9 @@ impl Checker<'_> {
                                 UseMode::Read
                             },
                         );
-                        if !borrowed_value
-                            && valid_function_storage
-                            && (slot.value_move || slot.value_mixed)
-                        {
+                        let moves = slot.value_move || slot.value_mixed;
+                        // A copied value brings its loans along as well.
+                        if valid_function_storage && !(moves && borrowed_value) {
                             if let Some(value) =
                                 self.retained_value_from_expr(&assignment.value, scopes)
                             {
@@ -4981,6 +5003,8 @@ impl Checker<'_> {
                                     scopes,
                                 );
                             }
+                        }
+                        if valid_function_storage && !borrowed_value && moves {
                             self.cleanup_store_place(
                                 &assignment.target,
                                 &assignment.value,
@@ -5414,12 +5438,16 @@ impl Checker<'_> {
                     return Flow::fallthrough();
                 }
                 for root in self.borrow_root_keys(&increment.target, scopes) {
-                    self.check_live_retained_conflict(
-                        &root,
-                        UseMode::Write,
-                        increment.target.span(),
-                        scopes,
-                    );
+                    // The target is read below, which reports a writable access
+                    // that is still active.
+                    if !self.has_active_conflict(&root, UseMode::Read) {
+                        self.check_live_retained_conflict(
+                            &root,
+                            UseMode::Write,
+                            increment.target.span(),
+                            scopes,
+                        );
+                    }
                     // An increment replaces the value it updates.
                     if let Some(pin) = self.breaking_pin(&root, UseMode::Write) {
                         self.report_broken_pin(
@@ -5517,7 +5545,7 @@ impl Checker<'_> {
                                 borrow_root: None,
                                 borrow_parents: Vec::new(),
                                 writeback_homes: Vec::new(),
-                                iterated: Vec::new(),
+                                iterated: owned_storage::Destinations::default(),
                                 writable: false,
                                 state: State::Owned,
                                 function_type: None,
@@ -5747,10 +5775,17 @@ impl Checker<'_> {
         };
         self.activate_place_borrow(&statement.iterable, mode, scopes);
         self.activate_region_storage(&statement.iterable, mode, scopes);
-        let iterated = self.stored_places(&statement.iterable, scopes);
+        let mut iterated = self.stored_places(&statement.iterable, scopes);
+        if self.element_is_written_back(&statement.value_binding) {
+            iterated = iterated.written_back(statement.span);
+        }
         scopes.push();
         if let Some(first_binding) = &statement.first_binding {
-            self.declare_foreach_binding(first_binding, Vec::new(), scopes);
+            self.declare_foreach_binding(
+                first_binding,
+                owned_storage::Destinations::default(),
+                scopes,
+            );
         }
         self.declare_foreach_binding(&statement.value_binding, iterated, scopes);
         let mut flow = self.check_block(&statement.body, scopes, return_move_type, false);
@@ -5759,10 +5794,25 @@ impl Checker<'_> {
         flow
     }
 
+    /// Whether the loop works on a copy of the element `binding` names and
+    /// writes it back. Regions and values without move ownership are copied.
+    fn element_is_written_back(&self, binding: &ast::ForeachBinding) -> bool {
+        binding.writable
+            && binding.ty.as_ref().is_some_and(|ty| {
+                crate::types::ByteRegionKind::from_region_name(&ty.name).is_some()
+                    || !type_ref_is_move_type_with_nominals(
+                        ty,
+                        &self.classes,
+                        &self.move_nominal_names,
+                        self.receiver_class.as_deref(),
+                    )
+            })
+    }
+
     fn declare_foreach_binding(
         &mut self,
         binding: &ast::ForeachBinding,
-        iterated: Vec<Vec<BorrowPlace>>,
+        iterated: owned_storage::Destinations,
         scopes: &mut Scopes,
     ) {
         let Some(ty) = &binding.ty else {
@@ -6914,6 +6964,27 @@ impl Checker<'_> {
         false
     }
 
+    /// A loop over a region both holds what the region views and keeps the
+    /// region's own loan alive. `check_active_borrow_conflict`, which follows
+    /// this, reports the loop, so the loan is not reported as well.
+    fn check_retained_conflict_unless_active(
+        &mut self,
+        root: &BorrowPlace,
+        requested: UseMode,
+        span: Span,
+        scopes: &Scopes,
+    ) {
+        if !self.has_active_conflict(root, requested) {
+            self.check_live_retained_conflict(root, requested, span, scopes);
+        }
+    }
+
+    fn has_active_conflict(&self, root: &BorrowPlace, requested: UseMode) -> bool {
+        self.active_borrows.iter().any(|borrow| {
+            borrow.root.overlaps(root) && borrow_modes_conflict(borrow.mode, requested)
+        })
+    }
+
     fn check_live_retained_conflict(
         &mut self,
         root: &BorrowPlace,
@@ -7252,7 +7323,7 @@ impl Checker<'_> {
             }
             Expr::This { .. } => {
                 for place in places {
-                    self.check_live_retained_conflict(place, mode, site, scopes);
+                    self.check_retained_conflict_unless_active(place, mode, site, scopes);
                     self.check_active_borrow_conflict(place, mode, site);
                     self.check_assignment_write_conflict(place, mode, site);
                 }
@@ -7295,7 +7366,7 @@ impl Checker<'_> {
                 .unwrap_or_default()
         });
         for root in &roots {
-            self.check_live_retained_conflict(root, mode, site, scopes);
+            self.check_retained_conflict_unless_active(root, mode, site, scopes);
         }
         {
             let through = scopes
@@ -7900,7 +7971,7 @@ impl Checker<'_> {
                 self.active_borrows.truncate(borrow_depth);
             }
             Expr::This { span } => {
-                self.check_live_retained_conflict(&"$this".into(), mode, *span, scopes);
+                self.check_retained_conflict_unless_active(&"$this".into(), mode, *span, scopes);
                 if matches!(mode, UseMode::Read | UseMode::Write) {
                     self.check_active_borrow_conflict(&"$this".into(), mode, *span);
                 } else if mode == UseMode::Give {
@@ -8545,7 +8616,7 @@ impl Checker<'_> {
                 borrow_root: borrowed.then_some(borrow_root).flatten(),
                 borrow_parents: Vec::new(),
                 writeback_homes: Vec::new(),
-                iterated: Vec::new(),
+                iterated: owned_storage::Destinations::default(),
                 writable: false,
                 state: if borrowed {
                     State::Borrowed
@@ -8687,7 +8758,7 @@ impl Checker<'_> {
                     }),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: capture.mode != ast::ClosureCaptureMode::Readonly,
                     state: if borrowed {
                         State::Borrowed
@@ -8739,7 +8810,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: parameter.writable,
                     state: if ownership == BindingOwnership::Owned {
                         State::Owned
@@ -9197,8 +9268,11 @@ impl Checker<'_> {
         let Some(value) = self.retained_value_from_expr(region, scopes) else {
             return;
         };
+        // A writable region views only what it borrows writably. A region out of
+        // a collection comes with what that collection's elements borrow.
+        let viewed = |access| mode != UseMode::Write || access == BorrowAccess::Writable;
         for loan in value.leases.iter().filter(|loan| !loan.carried) {
-            for (place, _) in loan.places() {
+            for (place, _) in loan.places().filter(|(_, access)| viewed(*access)) {
                 self.active_borrows.push(ActiveBorrow {
                     root: place.clone(),
                     mode,
@@ -9228,7 +9302,7 @@ impl Checker<'_> {
         through: &[OwnershipSlotId],
         scopes: &Scopes,
     ) {
-        self.check_live_retained_conflict(root, mode, span, scopes);
+        self.check_retained_conflict_unless_active(root, mode, span, scopes);
         {
             if let Some(alias) = scopes.borrowed_from(root, through, mode) {
                 self.diagnostics.push(

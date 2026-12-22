@@ -1,5 +1,6 @@
 //! A value keeps borrowing what it borrowed when it is taken out of a
-//! collection, or returned through other calls.
+//! collection, returned through other calls, or stored through a region or a
+//! loop.
 
 #[path = "common/execution_directory.rs"]
 mod execution_directory;
@@ -523,6 +524,353 @@ fn a_returned_call_keeps_what_its_result_borrows() {
     );
 }
 
+/// Stores `VALUE`, a region, into `$parts` through a region that something else
+/// holds.
+const HELD_REGIONS: &[(&str, &str)] = &[
+    ("list element", "LIST $views[0][0] = VALUE;"),
+    (
+        "foreach element",
+        "LIST foreach ($views as writable PARTS $view) { $view[0] = VALUE; }",
+    ),
+    (
+        "copied elements",
+        "LIST ArrayRegion<int>[] $one = [VALUE]; $views[0]->copyFrom($one->getRegion(0, 1));",
+    ),
+    (
+        "region over the element",
+        "LIST let writable $part = $views[0]->getWritableRegion(0, 1); $part[0] = VALUE;",
+    ),
+    (
+        "removed element",
+        "LIST let writable $view = $views->removeAt(0); $view[0] = VALUE;",
+    ),
+    (
+        "dictionary entry",
+        "writable Dictionary<string, PARTS> $views = [\"a\" => VIEW]; $views[\"a\"][0] = VALUE;",
+    ),
+    (
+        "array element",
+        "writable PARTS[] $views = [VIEW]; $views[0][0] = VALUE;",
+    ),
+    (
+        "region of regions",
+        "writable PARTS[] $views = [VIEW]; let writable $outer = $views->getWritableRegion(0, 1);
+         $outer[0][0] = VALUE;",
+    ),
+    ("returned region", "view($parts)[0] = VALUE;"),
+    ("call on a list", "LIST put($views, VALUE);"),
+    ("nested call", "LIST putNested($views, VALUE);"),
+    ("call with a loop", "LIST putEach($views, VALUE);"),
+    ("call in a loop", "LIST putEachInto($views, VALUE);"),
+    (
+        "call with a conditional loop",
+        "LIST putMatching($views, VALUE);",
+    ),
+    (
+        "loop over a region of regions",
+        "writable PARTS[] $views = [VIEW]; putEachOuter($views->getWritableRegion(0, 1), VALUE);",
+    ),
+    (
+        "loop in a loop",
+        "writable List<List<PARTS>> $groups = [[VIEW]]; putGroups($groups, VALUE);",
+    ),
+    ("loop over each region", "LIST replaceEach($views, VALUE);"),
+    (
+        "loop over each region in place",
+        "LIST foreach ($views as writable PARTS $view) {
+             foreach ($view as writable ArrayRegion<int> $part) { $part = VALUE; }
+         }",
+    ),
+    ("part of a parameter", "LIST putPart($views[0], VALUE);"),
+    ("part of a held region", "LIST putHeldPart($views, VALUE);"),
+    (
+        "part of a loop variable",
+        "LIST putEachPart($views, VALUE);",
+    ),
+    (
+        "closure",
+        "LIST let $store = function(writable List<PARTS> $held, ArrayRegion<int> $value): void {
+             $held[0][0] = $value;
+         };
+         $store($views, VALUE);",
+    ),
+    ("call on an element", "LIST putInto($views[0], VALUE);"),
+    ("call on a consumed region", "putOwned(VIEW, VALUE);"),
+    (
+        "call on a consumed list",
+        "LIST putOwnedList($views, VALUE);",
+    ),
+    (
+        "call on a region of regions",
+        "writable PARTS[] $views = [VIEW]; putOuter($views->getWritableRegion(0, 1), VALUE);",
+    ),
+];
+
+const REGION_FUNCTIONS: &str = r#"
+function view(writable ArrayRegion<int>[] $parts): PARTS { return $parts->getWritableRegion(0, 1); }
+function put(writable List<PARTS> $views, ArrayRegion<int> $value): void { $views[0][0] = $value; }
+function putNested(writable List<PARTS> $views, ArrayRegion<int> $value): void { put($views, $value); }
+function putEach(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) { $view[0] = $value; }
+}
+function putEachInto(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) { putInto($view, $value); }
+}
+function putMatching(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) { if ($view[0][0] == 1) { $view[0] = $value; } }
+}
+function putEachOuter(writable WritableArrayRegion<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) { $view[0] = $value; }
+}
+function putGroups(writable List<List<PARTS>> $groups, ArrayRegion<int> $value): void {
+    foreach ($groups as writable List<PARTS> $views) {
+        foreach ($views as writable PARTS $view) { $view[0] = $value; }
+    }
+}
+function putPart(writable PARTS $view, ArrayRegion<int> $value): void {
+    writable ArrayRegion<int>[] $one = [$value];
+    $view->getWritableRegion(0, 1)->copyFrom($one->getRegion(0, 1));
+}
+function putHeldPart(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    let writable $part = $views[0]->getWritableRegion(0, 1);
+    $part[0] = $value;
+}
+function putEachPart(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) {
+        let writable $part = $view->getWritableRegion(0, 1);
+        $part[0] = $value;
+    }
+}
+function replaceEach(writable List<PARTS> $views, ArrayRegion<int> $value): void {
+    foreach ($views as writable PARTS $view) {
+        foreach ($view as writable ArrayRegion<int> $part) { $part = $value; }
+    }
+}
+function putInto(writable PARTS $view, ArrayRegion<int> $value): void { $view[0] = $value; }
+function putOuter(writable WritableArrayRegion<PARTS> $views, ArrayRegion<int> $value): void {
+    $views[0][0] = $value;
+}
+function putOwned(take PARTS $view, ArrayRegion<int> $value): void {
+    let writable $owned = $view;
+    $owned[0] = $value;
+}
+function putOwnedList(take List<PARTS> $views, ArrayRegion<int> $value): void {
+    let writable $owned = $views;
+    $owned[0][0] = $value;
+}
+"#;
+
+fn store_through_region(form: &str, setup: &str, source: &str) -> String {
+    format!(
+        "int[] $kept = [1, 2]; writable ArrayRegion<int>[] $parts = [$kept->getRegion(0, 1)];
+         {{ {setup} {} }} echo $parts[0][0];",
+        form.replace("LIST", "writable List<PARTS> $views = [VIEW];")
+            .replace("VALUE", &format!("{source}->getRegion(1, 1)")),
+    )
+    .replace("VIEW", "$parts->getWritableRegion(0, 1)")
+    .replace("PARTS", "WritableArrayRegion<ArrayRegion<int>>")
+}
+
+/// Each form must be rejected when `$short` provides the value, and must print
+/// `2` when `$kept` does.
+fn assert_stored_values_live_with(
+    functions: &str,
+    forms: &[(&str, &str)],
+    body: fn(&str, &str, &str) -> String,
+) {
+    for (name, form) in forms {
+        let body = body(form, "int[] $short = [3, 4];", "$short");
+        let errors =
+            lower(&format!("{functions}function main(): void {{ {body} }}")).expect_err(name);
+        assert!(
+            errors.iter().all(|error| error.code == "E0762"),
+            "{name}: {errors:#?}"
+        );
+    }
+    let mut source = functions.to_owned();
+    let mut main = "function main(): void {\n".to_owned();
+    for (index, (_, form)) in forms.iter().enumerate() {
+        let body = body(form, "", "$kept");
+        source.push_str(&format!("function case{index}(): void {{ {body} }}\n"));
+        main.push_str(&format!("case{index}();\n"));
+    }
+    assert_execution(&format!("{source}{main}}}\n"), &"2".repeat(forms.len()));
+}
+
+/// A region that a list or an object holds still views the array it was formed
+/// over, so that array keeps what is stored through the region.
+#[test]
+fn values_stored_through_a_held_region_live_as_long_as_its_array() {
+    assert_stored_values_live_with(
+        &REGION_FUNCTIONS.replace("PARTS", "WritableArrayRegion<ArrayRegion<int>>"),
+        HELD_REGIONS,
+        store_through_region,
+    );
+}
+
+/// A closure's contract does not name what the closure captured, so the closure
+/// cannot store a captured borrow for its caller.
+#[test]
+fn a_closure_cannot_store_a_captured_borrow_through_an_argument() {
+    let body = store_through_region(
+        "LIST let $value = VALUE;
+         let $store = function(writable List<PARTS> $held): void with ($value) {
+             $held[0][0] = $value;
+         };
+         $store($views);",
+        "",
+        "$kept",
+    );
+    let errors = lower(&format!("function main(): void {{ {body} }}")).expect_err("captured");
+    assert!(
+        errors.iter().all(|error| error.code == "E0762"),
+        "{errors:#?}"
+    );
+}
+
+/// Replaces an element of `$items` or `$row`, whose elements are copied, with
+/// `VALUE`.
+const REPLACED_ELEMENTS: &[(&str, &str)] = &[
+    ("index", "set($row, VALUE); $items[0] = $row[0];"),
+    ("loop", "each($items, VALUE);"),
+    ("conditional loop", "eachMatching($items, VALUE);"),
+    ("loop that returns", "eachUntil($items, VALUE);"),
+    (
+        "loop that throws",
+        "try { eachThrows($items, VALUE); } catch (Stop $stop) {}",
+    ),
+    ("restored element", "eachRestored($items, VALUE);"),
+    (
+        "returned list",
+        "let $made = made($kept->getRegion(0, 1), VALUE); $items[0] = $made[0];",
+    ),
+    (
+        "region",
+        "eachPart($row->getWritableRegion(0, 1), VALUE); $items[0] = $row[0];",
+    ),
+];
+
+const REPLACING_FUNCTIONS: &str = r#"
+class Stop implements Error { function __construct(string $message) {} }
+function set(writable ArrayRegion<int>[] $row, ArrayRegion<int> $value): void { $row[0] = $value; }
+function each(writable List<ArrayRegion<int>> $items, ArrayRegion<int> $value): void {
+    foreach ($items as writable ArrayRegion<int> $item) { $item = $value; }
+}
+function eachMatching(writable List<ArrayRegion<int>> $items, ArrayRegion<int> $value): void {
+    foreach ($items as writable ArrayRegion<int> $item) { if ($item[0] == 1) { $item = $value; } }
+}
+function eachUntil(writable List<ArrayRegion<int>> $items, ArrayRegion<int> $value): void {
+    foreach ($items as writable ArrayRegion<int> $item) { $item = $value; return; }
+}
+function eachThrows(writable List<ArrayRegion<int>> $items, ArrayRegion<int> $value): void throws Stop {
+    foreach ($items as writable ArrayRegion<int> $item) { $item = $value; throw new Stop("stop"); }
+}
+function eachRestored(writable List<ArrayRegion<int>> $items, ArrayRegion<int> $value): void {
+    foreach ($items as writable ArrayRegion<int> $item) {
+        let $original = $item;
+        $item = $value;
+        if ($original[0] == 1) { continue; }
+        $item = $original;
+    }
+}
+function eachPart(writable WritableArrayRegion<ArrayRegion<int>> $row, ArrayRegion<int> $value): void {
+    foreach ($row as writable ArrayRegion<int> $item) { $item = $value; }
+}
+function made(ArrayRegion<int> $first, ArrayRegion<int> $value): List<ArrayRegion<int>> {
+    writable List<ArrayRegion<int>> $items = [$first, $first];
+    foreach ($items as writable ArrayRegion<int> $item) { if ($item[0] == 1) { $item = $value; } }
+    return $items;
+}
+"#;
+
+fn replace_element(form: &str, setup: &str, source: &str) -> String {
+    format!(
+        "int[] $kept = [1, 2]; writable List<ArrayRegion<int>> $items = [$kept->getRegion(0, 1)];
+         {{ {setup} writable ArrayRegion<int>[] $row = [$kept->getRegion(0, 1)]; {} }}
+         echo $items[0][0];",
+        form.replace("VALUE", &format!("{source}->getRegion(1, 1)")),
+    )
+}
+
+/// A region is copied into the collection that stores it, by index as well as
+/// by a loop that writes its elements back, and brings what it borrows along.
+#[test]
+fn a_replaced_element_keeps_what_the_new_value_borrows() {
+    assert_stored_values_live_with(REPLACING_FUNCTIONS, REPLACED_ELEMENTS, replace_element);
+}
+
+/// Validation finds on its own what a function stores for its caller, so a
+/// contract that leaves any of it out is rejected.
+#[test]
+fn malformed_contracts_reject_an_unstated_store() {
+    let functions = REGION_FUNCTIONS.replace("PARTS", "WritableArrayRegion<ArrayRegion<int>>");
+    for (functions, name, call) in [
+        (
+            functions.as_str(),
+            "put",
+            store_through_region("LIST put($views, VALUE);", "", "$kept"),
+        ),
+        (
+            functions.as_str(),
+            "putMatching",
+            store_through_region("LIST putMatching($views, VALUE);", "", "$kept"),
+        ),
+        (
+            functions.as_str(),
+            "putOwned",
+            store_through_region("putOwned(VIEW, VALUE);", "", "$kept"),
+        ),
+        (
+            REPLACING_FUNCTIONS,
+            "eachMatching",
+            replace_element("eachMatching($items, VALUE);", "", "$kept"),
+        ),
+    ] {
+        let program = lower(&format!("{functions}function main(): void {{ {call} }}")).expect(name);
+        let index = program
+            .functions
+            .iter()
+            .position(|function| function.name == name)
+            .expect(name);
+        let stores = |program: &mut mir::Program| {
+            program.functions[index]
+                .blocks
+                .iter_mut()
+                .flat_map(|block| &mut block.statements)
+                .find_map(|statement| match statement {
+                    mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::RetainedSources(
+                        plan,
+                    )) => Some(std::mem::take(&mut plan.stores)),
+                    _ => None,
+                })
+                .expect(name)
+        };
+        let stated = stores(&mut program.clone());
+        assert!(!stated.is_empty(), "{name}");
+        for left_out in 0..stated.len() {
+            let mut invalid = program.clone();
+            stores(&mut invalid);
+            let mut kept = stated.clone();
+            kept.remove(left_out);
+            for block in &mut invalid.functions[index].blocks {
+                for statement in &mut block.statements {
+                    if let mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::RetainedSources(
+                        plan,
+                    )) = statement
+                    {
+                        plan.stores.clone_from(&kept);
+                    }
+                }
+            }
+            assert!(
+                doriac::mir_validation::validate_program(&invalid).is_err(),
+                "{name}: {:#?}",
+                stated[left_out]
+            );
+        }
+    }
+}
+
 /// Validation finds what an element borrows from the program itself, so it
 /// rejects a program that returns the wrong sibling's element.
 #[test]
@@ -568,4 +916,52 @@ fn validation_rejects_a_removed_element_that_outlives_its_source() {
         "{}",
         error.message
     );
+}
+
+/// The loop holds the array its region views, and says so once.
+#[test]
+fn an_access_that_conflicts_with_a_loop_over_a_region_is_reported_once() {
+    for (kind, element, access, code) in [
+        (
+            "getWritableRegion",
+            "writable int",
+            "echo $items[0];",
+            "E0477",
+        ),
+        (
+            "getWritableRegion",
+            "writable int",
+            "$items[0] = 3;",
+            "E0477",
+        ),
+        (
+            "getWritableRegion",
+            "writable int",
+            "$items[0] += 3;",
+            "E0477",
+        ),
+        ("getWritableRegion", "writable int", "$items[0]++;", "E0477"),
+        (
+            "getWritableRegion",
+            "writable int",
+            "$items = [3];",
+            "E0477",
+        ),
+        ("getRegion", "int", "$items[0] = 3;", "E0477"),
+        ("getRegion", "int", "$items[0]++;", "E0763"),
+    ] {
+        for after in ["", "echo $region[0];"] {
+            let source = format!(
+                "function main(): void {{
+                    writable int[] $items = [1, 2];
+                    let writable $region = $items->{kind}(0, 2);
+                    foreach ($region as {element} $item) {{ {access} }}
+                    {after}
+                }}"
+            );
+            let errors = lower(&source).expect_err(access);
+            let codes = errors.iter().map(|error| error.code).collect::<Vec<_>>();
+            assert_eq!(codes, [code], "{kind} {access} {after}: {errors:#?}");
+        }
+    }
 }

@@ -209,10 +209,21 @@ pub(super) fn validate_contract(
                     owned_path: store.path.clone(),
                 },
             )?;
+            // The region says what may be written, whoever owns the value that
+            // holds it.
+            let reachable = if store.through_region {
+                carries_source(program, destination.ty)
+            } else {
+                !destination.owned && destination.writable
+            };
             if !function.params.contains(&store.destination)
-                || destination.owned
-                || !destination.writable
-                || !destinations.insert((store.destination, &store.path, &store.identity))
+                || !reachable
+                || !destinations.insert((
+                    store.destination,
+                    &store.path,
+                    store.through_region,
+                    &store.identity,
+                ))
             {
                 return Err(malformed_mir(
                     "stored source contract must name a unique writable borrowed input",
