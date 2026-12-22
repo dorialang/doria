@@ -139,7 +139,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_pending_class_conformances(&mut self) {
+        // Every use of a class forms it again; without premises from its caller
+        // the check depends on the class alone.
+        let mut formed = HashSet::default();
         for mut check in std::mem::take(&mut self.pending_class_conformance_checks) {
+            if check.caller.has_no_premises() && !formed.insert(check.class.clone()) {
+                continue;
+            }
             let ty = self.types.intern(TypeKind::Class(check.class));
             self.formed_type_conformances_coherent(ty, &mut check.caller, &mut HashSet::default());
         }

@@ -72,7 +72,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         // Declarations and refined contracts remain complete. Only admitted
         // bodies acquire executable facts under their effective identities.
         let bodies = checked_body_program(program, &source.info);
-        let mut executable = super::callable_contracts::refined_checker(
+        let executable = super::callable_contracts::refined_checker(
             || {
                 let mut executable = Checker::new(
                     program,
@@ -98,8 +98,6 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                 super::collect_concrete_instances(program, checker);
             },
         );
-        executable.check_conditional_program();
-        super::collect_concrete_instances(program, &mut executable);
         let mut result = super::finish_checked_analysis(executable, authored, source.diagnostics);
         // Editor occurrences belong to authored caller scopes, including bodies
         // that acquire no executable specialization in this compilation.
@@ -214,7 +212,6 @@ fn with_source_checked_program<R>(
         make_checker,
         Checker::check_conditional_program,
     );
-    checker.check_conditional_program();
     super::collect_concrete_instances(&expanded, &mut checker);
     inspect(checker, initial_diagnostics)
 }

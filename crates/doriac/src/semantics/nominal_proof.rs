@@ -40,6 +40,10 @@ impl Context {
         }
     }
 
+    pub(super) fn has_no_premises(&self) -> bool {
+        self.assumptions.is_empty() && self.proven.is_empty() && self.active.is_empty()
+    }
+
     pub(super) fn assume(&mut self, step: Step) {
         let assumptions = self.assumptions.entry(step.query.subject).or_default();
         if let Some(existing) = assumptions

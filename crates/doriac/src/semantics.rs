@@ -1404,7 +1404,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     let (const_evaluation, const_diagnostics) =
         crate::const_eval::evaluate_program_with_diagnostics(program);
     let flow_facts = std::sync::Arc::new(crate::narrowing::analyze_program(program));
-    let mut checker = callable_contracts::refined_checker(
+    let checker = callable_contracts::refined_checker(
         || {
             let mut checker = Checker::new(
                 program,
@@ -1417,13 +1417,12 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
                 test_semantics.clone(),
                 flow_facts.clone(),
             );
+            checker.diagnostics.clone_from(&const_diagnostics);
             configure_composition(&mut checker);
             checker
         },
         Checker::check,
     );
-    checker.diagnostics.extend(const_diagnostics);
-    checker.check();
     finish_checked_analysis(checker, authored_program, composition_diagnostics)
 }
 
