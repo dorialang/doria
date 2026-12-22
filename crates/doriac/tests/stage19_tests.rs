@@ -45,6 +45,57 @@ fn take_and_writable_are_rejected_in_both_orders() {
 }
 
 #[test]
+fn take_writable_promotion_takes_a_value_and_borrows_nothing() {
+    let codes = |parameter: &str, body: &str| {
+        let source = format!(
+            "class Leaf {{ writable int $size = 1; }}\n\
+             class Tree {{ function __construct({parameter}) {{}} }}\n\
+             function grow(writable Leaf $leaf): void {{ $leaf->size++; }}\n\
+             function main(): void {{ {body} }}\n"
+        );
+        match doriac::lower_source_to_mir("take-writable.doria", source) {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code.to_string())
+                .collect(),
+        }
+    };
+    let owned = "take writable Leaf $leaf";
+    let none: [&str; 0] = [];
+    assert_eq!(codes(owned, "let $tree = new Tree(new Leaf());"), none);
+    // A readonly binding owns its value, so it can give the value away.
+    assert_eq!(
+        codes(
+            owned,
+            "let $leaf = new Leaf(); let $tree = new Tree($leaf);"
+        ),
+        none
+    );
+    assert_eq!(
+        codes("take writable ?Leaf $leaf", "let $tree = new Tree(null);"),
+        none
+    );
+    assert_eq!(
+        codes("take writable mixed $leaf", "let $tree = new Tree(5);"),
+        none
+    );
+    // The value is gone afterwards.
+    assert_eq!(
+        codes(
+            owned,
+            "let $leaf = new Leaf(); let $tree = new Tree($leaf); echo $leaf->size;"
+        ),
+        ["E0470"]
+    );
+    // A parameter that borrows still needs a writable value.
+    assert_eq!(
+        codes(owned, "let $leaf = new Leaf(); grow($leaf);"),
+        ["E0204", "E0479"]
+    );
+}
+
+#[test]
 fn promoted_move_parameter_requires_take_with_an_insertion_fix() {
     let source = "class Person {} class Team { function __construct(Person $manager) {} }";
     let diagnostics = doriac::check_source("promotion.doria", source)

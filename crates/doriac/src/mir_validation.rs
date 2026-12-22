@@ -23072,7 +23072,12 @@ fn validate_call_args_for_params(
     for (index, (argument, parameter)) in args.iter().zip(params).enumerate() {
         let parameter_definition = local_in(callee, *parameter)?;
         let parameter_type = parameter_definition.ty;
-        if parameter_definition.writable {
+        let promoted_transfer = promoted_transfers.is_some_and(|indices| indices.contains(&index));
+        // `take writable` gives the argument to a writable property (Decision
+        // 0083). Only a borrow needs the caller's value to be writable.
+        let borrows_writable =
+            parameter_definition.writable && !parameter_definition.owned && !promoted_transfer;
+        if borrows_writable {
             require_writable_collection_argument(program, caller, argument)?;
         }
         if byte_regions::kind(parameter_type).is_some() {
@@ -23120,7 +23125,6 @@ fn validate_call_args_for_params(
                 | mir::Type::Interface(_)
                 | mir::Type::NullableInterface(_)
         );
-        let promoted_transfer = promoted_transfers.is_some_and(|indices| indices.contains(&index));
         require_tracked_interface_argument(
             argument,
             parameter_definition.owned || promoted_transfer,
@@ -23134,7 +23138,7 @@ fn validate_call_args_for_params(
                     "owning interface parameter receives a borrowed view",
                 ));
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_interface_argument(program, caller, argument)?;
             }
         }
@@ -23169,7 +23173,7 @@ fn validate_call_args_for_params(
             {
                 require_owned_synthetic_argument_temp(caller, *local, &callee.name, index + 1)?;
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_class_expression(
                     program,
                     caller,
@@ -23194,7 +23198,7 @@ fn validate_call_args_for_params(
             {
                 require_owned_synthetic_argument_temp(caller, *local, &callee.name, index + 1)?;
             }
-            if parameter_definition.writable {
+            if borrows_writable {
                 require_writable_nullable_class_expression(
                     program,
                     caller,
