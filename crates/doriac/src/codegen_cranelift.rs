@@ -104,6 +104,7 @@ struct DeclaredNativeItems<'a> {
     class_descriptor_ids: &'a [DataId],
     static_ids: &'a [DataId],
     runtime_data: crate::native_abi::RuntimeDataAccess,
+    borrow_homes: &'a native_closure_abi::BorrowHomeIndex,
 }
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
@@ -185,6 +186,7 @@ fn lower_validated_mir_to_object_for_isa(
     let emits = |function: &mir::Function| {
         companion.is_none_or(|library| library.emitted.contains(&function.id))
     };
+    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
     let mut function_ids = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         if !emits(function) {
@@ -209,6 +211,7 @@ fn lower_validated_mir_to_object_for_isa(
             class_descriptor_ids: &[],
             static_ids: &[],
             runtime_data,
+            borrow_homes: &borrow_homes,
         };
         for function in program.functions.iter().filter(|function| emits(function)) {
             define_function(
@@ -269,6 +272,7 @@ fn lower_validated_mir_to_object_for_isa(
         class_descriptor_ids: &class_descriptor_ids,
         static_ids: &static_ids,
         runtime_data,
+        borrow_homes: &borrow_homes,
     };
     let stream_callbacks = stream_callbacks::declare(&mut module, program)?;
 
@@ -1668,6 +1672,7 @@ fn define_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = function_ids
@@ -2014,6 +2019,7 @@ fn define_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
@@ -2121,6 +2127,7 @@ fn define_class_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *class_drop_function_ids
@@ -2143,6 +2150,7 @@ fn define_class_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
@@ -2210,6 +2218,7 @@ fn define_collection_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *collection_drop_function_ids
@@ -2232,6 +2241,7 @@ fn define_collection_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
@@ -2289,6 +2299,7 @@ fn define_closure_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *closure_drop_function_ids
@@ -2320,6 +2331,7 @@ fn define_closure_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
@@ -3377,6 +3389,7 @@ fn clif_tag_type(width: u32) -> Result<ClifType, BackendError> {
 struct LoweringResources<'module, 'program> {
     module: &'module mut ObjectModule,
     program: &'program mir::Program,
+    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
     function_ids: &'program [Option<FuncId>],
     class_drop_function_ids: &'program [FuncId],
     collection_drop_function_ids: &'program [FuncId],
@@ -3541,8 +3554,9 @@ fn with_borrow_home_type(
         &mut LoweringResources<'_, '_>,
     ) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
-    let source_types =
-        native_closure_abi::borrow_home_projection_storage(resources.program, target);
+    let source_types = resources
+        .borrow_homes
+        .projection_storage(resources.program, target);
     if source_types.is_empty() {
         return action(
             builder,

@@ -468,64 +468,162 @@ pub fn has_addressable_borrow_home(value: &mir::Rvalue, function: &mir::Function
     }
 }
 
-/// Nominal views and nullable enum views can change representation. Other
-/// homes point directly at the checked value, including narrowed Copy words.
-pub fn borrow_home_projection_types(program: &mir::Program, target: mir::Type) -> Vec<mir::Type> {
-    match target {
-        mir::Type::Scalar(ty) | mir::Type::NullableScalar(ty) => {
-            return vec![mir::Type::Scalar(ty), mir::Type::NullableScalar(ty)];
-        }
-        mir::Type::String | mir::Type::NullableString => {
-            return vec![mir::Type::String, mir::Type::NullableString];
-        }
-        mir::Type::Region(kind) | mir::Type::NullableRegion(kind) => {
-            return vec![mir::Type::Region(kind), mir::Type::NullableRegion(kind)];
-        }
-        _ => {}
-    }
-    if let mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) = target {
-        return vec![
-            mir::Type::PayloadEnum(ty),
-            mir::Type::NullablePayloadEnum(ty),
-        ];
-    }
-    if borrow_home_type_key(target) == 0 {
-        return Vec::new();
-    }
-    program.classes.iter().flat_map(|class| match class.inline_copy_type() {
-            Some(ty) => vec![mir::Type::Scalar(mir::ScalarType::Inline(ty)), mir::Type::NullableScalar(mir::ScalarType::Inline(ty))],
-            None => vec![mir::Type::Class(class.id)],
-        })
-        .chain(program.interface_types.iter().map(|interface| mir::Type::Interface(interface.id)))
-        .chain(program.collection_types.iter().map(|collection| mir::Type::Collection(collection.id)))
-        .filter(|source| match (*source, target) {
-            (mir::Type::Scalar(mir::ScalarType::Inline(ty)) | mir::Type::NullableScalar(mir::ScalarType::Inline(ty)), mir::Type::Interface(interface) | mir::Type::NullableInterface(interface)) => ty.nominal_class().is_some_and(|class| program.interface_vtable(mir::ImplementingType::Class(class), interface).is_some()),
-            (mir::Type::Scalar(_) | mir::Type::NullableScalar(_), _) => false,
-            (mir::Type::Collection(source), mir::Type::Interface(target) | mir::Type::NullableInterface(target)) => program.interface_vtable(mir::ImplementingType::Collection(source), target).is_some(),
-            (mir::Type::Interface(source), mir::Type::Collection(target) | mir::Type::NullableCollection(target)) => program.interface_vtable(mir::ImplementingType::Collection(target), source).is_some(),
-            (mir::Type::Collection(source), mir::Type::Collection(target) | mir::Type::NullableCollection(target)) => source == target,
-            (mir::Type::Collection(_), mir::Type::Class(_) | mir::Type::NullableClass(_))
-            | (mir::Type::Class(_), mir::Type::Collection(_) | mir::Type::NullableCollection(_)) => false,
-            _ => true,
-        })
-        .collect()
+/// The nominal relations that decide which stored representation a viewed
+/// place can have. One value may be stored under one type and viewed under
+/// another only when some concrete type is a subtype of both, so each view has
+/// the sources its own hierarchy admits, however many types the program has.
+#[derive(Debug, Default)]
+pub struct BorrowHomeIndex {
+    /// Direct subclasses, by class.
+    subclasses: Vec<Vec<crate::class_layout::ClassId>>,
+    /// Concrete types with a view of the interface, by interface.
+    implementers: Vec<Vec<mir::ImplementingType>>,
+    interfaces: std::collections::HashMap<mir::ImplementingType, Vec<mir::InterfaceTypeId>>,
 }
 
-pub fn borrow_home_projection_storage(
-    program: &mir::Program,
-    target: mir::Type,
-) -> Vec<BorrowHomeStorage> {
-    borrow_home_projection_types(program, target)
-        .into_iter()
-        .flat_map(|ty| {
-            let other = match ty {
-                mir::Type::Class(class) => Some(BorrowHomeStorage::BoxedClass(class)),
-                mir::Type::NullableString => Some(BorrowHomeStorage::NullableStringElement),
-                _ => None,
-            };
-            std::iter::once(BorrowHomeStorage::Value(ty)).chain(other)
-        })
-        .collect()
+impl BorrowHomeIndex {
+    pub fn new(program: &mir::Program) -> Self {
+        let mut index = Self {
+            subclasses: vec![Vec::new(); program.classes.len()],
+            implementers: vec![Vec::new(); program.interface_types.len()],
+            interfaces: Default::default(),
+        };
+        for class in &program.classes {
+            if let Some(parent) = class.parent {
+                index.subclasses[parent.0].push(class.id);
+            }
+        }
+        for table in &program.interface_vtables {
+            index.implementers[table.interface.0].push(table.implementing_type);
+            index
+                .interfaces
+                .entry(table.implementing_type)
+                .or_default()
+                .push(table.interface);
+        }
+        index
+    }
+
+    fn interfaces_of(
+        &self,
+        ty: mir::ImplementingType,
+    ) -> impl Iterator<Item = mir::InterfaceTypeId> + '_ {
+        self.interfaces.get(&ty).into_iter().flatten().copied()
+    }
+
+    /// Nominal views and nullable enum views can change representation. Other
+    /// homes point directly at the checked value, including narrowed Copy words.
+    pub fn projection_types(&self, program: &mir::Program, target: mir::Type) -> Vec<mir::Type> {
+        use std::collections::BTreeSet;
+        let mut classes = BTreeSet::new();
+        let mut interfaces = BTreeSet::new();
+        let mut collections = BTreeSet::new();
+        match target {
+            mir::Type::Scalar(ty) | mir::Type::NullableScalar(ty) => {
+                return vec![mir::Type::Scalar(ty), mir::Type::NullableScalar(ty)];
+            }
+            mir::Type::String | mir::Type::NullableString => {
+                return vec![mir::Type::String, mir::Type::NullableString];
+            }
+            mir::Type::Region(kind) | mir::Type::NullableRegion(kind) => {
+                return vec![mir::Type::Region(kind), mir::Type::NullableRegion(kind)];
+            }
+            mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) => {
+                return vec![
+                    mir::Type::PayloadEnum(ty),
+                    mir::Type::NullablePayloadEnum(ty),
+                ];
+            }
+            mir::Type::Class(class) | mir::Type::NullableClass(class) => {
+                let mut ancestor = program.classes[class.0].parent;
+                while let Some(class) = ancestor {
+                    classes.insert(class.0);
+                    ancestor = program.classes[class.0].parent;
+                }
+                let mut pending = vec![class];
+                while let Some(class) = pending.pop() {
+                    if classes.insert(class.0) {
+                        interfaces.extend(
+                            self.interfaces_of(mir::ImplementingType::Class(class))
+                                .map(|interface| interface.0),
+                        );
+                        pending.extend(&self.subclasses[class.0]);
+                    }
+                }
+            }
+            mir::Type::Interface(interface) | mir::Type::NullableInterface(interface) => {
+                interfaces.insert(interface.0);
+                for implementer in &self.implementers[interface.0] {
+                    interfaces.extend(
+                        self.interfaces_of(*implementer)
+                            .map(|interface| interface.0),
+                    );
+                    match implementer {
+                        mir::ImplementingType::Class(class) => {
+                            let mut current = Some(*class);
+                            while let Some(class) = current {
+                                classes.insert(class.0);
+                                current = program.classes[class.0].parent;
+                            }
+                        }
+                        mir::ImplementingType::Collection(collection) => {
+                            collections.insert(collection.0);
+                        }
+                        mir::ImplementingType::CollectionIterator(_) => {}
+                    }
+                }
+            }
+            mir::Type::Collection(collection) | mir::Type::NullableCollection(collection) => {
+                collections.insert(collection.0);
+                interfaces.extend(
+                    self.interfaces_of(mir::ImplementingType::Collection(collection))
+                        .map(|interface| interface.0),
+                );
+            }
+            _ => return Vec::new(),
+        }
+        classes
+            .into_iter()
+            .flat_map(|class| {
+                let class = &program.classes[class];
+                match class.inline_copy_type() {
+                    Some(ty) => vec![
+                        mir::Type::Scalar(mir::ScalarType::Inline(ty)),
+                        mir::Type::NullableScalar(mir::ScalarType::Inline(ty)),
+                    ],
+                    None => vec![mir::Type::Class(class.id)],
+                }
+            })
+            .chain(
+                interfaces
+                    .into_iter()
+                    .map(|interface| mir::Type::Interface(mir::InterfaceTypeId(interface))),
+            )
+            .chain(
+                collections
+                    .into_iter()
+                    .map(|collection| mir::Type::Collection(mir::CollectionTypeId(collection))),
+            )
+            .collect()
+    }
+
+    pub fn projection_storage(
+        &self,
+        program: &mir::Program,
+        target: mir::Type,
+    ) -> Vec<BorrowHomeStorage> {
+        self.projection_types(program, target)
+            .into_iter()
+            .flat_map(|ty| {
+                let other = match ty {
+                    mir::Type::Class(class) => Some(BorrowHomeStorage::BoxedClass(class)),
+                    mir::Type::NullableString => Some(BorrowHomeStorage::NullableStringElement),
+                    _ => None,
+                };
+                std::iter::once(BorrowHomeStorage::Value(ty)).chain(other)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1394,6 +1492,122 @@ mod tests {
         }
     }
 
+    /// Whether a value of the concrete type `value` can be seen as `view`.
+    fn views(program: &mir::Program, value: mir::ImplementingType, view: mir::Type) -> bool {
+        use mir::{ImplementingType, Type};
+        match (value, view) {
+            (ImplementingType::Class(value), Type::Class(view) | Type::NullableClass(view)) => {
+                let mut current = Some(value);
+                while let Some(class) = current {
+                    if class == view {
+                        return true;
+                    }
+                    current = program.classes[class.0].parent;
+                }
+                false
+            }
+            (
+                ImplementingType::Collection(value),
+                Type::Collection(view) | Type::NullableCollection(view),
+            ) => value == view,
+            (value, Type::Interface(view) | Type::NullableInterface(view)) => {
+                program.interface_vtable(value, view).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_view_has_every_storage_a_concrete_value_can_be_stored_and_viewed_as() {
+        use mir::{ImplementingType, Type};
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+        let examples = include_str!("../tests/fixtures/native_parity_examples.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter(|line| line.contains("interface") || line.contains("inheritance"))
+            .collect::<Vec<_>>();
+        let (mut needed, mut absent) = (0, 0);
+        for example in examples {
+            let source = std::fs::read_to_string(format!("{root}{example}")).unwrap();
+            let program = crate::lower_source_to_mir(example, &source).unwrap();
+            let index = super::BorrowHomeIndex::new(&program);
+            let values = program
+                .classes
+                .iter()
+                .map(|class| ImplementingType::Class(class.id))
+                .chain(
+                    program
+                        .collection_types
+                        .iter()
+                        .map(|collection| ImplementingType::Collection(collection.id)),
+                )
+                .chain(
+                    program
+                        .interface_vtables
+                        .iter()
+                        .map(|table| table.implementing_type),
+                )
+                .collect::<std::collections::HashSet<_>>();
+            let nominal = program
+                .classes
+                .iter()
+                .map(|class| Type::Class(class.id))
+                .chain(
+                    program
+                        .interface_types
+                        .iter()
+                        .map(|interface| Type::Interface(interface.id)),
+                )
+                .chain(
+                    program
+                        .collection_types
+                        .iter()
+                        .map(|collection| Type::Collection(collection.id)),
+                )
+                .collect::<Vec<_>>();
+            for target in &nominal {
+                let sources = index.projection_storage(&program, *target);
+                let keys = sources
+                    .iter()
+                    .map(|source| source.key())
+                    .collect::<std::collections::HashSet<_>>();
+                assert_eq!(keys.len(), sources.len(), "{example}: a storage repeats");
+                for stored in &nominal {
+                    let related = values.iter().any(|value| {
+                        views(&program, *value, *stored) && views(&program, *value, *target)
+                    });
+                    if !related {
+                        absent += 1;
+                        continue;
+                    }
+                    // An inline Copy class has no class storage of its own.
+                    let inline = match stored {
+                        Type::Class(class) => program.classes[class.0].inline_copy_type(),
+                        _ => None,
+                    };
+                    let expected = match inline {
+                        Some(ty) => vec![
+                            Type::Scalar(mir::ScalarType::Inline(ty)),
+                            Type::NullableScalar(mir::ScalarType::Inline(ty)),
+                        ],
+                        None => vec![*stored],
+                    };
+                    for ty in expected {
+                        needed += 1;
+                        assert!(
+                            sources.contains(&super::BorrowHomeStorage::Value(ty)),
+                            "{example}: {ty:?} is missing from the storage of {target:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            needed > 500 && absent > 500,
+            "{needed} needed, {absent} absent"
+        );
+    }
+
     #[test]
     fn boxed_class_homes_preserve_the_static_domain_and_dynamic_carrier() {
         use super::BorrowHomeStorage;
@@ -1403,7 +1617,8 @@ mod tests {
         )
         .expect("classes should lower");
         let target = mir::Type::Class(program.classes[0].id);
-        let storage = super::borrow_home_projection_storage(&program, target);
+        let index = super::BorrowHomeIndex::new(&program);
+        let storage = index.projection_storage(&program, target);
         for class in &program.classes {
             let ordinary = BorrowHomeStorage::Value(mir::Type::Class(class.id));
             let boxed = BorrowHomeStorage::BoxedClass(class.id);
@@ -1414,7 +1629,7 @@ mod tests {
         }
         assert_eq!(
             storage.len(),
-            super::borrow_home_projection_types(&program, target).len() + program.classes.len()
+            index.projection_types(&program, target).len() + program.classes.len()
         );
         let keys = storage
             .iter()
@@ -1690,9 +1905,9 @@ function main(): void { let $input = StandardStreams::input; observe($input); }
             .find(|class| class.name == crate::compiler_known_stream::STANDARD_INPUT)
             .expect("standard input class");
         let ty = class.inline_copy_type().expect("inline standard input");
+        let index = super::BorrowHomeIndex::new(&program);
         for interface in &program.interface_types {
-            let sources =
-                super::borrow_home_projection_storage(&program, mir::Type::Interface(interface.id));
+            let sources = index.projection_storage(&program, mir::Type::Interface(interface.id));
             let conforms = program
                 .interface_vtable(mir::ImplementingType::Class(class.id), interface.id)
                 .is_some();

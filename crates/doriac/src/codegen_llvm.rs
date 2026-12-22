@@ -287,6 +287,7 @@ fn build_module<'ctx>(
             statics: Vec::new(),
             interface_vtables: Vec::new(),
             error_origins: Vec::new(),
+            borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
         };
         for function in &program.functions {
             if library.emitted.contains(&function.id) {
@@ -375,6 +376,7 @@ fn build_module<'ctx>(
         statics,
         interface_vtables,
         error_origins,
+        borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
     };
     let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
     for function in &program.functions {
@@ -433,6 +435,7 @@ struct DeclaredProgram<'ctx> {
     statics: Vec<GlobalValue<'ctx>>,
     interface_vtables: Vec<GlobalValue<'ctx>>,
     error_origins: Vec<GlobalValue<'ctx>>,
+    borrow_homes: native_closure_abi::BorrowHomeIndex,
 }
 
 fn declare_closure_drop_functions<'ctx>(
@@ -1620,6 +1623,7 @@ fn define_function<'ctx>(
         statics: &declarations.statics,
         interface_vtables: &declarations.interface_vtables,
         error_origins: &declarations.error_origins,
+        borrow_homes: &declarations.borrow_homes,
         local_slots,
         closure_environment_slots,
         closure_bound_fields: HashMap::new(),
@@ -1736,6 +1740,7 @@ fn define_class_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
             region_views: HashMap::new(),
             closure_environment_slots: Vec::new(),
@@ -1813,6 +1818,7 @@ fn define_collection_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
             region_views: HashMap::new(),
             closure_environment_slots: Vec::new(),
@@ -1879,6 +1885,7 @@ fn define_closure_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
             region_views: HashMap::new(),
             closure_environment_slots: Vec::new(),
@@ -2418,6 +2425,7 @@ struct FunctionLowerer<'ctx, 'program> {
     statics: &'program [GlobalValue<'ctx>],
     interface_vtables: &'program [GlobalValue<'ctx>],
     error_origins: &'program [GlobalValue<'ctx>],
+    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
     local_slots: Vec<Option<PointerValue<'ctx>>>,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -4136,7 +4144,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         target: mir::Type,
         mut operation: impl FnMut(native_closure_abi::BorrowHomeStorage) -> Result<(), BackendError>,
     ) -> Result<(), BackendError> {
-        let sources = native_closure_abi::borrow_home_projection_storage(self.program, target);
+        let sources = self.borrow_homes.projection_storage(self.program, target);
         if sources.is_empty() {
             return operation(native_closure_abi::BorrowHomeStorage::Value(target));
         }

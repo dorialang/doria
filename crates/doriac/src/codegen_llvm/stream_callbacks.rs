@@ -869,6 +869,7 @@ mod tests {
             class_descriptors: Vec::new(),
             statics: Vec::new(),
             error_origins: Vec::new(),
+            borrow_homes: native_closure_abi::BorrowHomeIndex::new(&program),
         };
         let closed = mir::Type::Class(
             program
