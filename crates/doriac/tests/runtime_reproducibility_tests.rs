@@ -192,9 +192,15 @@ fn one_revision_produces_one_runtime_archive() {
             scratch.join(format!("runtime-reproducibility-{profile}-second")),
         );
         let clean = |scratch: &ScratchDirectory| {
+            // The bundled runtime runs where this test does.
+            let prelinked = prelinks_runtime(target_triple(), target_triple());
+            let profile = if prelinked { "release" } else { profile };
             let archive = build_runtime_into(scratch.path(), profile);
             if !target_triple().contains("windows") {
                 privatize_c_functions(&archive, target_triple());
+            }
+            if prelinked {
+                prelink_runtime(&archive);
             }
             archive
         };

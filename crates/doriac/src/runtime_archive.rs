@@ -129,3 +129,48 @@ fn archive_symbols(archive: &[u8]) -> Vec<&str> {
         .map(|name| std::str::from_utf8(name).expect("a symbol's name"))
         .collect()
 }
+
+/// Whether the static runtime archive is one prelinked object. Other platforms
+/// keep the archive cargo makes until prelinking is verified there.
+fn prelinks_runtime(host: &str, target: &str) -> bool {
+    target == "x86_64-unknown-linux-gnu" && host == target
+}
+
+/// Reduces a runtime archive to one object with the code its exported
+/// functions reach. Linking a program then reads that object instead of every
+/// member of every dependency. Sections stay separate, so the program's own
+/// link still drops what it does not use.
+fn prelink_runtime(archive: &std::path::Path) {
+    use std::process::Command;
+    let run = |command: &mut Command| {
+        let output = command
+            .output()
+            .unwrap_or_else(|error| panic!("{command:?}: {error}\nhelp: install binutils"));
+        assert!(
+            output.status.success(),
+            "prelinking the runtime failed: {command:?}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let bytes = std::fs::read(archive)
+        .unwrap_or_else(|error| panic!("runtime archive at {}: {error}", archive.display()));
+    // The runtime's own functions, and the support routines a code generator
+    // may call.
+    let mut exports = archive_symbols(&bytes)
+        .into_iter()
+        .filter(|name| name.starts_with("dr_") || name.starts_with("__"))
+        .collect::<Vec<_>>();
+    exports.sort();
+    exports.dedup();
+    let object = archive.with_extension("o");
+    run(Command::new("ld")
+        .args(["-r", "--gc-sections", "--unique", "--strip-debug", "-e"])
+        .arg(exports[0])
+        .args(exports.iter().map(|name| format!("--undefined={name}")))
+        .arg("-o")
+        .arg(&object)
+        .arg(archive));
+    std::fs::remove_file(archive).expect("replacing the runtime archive");
+    run(Command::new("ar").arg("rcsD").arg(archive).arg(&object));
+    std::fs::remove_file(&object).expect("removing the prelinked object");
+}

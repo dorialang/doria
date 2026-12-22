@@ -641,6 +641,8 @@ fn linker_arguments(
     if windows {
         arguments.push(OsString::from("-lshell32"));
         arguments.push(OsString::from("-lbcrypt"));
+    } else if cfg!(target_os = "linux") {
+        arguments.push(OsString::from("-Wl,--gc-sections"));
     }
     arguments
 }
