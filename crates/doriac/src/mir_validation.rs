@@ -38,6 +38,12 @@ pub use optimization::{
 };
 
 pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
+    validate_structure(program)?;
+    validate_proofs(program)
+}
+
+/// Every table, body and type is well formed, which code generation relies on.
+pub(crate) fn validate_structure(program: &mir::Program) -> Result<(), BackendError> {
     validate_value_layouts(program)?;
     validate_graph_metadata(program)?;
     validate_error_metadata(program)?;
@@ -250,7 +256,7 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
         validate_entry(program, entry)?;
     }
 
-    for (index, function) in program.functions.iter().enumerate() {
+    crate::parallel::check_all(&program.functions, |index, function| {
         if function.id != mir::FunctionId(index) {
             return Err(malformed_mir(format!(
                 "function table slot {index} contains function{}",
@@ -263,18 +269,29 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
             .map_err(|mut error| {
                 error.message = format!("{} (in function `{}`)", error.message, function.name);
                 error
-            })?;
-    }
-    validate_companion(program)?;
-    let callback_origins = call_origins::validate_calls(program)?;
-    for function in &program.functions {
-        borrowed_views::validate(program, function, &callback_origins)?;
-    }
-    retained::validate_pending_selections(program)?;
-    exact_return::validate(program)?;
-    pending_calls::validate(program)?;
-    closure_storage::validate(program)?;
-    Ok(())
+            })
+    })?;
+    validate_companion(program)
+}
+
+/// The borrow, origin and lifetime proofs of a structurally valid program.
+/// They decide only whether the program is accepted.
+pub(crate) fn validate_proofs(program: &mir::Program) -> Result<(), BackendError> {
+    std::thread::scope(|scope| {
+        let remaining = crate::parallel::spawn(scope, || {
+            retained::validate_pending_selections(program)?;
+            exact_return::validate(program)?;
+            pending_calls::validate(program)?;
+            closure_storage::validate(program)
+        });
+        let borrows = call_origins::validate_calls(program).and_then(|callback_origins| {
+            crate::parallel::check_all(&program.functions, |_, function| {
+                borrowed_views::validate(program, function, &callback_origins)
+            })
+        });
+        let remaining = remaining.join().expect("MIR validation worker panicked");
+        borrows.and(remaining)
+    })
 }
 
 /// The size and alignment of every enum and foreign aggregate give a value and

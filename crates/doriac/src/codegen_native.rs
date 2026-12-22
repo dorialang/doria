@@ -55,9 +55,19 @@ pub fn generate_linked_executable(
     profile: NativeProfile,
     linking: &NativeLinking,
 ) -> Result<LinkedExecutable, BackendError> {
+    crate::mir_validation::validate_program(program)?;
+    generate_validated_executable(program, profile, linking)
+}
+
+/// The executable of a program that has passed MIR validation.
+pub(crate) fn generate_validated_executable(
+    program: &mir::Program,
+    profile: NativeProfile,
+    linking: &NativeLinking,
+) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
     let object_bytes = match profile {
-        NativeProfile::Fast => codegen_cranelift::lower_mir_to_object(program)?,
+        NativeProfile::Fast => codegen_cranelift::lower_validated_mir_to_object(program)?,
         NativeProfile::Release => lower_release_object(program)?,
     };
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
@@ -142,7 +152,7 @@ pub(crate) fn generate_executable_with_performance(
 
 #[cfg(feature = "llvm-backend")]
 fn lower_release_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
-    crate::codegen_llvm::lower_mir_to_object(program)
+    crate::codegen_llvm::lower_validated_mir_to_object(program)
 }
 
 #[cfg(feature = "llvm-backend")]
