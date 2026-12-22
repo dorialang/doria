@@ -757,6 +757,7 @@ pub(super) fn return_contract(
 pub(super) fn inferred_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     value: &mir::Rvalue,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     if value.is_null_value() {
@@ -795,16 +796,15 @@ pub(super) fn inferred_borrow(
                 owner: source,
                 ..
             },
-        ) => {
-            Ok(
-                infer_rvalue_return_borrow(program, function, &mut BorrowTrace::default(), source)?
-                    .map(|borrow| mir::ReturnBorrow {
-                        kind: mir::ReturnBorrowKind::Retained,
-                        writable: kind.is_writable(),
-                        ..borrow
-                    }),
-            )
-        }
+        ) => Ok(
+            infer_rvalue_return_borrow(program, function, trace, source)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    kind: mir::ReturnBorrowKind::Retained,
+                    writable: kind.is_writable(),
+                    ..borrow
+                }
+            }),
+        ),
         mir::Rvalue::Region(mir::RegionExpression::Call {
             function: callee,
             args,
@@ -816,14 +816,7 @@ pub(super) fn inferred_borrow(
             args,
             return_borrow: Some(borrow),
             ..
-        }) => infer_borrowed_rvalue_source(
-            program,
-            function,
-            &mut BorrowTrace::default(),
-            *callee,
-            args,
-            *borrow,
-        ),
+        }) => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
         _ => return_contract(function),
     }
 }
@@ -905,4 +898,75 @@ pub(super) fn collect_nullable_expression<'a>(
             accesses.call(*function, args, Some(*span));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_value_borrowed_through_a_region_of_itself_is_rejected() {
+    let mut program = crate::lower_source_to_mir(
+        "region-of-itself.doria",
+        "class Item {}\n\
+         function read(Item $item): void {}\n\
+         function main(): void { let $item = new Item(); read($item); }",
+    )
+    .unwrap();
+    let read = program
+        .functions
+        .iter()
+        .find(|function| function.name == "read")
+        .unwrap()
+        .id;
+    let main = program
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "main")
+        .unwrap();
+    let (local, class) = main
+        .locals
+        .iter_mut()
+        .find_map(|local| match local.ty {
+            mir::Type::Class(class) => {
+                local.owned = false;
+                Some((local.id, class))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let itself = || {
+        Box::new(mir::Rvalue::Class(mir::ClassExpression::Local {
+            class,
+            local,
+            transfer: false,
+        }))
+    };
+    let region = mir::Rvalue::Region(mir::RegionExpression::Region {
+        kind: mir::RegionType::bytes(mir::ByteRegionKind::Readonly),
+        source: itself(),
+        offset: itself(),
+        length: itself(),
+        span: main.source_span,
+    });
+    let borrowed = mir::Rvalue::Class(mir::ClassExpression::Call {
+        class,
+        function: read,
+        args: vec![region],
+        return_borrow: Some(mir::ReturnBorrow {
+            source: mir::BorrowSource::Parameter(0),
+            writable: false,
+            kind: mir::ReturnBorrowKind::Value,
+            lifetime: mir::RetainedLifetime::LastUse,
+        }),
+        span: main.source_span,
+    });
+    main.blocks[0].statements.insert(
+        0,
+        mir::Statement::AssignLocal {
+            target: local,
+            value: borrowed,
+        },
+    );
+    let main = main.clone();
+    let error = infer_local_return_borrow(&program, &main, &mut BorrowTrace::default(), local)
+        .expect_err("a value cannot borrow from itself");
+    assert!(error.message.contains("has a recursive assignment"));
 }

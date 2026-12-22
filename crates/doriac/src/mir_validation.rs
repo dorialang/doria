@@ -11581,7 +11581,7 @@ fn infer_rvalue_return_borrow(
     }
     match source {
         mir::Rvalue::Region(_) | mir::Rvalue::NullableRegion(_) => {
-            byte_regions::inferred_borrow(program, function, source)
+            byte_regions::inferred_borrow(program, function, trace, source)
         }
         mir::Rvalue::Interface(source) => {
             infer_interface_return_borrow(program, function, trace, &source.value)
