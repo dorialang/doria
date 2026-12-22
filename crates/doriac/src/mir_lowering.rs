@@ -46,6 +46,43 @@ use shared_handle::{
     lower_writable_shared_reference_expression, lower_writable_weak_reference_expression,
 };
 
+/// The types semantic analysis gave to source expressions, in source order.
+/// Lowering numbers collection and function types as it meets them, so the
+/// order has to be the same on every run.
+struct CheckedTypes<'a> {
+    entries: Vec<(Span, &'a ResolvedType)>,
+}
+
+impl<'a> CheckedTypes<'a> {
+    fn of(semantic: &'a SemanticInfo) -> Self {
+        let mut entries = semantic
+            .expression_types
+            .iter()
+            .chain(&semantic.collection_construction_types)
+            .chain(&semantic.type_test_types)
+            .map(|(span, ty)| (*span, ty))
+            .collect::<Vec<_>>();
+        // Stable, so types recorded for one span keep the order chained above.
+        entries.sort_by_key(|(span, _)| *span);
+        Self { entries }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &'a ResolvedType> + '_ {
+        self.entries.iter().map(|(_, ty)| *ty)
+    }
+
+    fn within(&self, outer: Span) -> impl Iterator<Item = &'a ResolvedType> + '_ {
+        let first = self
+            .entries
+            .partition_point(|(span, _)| (span.source, span.start) < (outer.source, outer.start));
+        self.entries[first..]
+            .iter()
+            .take_while(move |(span, _)| span.source == outer.source && span.start <= outer.end)
+            .filter(move |(span, _)| outer.contains(*span))
+            .map(|(_, ty)| *ty)
+    }
+}
+
 #[derive(Default)]
 struct ClassIds {
     classes: HashMap<ClassType<ResolvedType>, ClassId>,
@@ -1932,6 +1969,7 @@ fn lower_program_impl(
     {
         let _ = intern_resolved_collection_types(argument, &class_ids, &mut collection_registry);
     }
+    let checked_types = CheckedTypes::of(&program.semantic_info);
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
         let function = declaration.function;
@@ -1948,30 +1986,13 @@ fn lower_program_impl(
             &mut collection_registry,
             &substitutions,
         );
-        for (span, ty) in program
-            .semantic_info
-            .expression_types
-            .iter()
-            .chain(&program.semantic_info.collection_construction_types)
-        {
-            if function.span.contains(*span) {
-                let specialized = substitute_resolved_type(ty, &substitutions);
-                let _ = intern_resolved_collection_types(
-                    &specialized,
-                    &class_ids,
-                    &mut collection_registry,
-                );
-            }
-        }
-        for (span, ty) in &program.semantic_info.type_test_types {
-            if function.span.contains(*span) {
-                let specialized = substitute_resolved_type(ty, &substitutions);
-                let _ = intern_resolved_collection_types(
-                    &specialized,
-                    &class_ids,
-                    &mut collection_registry,
-                );
-            }
+        for ty in checked_types.within(function.span) {
+            let specialized = substitute_resolved_type(ty, &substitutions);
+            let _ = intern_resolved_collection_types(
+                &specialized,
+                &class_ids,
+                &mut collection_registry,
+            );
         }
         let mut signature = collect_function_signature(
             function,
@@ -2089,15 +2110,7 @@ fn lower_program_impl(
         &mut method_signatures,
         &mut callable_signatures,
     );
-    for ty in program
-        .semantic_info
-        .expression_types
-        .values()
-        .chain(program.semantic_info.collection_construction_types.values())
-    {
-        let _ = intern_resolved_collection_types(ty, &class_ids, &mut collection_registry);
-    }
-    for ty in program.semantic_info.type_test_types.values() {
+    for ty in checked_types.all() {
         let _ = intern_resolved_collection_types(ty, &class_ids, &mut collection_registry);
     }
     collection_registry.register_collection_interfaces(&class_ids, &program.semantic_info);
