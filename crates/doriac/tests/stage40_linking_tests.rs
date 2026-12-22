@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// `cbrt` from the logical library `math`: libm on Linux and macOS, the
-/// Universal CRT on Windows.
+/// Universal CRT on Windows. C libraries may round it differently.
 const CBRT: &str = r#"
 use Doria\Std\Ffi\Library;
 
@@ -27,7 +27,7 @@ extern "C"
 
 function main(): void
 {
-    echo unsafe(cbrt(27.0)) == 3.0;
+    echo unsafe(cbrt(27.0)) > 2.9;
 }
 "#;
 
@@ -63,6 +63,39 @@ fn run(executable: &Path) -> std::process::Output {
         .unwrap_or_else(|error| panic!("{}: {error}", executable.display()))
 }
 
+/// A shared library supplies `cbrt`, so no copy inside the artifact answers.
+fn assert_cbrt_is_imported(artifact: &Path) {
+    use cranelift_object::object::{File, Object};
+    let bytes = std::fs::read(artifact).unwrap();
+    let file = File::parse(bytes.as_slice()).unwrap();
+    let imports = file.imports().unwrap();
+    assert!(
+        imports
+            .iter()
+            .any(|import| matches!(import.name(), b"cbrt" | b"_cbrt")),
+        "{}: {imports:?}",
+        artifact.display()
+    );
+}
+
+#[test]
+fn a_companion_calls_the_c_library_it_names() {
+    let mir = program(CBRT);
+    let linking = linking(&[("--link-library", format!("math={MATH_LIBRARY}"))]);
+    for profile in NativeProfile::AVAILABLE {
+        let directory = ExecutionDirectory::new();
+        let published = doriac::native_companion::publish(
+            &mir,
+            *profile,
+            &linking,
+            directory.path(),
+            "program",
+        )
+        .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
+        assert_cbrt_is_imported(&published.library);
+    }
+}
+
 #[test]
 fn a_native_library_links_from_its_flags_and_publishes_its_runtime_files() {
     let mir = program(CBRT);
@@ -94,6 +127,7 @@ fn a_native_library_links_from_its_flags_and_publishes_its_runtime_files() {
             std::fs::read_to_string(directory.path().join("bin").join("notice.txt")).unwrap(),
             "runtime file"
         );
+        assert_cbrt_is_imported(&out);
         let output = run(&out);
         assert_eq!(output.status.code(), Some(0), "{profile:?}: {output:?}");
         assert_eq!(

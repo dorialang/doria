@@ -12,6 +12,8 @@ use std::process::Command;
 
 use doriac::runtime_artifact::{RuntimeArtifact, RuntimeOrigin};
 
+include!("../src/runtime_archive.rs");
+
 struct ScratchDirectory {
     path: PathBuf,
 }
@@ -189,8 +191,15 @@ fn one_revision_produces_one_runtime_archive() {
         let second_scratch = ScratchDirectory::new(
             scratch.join(format!("runtime-reproducibility-{profile}-second")),
         );
-        let first = build_runtime_into(first_scratch.path(), profile);
-        let second = build_runtime_into(second_scratch.path(), profile);
+        let clean = |scratch: &ScratchDirectory| {
+            let archive = build_runtime_into(scratch.path(), profile);
+            if !target_triple().contains("windows") {
+                privatize_c_functions(&archive, target_triple());
+            }
+            archive
+        };
+        let first = clean(&first_scratch);
+        let second = clean(&second_scratch);
 
         let bundled_identity = identity(&bundled);
         let first_identity = identity(&first);
@@ -233,5 +242,34 @@ fn bundled_runtime_sidecar_describes_the_archive() {
         assert!(document.contains(&format!("\"profile\": \"{profile}\"")));
         assert!(document.contains(&format!("\"bytes\": {bytes}")));
         assert!(document.contains(&format!("\"sha256\": \"{sha256}\"")));
+    }
+}
+
+#[test]
+fn runtime_archives_of_programs_with_foreign_code_define_no_c_function() {
+    if !cfg!(feature = "bundled-runtime") {
+        return;
+    }
+    let archives = if target_triple().contains("windows") {
+        [
+            option_env!("DORIA_RT_BUILT_DEBUG_CRT_PATH"),
+            option_env!("DORIA_RT_BUILT_RELEASE_CRT_PATH"),
+        ]
+    } else {
+        [
+            option_env!("DORIA_RT_BUILT_DEBUG_PATH"),
+            option_env!("DORIA_RT_BUILT_RELEASE_PATH"),
+        ]
+    };
+    for path in archives {
+        let path = path.expect("a bundled-runtime build must record its archives");
+        let archive = std::fs::read(path).unwrap();
+        let write = format!("{}dr_v1_exit_process", c_symbol_mark(target_triple()));
+        assert!(archive_symbols(&archive).contains(&write.as_str()));
+        assert_eq!(
+            c_function_names(&archive, target_triple()),
+            [""; 0],
+            "{path}"
+        );
     }
 }
