@@ -20,13 +20,16 @@ use crate::types::{
 };
 
 pub mod cleanup;
+mod instances;
 pub(crate) mod owned_storage;
 mod pending;
 mod property_hooks;
 mod retained;
 mod scope;
+mod summaries;
 pub(crate) mod writeback;
 
+pub(crate) use instances::InstanceChecker;
 pub(crate) use retained::SourceTypes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1749,6 +1752,7 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
             retained_callable_seed: &HashMap::default(),
         },
     )
+    .0
     .diagnostics
 }
 
@@ -1838,11 +1842,15 @@ fn program_callables(
     callables
 }
 
+/// The declaration tables of a checked program, for checking its instances.
+pub(crate) struct CheckedTables(Tables, EarlyConstructors);
+
 pub(crate) fn check_program_with_inferred_move_returns(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
-) -> OwnershipAnalysis {
-    let mut analysis = check_selected_program(program, context, BodySelection::Executable);
+) -> (OwnershipAnalysis, CheckedTables) {
+    let (mut analysis, tables) =
+        check_selected_program(program, context, BodySelection::Executable);
     if program
         .items
         .iter()
@@ -1851,16 +1859,16 @@ pub(crate) fn check_program_with_inferred_move_returns(
         // Source-only traits contribute diagnostics, never executable cleanup
         // or closure facts for an uninstantiated body.
         let traits = check_selected_program(program, context, BodySelection::Traits);
-        analysis.diagnostics.extend(traits.diagnostics);
+        analysis.diagnostics.extend(traits.0.diagnostics);
     }
-    analysis
+    (analysis, tables)
 }
 
 pub(crate) fn check_authored_program_with_inferred_move_returns(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
 ) -> OwnershipAnalysis {
-    check_selected_program(program, context, BodySelection::Authored)
+    check_selected_program(program, context, BodySelection::Authored).0
 }
 
 pub(crate) fn check_callable_with_inferred_move_returns(
@@ -1868,49 +1876,266 @@ pub(crate) fn check_callable_with_inferred_move_returns(
     context: &OwnershipAnalysisContext<'_>,
     declaration: Span,
 ) -> OwnershipAnalysis {
-    check_selected_program(program, context, BodySelection::Callable(declaration))
+    check_selected_program(program, context, BodySelection::Callable(declaration)).0
 }
 
 fn check_selected_program(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
     selection: BodySelection,
-) -> OwnershipAnalysis {
+) -> (OwnershipAnalysis, CheckedTables) {
     let declaration = match selection {
         BodySelection::Callable(declaration) => Some(declaration),
         _ => None,
     };
+    let (tables, early_constructors) = build_tables(program, context);
+    let mut checker = Checker::new(context, tables);
+    checker.infer_retained_callables(program);
+    let mut top_level_scopes = Scopes::new();
+    let mut top_level_falls_through = true;
+    for item in &program.items {
+        if matches!(selection, BodySelection::Traits) && !matches!(item, Item::Trait(_)) {
+            continue;
+        }
+        if matches!(selection, BodySelection::Executable) && matches!(item, Item::Trait(_)) {
+            continue;
+        }
+        if declaration.is_some_and(|selected| match item {
+            Item::Function(function) => function.span != selected,
+            // Composed methods retain authored source identities. Select them
+            // from the class members below, not from the class's source range.
+            Item::Class(_) | Item::Trait(_) => false,
+            _ => true,
+        }) {
+            continue;
+        }
+        match item {
+            Item::Function(function) => checker.publish_function(function, None),
+            Item::Class(_) | Item::Trait(_) => {
+                let class = member_owner(item).unwrap();
+                for member in class.members {
+                    match member {
+                        ClassMember::Property(property) if declaration.is_none() => {
+                            if let Some(initializer) = &property.initializer {
+                                let cleanup_context = checker.cleanup_begin_callable(property.span);
+                                let previous_receiver =
+                                    checker.receiver_class.replace(class.name.clone());
+                                let mut scopes = Scopes::new();
+                                let retained_value =
+                                    checker.prepare_retained_value(initializer, &mut scopes);
+                                let function_storage_valid =
+                                    retained_value.as_ref().is_none_or(|value| {
+                                        if property.is_static {
+                                            checker.reject_deferred_function_storage(
+                                                value,
+                                                initializer.span(),
+                                                "static property storage",
+                                                "Static Function-Value Storage Is Not Yet Available",
+                                            )
+                                        } else if matches!(
+                                            ungroup_expr(initializer),
+                                            Expr::Closure(closure)
+                                                if closure.captures.as_ref().is_some_and(|clause| !clause.captures.is_empty())
+                                        ) {
+                                            let diagnostic = Diagnostic::new(
+                                                "E0658",
+                                                "instance property initializer cannot capture values",
+                                                initializer.span(),
+                                            )
+                                            .with_title(
+                                                "Capturing Property Initializer Is Not Allowed",
+                                            )
+                                            .with_help(
+                                                "use a no-capture closure initializer or move a fully owned closure into the property during construction",
+                                            );
+                                            checker.diagnostics.push(
+                                                checker.with_function_value_cause(
+                                                    diagnostic,
+                                                    value,
+                                                ),
+                                            );
+                                            false
+                                        } else {
+                                            checker.validate_owned_function_storage(
+                                                value,
+                                                initializer.span(),
+                                                "an instance property",
+                                            )
+                                        }
+                                    });
+                                if type_ref_is_move_type_with_nominals(
+                                    &property.ty,
+                                    &checker.classes,
+                                    &checker.move_nominal_names,
+                                    Some(class.name.as_str()),
+                                ) || type_ref_has_ownership_parameter(
+                                    &property.ty,
+                                    class.type_params,
+                                ) {
+                                    checker.reject_borrowed_result(
+                                        initializer,
+                                        &scopes,
+                                        "borrowed result cannot initialize an owning property",
+                                        "initialize the property with an independently owned value",
+                                    );
+                                }
+                                checker.use_expr(
+                                    initializer,
+                                    &mut scopes,
+                                    if function_storage_valid {
+                                        UseMode::Give
+                                    } else {
+                                        UseMode::Read
+                                    },
+                                );
+                                // Stored initialization transfers only its result;
+                                // argument and receiver temporaries still expire here.
+                                checker.cleanup_take_expr(initializer, &mut scopes);
+                                let mut flow = Flow::fallthrough();
+                                checker.cleanup_end_callable(
+                                    cleanup_context,
+                                    &mut scopes,
+                                    &mut flow,
+                                    property.span,
+                                );
+                                checker.receiver_class = previous_receiver;
+                            }
+                        }
+                        ClassMember::Constant(_)
+                        | ClassMember::Uses(_)
+                        | ClassMember::Property(_)
+                        | ClassMember::Method(_) => {}
+                    }
+                    for callable in crate::property_hooks::member_callables(member, class.context) {
+                        if declaration.is_none_or(|selected| callable.span == selected) {
+                            checker.publish_function(&callable, Some(class.name.as_str()));
+                        }
+                    }
+                }
+            }
+            Item::Enum(_)
+            | Item::Interface(_)
+            | Item::Constant(_)
+            | Item::ExternBlock(_)
+            | Item::ForeignAggregate(_) => {}
+            Item::Statement(statement) => {
+                if top_level_falls_through {
+                    top_level_falls_through = checker
+                        .check_statement(statement, &mut top_level_scopes, false)
+                        .falls_through;
+                }
+            }
+        }
+    }
+    let (analysis, tables) = checker.into_analysis();
+    (analysis, CheckedTables(tables, early_constructors))
+}
+
+/// The declarations a body analysis looks up. They describe the program, so
+/// one set serves every body.
+struct Tables {
+    classes: HashSet<String>,
+    receiver_type_params: HashMap<String, Vec<ast::TypeParamDecl>>,
+    signatures: HashMap<String, Signature>,
+    constructors: HashMap<String, Signature>,
+    methods: HashMap<(String, String), Signature>,
+    enum_cases: HashMap<(String, String), Signature>,
+    properties: HashMap<(String, String), PropertyInfo>,
+    static_properties: HashMap<(String, String), bool>,
+    inferred_move_returns: HashSet<Span>,
+    return_borrows: HashMap<Span, Option<ReturnBorrow>>,
+    move_enum_names: MoveEnums,
+    move_nominal_names: HashSet<String>,
+    retained: retained::Analysis,
+    writeback: writeback::Analysis,
+}
+
+type EarlyConstructors = HashMap<String, Option<Signature>>;
+
+struct SignatureFacts<'a> {
+    context: &'a OwnershipAnalysisContext<'a>,
+    classes: &'a HashSet<String>,
+    move_nominal_names: &'a HashSet<String>,
+    early_constructors: &'a EarlyConstructors,
+    retained: &'a retained::Analysis,
+}
+
+/// The signature of `function`, and the retained return its body implies.
+fn callable_signature(
+    function: &ast::FunctionDecl,
+    owner: Option<&str>,
+    type_params: &[ast::TypeParamDecl],
+    facts: &SignatureFacts<'_>,
+) -> (Signature, Option<ReturnBorrow>) {
+    let mut signature = signature(
+        function,
+        facts.classes,
+        facts.move_nominal_names,
+        facts.context.inferred_move_returns,
+        facts.context.return_borrows,
+        owner,
+        type_params,
+    );
+    let source_lifetime = |ty: &ResolvedType| facts.retained.source_lifetime(ty);
+    let constructor_sources = |expr: &Expr| {
+        let Expr::New { args, .. } = expr else {
+            return None;
+        };
+        let ResolvedType::Class(class) = facts.context.resolved_types.get(&expr.span())? else {
+            return None;
+        };
+        let Some(constructor) = facts.early_constructors.get(&class.name)? else {
+            return Some(Vec::new());
+        };
+        let bound = constructor.bind_arguments(args);
+        constructor
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| parameter.borrow)
+            .map(|(index, _)| bound.param_to_arg.get(index).copied().flatten())
+            .collect::<Option<Vec<_>>>()
+    };
+    let retained = returned_retained_provenance(
+        function,
+        facts.context.closures,
+        facts.context.binding_resolution,
+        &mut |_| ReturnBorrowLookup::Unresolved,
+        &source_lifetime,
+        &constructor_sources,
+    );
+    match retained {
+        Some(ReturnedClosureProvenance::Retained(borrow))
+            if signature
+                .return_borrow
+                .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
+                || function
+                    .return_type
+                    .as_ref()
+                    .is_some_and(|ty| ty.function.is_some()) =>
+        {
+            signature.return_borrow = Some(borrow);
+            signature.returns_move_type = true;
+            (signature, Some(borrow))
+        }
+        _ => (signature, None),
+    }
+}
+
+fn build_tables(
+    program: &ast::Program,
+    context: &OwnershipAnalysisContext<'_>,
+) -> (Tables, EarlyConstructors) {
     let OwnershipAnalysisContext {
         inferred_move_returns,
         return_borrows,
-        specialized_return_borrows,
-        resolved_types,
-        interface_conversion_types,
-        flow_facts,
         move_enum_names,
-        given_preludes,
-        checked_effect_sites,
-        catch_error_types,
-        catch_coverage,
-        binding_resolution,
-        closures,
-        callable_value_calls,
-        callback_capture_targets,
-        callback_value_targets,
-        assertion_callable_invocations,
-        list_algorithm_calls,
-        call_targets,
-        property_accessor_calls,
-        property_writes,
-        matches,
-        enum_semantics,
-        enum_case_constructions,
         contracts,
         classes: class_semantics,
-        generic_call_specializations,
         composition,
         source_types,
         retained_callable_seed,
+        ..
     } = *context;
     let classes = program
         .items
@@ -1974,61 +2199,21 @@ fn check_selected_program(
             ))
         })
         .collect::<HashMap<_, _>>();
-    let constructor_sources = |expr: &Expr| {
-        let Expr::New { args, .. } = expr else {
-            return None;
-        };
-        let ResolvedType::Class(class) = resolved_types.get(&expr.span())? else {
-            return None;
-        };
-        let Some(constructor) = early_constructors.get(&class.name)? else {
-            return Some(Vec::new());
-        };
-        let bound = constructor.bind_arguments(args);
-        constructor
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| parameter.borrow)
-            .map(|(index, _)| bound.param_to_arg.get(index).copied().flatten())
-            .collect::<Option<Vec<_>>>()
+    let signature_facts = SignatureFacts {
+        context,
+        classes: &classes,
+        move_nominal_names: &move_nominal_names,
+        early_constructors: &early_constructors,
+        retained: &retained_analysis,
     };
-    let source_lifetime = |ty: &ResolvedType| retained_analysis.source_lifetime(ty);
 
     let mut resolved_return_borrows = return_borrows.clone();
     for item in &program.items {
         match item {
             Item::Function(function) => {
-                let mut function_signature = signature(
-                    function,
-                    &classes,
-                    &move_nominal_names,
-                    inferred_move_returns,
-                    return_borrows,
-                    None,
-                    &[],
-                );
-                if let Some(ReturnedClosureProvenance::Retained(borrow)) =
-                    returned_retained_provenance(
-                        function,
-                        closures,
-                        binding_resolution,
-                        &mut |_| ReturnBorrowLookup::Unresolved,
-                        &source_lifetime,
-                        &constructor_sources,
-                    )
-                    .filter(|_| {
-                        function_signature
-                            .return_borrow
-                            .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
-                            || function
-                                .return_type
-                                .as_ref()
-                                .is_some_and(|ty| ty.function.is_some())
-                    })
-                {
-                    function_signature.return_borrow = Some(borrow);
-                    function_signature.returns_move_type = true;
+                let (function_signature, retained_return) =
+                    callable_signature(function, None, &[], &signature_facts);
+                if let Some(borrow) = retained_return {
                     resolved_return_borrows.insert(function.span, Some(borrow));
                 }
                 signatures.insert(function.name.clone(), function_signature);
@@ -2112,36 +2297,13 @@ fn check_selected_program(
                         | ClassMember::Method(_) => {}
                     }
                     for callable in crate::property_hooks::member_callables(member, class.context) {
-                        let mut method_signature = signature(
+                        let (method_signature, retained_return) = callable_signature(
                             &callable,
-                            &classes,
-                            &move_nominal_names,
-                            inferred_move_returns,
-                            return_borrows,
                             Some(class.name.as_str()),
                             class.type_params,
+                            &signature_facts,
                         );
-                        if let Some(ReturnedClosureProvenance::Retained(borrow)) =
-                            returned_retained_provenance(
-                                &callable,
-                                closures,
-                                binding_resolution,
-                                &mut |_| ReturnBorrowLookup::Unresolved,
-                                &source_lifetime,
-                                &constructor_sources,
-                            )
-                            .filter(|_| {
-                                method_signature
-                                    .return_borrow
-                                    .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
-                                    || callable
-                                        .return_type
-                                        .as_ref()
-                                        .is_some_and(|ty| ty.function.is_some())
-                            })
-                        {
-                            method_signature.return_borrow = Some(borrow);
-                            method_signature.returns_move_type = true;
+                        if let Some(borrow) = retained_return {
                             resolved_return_borrows.insert(callable.span, Some(borrow));
                         }
                         methods.insert(
@@ -2245,7 +2407,7 @@ fn check_selected_program(
     }
     retained_analysis.add_template_fields(&properties);
 
-    let mut checker = Checker {
+    let tables = Tables {
         classes,
         receiver_type_params,
         signatures,
@@ -2256,207 +2418,12 @@ fn check_selected_program(
         static_properties,
         inferred_move_returns: inferred_move_returns.clone(),
         return_borrows: resolved_return_borrows,
-        specialized_return_borrows,
-        resolved_types,
-        interface_conversion_types,
-        given_preludes,
-        checked_effect_sites,
-        catch_error_types,
-        catch_coverage,
-        exception_scopes: Vec::new(),
         move_enum_names: move_enum_names.clone(),
         move_nominal_names,
-        receiver_class: None,
-        receiver_writable: false,
-        current_type_params: Vec::new(),
-        current_return_borrow: None,
-        active_assignment_writes: HashSet::default(),
-        active_assignment_targets: HashSet::default(),
-        active_borrows: Vec::new(),
-        unsafe_pins: Vec::new(),
-        when_result_modes: Vec::new(),
-        conditional_borrow_sources: HashMap::default(),
-        flow_facts,
-        binding_resolution,
-        closures,
-        callable_value_calls,
-        callback_capture_targets,
-        callback_value_targets,
-        assertion_callable_invocations,
-        list_algorithm_calls,
-        call_targets,
-        property_accessor_calls,
-        property_writes,
-        matches,
-        enum_semantics,
-        enum_case_constructions,
         retained: retained_analysis,
-        composition,
         writeback: writeback::Analysis::new(program, class_semantics, composition),
-        generic_call_specializations,
-        next_binding_id: 0,
-        diagnostics: Vec::new(),
-        closure_ownership: HashMap::default(),
-        binding_ownership: HashMap::default(),
-        writable_borrow_sources: HashSet::default(),
-        closure_values: HashMap::default(),
-        analyzed_closures: HashSet::default(),
-        prepared_closure_evaluations: HashSet::default(),
-        cleanup_owner: None,
-        cleanup_analysis: cleanup::Analysis::default(),
-        cleanup_yield_regions: Vec::new(),
     };
-    checker.infer_retained_callables(program);
-    let mut top_level_scopes = Scopes::new();
-    let mut top_level_falls_through = true;
-    for item in &program.items {
-        if matches!(selection, BodySelection::Traits) && !matches!(item, Item::Trait(_)) {
-            continue;
-        }
-        if matches!(selection, BodySelection::Executable) && matches!(item, Item::Trait(_)) {
-            continue;
-        }
-        if declaration.is_some_and(|selected| match item {
-            Item::Function(function) => function.span != selected,
-            // Composed methods retain authored source identities. Select them
-            // from the class members below, not from the class's source range.
-            Item::Class(_) | Item::Trait(_) => false,
-            _ => true,
-        }) {
-            continue;
-        }
-        match item {
-            Item::Function(function) => checker.check_function(function, None),
-            Item::Class(_) | Item::Trait(_) => {
-                let class = member_owner(item).unwrap();
-                for member in class.members {
-                    match member {
-                        ClassMember::Property(property) if declaration.is_none() => {
-                            if let Some(initializer) = &property.initializer {
-                                let cleanup_context = checker.cleanup_begin_callable(property.span);
-                                let previous_receiver =
-                                    checker.receiver_class.replace(class.name.clone());
-                                let mut scopes = Scopes::new();
-                                let retained_value =
-                                    checker.prepare_retained_value(initializer, &mut scopes);
-                                let function_storage_valid =
-                                    retained_value.as_ref().is_none_or(|value| {
-                                        if property.is_static {
-                                            checker.reject_deferred_function_storage(
-                                                value,
-                                                initializer.span(),
-                                                "static property storage",
-                                                "Static Function-Value Storage Is Not Yet Available",
-                                            )
-                                        } else if matches!(
-                                            ungroup_expr(initializer),
-                                            Expr::Closure(closure)
-                                                if closure.captures.as_ref().is_some_and(|clause| !clause.captures.is_empty())
-                                        ) {
-                                            let diagnostic = Diagnostic::new(
-                                                "E0658",
-                                                "instance property initializer cannot capture values",
-                                                initializer.span(),
-                                            )
-                                            .with_title(
-                                                "Capturing Property Initializer Is Not Allowed",
-                                            )
-                                            .with_help(
-                                                "use a no-capture closure initializer or move a fully owned closure into the property during construction",
-                                            );
-                                            checker.diagnostics.push(
-                                                checker.with_function_value_cause(
-                                                    diagnostic,
-                                                    value,
-                                                ),
-                                            );
-                                            false
-                                        } else {
-                                            checker.validate_owned_function_storage(
-                                                value,
-                                                initializer.span(),
-                                                "an instance property",
-                                            )
-                                        }
-                                    });
-                                if type_ref_is_move_type_with_nominals(
-                                    &property.ty,
-                                    &checker.classes,
-                                    &checker.move_nominal_names,
-                                    Some(class.name.as_str()),
-                                ) || type_ref_has_ownership_parameter(
-                                    &property.ty,
-                                    class.type_params,
-                                ) {
-                                    checker.reject_borrowed_result(
-                                        initializer,
-                                        &scopes,
-                                        "borrowed result cannot initialize an owning property",
-                                        "initialize the property with an independently owned value",
-                                    );
-                                }
-                                checker.use_expr(
-                                    initializer,
-                                    &mut scopes,
-                                    if function_storage_valid {
-                                        UseMode::Give
-                                    } else {
-                                        UseMode::Read
-                                    },
-                                );
-                                // Stored initialization transfers only its result;
-                                // argument and receiver temporaries still expire here.
-                                checker.cleanup_take_expr(initializer, &mut scopes);
-                                let mut flow = Flow::fallthrough();
-                                checker.cleanup_end_callable(
-                                    cleanup_context,
-                                    &mut scopes,
-                                    &mut flow,
-                                    property.span,
-                                );
-                                checker.receiver_class = previous_receiver;
-                            }
-                        }
-                        ClassMember::Constant(_)
-                        | ClassMember::Uses(_)
-                        | ClassMember::Property(_)
-                        | ClassMember::Method(_) => {}
-                    }
-                    for callable in crate::property_hooks::member_callables(member, class.context) {
-                        if declaration.is_none_or(|selected| callable.span == selected) {
-                            checker.check_function(&callable, Some(class.name.as_str()));
-                        }
-                    }
-                }
-            }
-            Item::Enum(_)
-            | Item::Interface(_)
-            | Item::Constant(_)
-            | Item::ExternBlock(_)
-            | Item::ForeignAggregate(_) => {}
-            Item::Statement(statement) => {
-                if top_level_falls_through {
-                    top_level_falls_through = checker
-                        .check_statement(statement, &mut top_level_scopes, false)
-                        .falls_through;
-                }
-            }
-        }
-    }
-    OwnershipAnalysis {
-        diagnostics: checker.diagnostics,
-        closures: checker.closure_ownership,
-        binding_ownership: checker.binding_ownership,
-        writable_borrow_sources: checker.writable_borrow_sources,
-        return_borrows: checker
-            .return_borrows
-            .into_iter()
-            .filter_map(|(span, borrow)| borrow.map(|borrow| (span, borrow)))
-            .collect(),
-        retained_callables: checker.retained.callables,
-        cleanup: checker.cleanup_analysis,
-        writeback_constraints: checker.writeback.constraints,
-    }
+    (tables, early_constructors)
 }
 
 /// An unresolved property may still be a stored-field projection. A resolved
@@ -3771,6 +3738,113 @@ struct Checker<'a> {
     cleanup_owner: Option<Span>,
     cleanup_analysis: cleanup::Analysis,
     cleanup_yield_regions: Vec<(Span, usize)>,
+}
+
+impl<'a> Checker<'a> {
+    fn new(context: &OwnershipAnalysisContext<'a>, tables: Tables) -> Self {
+        Self {
+            classes: tables.classes,
+            receiver_type_params: tables.receiver_type_params,
+            signatures: tables.signatures,
+            constructors: tables.constructors,
+            methods: tables.methods,
+            enum_cases: tables.enum_cases,
+            properties: tables.properties,
+            static_properties: tables.static_properties,
+            inferred_move_returns: tables.inferred_move_returns,
+            return_borrows: tables.return_borrows,
+            move_enum_names: tables.move_enum_names,
+            move_nominal_names: tables.move_nominal_names,
+            retained: tables.retained,
+            writeback: tables.writeback,
+            specialized_return_borrows: context.specialized_return_borrows,
+            resolved_types: context.resolved_types,
+            interface_conversion_types: context.interface_conversion_types,
+            given_preludes: context.given_preludes,
+            checked_effect_sites: context.checked_effect_sites,
+            catch_error_types: context.catch_error_types,
+            catch_coverage: context.catch_coverage,
+            flow_facts: context.flow_facts,
+            binding_resolution: context.binding_resolution,
+            closures: context.closures,
+            callable_value_calls: context.callable_value_calls,
+            callback_capture_targets: context.callback_capture_targets,
+            callback_value_targets: context.callback_value_targets,
+            assertion_callable_invocations: context.assertion_callable_invocations,
+            list_algorithm_calls: context.list_algorithm_calls,
+            call_targets: context.call_targets,
+            property_accessor_calls: context.property_accessor_calls,
+            property_writes: context.property_writes,
+            matches: context.matches,
+            enum_semantics: context.enum_semantics,
+            enum_case_constructions: context.enum_case_constructions,
+            composition: context.composition,
+            generic_call_specializations: context.generic_call_specializations,
+            exception_scopes: Vec::new(),
+            receiver_class: None,
+            receiver_writable: false,
+            current_type_params: Vec::new(),
+            current_return_borrow: None,
+            active_assignment_writes: HashSet::default(),
+            active_assignment_targets: HashSet::default(),
+            active_borrows: Vec::new(),
+            unsafe_pins: Vec::new(),
+            when_result_modes: Vec::new(),
+            conditional_borrow_sources: HashMap::default(),
+            next_binding_id: 0,
+            diagnostics: Vec::new(),
+            closure_ownership: HashMap::default(),
+            binding_ownership: HashMap::default(),
+            writable_borrow_sources: HashSet::default(),
+            closure_values: HashMap::default(),
+            analyzed_closures: HashSet::default(),
+            prepared_closure_evaluations: HashSet::default(),
+            cleanup_owner: None,
+            cleanup_analysis: cleanup::Analysis::default(),
+            cleanup_yield_regions: Vec::new(),
+        }
+    }
+
+    fn into_tables(self) -> Tables {
+        Tables {
+            classes: self.classes,
+            receiver_type_params: self.receiver_type_params,
+            signatures: self.signatures,
+            constructors: self.constructors,
+            methods: self.methods,
+            enum_cases: self.enum_cases,
+            properties: self.properties,
+            static_properties: self.static_properties,
+            inferred_move_returns: self.inferred_move_returns,
+            return_borrows: self.return_borrows,
+            move_enum_names: self.move_enum_names,
+            move_nominal_names: self.move_nominal_names,
+            retained: self.retained,
+            writeback: self.writeback,
+        }
+    }
+
+    /// The program's analysis, and the tables its settled summaries live in.
+    fn into_analysis(mut self) -> (OwnershipAnalysis, Tables) {
+        self.retained.expression_values.clear();
+        self.retained.failed_storage_calls.clear();
+        self.retained.findings.clear();
+        let analysis = OwnershipAnalysis {
+            diagnostics: std::mem::take(&mut self.diagnostics),
+            closures: std::mem::take(&mut self.closure_ownership),
+            binding_ownership: std::mem::take(&mut self.binding_ownership),
+            writable_borrow_sources: std::mem::take(&mut self.writable_borrow_sources),
+            return_borrows: self
+                .return_borrows
+                .iter()
+                .filter_map(|(span, borrow)| borrow.map(|borrow| (*span, borrow)))
+                .collect(),
+            retained_callables: self.retained.callables.values(),
+            cleanup: std::mem::take(&mut self.cleanup_analysis),
+            writeback_constraints: std::mem::take(&mut self.writeback.constraints),
+        };
+        (analysis, self.into_tables())
+    }
 }
 
 impl Checker<'_> {

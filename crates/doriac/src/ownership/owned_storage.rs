@@ -528,7 +528,7 @@ impl Checker<'_> {
             return;
         };
         let stores = self.stored_sources(scopes);
-        let info = self.retained.callables.entry(declaration).or_default();
+        let info = self.retained.callables.update(declaration);
         append_stores(&mut info.exceptional_stored_sources, stores);
     }
 
@@ -703,7 +703,7 @@ impl Checker<'_> {
         for scopes in &failures {
             append_stores(&mut exceptional, self.stored_sources(scopes));
         }
-        let info = self.retained.callables.entry(declaration).or_default();
+        let info = self.retained.callables.update(declaration);
         info.removals = removals;
         info.exceptional_removals = definite_removals(failures.iter());
         append_stores(&mut info.stored_sources, normal);

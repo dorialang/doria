@@ -415,8 +415,7 @@ impl Checker<'_> {
                 &mut self
                     .retained
                     .callables
-                    .entry(current.declaration)
-                    .or_default()
+                    .update(current.declaration)
                     .writeback
                     .returns,
                 &homes,
@@ -483,8 +482,7 @@ impl Checker<'_> {
                 &mut self
                     .retained
                     .callables
-                    .entry(current.declaration)
-                    .or_default()
+                    .update(current.declaration)
                     .writeback
                     .writes,
                 &[Effect {
@@ -647,8 +645,7 @@ impl Checker<'_> {
                             &mut self
                                 .retained
                                 .callables
-                                .entry(current.declaration)
-                                .or_default()
+                                .update(current.declaration)
                                 .writeback
                                 .invocations,
                             &[invocation],

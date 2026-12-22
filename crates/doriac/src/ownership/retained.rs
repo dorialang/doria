@@ -154,8 +154,15 @@ impl SourceTypes {
 }
 
 #[derive(Default)]
+pub(super) struct Findings {
+    diagnostics: Vec<Diagnostic>,
+    constraints: Vec<writeback::Constraint>,
+    closures: HashMap<ClosureId, ClosureOwnershipInfo>,
+}
+
+#[derive(Default)]
 pub(super) struct Analysis {
-    pub callables: HashMap<Span, RetainedCallableInfo>,
+    pub callables: super::summaries::Summaries,
     pub current: Option<FunctionContext>,
     pub expression_values: HashMap<Span, RetainedValueState>,
     pub yielded_values: Vec<Option<RetainedValueState>>,
@@ -168,13 +175,90 @@ pub(super) struct Analysis {
     /// Requirements returning one of their own generic parameters. That result
     /// comes from the call's arguments, so a region there is not the contract's.
     argument_typed_requirements: HashSet<Span>,
-    recursive_calls: HashSet<(Span, Span)>,
+    pub(super) recursive_calls: HashSet<(Span, Span)>,
+    /// Which declarations each callable's body, or each dispatch, selects.
+    pub(super) call_graph: HashMap<Span, HashSet<Span>>,
+    /// Declarations with bodies, before dispatch joins their implementations.
+    pub(super) body_declarations: HashSet<Span>,
     live_bindings: HashMap<Span, HashMap<Span, HashSet<BindingId>>>,
     ancestors: HashMap<String, Vec<String>>,
     pub(super) pending_boundaries: HashSet<Span>,
     pub(super) properties: HashMap<(String, String), (crate::class_layout::PropertyId, bool)>,
     pub(super) pending_expressions: HashMap<Span, Expr>,
     pub(super) failed_storage_calls: HashMap<Span, Scopes>,
+    /// What the last visit to each body found.
+    pub(super) findings: HashMap<(Span, Option<String>), Findings>,
+}
+
+/// The groups of nodes that reach each other, callees before callers.
+pub(super) fn strongly_connected(graph: &HashMap<Span, HashSet<Span>>) -> Vec<HashSet<Span>> {
+    #[derive(Clone, Copy)]
+    struct Node {
+        index: usize,
+        low: usize,
+        open: bool,
+    }
+    let mut nodes = HashMap::<Span, Node>::default();
+    let mut open = Vec::new();
+    let mut components = Vec::new();
+    for &root in graph.keys() {
+        if nodes.contains_key(&root) {
+            continue;
+        }
+        let mut path: Vec<(Span, Vec<Span>)> = Vec::new();
+        let mut enter = Some(root);
+        loop {
+            if let Some(span) = enter.take() {
+                let index = nodes.len();
+                nodes.insert(
+                    span,
+                    Node {
+                        index,
+                        low: index,
+                        open: true,
+                    },
+                );
+                open.push(span);
+                path.push((
+                    span,
+                    graph.get(&span).into_iter().flatten().copied().collect(),
+                ));
+            }
+            let Some((span, callees)) = path.last_mut() else {
+                break;
+            };
+            let span = *span;
+            if let Some(callee) = callees.pop() {
+                match nodes.get(&callee).copied() {
+                    None => enter = Some(callee),
+                    Some(node) if node.open => {
+                        let low = nodes[&span].low.min(node.index);
+                        nodes.get_mut(&span).expect("entered node").low = low;
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
+            path.pop();
+            let node = nodes[&span];
+            if let Some((parent, _)) = path.last() {
+                let parent = nodes.get_mut(parent).expect("entered node");
+                parent.low = parent.low.min(node.low);
+            }
+            if node.low == node.index {
+                let mut component = HashSet::default();
+                while let Some(member) = open.pop() {
+                    nodes.get_mut(&member).expect("entered node").open = false;
+                    component.insert(member);
+                    if member == span {
+                        break;
+                    }
+                }
+                components.push(component);
+            }
+        }
+    }
+    components
 }
 
 #[cfg(test)]
@@ -410,9 +494,9 @@ impl Analysis {
                                 && origin.interface.name == "Iterable"
                         })
                     {
-                        analysis.callables.insert(
+                        analysis.callables.set(
                             origin.declaration,
-                            RetainedCallableInfo {
+                            Some(RetainedCallableInfo {
                                 returns: vec![RetainedSource {
                                     source: BorrowSource::Receiver,
                                     inherited: false,
@@ -421,7 +505,7 @@ impl Analysis {
                                     owned_path: Vec::new(),
                                 }],
                                 ..RetainedCallableInfo::default()
-                            },
+                            }),
                         );
                     }
                 }
@@ -468,7 +552,7 @@ impl Analysis {
                     lifetime: RetainedLifetime::Cleanup,
                     owned_path: Vec::new(),
                 };
-                let info = self.callables.entry(function.span).or_default();
+                let info = self.callables.update(function.span);
                 append_sources(&mut info.constructs, [source]);
             }
         }
@@ -526,7 +610,7 @@ impl Analysis {
     pub fn leave_callable(&mut self, previous: Option<FunctionContext>) {
         if let Some(current) = std::mem::replace(&mut self.current, previous) {
             // Reanalysis replaces early unknowns without changing recursive call inputs mid-body.
-            let info = self.callables.entry(current.declaration).or_default();
+            let info = self.callables.update(current.declaration);
             info.returned_selectors = current.returned_selectors;
             info.returned_storage = current.returned_storage;
         }
@@ -718,12 +802,7 @@ impl Checker<'_> {
             }
             if let ast::FunctionBody::Intrinsic { implementation, .. } = function.body {
                 append_sources(
-                    &mut self
-                        .retained
-                        .callables
-                        .entry(function.span)
-                        .or_default()
-                        .returns,
+                    &mut self.retained.callables.update(function.span).returns,
                     implementation.retained_sources(),
                 );
             }
@@ -809,142 +888,216 @@ impl Checker<'_> {
             }
         }
         self.index_recursive_retained_calls(program);
-        // Reuse the ownership pass's control-flow joins and canonical bindings.
-        // Cyclic projected calls widen to their input subtree; finite paths stay exact.
-        loop {
-            let before = self.retained.callables.clone();
-            for (function, receiver) in &callables {
-                self.check_function(function, *receiver);
-            }
-            // A call through a checked requirement can select any of its
-            // implementations. Keep their source dependencies at that boundary,
-            // in the requirement's dispatch join. The requirement's own entry
-            // stays its body: an open method's body and MIR plan retain only
-            // what that body returns, never an override's properties.
-            for (requirement, implementations) in &self.retained.implementations {
-                let summaries = implementations
+        self.retained.body_declarations = body_declarations;
+        let requirements = self
+            .retained
+            .implementations
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        self.converge_retained_callables(&callables, &requirements);
+    }
+
+    /// Analyzes `callables`, and joins the dispatch of `requirements`, until no
+    /// summary changes. Callees come first, and only the readers of a changed
+    /// summary are visited again, so a program without recursion settles after
+    /// one visit to each body. Cyclic projected calls widen to their input
+    /// subtree; finite paths stay exact.
+    pub(super) fn converge_retained_callables(
+        &mut self,
+        callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
+        requirements: &[Span],
+    ) {
+        #[derive(Clone, Copy)]
+        enum Work {
+            Body(usize),
+            Dispatch(Span),
+        }
+        let mut work = callables
+            .iter()
+            .enumerate()
+            .filter(|(_, (function, _))| function.body.as_block().is_some())
+            .map(|(index, (function, _))| (function.span, Work::Body(index)))
+            .chain(
+                requirements
                     .iter()
-                    .chain(
-                        body_declarations
-                            .contains(requirement)
-                            .then_some(requirement),
-                    )
-                    .filter_map(|implementation| {
-                        self.retained.callables.get(implementation).cloned()
-                    })
-                    .collect::<Vec<_>>();
-                let mut summary = RetainedCallableInfo {
-                    dispatch: None,
-                    ..self
-                        .retained
-                        .callables
-                        .get(requirement)
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                summary.returned_storage = None;
-                summary.removals = summaries
-                    .first()
-                    .map(|s| s.removals.clone())
-                    .unwrap_or_default();
-                summary.exceptional_removals = summaries
-                    .first()
-                    .map(|s| s.exceptional_removals.clone())
-                    .unwrap_or_default();
-                for candidate in summaries {
-                    writeback::append(&mut summary.writeback.returns, &candidate.writeback.returns);
-                    writeback::append(&mut summary.writeback.writes, &candidate.writeback.writes);
-                    writeback::append(
-                        &mut summary.writeback.invocations,
-                        &candidate.writeback.invocations,
-                    );
-                    summary
-                        .removals
-                        .retain(|selection| candidate.removals.contains(selection));
-                    summary
-                        .exceptional_removals
-                        .retain(|selection| candidate.exceptional_removals.contains(selection));
-                    let mut storage = candidate.returned_storage.unwrap_or_else(|| {
-                        owned_storage::ReturnedStorage {
-                            direct: candidate.returns.clone(),
-                            ..Default::default()
-                        }
-                    });
-                    let mut returns = candidate.returns;
-                    // An interface receiver is opaque, and a requirement's
-                    // implementations can include classes this receiver is
-                    // not, so a path into one of them names nothing here.
-                    if self.retained.requirements.contains_key(requirement) {
-                        whole_receiver_sources(&mut returns);
-                        storage.retain_whole_receivers();
-                    }
-                    summary
-                        .returned_storage
-                        .get_or_insert_with(Default::default)
-                        .merge(storage);
-                    append_sources(&mut summary.returns, returns);
-                    owned_storage::append_stores(
-                        &mut summary.stored_sources,
-                        candidate.stored_sources,
-                    );
-                    owned_storage::append_stores(
-                        &mut summary.exceptional_stored_sources,
-                        candidate.exceptional_stored_sources,
-                    );
-                    pending::append_selections(
-                        &mut summary.pending_selections,
-                        candidate.pending_selections,
-                    );
-                    for source in candidate.requires_independent {
-                        if !summary.requires_independent.contains(&source) {
-                            summary.requires_independent.push(source);
-                        }
-                    }
-                    for source in candidate.payload_inputs {
-                        if !summary.payload_inputs.contains(&source) {
-                            summary.payload_inputs.push(source);
-                        }
-                    }
-                }
-                self.retained
-                    .callables
-                    .entry(*requirement)
-                    .or_default()
-                    .dispatch = Some(Box::new(summary));
+                    .map(|requirement| (*requirement, Work::Dispatch(*requirement))),
+            )
+            .collect::<Vec<_>>();
+        let visited = work.iter().map(|(span, _)| *span).collect::<HashSet<_>>();
+        let calls = visited
+            .iter()
+            .map(|caller| {
+                let callees = self.retained.call_graph.get(caller).into_iter().flatten();
+                let callees = callees.filter(|callee| visited.contains(callee));
+                (*caller, callees.copied().collect())
+            })
+            .collect::<HashMap<_, _>>();
+        let mut callee_first = HashMap::default();
+        for (position, component) in strongly_connected(&calls).into_iter().enumerate() {
+            for declaration in component {
+                callee_first.insert(declaration, position);
             }
-            self.diagnostics.clear();
-            self.writeback.constraints.clear();
-            self.analyzed_closures.clear();
-            self.prepared_closure_evaluations.clear();
-            self.closure_values.clear();
-            self.closure_ownership.clear();
-            self.retained.expression_values.clear();
-            self.retained.failed_storage_calls.clear();
-            if self.retained.callables == before {
-                break;
+        }
+        work.sort_by_key(|(declaration, work)| {
+            (
+                callee_first.get(declaration).copied(),
+                *declaration,
+                matches!(work, Work::Dispatch(_)),
+            )
+        });
+        let mut readers = HashMap::<Span, HashSet<usize>>::default();
+        let mut pending = (0..work.len()).collect::<std::collections::BTreeSet<_>>();
+        while let Some(position) = pending.pop_first() {
+            self.retained.callables.begin();
+            match work[position].1 {
+                Work::Body(index) => {
+                    let (function, receiver) = &callables[index];
+                    self.check_function(function, *receiver);
+                    // A body's last visit read only settled summaries, so it
+                    // is the body's checked result.
+                    let findings = Findings {
+                        diagnostics: std::mem::take(&mut self.diagnostics),
+                        constraints: std::mem::take(&mut self.writeback.constraints),
+                        closures: std::mem::take(&mut self.closure_ownership),
+                    };
+                    self.retained
+                        .findings
+                        .insert((function.span, receiver.map(str::to_owned)), findings);
+                    self.analyzed_closures.clear();
+                    self.prepared_closure_evaluations.clear();
+                    self.closure_values.clear();
+                    self.retained.expression_values.clear();
+                    self.retained.failed_storage_calls.clear();
+                }
+                Work::Dispatch(requirement) => self.join_dispatch(requirement),
+            }
+            for declaration in self.retained.callables.take_reads() {
+                readers.entry(declaration).or_default().insert(position);
+            }
+            for declaration in self.retained.callables.take_changes() {
+                pending.extend(readers.get(&declaration).into_iter().flatten());
             }
         }
     }
 
+    /// Publishes a body's settled findings, in the caller's order.
+    pub(super) fn publish_function(
+        &mut self,
+        function: &ast::FunctionDecl,
+        receiver: Option<&str>,
+    ) {
+        let key = (function.span, receiver.map(str::to_owned));
+        match self.retained.findings.remove(&key) {
+            Some(findings) => {
+                self.diagnostics.extend(findings.diagnostics);
+                self.writeback.constraints.extend(findings.constraints);
+                self.closure_ownership.extend(findings.closures);
+            }
+            None => self.check_function(function, receiver),
+        }
+    }
+
+    /// A call through a checked requirement can select any of its
+    /// implementations. Keep their source dependencies at that boundary,
+    /// in the requirement's dispatch join. The requirement's own entry
+    /// stays its body: an open method's body and MIR plan retain only
+    /// what that body returns, never an override's properties.
+    fn join_dispatch(&mut self, requirement: Span) {
+        let implementations = &self.retained.implementations[&requirement];
+        let candidates = implementations
+            .iter()
+            .chain(
+                self.retained
+                    .body_declarations
+                    .contains(&requirement)
+                    .then_some(&requirement),
+            )
+            .filter_map(|implementation| self.retained.callables.get(implementation).cloned())
+            .collect::<Vec<_>>();
+        let mut summary = RetainedCallableInfo {
+            dispatch: None,
+            ..self
+                .retained
+                .callables
+                .get(&requirement)
+                .cloned()
+                .unwrap_or_default()
+        };
+        summary.returned_storage = None;
+        summary.removals = candidates
+            .first()
+            .map(|s| s.removals.clone())
+            .unwrap_or_default();
+        summary.exceptional_removals = candidates
+            .first()
+            .map(|s| s.exceptional_removals.clone())
+            .unwrap_or_default();
+        for candidate in candidates {
+            writeback::append(&mut summary.writeback.returns, &candidate.writeback.returns);
+            writeback::append(&mut summary.writeback.writes, &candidate.writeback.writes);
+            writeback::append(
+                &mut summary.writeback.invocations,
+                &candidate.writeback.invocations,
+            );
+            summary
+                .removals
+                .retain(|selection| candidate.removals.contains(selection));
+            summary
+                .exceptional_removals
+                .retain(|selection| candidate.exceptional_removals.contains(selection));
+            let mut storage =
+                candidate
+                    .returned_storage
+                    .unwrap_or_else(|| owned_storage::ReturnedStorage {
+                        direct: candidate.returns.clone(),
+                        ..Default::default()
+                    });
+            let mut returns = candidate.returns;
+            // An interface receiver is opaque, and a requirement's
+            // implementations can include classes this receiver is
+            // not, so a path into one of them names nothing here.
+            if self.retained.requirements.contains_key(&requirement) {
+                whole_receiver_sources(&mut returns);
+                storage.retain_whole_receivers();
+            }
+            summary
+                .returned_storage
+                .get_or_insert_with(Default::default)
+                .merge(storage);
+            append_sources(&mut summary.returns, returns);
+            owned_storage::append_stores(&mut summary.stored_sources, candidate.stored_sources);
+            owned_storage::append_stores(
+                &mut summary.exceptional_stored_sources,
+                candidate.exceptional_stored_sources,
+            );
+            pending::append_selections(
+                &mut summary.pending_selections,
+                candidate.pending_selections,
+            );
+            for source in candidate.requires_independent {
+                if !summary.requires_independent.contains(&source) {
+                    summary.requires_independent.push(source);
+                }
+            }
+            for source in candidate.payload_inputs {
+                if !summary.payload_inputs.contains(&source) {
+                    summary.payload_inputs.push(source);
+                }
+            }
+        }
+        self.retained.callables.update(requirement).dispatch = Some(Box::new(summary));
+    }
+
     fn index_recursive_retained_calls(&mut self, program: &ast::Program) {
         let mut graph = HashMap::<Span, HashSet<Span>>::default();
-        let scopes = Scopes::default();
-        let mut index = |function: &ast::FunctionDecl| {
-            let Some(body) = function.body.as_block() else {
-                return;
-            };
-            let edges = graph.entry(function.span).or_default();
-            ast::visit::block(body, &mut |expr| {
-                if let Some(declaration) = self
-                    .retained_call(expr, &scopes)
-                    .and_then(|(signature, _, _)| signature.declaration)
-                {
-                    edges.insert(declaration);
-                }
-            });
-        };
         for (function, _) in program_callables(program) {
-            index(&function);
+            if let Some(body) = function.body.as_block() {
+                graph
+                    .entry(function.span)
+                    .or_default()
+                    .extend(self.retained_callees(body));
+            }
         }
         for (effective, template) in &self.composition.callable_templates {
             graph
@@ -958,21 +1111,31 @@ impl Checker<'_> {
                 .or_default()
                 .extend(implementations);
         }
-        for (&caller, callees) in &graph {
-            for &callee in callees {
-                let mut pending = vec![callee];
-                let mut visited = HashSet::default();
-                while let Some(next) = pending.pop() {
-                    if next == caller {
-                        self.retained.recursive_calls.insert((caller, callee));
-                        break;
-                    }
-                    if visited.insert(next) {
-                        pending.extend(graph.get(&next).into_iter().flatten().copied());
+        for component in strongly_connected(&graph) {
+            for caller in &component {
+                for callee in graph.get(caller).into_iter().flatten() {
+                    if component.contains(callee) {
+                        self.retained.recursive_calls.insert((*caller, *callee));
                     }
                 }
             }
         }
+        self.retained.call_graph = graph;
+    }
+
+    /// The declarations `body` calls.
+    pub(super) fn retained_callees(&self, body: &ast::Block) -> HashSet<Span> {
+        let scopes = Scopes::default();
+        let mut callees = HashSet::default();
+        ast::visit::block(body, &mut |expr| {
+            if let Some(declaration) = self
+                .retained_call(expr, &scopes)
+                .and_then(|(signature, _, _)| signature.declaration)
+            {
+                callees.insert(declaration);
+            }
+        });
+        callees
     }
 
     pub(super) fn extend_retained_place(
@@ -1481,11 +1644,7 @@ impl Checker<'_> {
             }
         }
         let current = self.retained.current.as_ref().expect("constructor context");
-        let info = self
-            .retained
-            .callables
-            .entry(current.declaration)
-            .or_default();
+        let info = self.retained.callables.update(current.declaration);
         append_sources(&mut info.constructs, sources);
     }
 
@@ -2044,11 +2203,7 @@ impl Checker<'_> {
         let Some(current) = &self.retained.current else {
             return;
         };
-        let info = self
-            .retained
-            .callables
-            .entry(current.declaration)
-            .or_default();
+        let info = self.retained.callables.update(current.declaration);
         append_sources(&mut info.returns, sources);
     }
 
@@ -2113,11 +2268,7 @@ impl Checker<'_> {
             }
         }
         if let Some(current) = &self.retained.current {
-            let info = self
-                .retained
-                .callables
-                .entry(current.declaration)
-                .or_default();
+            let info = self.retained.callables.update(current.declaration);
             if !current.closure
                 && self
                     .resolved_types
@@ -2172,11 +2323,7 @@ impl Checker<'_> {
             if loan.inherited {
                 if let Some(source) = self.parameter_source(loan) {
                     if let Some(current) = &self.retained.current {
-                        let info = self
-                            .retained
-                            .callables
-                            .entry(current.declaration)
-                            .or_default();
+                        let info = self.retained.callables.update(current.declaration);
                         if !info.requires_independent.contains(&source.source) {
                             info.requires_independent.push(source.source);
                         }
@@ -2212,7 +2359,7 @@ impl Checker<'_> {
             .filter_map(|loan| self.parameter_source(loan))
             .map(|source| source.source)
             .collect::<Vec<_>>();
-        let info = self.retained.callables.entry(declaration).or_default();
+        let info = self.retained.callables.update(declaration);
         for source in sources {
             if !info.payload_inputs.contains(&source) {
                 info.payload_inputs.push(source);
@@ -2250,7 +2397,7 @@ impl Checker<'_> {
             // Construction transfers incoming dependencies to the new owner;
             // it does not store them in an independently surviving receiver.
             let declaration = self.retained.current.as_ref().unwrap().declaration;
-            let info = self.retained.callables.entry(declaration).or_default();
+            let info = self.retained.callables.update(declaration);
             append_sources(&mut info.constructs, sources);
             return true;
         }
@@ -2426,7 +2573,63 @@ mod tests {
         ]);
         let mut analysis = Analysis::default();
         analysis.seed_callables(&summaries, &composition);
-        assert_eq!(analysis.callables, summaries);
+        assert_eq!(analysis.callables.values(), summaries);
         assert_eq!(analysis.analyzed_callables, HashSet::from_iter([effective]));
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn groups_recursive_callables_and_puts_callees_first() {
+        let span = |start| Span {
+            start,
+            end: start + 1,
+            ..Span::default()
+        };
+        // Every graph of four callables without self calls.
+        for edges in 0_u32..1 << 12 {
+            let mut graph = HashMap::<Span, HashSet<Span>>::default();
+            let mut reaches = [[false; 4]; 4];
+            let mut bit = 0;
+            for caller in 0..4 {
+                graph.entry(span(caller)).or_default();
+                for callee in (0..4).filter(|callee| *callee != caller) {
+                    if edges >> bit & 1 == 1 {
+                        graph.entry(span(caller)).or_default().insert(span(callee));
+                        reaches[caller][callee] = true;
+                    }
+                    bit += 1;
+                }
+            }
+            for middle in 0..4 {
+                for from in 0..4 {
+                    for to in 0..4 {
+                        reaches[from][to] |= reaches[from][middle] && reaches[middle][to];
+                    }
+                }
+            }
+            let groups = strongly_connected(&graph);
+            let position = |node| {
+                let mut holders =
+                    (0..groups.len()).filter(|index| groups[*index].contains(&span(node)));
+                let position = holders.next().expect("every callable has a group");
+                assert_eq!(holders.next(), None);
+                position
+            };
+            for from in 0..4 {
+                for to in (0..4).filter(|to| *to != from) {
+                    assert_eq!(
+                        position(from) == position(to),
+                        reaches[from][to] && reaches[to][from]
+                    );
+                    if reaches[from][to] {
+                        assert!(position(to) <= position(from));
+                    }
+                }
+            }
+        }
     }
 }

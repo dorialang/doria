@@ -206,6 +206,7 @@ impl Checker<'_> {
         let mut retained = self.retained_callable_seed.clone();
         // Checked composing receivers refine storage homes before caller diagnostics.
         // Authored and composed summaries share the recursive dependency graph.
+        let mut checked = None;
         let mut analysis = loop {
             let context = crate::ownership::OwnershipAnalysisContext {
                 retained_callable_seed: &retained,
@@ -213,7 +214,12 @@ impl Checker<'_> {
             };
             let analysis = match self.callable_body_program {
                 CallableBodyProgram::Expanded(_) => {
-                    crate::ownership::check_program_with_inferred_move_returns(program, &context)
+                    let (analysis, tables) =
+                        crate::ownership::check_program_with_inferred_move_returns(
+                            program, &context,
+                        );
+                    checked = Some(tables);
+                    analysis
                 }
                 CallableBodyProgram::Authored(_) => {
                     crate::ownership::check_authored_program_with_inferred_move_returns(
@@ -252,6 +258,7 @@ impl Checker<'_> {
             &context,
             &self.callable_instances,
             &self.types,
+            checked,
         );
         self.diagnostics.extend(specialized_analysis.diagnostics);
         analysis
