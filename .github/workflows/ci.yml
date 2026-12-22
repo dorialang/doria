@@ -218,6 +218,7 @@ jobs:
             examples/native/main_nullable_returned_closures.doria \
             examples/native/main_repeatable_closure_captures.doria \
             examples/native/main_readiness_set_construction.doria \
+            examples/native/main_string_operand*.doria \
             examples/native/main_temporary_returned_borrows.doria; do
             name=$(basename "$source" .doria)
             # Intentional strong cycles are execution-parity fixtures, not leak-free fixtures.
@@ -729,6 +730,7 @@ jobs:
             examples/native/main_nullable_returned_closures.doria \
             examples/native/main_repeatable_closure_captures.doria \
             examples/native/main_readiness_set_construction.doria \
+            examples/native/main_string_operand*.doria \
             examples/native/main_temporary_returned_borrows.doria; do
             name=$(basename "$source" .doria)
             # Intentional strong cycles are execution-parity fixtures, not leak-free fixtures.

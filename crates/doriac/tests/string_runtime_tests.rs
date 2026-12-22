@@ -478,3 +478,100 @@ fn graphemes_compile_in_programs_without_io() {
         result.unwrap_or_else(|diagnostics| panic!("{name}: {diagnostics:#?}"));
     }
 }
+
+/// Native code reads a stored string in place unless a later operand can
+/// replace it. These forms never reach that decision: the text an operand
+/// names cannot be replaced before the operation ends.
+#[test]
+fn an_operand_cannot_replace_the_text_an_earlier_operand_names() {
+    for (name, code, source) in [
+        (
+            "a property through $this",
+            "E0477",
+            r#"class Note {
+    function __construct(writable string $text) {}
+    writable function assign(string $next): string { $this->text = $next; return "x"; }
+    writable function test(): bool { return $this->text == $this->assign("new"); }
+}
+function main(): void {}"#,
+        ),
+        (
+            "a property through a writable parameter",
+            "E0477",
+            r#"class Note { function __construct(writable string $text) {} }
+function assign(writable Note $note): string { $note->text = "new"; return "x"; }
+function test(writable Note $note): string { return $note->text . assign($note); }
+function main(): void {}"#,
+        ),
+        (
+            "a list element that is replaced",
+            "E0477",
+            r#"function put(writable List<string> $lines): string { $lines[0] = "new"; return "x"; }
+function test(writable List<string> $lines): bool { return $lines[0] == put($lines); }
+function main(): void {}"#,
+        ),
+        (
+            "a list element that is removed",
+            "E0477",
+            r#"function cut(writable List<string> $lines): string { return $lines->removeAt(0); }
+function test(writable List<string> $lines): string { return $lines[0] . cut($lines); }
+function main(): void {}"#,
+        ),
+        (
+            "a list element that growth moves",
+            "E0477",
+            r#"function grow(writable List<string> $lines): string { $lines->add("new"); return "x"; }
+function test(writable List<string> $lines): bool { return String::contains($lines[0], grow($lines)); }
+function main(): void {}"#,
+        ),
+        (
+            "a dictionary entry",
+            "E0477",
+            r#"function put(writable Dictionary<string, string> $names): string { $names["a"] = "new"; return "x"; }
+function test(writable Dictionary<string, string> $names): bool { return $names["a"] == put($names); }
+function main(): void {}"#,
+        ),
+        (
+            "a variable that a closure captures writable",
+            "E0654",
+            r#"function main(): void {
+    let writable $text = "old";
+    let writable $assign = function (string $next): string with (writable $text) { $text = $next; return "x"; };
+    let $same = $text == $assign("new");
+}"#,
+        ),
+        (
+            "a collection that a static holds",
+            "E0486",
+            r#"class Pool { static writable List<string> $lines = []; }
+function main(): void {}"#,
+        ),
+    ] {
+        let found = diagnostics(source);
+        assert!(
+            !found.is_empty() && found.iter().all(|found| found.code == code),
+            "{name}: {found:#?}"
+        );
+    }
+
+    // Two handles to one object are told apart while the program runs. The
+    // second access stops the program before the text changes.
+    let program = doriac::lower_source_to_mir(
+        "shared-operand.doria",
+        r#"class Note { writable string $text = "old"; }
+function assign(WritableSharedReference<Note> $owner): string {
+    let writable $access = $owner->acquireWritableAccess();
+    $access->text = "new";
+    echo "changed";
+    return "x";
+}
+function main(): void {
+    let $owner = new WritableSharedReference(new Note());
+    let $same = $owner->acquireReadonlyAccess()->text == assign($owner);
+}"#,
+    )
+    .expect("access through a second handle is checked when the program runs");
+    let output = doriac::mir_interpreter::interpret(&program).expect("the program should panic");
+    assert_eq!(output.runtime_diagnostic.expect("a panic").code, "P1501");
+    assert!(output.stdout.is_empty());
+}
