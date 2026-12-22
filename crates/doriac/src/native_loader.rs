@@ -2,6 +2,13 @@
 //! one loader the interpreter's companion host and the tests share
 //! (Decision 0148 section 22). On Unix a library's dependencies resolve
 //! through its rpath; on Windows through its own directory first.
+//!
+//! The shared runtime's `dr_v1_load_library_with_folder_dependencies` makes
+//! the same Windows load for PHP output, whose `FFI::cdef` loads by path
+//! alone. This loader keeps its own call: it loads the shared runtime
+//! itself, before any runtime function can be called, and finds every
+//! symbol, so loading the companion through the runtime would add a lookup
+//! and remove no platform call.
 
 use std::ffi::c_void;
 use std::path::Path;

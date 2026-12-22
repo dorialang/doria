@@ -202,6 +202,8 @@ unsafe extern "system" {
     pub(crate) fn GetFileType(handle: NativeHandle) -> u32;
     pub(crate) fn GetModuleHandleW(name: *const u16) -> NativeHandle;
     pub(crate) fn GetProcAddress(module: NativeHandle, name: *const u8) -> *mut c_void;
+    #[cfg(feature = "hosted-shared-runtime")]
+    pub(crate) fn LoadLibraryExW(name: *const u16, file: NativeHandle, flags: u32) -> NativeHandle;
 
     // Standard devices and consoles.
     pub(crate) fn GetStdHandle(which: u32) -> NativeHandle;

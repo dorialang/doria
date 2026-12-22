@@ -136,7 +136,9 @@ a library links as `<name>.lib` after `/LIBPATH:<path>`, for either link mode.
 When the program has runtime files it gets an rpath relative to itself
 (`$ORIGIN` on Linux, `@loader_path` on macOS), and `doriac compile` and
 `doriac run` place the files beside the executable; Windows loads them from
-the executable's directory.
+the executable's directory. A native companion library finds them beside
+itself the same way: through its rpath on Unix, and on Windows because the
+interpreter and PHP output load it with its own directory searched first.
 
 ## Fields
 

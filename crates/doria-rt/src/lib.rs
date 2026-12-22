@@ -27,6 +27,8 @@ mod identity;
 #[cfg(test)]
 mod io_cost_probe;
 mod io_status;
+#[cfg(feature = "hosted-shared-runtime")]
+mod library_loading;
 mod line_io;
 mod mixed;
 mod monotonic_clock;

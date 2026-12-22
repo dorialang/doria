@@ -33,7 +33,7 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   that is not `Cloneable` is E0528. The ownership checker treats a region
   as a collection that owns nothing (`CollectionFamily::ArrayRegion`): a
   borrowed element holds the viewed array, and a value stored through a
-  region is kept by that array. The runtime ABI is version 20:
+  region is kept by that array. The runtime ABI is version 21:
   `dr_v1_array_region_view` and `dr_v1_writable_array_region` are added
   and `dr_v2_array_region_element` is removed.
   Performance Impact: forming a region still allocates and copies nothing.
@@ -47,6 +47,20 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   header with a runtime call at each element access, one call more than
   before. A writable region of an array starts by dropping the array's
   membership index, so `contains` after a write rebuilds it once.
+- PHP output loads its companion with the companion's folder searched,
+  2026-12-21 (Decision 0148, Amendment: Loading The Companion With Its
+  Folder Searched). The shared runtime exports
+  `dr_v1_load_library_with_folder_dependencies` (runtime ABI 20): on
+  Windows it loads a library by absolute path with `LoadLibraryExW`,
+  searching the library's own folder first for its dependencies, and
+  keeps it loaded; elsewhere the rpath covers this and it returns 1.
+  Generated PHP calls it before `FFI::cdef` binds the companion, so a
+  runtime file `doriac` placed beside the companion, such as the zlib
+  example's `libz.dll`, is found on Windows. A failed load ends through
+  B3605 (`companionLoad`). The interpreter keeps `native_loader`, which
+  loads the shared runtime itself and makes the same Windows call. Run
+  on Linux only; the Windows LLVM CI job runs the zlib example under
+  PHP output.
 - Stage 40c, the interpreter's host process, 2026-12-19 (Decision 0148,
   Amendment: Own Host Process For The Interpreter). The interpreter runs
   a program with a native companion in a `doriac interpreter-host` child

@@ -1,6 +1,6 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter), and had the shared runtime load PHP output's companion with its own folder searched for its dependencies in sections 19 and 22 on 2026-12-21 (Amendment: Loading The Companion With Its Folder Searched). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
@@ -381,6 +381,39 @@ process (Recommended)".
   host process, and the caller receives its output and report, so
   `doriac compile --target debug` writes a `.debug` artifact for a panic
   inside a region as it does for any other panic.
+
+### Amendment: Loading The Companion With Its Folder Searched (2026-12-21)
+
+`doriac` places the runtime files of a linked native library beside the
+companion (section 19). On Linux and macOS the companion's rpath names
+its own directory, and on Windows the interpreter loads the companion
+with its directory searched first. PHP output loaded it with `FFI::cdef`
+and a full path. For the libraries a library loaded that way depends on,
+Windows searches the application's directory, the system directories
+and `PATH`, but not the library's own folder. So under PHP output on
+Windows the zlib example could not load its companion, whose `libz.dll`
+lies beside it, and exited with status 1 where the interpreter exits
+with 0. Andrew ruled on a card on 2026-12-21: "Runtime loads it
+(Recommended)".
+
+- **The runtime's load.** The shared runtime exports
+  `dr_v1_load_library_with_folder_dependencies(path, length)`. It loads
+  the library at an absolute UTF-8 path for the life of the process,
+  searching the library's own folder first for the libraries it depends
+  on, and returns 1, or 0 when the library cannot be loaded. On Windows
+  it calls `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and
+  `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`. On other systems the rpath already
+  names the folder, so it does nothing and returns 1. Runtime ABI 19 to
+  20.
+- **PHP output.** After it verifies the sidecar, the generated PHP has
+  the runtime load the companion, and `FFI::cdef` then receives the
+  module already loaded. A library the runtime cannot load ends through
+  B3605, as a failed `FFI::cdef` does.
+- **The interpreter.** `doriac`'s own loader (`native_loader`) makes the
+  same Windows call for the companion. It also loads the shared runtime
+  itself, before any runtime function can be called, and finds every
+  symbol, so it keeps its own call: loading the companion through the
+  runtime would add a symbol lookup and remove no platform call.
 
 ## Context
 
@@ -1086,9 +1119,11 @@ macos = { framework = "AppKit" }
 - `link` is `"static"` or `"dynamic"`.
 - `doriac` places `runtime-files` beside the built executable or companion on
   every build route and gives project-local Unix libraries an rpath relative to
-  the loading artifact. Baton passes the files in the build plan and records
-  them in the receipt; `doriac run` and `baton run` rely on that placement
-  (amendment of 2026-11-20).
+  the loading artifact. On Windows every host loads the companion with its
+  folder searched for them (section 22, amendment of 2026-12-21). Baton
+  passes the files in the build plan and records them in the receipt;
+  `doriac run` and `baton run` rely on that placement (amendment of
+  2026-11-20).
 - Paths follow Decision 0118's containment rules. Resolved facts, including
   pkg-config output, are recorded in the build receipt.
 - A platform without an entry has no such library, which is valid until emitted
@@ -1377,15 +1412,21 @@ share one runtime state.
   beside the generated PHP. The sidecar records its schema version, compiler
   identity, runtime ABI version, region identities and signatures, the
   callback and binding entries, foreign libraries and the library's
-  size and SHA-256. The generated PHP validates the sidecar
-  and loads the library with `FFI::cdef(<generated declarations>, __DIR__ . ...)`,
-  as it loads the runtime. Missing PHP FFI, a missing file or a mismatch fails
+  size and SHA-256. The generated PHP validates the sidecar, has the
+  shared runtime load the library with its own folder searched for its
+  dependencies (`dr_v1_load_library_with_folder_dependencies`, amendment of
+  2026-12-21), and binds it with
+  `FFI::cdef(<generated declarations>, __DIR__ . ...)`, as it binds the
+  runtime. Missing PHP FFI, a missing file or a mismatch fails
   explicitly with no fallback (Decision 0110's precedent).
 - The interpreter builds the companion into the compiler cache at
   `doria-companion-v1/<hash>/` under the same root as the embedded runtime
   cache, and loads it with the platform loader, searching the companion's
   directory first for its dependent libraries.
-- `doriac` places `runtime-files` (section 19) beside the companion.
+- `doriac` places `runtime-files` (section 19) beside the companion. Every
+  host finds them there: through the companion's rpath on Linux and macOS,
+  and on Windows through a load that searches the companion's folder first,
+  made by the interpreter's loader or, for PHP output, by the shared runtime.
 
 **Caching.** The cache key hashes compiler identity, runtime digest, the
 validated MIR of every region and host operation signature, resolved link
