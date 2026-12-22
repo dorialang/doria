@@ -34,15 +34,21 @@ struct CompiledFunction {
     relocations: Vec<ModuleReloc>,
 }
 
-pub(super) struct FunctionCompiler {
+pub(super) struct FunctionCompiler<'isa> {
     jobs: SyncSender<Job>,
     submitted: usize,
+    /// Set when no worker could start: each function compiles as it arrives.
+    without_workers: Option<(&'isa dyn TargetIsa, Compiled)>,
 }
 
-impl FunctionCompiler {
+impl FunctionCompiler<'_> {
     pub(super) fn submit(&mut self, id: FuncId, context: Context) -> Result<(), BackendError> {
         let index = self.submitted;
         self.submitted += 1;
+        if let Some((isa, compiled)) = &mut self.without_workers {
+            compiled.push((index, compile(id, context, *isa)));
+            return Ok(());
+        }
         self.jobs
             .send(Job { index, id, context })
             .map_err(|_| backend_failure("the function compiler stopped"))
@@ -61,12 +67,21 @@ pub(super) fn compile_functions(
     let queue = Mutex::new(queue);
     let mut compiled = std::thread::scope(|scope| {
         let handles = (0..workers)
-            .map(|_| crate::parallel::spawn(scope, || compile_jobs(&queue, isa)))
+            .map_while(|_| crate::parallel::start(scope, || compile_jobs(&queue, isa)))
             .collect::<Vec<_>>();
-        let mut compiler = FunctionCompiler { jobs, submitted: 0 };
+        let mut compiler = FunctionCompiler {
+            jobs,
+            submitted: 0,
+            without_workers: handles.is_empty().then(|| (isa, Vec::new())),
+        };
         let lowered = lower(module, &mut compiler);
-        drop(compiler);
-        let mut compiled = Vec::new();
+        let FunctionCompiler {
+            jobs,
+            without_workers,
+            ..
+        } = compiler;
+        drop(jobs);
+        let mut compiled = without_workers.map_or_else(Vec::new, |(_, compiled)| compiled);
         for handle in handles {
             match handle.join() {
                 Ok(results) => compiled.extend(results),
@@ -99,16 +114,18 @@ fn compile_jobs(queue: &Mutex<Receiver<Job>>, isa: &dyn TargetIsa) -> Compiled {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .recv();
-        let Ok(mut job) = job else {
+        let Ok(job) = job else {
             return compiled;
         };
-        let result = compile(&mut job, isa);
-        compiled.push((job.index, result));
+        compiled.push((job.index, compile(job.id, job.context, isa)));
     }
 }
 
-fn compile(job: &mut Job, isa: &dyn TargetIsa) -> Result<CompiledFunction, BackendError> {
-    let context = &mut job.context;
+fn compile(
+    id: FuncId,
+    mut context: Context,
+    isa: &dyn TargetIsa,
+) -> Result<CompiledFunction, BackendError> {
     context
         .compile(isa, &mut Default::default())
         .map_err(|error| backend_failure(format!("{:?}", error.inner)))?;
@@ -116,14 +133,14 @@ fn compile(job: &mut Job, isa: &dyn TargetIsa) -> Result<CompiledFunction, Backe
         .compiled_code()
         .ok_or_else(|| backend_failure("Cranelift returned no code"))?;
     Ok(CompiledFunction {
-        id: job.id,
+        id,
         alignment: u64::from(code.buffer.alignment),
         bytes: code.buffer.data().to_vec(),
         relocations: code
             .buffer
             .relocs()
             .iter()
-            .map(|relocation| ModuleReloc::from_mach_reloc(relocation, &context.func, job.id))
+            .map(|relocation| ModuleReloc::from_mach_reloc(relocation, &context.func, id))
             .collect(),
     })
 }

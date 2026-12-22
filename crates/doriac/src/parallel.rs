@@ -1,19 +1,63 @@
 //! Independent compiler work on the machine's cores.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{Scope, ScopedJoinHandle};
 
 /// Address space for one worker's stack. Checks recurse as deep as the source
 /// nests, so a worker must take whatever the main thread can.
 const STACK_BYTES: usize = 64 << 20;
 
-pub(crate) fn spawn<'scope, T: Send + 'scope>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
+/// Work that runs beside the caller, or that the caller already did.
+pub(crate) enum Worker<'scope, T> {
+    Started(ScopedJoinHandle<'scope, T>),
+    Finished(T),
+}
+
+impl<T> Worker<'_, T> {
+    pub(crate) fn join(self) -> std::thread::Result<T> {
+        match self {
+            Self::Started(handle) => handle.join(),
+            Self::Finished(result) => Ok(result),
+        }
+    }
+}
+
+/// Starts a thread for `work`, unless the system refuses one. A process limit
+/// must not stop a program from compiling, so the caller then does the work.
+pub(crate) fn start<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
     work: impl FnOnce() -> T + Send + 'scope,
-) -> std::thread::ScopedJoinHandle<'scope, T> {
+) -> Option<ScopedJoinHandle<'scope, T>> {
+    #[cfg(test)]
+    if tests::REFUSE_THREADS.get() {
+        return None;
+    }
     std::thread::Builder::new()
         .stack_size(STACK_BYTES)
         .spawn_scoped(scope, work)
-        .expect("starting a compiler worker")
+        .ok()
+}
+
+/// Runs `work` on a thread of its own, or here before returning when the
+/// system refuses one.
+pub(crate) fn spawn<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> Worker<'scope, T> {
+    // A refused thread drops what it was given, so the work stays shared.
+    let work = Arc::new(Mutex::new(Some(work)));
+    let take = |work: &Mutex<Option<_>>| {
+        work.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("the work runs once")
+    };
+    let started = work.clone();
+    match start(scope, move || take(&started)()) {
+        Some(handle) => Worker::Started(handle),
+        None => Worker::Finished(take(&work)()),
+    }
 }
 
 pub(crate) fn worker_count(tasks: usize) -> usize {
@@ -59,7 +103,9 @@ pub(crate) fn check_all<T: Sync, E: Send>(
         }
     };
     let failure = std::thread::scope(|scope| {
-        let others = (1..workers).map(|_| spawn(scope, run)).collect::<Vec<_>>();
+        let others = (1..workers)
+            .map_while(|_| start(scope, run))
+            .collect::<Vec<_>>();
         let own = run();
         others
             .into_iter()
@@ -77,6 +123,50 @@ pub(crate) fn check_all<T: Sync, E: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Makes the current thread's requests for workers fail.
+        pub(super) static REFUSE_THREADS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    fn without_threads<T>(run: impl FnOnce() -> T) -> T {
+        REFUSE_THREADS.set(true);
+        let result = run();
+        REFUSE_THREADS.set(false);
+        result
+    }
+
+    #[test]
+    fn the_caller_does_the_work_of_a_refused_thread() {
+        let caller = std::thread::current().id();
+        without_threads(|| {
+            let worker = std::thread::scope(|scope| {
+                spawn(scope, || std::thread::current().id()).join().unwrap()
+            });
+            assert_eq!(worker, caller);
+            let items = (0..5_000).collect::<Vec<usize>>();
+            let outcome = check_all(&items, |_, item| {
+                assert_eq!(std::thread::current().id(), caller);
+                (item % 997 != 996).then_some(()).ok_or(*item)
+            });
+            assert_eq!(outcome, Err(996));
+        });
+    }
+
+    #[test]
+    fn a_program_compiles_to_the_same_bytes_without_threads() {
+        let source = include_str!("../../../examples/native/main_byte_region_reuse.doria");
+        let program = crate::lower_source("no-threads.doria", source).unwrap();
+        let compile = || {
+            let output = crate::backend::emit(&program, crate::backend::BackendTarget::Native);
+            let crate::backend::BackendOutput::Executable { bytes, .. } = output.unwrap() else {
+                panic!("the native target makes an executable");
+            };
+            bytes
+        };
+        assert!(without_threads(compile) == compile());
+    }
 
     #[test]
     fn reports_the_first_failure_whatever_the_workers_do() {

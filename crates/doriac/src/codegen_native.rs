@@ -297,7 +297,10 @@ impl ElfToolchain {
         let [entry, before, after] = ELF_STARTUP.map(|file| self.libraries.join(file));
         let mut search = OsString::from("-L");
         search.push(&self.libraries);
+        // One program and one runtime object link faster without LLD's thread
+        // pool, which also aborts when the system refuses it a thread.
         let mut arguments = [
+            "--threads=1",
             "-pie",
             "--hash-style=gnu",
             "--eh-frame-hdr",
