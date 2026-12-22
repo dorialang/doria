@@ -1,0 +1,110 @@
+// A shared or weak reference works the same wherever it comes from: a
+// property, a call, a collection, `?->`, `??` or a branch.
+use Doria\Std\Io\IoError;
+
+class Leaf
+{
+    function __construct(writable int $size) {}
+    function __destruct()
+    {
+        try { echo "drop {$this->size}\n"; } catch (IoError $error) {}
+    }
+}
+
+class Box
+{
+    function __construct(
+        take writable ?WritableWeakReference<Leaf> $weak,
+        take writable ?WritableSharedReference<Leaf> $strong,
+    ) {}
+
+    function peek(): ?WritableWeakReference<Leaf> { return $this->weak; }
+
+    // The receiver's type decides what `share` means.
+    function share(): string { return "own share"; }
+    function acquire(): string { return "own acquire"; }
+}
+
+class Rack
+{
+    function __construct(
+        take writable ?WeakReference<Leaf> $weak,
+        take writable ?SharedReference<Leaf> $strong,
+    ) {}
+
+    function peek(): ?WeakReference<Leaf> { return $this->weak; }
+}
+
+function box(WritableSharedReference<Leaf> $leaf, bool $present): ?Box
+{
+    if (!$present) {
+        return null;
+    }
+    return new Box($leaf->createWeakReference(), $leaf->share());
+}
+
+function rack(SharedReference<Leaf> $leaf, bool $present): ?Rack
+{
+    if (!$present) {
+        return null;
+    }
+    return new Rack($leaf->createWeakReference(), $leaf->share());
+}
+
+function yes(bool $value): string { return $value ? "yes" : "no"; }
+
+function writableFamily(bool $flag): void
+{
+    let $leaf = new WritableSharedReference(new Leaf(1));
+    let $box = box($leaf, true);
+    let $none = box($leaf, false);
+    echo "{yes($box?->weak?->acquire() != null)} {yes($none?->weak?->acquire() != null)}\n";
+    echo "{yes($box?->strong?->share() != null)} {yes($box?->peek()?->acquire() != null)}\n";
+    echo "{$box?->share() ?? "none"} {$box?->acquire() ?? "none"}\n";
+
+    let writable $weak = [$leaf->createWeakReference(), $leaf->createWeakReference()];
+    echo "{yes($weak->removeAt(0)->acquire() != null)} {yes($weak->pop()?->acquire() != null)}";
+    echo " {yes($weak->pop()?->acquire() != null)}\n";
+
+    let writable $names = ["a" => $leaf->share()];
+    echo "{yes($names->get("a")?->share() != null)} {yes($names->remove("b")?->share() != null)}";
+    echo " {yes($names->remove("a")?->createWeakReference()?->acquire() != null)}\n";
+
+    writable List<?WritableWeakReference<Leaf>> $mixed = [$leaf->createWeakReference(), null];
+    foreach ($mixed as ?WritableWeakReference<Leaf> $entry) {
+        echo "{yes($entry?->acquire() != null)} ";
+    }
+    echo "{yes($mixed->removeAt(0)?->acquire() != null)} {yes($mixed->first?->acquire() != null)}\n";
+
+    let $spare = $leaf->createWeakReference();
+    echo "{yes(($none?->weak ?? $spare)->acquire() != null)}";
+    echo " {yes(($flag ? $leaf->createWeakReference() : $leaf->createWeakReference())->acquire() != null)}";
+    echo " {yes((match ($flag) { true => $leaf->share(), false => $leaf->share() })->share()->createWeakReference()->acquire() != null)}\n";
+
+    let writable $access = [$leaf->acquireReadonlyAccess(), $leaf->acquireReadonlyAccess()];
+    foreach ($access as ReadonlySharedReferenceAccess<Leaf> $view) {
+        echo "{$view->size} ";
+    }
+    echo "{$access->removeAt(0)->size} {$access->pop()?->size ?? 0} {$access->pop()?->size ?? 0}\n";
+    echo "{(new WritableSharedReference(new Leaf(2)))->acquireWritableAccess()->size}\n";
+    echo "end\n";
+}
+
+function readonlyFamily(bool $flag): void
+{
+    let $leaf = shared new Leaf(4);
+    let $rack = rack($leaf, true);
+    let $none = rack($leaf, false);
+    echo "{yes($rack?->weak?->acquire() != null)} {yes($none?->weak?->acquire() != null)}\n";
+    echo "{yes($rack?->strong?->share() != null)} {yes($rack?->peek()?->acquire() != null)}\n";
+    let $made = ($flag ? $leaf->createWeakReference() : $leaf->createWeakReference())->acquire();
+    echo "{$made?->size ?? 0}\n";
+    let $picked = match ($flag) { true => $leaf->createWeakReference(), false => $leaf->createWeakReference() };
+    echo "{$picked->acquire()?->size ?? 0}\n";
+}
+
+function main(): void
+{
+    writableFamily(true);
+    readonlyFamily(false);
+}

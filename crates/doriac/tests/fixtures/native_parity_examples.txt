@@ -431,6 +431,7 @@ examples/native/main_enum_core_conformance.doria
 examples/native/main_array_region_text_elements.doria
 examples/native/main_shared_access_assignments.doria
 examples/native/main_take_writable_properties.doria
+examples/native/main_shared_handle_sources.doria
 examples/native/main_array_region_object_elements.doria
 examples/native/main_array_region_collection_elements.doria
 examples/native/main_array_region_element_bounds_panic.doria

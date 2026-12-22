@@ -4683,18 +4683,6 @@ impl Proof<'_> {
                 self.direct_result(context, site, function, args, flow)
             }
             O::Present(value) => self.shared_value(context, site, flow, value),
-            O::Coalesce { left, right, .. } => {
-                let mut accesses = ClassLocalAccesses::default();
-                collect_shared_handle_local_accesses(left, &mut accesses);
-                let right_site = Site {
-                    call: site.call + accesses.direct_calls,
-                    ..site
-                };
-                let mut value = self.shared_value(context, site, flow, left)?;
-                value.types.remove(&None);
-                value.join(&self.shared_value(context, right_site, flow, right)?);
-                Ok(value)
-            }
             O::Index { collection, .. } | O::Get { collection, .. } => {
                 self.collection_value(context, flow, collection)
             }

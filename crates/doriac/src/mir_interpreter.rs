@@ -921,54 +921,6 @@ enum EvaluationTask {
         transfer: bool,
     },
     FinishNullableClassCoalesceRight(Option<crate::class_layout::ClassId>),
-    AfterSharedCoalesce {
-        right: mir::SharedReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishSharedCoalesceRight(bool),
-    AfterNullableSharedCoalesce {
-        right: mir::NullableSharedReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishNullableSharedCoalesceRight(bool),
-    AfterWeakCoalesce {
-        right: mir::WeakReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishWeakCoalesceRight(bool),
-    AfterNullableWeakCoalesce {
-        right: mir::NullableWeakReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishNullableWeakCoalesceRight(bool),
-    AfterWritableSharedCoalesce {
-        right: mir::WritableSharedReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishWritableSharedCoalesceRight(bool),
-    AfterNullableWritableSharedCoalesce {
-        right: mir::NullableWritableSharedReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishNullableWritableSharedCoalesceRight(bool),
-    AfterWritableWeakCoalesce {
-        right: mir::WritableWeakReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishWritableWeakCoalesceRight(bool),
-    AfterNullableWritableWeakCoalesce {
-        right: mir::NullableWritableWeakReferenceExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishNullableWritableWeakCoalesceRight(bool),
     AfterNullSafeProperty {
         property: crate::class_layout::PropertyId,
         result: mir::Type,
@@ -3258,22 +3210,6 @@ impl<'a> Interpreter<'a> {
                 | EvaluationTask::FinishClassCoalesceRight(_)
                 | EvaluationTask::AfterNullableClassCoalesce { .. }
                 | EvaluationTask::FinishNullableClassCoalesceRight(_)
-                | EvaluationTask::AfterSharedCoalesce { .. }
-                | EvaluationTask::FinishSharedCoalesceRight(_)
-                | EvaluationTask::AfterNullableSharedCoalesce { .. }
-                | EvaluationTask::FinishNullableSharedCoalesceRight(_)
-                | EvaluationTask::AfterWeakCoalesce { .. }
-                | EvaluationTask::FinishWeakCoalesceRight(_)
-                | EvaluationTask::AfterNullableWeakCoalesce { .. }
-                | EvaluationTask::FinishNullableWeakCoalesceRight(_)
-                | EvaluationTask::AfterWritableSharedCoalesce { .. }
-                | EvaluationTask::FinishWritableSharedCoalesceRight(_)
-                | EvaluationTask::AfterNullableWritableSharedCoalesce { .. }
-                | EvaluationTask::FinishNullableWritableSharedCoalesceRight(_)
-                | EvaluationTask::AfterWritableWeakCoalesce { .. }
-                | EvaluationTask::FinishWritableWeakCoalesceRight(_)
-                | EvaluationTask::AfterNullableWritableWeakCoalesce { .. }
-                | EvaluationTask::FinishNullableWritableWeakCoalesceRight(_)
                 | EvaluationTask::AfterNullableMixedCoalesce {
                     left_ownership: mir::MixedOwnership::None,
                     ..
@@ -6251,336 +6187,6 @@ impl<'a> Interpreter<'a> {
                         .push(OwnedDrop::Class { object, class });
                 }
                 self.push_nullable_class(class, object)?;
-            }
-            EvaluationTask::AfterSharedCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let value = self.pop_local_value()?;
-                let LocalValue::NullableSharedReference { control, class } = value else {
-                    return Err(InterpreterError::new(
-                        "shared coalesce left operand was not a nullable shared reference",
-                    ));
-                };
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Shared(control.clone()));
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::SharedReference { control, class });
-                } else {
-                    let right_owned = !transfer && right.owned_temporary().is_some();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishSharedCoalesceRight(right_owned));
-                    frame.tasks.push(EvaluationTask::SharedReference(right));
-                }
-            }
-            EvaluationTask::FinishSharedCoalesceRight(owned) => {
-                let LocalValue::SharedReference { control, class } = self.pop_local_value()? else {
-                    return Err(InterpreterError::new(
-                        "shared coalesce fallback produced another value type",
-                    ));
-                };
-                if owned {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Shared(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::SharedReference { control, class });
-            }
-            EvaluationTask::AfterNullableSharedCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (class, control) = self.pop_nullable_shared_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Shared(control.clone()));
-                    }
-                    self.current_frame_mut()?.values.push(
-                        EvaluationValue::NullableSharedReference {
-                            control: Some(control),
-                            class,
-                        },
-                    );
-                } else {
-                    let right_owned = !transfer && right.owned_temporary().is_some();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishNullableSharedCoalesceRight(
-                            right_owned,
-                        ));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::NullableSharedReference(right));
-                }
-            }
-            EvaluationTask::FinishNullableSharedCoalesceRight(owned) => {
-                let (class, control) = self.pop_nullable_shared_reference()?;
-                if let (Some(control), true) = (&control, owned) {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Shared(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::NullableSharedReference { control, class });
-            }
-            EvaluationTask::AfterWeakCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let value = self.pop_local_value()?;
-                let LocalValue::NullableWeakReference { control, class } = value else {
-                    return Err(InterpreterError::new(
-                        "weak coalesce left operand was not a nullable weak reference",
-                    ));
-                };
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Weak(control.clone()));
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::WeakReference { control, class });
-                } else {
-                    let right_owned = !transfer && right.owned_temporary().is_some();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishWeakCoalesceRight(right_owned));
-                    frame.tasks.push(EvaluationTask::WeakReference(right));
-                }
-            }
-            EvaluationTask::FinishWeakCoalesceRight(owned) => {
-                let LocalValue::WeakReference { control, class } = self.pop_local_value()? else {
-                    return Err(InterpreterError::new(
-                        "weak coalesce fallback produced another value type",
-                    ));
-                };
-                if owned {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Weak(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::WeakReference { control, class });
-            }
-            EvaluationTask::AfterNullableWeakCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (class, control) = self.pop_nullable_weak_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Weak(control.clone()));
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::NullableWeakReference {
-                            control: Some(control),
-                            class,
-                        });
-                } else {
-                    let right_owned = !transfer && right.owned_temporary().is_some();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishNullableWeakCoalesceRight(right_owned));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::NullableWeakReference(right));
-                }
-            }
-            EvaluationTask::FinishNullableWeakCoalesceRight(owned) => {
-                let (class, control) = self.pop_nullable_weak_reference()?;
-                if let (Some(control), true) = (&control, owned) {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Weak(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::NullableWeakReference { control, class });
-            }
-            EvaluationTask::AfterWritableSharedCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (control, payload) = self.pop_nullable_writable_shared_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::WritableShared(control.clone()));
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::WritableSharedReference { control, payload });
-                } else {
-                    let right_owned = !transfer && right.owned_temporary();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishWritableSharedCoalesceRight(
-                            right_owned,
-                        ));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::WritableSharedReference(right));
-                }
-            }
-            EvaluationTask::FinishWritableSharedCoalesceRight(owned) => {
-                let (control, payload) = self.pop_writable_shared_reference()?;
-                if owned {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::WritableShared(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::WritableSharedReference { control, payload });
-            }
-            EvaluationTask::AfterNullableWritableSharedCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (control, payload) = self.pop_nullable_writable_shared_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::WritableShared(control.clone()));
-                    }
-                    self.current_frame_mut()?.values.push(
-                        EvaluationValue::NullableWritableSharedReference {
-                            control: Some(control),
-                            payload,
-                        },
-                    );
-                } else {
-                    let right_owned = !transfer && right.owned_temporary();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishNullableWritableSharedCoalesceRight(
-                            right_owned,
-                        ));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::NullableWritableSharedReference(right));
-                }
-            }
-            EvaluationTask::FinishNullableWritableSharedCoalesceRight(owned) => {
-                let (control, payload) = self.pop_nullable_writable_shared_reference()?;
-                if let (Some(control), true) = (&control, owned) {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::WritableShared(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::NullableWritableSharedReference { control, payload });
-            }
-            EvaluationTask::AfterWritableWeakCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (control, payload) = self.pop_nullable_writable_weak_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::WritableWeak(control.clone()));
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::WritableWeakReference { control, payload });
-                } else {
-                    let right_owned = !transfer && right.owned_temporary();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishWritableWeakCoalesceRight(right_owned));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::WritableWeakReference(right));
-                }
-            }
-            EvaluationTask::FinishWritableWeakCoalesceRight(owned) => {
-                let (control, payload) = self.pop_writable_weak_reference()?;
-                if owned {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::WritableWeak(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::WritableWeakReference { control, payload });
-            }
-            EvaluationTask::AfterNullableWritableWeakCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (control, payload) = self.pop_nullable_writable_weak_reference()?;
-                if let Some(control) = control {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::WritableWeak(control.clone()));
-                    }
-                    self.current_frame_mut()?.values.push(
-                        EvaluationValue::NullableWritableWeakReference {
-                            control: Some(control),
-                            payload,
-                        },
-                    );
-                } else {
-                    let right_owned = !transfer && right.owned_temporary();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishNullableWritableWeakCoalesceRight(
-                            right_owned,
-                        ));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::NullableWritableWeakReference(right));
-                }
-            }
-            EvaluationTask::FinishNullableWritableWeakCoalesceRight(owned) => {
-                let (control, payload) = self.pop_nullable_writable_weak_reference()?;
-                if let (Some(control), true) = (&control, owned) {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::WritableWeak(control.clone()));
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::NullableWritableWeakReference { control, payload });
             }
             EvaluationTask::AfterNullSafeProperty {
                 property,
@@ -10041,23 +9647,6 @@ impl<'a> Interpreter<'a> {
                     .push(EvaluationTask::FinishSharedShare(class, drop_receiver));
                 frame.tasks.push(EvaluationTask::SharedReference(*value));
             }
-            mir::SharedReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary().is_some();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterSharedCoalesce {
-                    right: *right,
-                    left_owned,
-                    transfer,
-                });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableSharedReference(*left));
-            }
             mir::SharedReferenceExpression::CollectionIndex {
                 index_span,
                 positional,
@@ -10182,23 +9771,6 @@ impl<'a> Interpreter<'a> {
                     .tasks
                     .push(EvaluationTask::FinishWeakCreation(class, drop_receiver));
                 frame.tasks.push(EvaluationTask::SharedReference(*value));
-            }
-            mir::WeakReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary().is_some();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterWeakCoalesce {
-                    right: *right,
-                    left_owned,
-                    transfer,
-                });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWeakReference(*left));
             }
             mir::WeakReferenceExpression::CollectionIndex {
                 index_span,
@@ -10342,25 +9914,6 @@ impl<'a> Interpreter<'a> {
                     .tasks
                     .push(EvaluationTask::NullableWeakReference(*value));
             }
-            mir::NullableSharedReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary().is_some();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableSharedCoalesce {
-                        right: *right,
-                        left_owned,
-                        transfer,
-                    });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableSharedReference(*left));
-            }
             mir::NullableSharedReferenceExpression::DictionaryGet {
                 index_span,
                 payload: class,
@@ -10499,23 +10052,6 @@ impl<'a> Interpreter<'a> {
                 frame
                     .tasks
                     .push(EvaluationTask::NullableSharedReference(*value));
-            }
-            mir::NullableWeakReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary().is_some();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullableWeakCoalesce {
-                    right: *right,
-                    left_owned,
-                    transfer,
-                });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWeakReference(*left));
             }
             mir::NullableWeakReferenceExpression::DictionaryGet {
                 index_span,
@@ -10672,25 +10208,6 @@ impl<'a> Interpreter<'a> {
                     .tasks
                     .push(EvaluationTask::WritableSharedReference(*value));
             }
-            mir::WritableSharedReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterWritableSharedCoalesce {
-                        right: *right,
-                        left_owned,
-                        transfer,
-                    });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWritableSharedReference(*left));
-            }
             mir::WritableSharedReferenceExpression::CollectionIndex {
                 index_span,
                 positional,
@@ -10819,23 +10336,6 @@ impl<'a> Interpreter<'a> {
                 frame
                     .tasks
                     .push(EvaluationTask::WritableSharedReference(*value));
-            }
-            mir::WritableWeakReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterWritableWeakCoalesce {
-                    right: *right,
-                    left_owned,
-                    transfer,
-                });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWritableWeakReference(*left));
             }
             mir::WritableWeakReferenceExpression::CollectionIndex {
                 index_span,
@@ -10983,25 +10483,6 @@ impl<'a> Interpreter<'a> {
                     .tasks
                     .push(EvaluationTask::NullableWritableWeakReference(*value));
             }
-            mir::NullableWritableSharedReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableWritableSharedCoalesce {
-                        right: *right,
-                        left_owned,
-                        transfer,
-                    });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWritableSharedReference(*left));
-            }
             mir::NullableWritableSharedReferenceExpression::DictionaryGet {
                 index_span,
                 payload,
@@ -11123,25 +10604,6 @@ impl<'a> Interpreter<'a> {
                 frame
                     .tasks
                     .push(EvaluationTask::NullableWritableSharedReference(*value));
-            }
-            mir::NullableWritableWeakReferenceExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableWritableWeakCoalesce {
-                        right: *right,
-                        left_owned,
-                        transfer,
-                    });
-                frame
-                    .tasks
-                    .push(EvaluationTask::NullableWritableWeakReference(*left));
             }
             mir::NullableWritableWeakReferenceExpression::DictionaryGet {
                 index_span,
@@ -15848,36 +15310,6 @@ impl<'a> Interpreter<'a> {
                 "nullable class produced another value type",
             )),
             None => Err(InterpreterError::new("nullable class produced no value")),
-        }
-    }
-
-    fn pop_nullable_shared_reference(
-        &mut self,
-    ) -> Result<(mir::SharedPayload, Option<SharedControl>), InterpreterError> {
-        match self.current_frame_mut()?.values.pop() {
-            Some(EvaluationValue::NullableSharedReference { control, class }) => {
-                Ok((class, control))
-            }
-            Some(_) => Err(InterpreterError::new(
-                "nullable shared reference produced another value type",
-            )),
-            None => Err(InterpreterError::new(
-                "nullable shared reference produced no value",
-            )),
-        }
-    }
-
-    fn pop_nullable_weak_reference(
-        &mut self,
-    ) -> Result<(mir::SharedPayload, Option<SharedControl>), InterpreterError> {
-        match self.current_frame_mut()?.values.pop() {
-            Some(EvaluationValue::NullableWeakReference { control, class }) => Ok((class, control)),
-            Some(_) => Err(InterpreterError::new(
-                "nullable weak reference produced another value type",
-            )),
-            None => Err(InterpreterError::new(
-                "nullable weak reference produced no value",
-            )),
         }
     }
 

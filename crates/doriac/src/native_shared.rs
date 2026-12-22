@@ -48,11 +48,6 @@ pub(crate) enum Operation<'a> {
         null_safe: bool,
         span: Option<Span>,
     },
-    Coalesce {
-        left: Expression<'a>,
-        right: Expression<'a>,
-        transfer: bool,
-    },
     Index {
         collection: LocalId,
         index: &'a Rvalue,
@@ -180,16 +175,6 @@ impl<'a> Expression<'a> {
                         null_safe: false,
                         span: None,
                     },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableStrong(left),
-                        right: Self::Strong(right),
-                        transfer: *transfer,
-                    },
                     E::CollectionIndex {
                         collection,
                         index,
@@ -241,16 +226,6 @@ impl<'a> Expression<'a> {
                         symbol: SHARED_CREATE_WEAK,
                         null_safe: false,
                         span: None,
-                    },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWeak(left),
-                        right: Self::Weak(right),
-                        transfer: *transfer,
                     },
                     E::CollectionIndex {
                         collection,
@@ -314,16 +289,6 @@ impl<'a> Expression<'a> {
                         symbol: SHARED_ACQUIRE,
                         null_safe: true,
                         span: None,
-                    },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableStrong(left),
-                        right: Self::NullableStrong(right),
-                        transfer: *transfer,
                     },
                     E::CollectionIndex {
                         collection,
@@ -393,16 +358,6 @@ impl<'a> Expression<'a> {
                         symbol: SHARED_CREATE_WEAK,
                         null_safe: true,
                         span: None,
-                    },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWeak(left),
-                        right: Self::NullableWeak(right),
-                        transfer: *transfer,
                     },
                     E::CollectionIndex {
                         collection,
@@ -478,16 +433,6 @@ impl<'a> Expression<'a> {
                         null_safe: false,
                         span: None,
                     },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWritableStrong(left),
-                        right: Self::WritableStrong(right),
-                        transfer: *transfer,
-                    },
                     E::CollectionIndex {
                         collection,
                         index,
@@ -539,16 +484,6 @@ impl<'a> Expression<'a> {
                         symbol: WRITABLE_SHARED_CREATE_WEAK,
                         null_safe: false,
                         span: None,
-                    },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWritableWeak(left),
-                        right: Self::WritableWeak(right),
-                        transfer: *transfer,
                     },
                     E::CollectionIndex {
                         collection,
@@ -613,16 +548,6 @@ impl<'a> Expression<'a> {
                         null_safe: true,
                         span: None,
                     },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWritableStrong(left),
-                        right: Self::NullableWritableStrong(right),
-                        transfer: *transfer,
-                    },
                     E::DictionaryGet {
                         payload,
                         collection,
@@ -677,16 +602,6 @@ impl<'a> Expression<'a> {
                         symbol: WRITABLE_SHARED_CREATE_WEAK,
                         null_safe: true,
                         span: None,
-                    },
-                    E::Coalesce {
-                        left,
-                        right,
-                        transfer,
-                        ..
-                    } => O::Coalesce {
-                        left: Self::NullableWritableWeak(left),
-                        right: Self::NullableWritableWeak(right),
-                        transfer: *transfer,
                     },
                     E::DictionaryGet {
                         payload,
