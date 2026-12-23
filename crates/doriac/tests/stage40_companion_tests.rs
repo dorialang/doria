@@ -458,9 +458,10 @@ fn php_output_runs_a_region_in_its_companion() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("B3605"));
 }
 
-/// An expression region's value reaches the PHP expression around it.
+/// An expression region's value reaches the PHP expression around it, and a
+/// value checked for null before a region is present inside it.
 #[test]
-fn php_output_reads_the_value_of_an_expression_region() {
+fn php_output_exchanges_values_with_its_regions() {
     if std::process::Command::new("php")
         .args(["-r", "exit(class_exists('FFI') ? 0 : 1);"])
         .status()
@@ -469,25 +470,38 @@ fn php_output_reads_the_value_of_an_expression_region() {
         eprintln!("PHP with FFI unavailable; PHP companion execution skipped");
         return;
     }
-    let source = format!(
+    let value = format!(
         "{C_LIBRARY}function main(): void {{ let $value = unsafe(abs(-3)); echo unsafe(abs(-4)) . \" \" . $value . \"\\n\"; }}"
     );
-    let output = doriac::compile_source("value.doria", source, doriac::backend::BackendTarget::Php)
-        .unwrap_or_else(|diagnostics| panic!("PHP output should build: {diagnostics:#?}"));
-    let directory = ExecutionDirectory::new();
-    let script = directory.path().join("value.php");
-    doriac::backend::publish_output(&script, output).unwrap();
-    let ran = std::process::Command::new("php")
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert_eq!(
+    for (name, source, expected) in [
+        ("value", value.as_str(), "4 3\n"),
         (
-            ran.status.code(),
-            String::from_utf8_lossy(&ran.stdout).into_owned()
+            "narrowed",
+            include_str!("../../../examples/native/main_unsafe_narrowed_values.doria"),
+            include_str!("fixtures/native_io/main_unsafe_narrowed_values/expected_stdout"),
         ),
-        (Some(0), "4 3\n".to_string()),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
+    ] {
+        let output = doriac::compile_source(
+            format!("{name}.doria"),
+            source,
+            doriac::backend::BackendTarget::Php,
+        )
+        .unwrap_or_else(|diagnostics| panic!("PHP output should build: {diagnostics:#?}"));
+        let directory = ExecutionDirectory::new();
+        let script = directory.path().join(format!("{name}.php"));
+        doriac::backend::publish_output(&script, output).unwrap();
+        let ran = std::process::Command::new("php")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                ran.status.code(),
+                String::from_utf8_lossy(&ran.stdout).as_ref()
+            ),
+            (Some(0), expected),
+            "{name}\n{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
 }

@@ -1,0 +1,10 @@
+seat c1
+a1 4
+a2 12
+b 12
+updates: c1 d2 d1 b2 a2 a1 
+a1 2.5
+a3 4.0
+ordered: b1 b3 a3 a1 
+a1 Grace
+stores: b1 a1 

@@ -2427,7 +2427,14 @@ fn validate_function(program: &mir::Program, function: &mir::Function) -> Result
         validate_terminator(program, function, &block.terminator, reachable[block.id.0])?;
     }
     validate_borrowed_user_locals(function, &reachable)?;
-    validate_nullable_presence(program, function)?;
+    // A region entry runs the blocks of the function it was planned from, and
+    // the plan is derived from that function again, so each presence the entry
+    // assumes is one that function proves at the same place. The proof can lie
+    // before the region, or in an operation that runs on the host, where the
+    // entry alone does not show it.
+    if !is_region_entry(program, function) {
+        validate_nullable_presence(program, function)?;
+    }
     validate_mixed_tag_proofs(program, function)?;
     validate_class_refinement_proofs(program, function)?;
     validate_payload_case_proofs(program, function)?;
@@ -3047,11 +3054,7 @@ fn validate_statement(
                 ));
             }
             let result = local_in(function, *result)?;
-            if !result.synthetic || result.writable {
-                return Err(malformed_mir(
-                    "match result plan must target a readonly synthetic local",
-                ));
-            }
+            validate_branch_result(program, function, result, "match")?;
             block_in(function, *merge)?;
             validate_conditional_error_exit(function, *merge, *error_exit)?;
             if arms.is_empty() {
@@ -4545,11 +4548,7 @@ fn validate_statement(
             }
             mir::ControlFlowPlan::When(plan) => {
                 let result = local_in(function, plan.result)?;
-                if !result.synthetic || result.writable {
-                    return Err(malformed_mir(
-                        "when result plan must target a readonly synthetic local",
-                    ));
-                }
+                validate_branch_result(program, function, result, "when")?;
                 let expected_owned = matches!(plan.ownership, mir::WhenResultOwnership::Owned);
                 if result.owned != expected_owned
                     || (expected_owned && !result.ty.requires_owned_cleanup())
@@ -6883,6 +6882,14 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
 const COMPANION_POINTER: mir::Type = mir::Type::Scalar(mir::ScalarType::Inline(
     crate::inline_value::InlineValueType::Pointer,
 ));
+
+fn is_region_entry(program: &mir::Program, function: &mir::Function) -> bool {
+    program
+        .companion
+        .regions
+        .iter()
+        .any(|region| region.entry.id == function.id)
+}
 
 /// Companion statements belong to companion entries alone: the functions
 /// of the companion library that follow every function of the program.
@@ -10556,6 +10563,65 @@ fn validate_collection_borrow_writability(
         ));
     }
     Ok(())
+}
+
+/// The local a `match` or `when` leaves its result in is compiler-made. It
+/// gives writable access only to a borrowed value, and only when every
+/// branch lends that access.
+fn validate_branch_result(
+    program: &mir::Program,
+    function: &mir::Function,
+    result: &mir::Local,
+    form: &str,
+) -> Result<(), BackendError> {
+    if !result.synthetic {
+        return Err(malformed_mir(format!(
+            "{form} result plan must target a synthetic local"
+        )));
+    }
+    if !result.writable {
+        return Ok(());
+    }
+    if result.owned {
+        return Err(malformed_mir(format!(
+            "{form} result plan gives writable access to an owned result"
+        )));
+    }
+    for statement in function.blocks.iter().flat_map(|block| &block.statements) {
+        let mir::Statement::AssignLocal { target, value } = statement else {
+            continue;
+        };
+        if *target == result.id {
+            require_writable_borrowed_value(program, function, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// A borrowed Move value that a writable place may alias.
+fn require_writable_borrowed_value(
+    program: &mir::Program,
+    function: &mir::Function,
+    value: &mir::Rvalue,
+) -> Result<(), BackendError> {
+    match value {
+        mir::Rvalue::Collection(_) | mir::Rvalue::NullableCollection(_) => {
+            require_writable_collection_argument(program, function, value)
+        }
+        mir::Rvalue::Interface(_) | mir::Rvalue::NullableInterface(_) => {
+            require_writable_interface_argument(program, function, value)
+        }
+        mir::Rvalue::Region(_) | mir::Rvalue::NullableRegion(_) if !value.is_null_value() => {
+            byte_regions::require_writable(program, function, value)
+        }
+        mir::Rvalue::Class(value) => {
+            require_writable_class_expression(program, function, value, "branch result")
+        }
+        mir::Rvalue::NullableClass(value) => {
+            require_writable_nullable_class_expression(program, function, value, "branch result")
+        }
+        _ => Ok(()),
+    }
 }
 
 fn require_writable_collection_argument(
