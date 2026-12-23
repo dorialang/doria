@@ -807,6 +807,48 @@ function main(): void {{ echo pick<Factory, Factory>(new Factory(), new Factory(
 }
 
 #[test]
+fn a_call_reads_the_same_inside_a_string() {
+    let source = r#"namespace Acme;
+const int LOW = 1;
+const int HIGH = 5;
+function show(bool $left, bool $right): string { return "{$left} {$right}"; }
+function first<T>(List<T> $values): T { return $values[0]; }
+function main(): void {
+    echo show(Acme\LOW < Acme\HIGH, Acme\HIGH > (3));
+    echo "{show(Acme\LOW < Acme\HIGH, Acme\HIGH > (3))} {first<int>([4])} {Acme\first([5])}";
+}
+"#;
+    let (program, analysis) =
+        doriac::analyze_source_for_ide("string-calls.doria", source).expect("the source parses");
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:#?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        program
+            .call_candidates
+            .iter()
+            .map(|candidate| candidate.read_as)
+            .collect::<Vec<_>>(),
+        [
+            doriac::ast::CallReading::Comparison,
+            doriac::ast::CallReading::Comparison,
+        ]
+    );
+    // Each reference covers the name the source writes, as outside a string.
+    let written = analysis
+        .info
+        .global_symbols
+        .references
+        .iter()
+        .filter(|reference| reference.role == doriac::names::GlobalReferenceRole::FunctionCall)
+        .map(|reference| &source[reference.source_span.start..reference.source_span.end])
+        .collect::<Vec<_>>();
+    assert_eq!(written, ["show", "show", "first", "Acme\\first"]);
+}
+
+#[test]
 fn deeply_nested_candidates_parse_in_linear_time() {
     // Each candidate is read once, so nesting costs at most two parses of the
     // source; reading both forms at every level would never finish here.

@@ -5163,7 +5163,8 @@ impl Parser {
             return None;
         }
 
-        let mut nested = Parser::new(tokens);
+        let mut nested =
+            Parser::new(tokens).with_call_readings(std::mem::take(&mut self.call_readings));
         let expr = nested.parse_expression();
         if expr.is_some() && !nested.is_at_end() {
             let unexpected = nested.peek().clone();
@@ -5175,6 +5176,12 @@ impl Parser {
                 unexpected.span,
             );
         }
+        // The program records what the expression contains as it does for one
+        // outside a string.
+        self.call_readings = nested.call_readings;
+        self.qualified_names.extend(nested.qualified_names);
+        self.attributes.extend(nested.attributes);
+        self.call_candidates.extend(nested.call_candidates);
         if !nested.diagnostics.is_empty() {
             self.diagnostics.extend(nested.diagnostics);
             return None;

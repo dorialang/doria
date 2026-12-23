@@ -124,6 +124,7 @@ impl Parser {
     pub(super) fn parse_declare_directive(&mut self) -> Option<DeclareDirective> {
         let keyword_span = self.previous().span;
         self.expect(TokenKind::LeftParen, "expected `(` after `declare`")?;
+        self.mark_cursor(crate::syntax::CompletionContext::DirectiveKey);
         let key_token = self.advance().clone();
         let key_text = match &key_token.kind {
             TokenKind::Identifier(text) => Some(text.clone()),

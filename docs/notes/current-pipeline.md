@@ -354,6 +354,12 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   and keywords that would be the declared name itself. Type arguments, enum
   cases in match patterns and trait adaptation methods report their
   contexts.
+  Amended 2026-12-23: `DirectiveKey` is the key of a `declare` directive,
+  and only a word that names a directive is offered there.
+- Names inside strings, 2026-12-23. The parser of a `{...}` expression in a
+  string hands the program what it records: qualified names, attributes and
+  call candidates. A reference inside a string covers its name, and a call
+  candidate there is read by name resolution, as outside a string.
 - String display width, 2026-11-15, for the `Doria\Tui` library that the
   plan's approved sequence puts after Stage 46. Decision 0146 adds
   `$text->displayWidth`: terminal cells per grapheme cluster, 2 for an East
