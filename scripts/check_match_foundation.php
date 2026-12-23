@@ -180,10 +180,6 @@ $require($phpPath, $php, [
     'final class __DoriaMixedValue',
     'function __doria_box_mixed',
     'function __doria_mixed_is',
-    'fn emit_match_expression(',
-    'fn emit_php_match_condition(',
-    'fn emit_php_match_bindings(',
-    'only the final checked match arm may be unconditional',
 ]);
 $require($performancePath, $performance, [
     '"matchExpressionCount"',

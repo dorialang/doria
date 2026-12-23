@@ -282,39 +282,22 @@ jobs:
             find scripts -type f -name '*.py' -print
             exit 1
           fi
-          php scripts/check_build_artifact_policy.php
-          php scripts/test_rust_toolchain_authority.php
-          php scripts/check_rust_toolchain_authority.php
-          php scripts/test_test_callback_guards.php
-          php scripts/check_test_callback_guards.php
-          php scripts/check_ci_timeouts.php
-          php scripts/check_ci_shells.php
-          php scripts/check_vet_covers_ci.php
-
-      - name: Check documentation authority
-        run: php scripts/check_docs_authority.php
+          php scripts/run_guards.php
 
       # Reachability needs the network and, for private repositories, an
-      # explicitly scoped credential. Structural checks always run. A configured
-      # credential makes remote verification mandatory; otherwise the checker
-      # reports UNVERIFIED without pretending that reachability was proved.
+      # explicitly scoped credential. The guards above always run the structural
+      # checks. A configured credential makes remote verification mandatory;
+      # otherwise the checker reports UNVERIFIED without pretending that
+      # reachability was proved.
       - name: Check cross-repository revision pins
         env:
           GH_TOKEN: ${{ secrets.DORIA_CROSS_REPO_TOKEN }}
         run: |
-          php scripts/test_cross_repo_pins.php
           if [ -n "${GH_TOKEN}" ]; then
             php scripts/check_cross_repo_pins.php --require-remote
           else
             echo "::warning::Cross-repository reachability is unverified because DORIA_CROSS_REPO_TOKEN is not configured"
-            php scripts/check_cross_repo_pins.php
           fi
-
-      - name: Check diagnostic and runtime-outcome architecture
-        run: |
-          php scripts/check_diagnostic_style.php
-          php scripts/check_panic_catalogue.php
-          php scripts/check_runtime_diagnostic_architecture.php
 
       - name: Smoke check native Doria example
         run: cargo run -p doriac -- check examples/native/main_if_42.doria
@@ -561,6 +544,7 @@ jobs:
           --test stage25a_tests
           --test stage27_tests
           --test return_borrow_alias_tests
+          --test removed_element_sources_tests
           --test writable_borrow_writeback_tests
           --test returned_closure_transport_tests
           --test stage35_runtime_tests

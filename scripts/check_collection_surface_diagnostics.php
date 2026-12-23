@@ -55,7 +55,6 @@ $clearOwnershipFixturePath = 'examples/native/main_collection_clear_ownership.do
 $manifestPath = 'crates/doriac/tests/fixtures/native_parity_examples.txt';
 $loweringPath = 'crates/doriac/src/mir_lowering.rs';
 $runtimePath = 'crates/doria-rt/src/lib.rs';
-$phpPath = 'crates/doriac/src/codegen_php.rs';
 
 $decision = required_contents($root, $decisionPath, $failures);
 $plan = required_contents($root, $planPath, $failures);
@@ -74,7 +73,6 @@ $clearOwnershipFixture = required_contents($root, $clearOwnershipFixturePath, $f
 $manifest = required_contents($root, $manifestPath, $failures);
 $lowering = required_contents($root, $loweringPath, $failures);
 $runtime = required_contents($root, $runtimePath, $failures);
-$php = required_contents($root, $phpPath, $failures);
 
 require_all($decisionPath, $decision, [
     '**Slice 1 — Complete.**',
@@ -172,10 +170,6 @@ require_all($loweringPath, $lowering, [
 require_all($runtimePath, $runtime, [
     'dr_v2_collection_reset_after_cleanup',
 ], $failures);
-
-if (substr_count($php, 'public function clear(): void') !== 4) {
-    $failures[] = "{$phpPath}: all four ordered PHP helpers must expose clear(): void";
-}
 
 foreach (['List::contains for', '"get" | "has"', '"containsKey" | "has"'] as $forbidden) {
     if (str_contains($semantics, $forbidden)) {

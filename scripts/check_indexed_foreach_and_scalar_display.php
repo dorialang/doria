@@ -42,7 +42,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'mir' => 'crates/doriac/src/mir.rs',
         'mirLowering' => 'crates/doriac/src/mir_lowering.rs',
         'mirValidation' => 'crates/doriac/src/mir_validation.rs',
-        'php' => 'crates/doriac/src/codegen_php.rs',
         'tests' => 'crates/doriac/tests/indexed_foreach_tests.rs',
         'manifest' => 'crates/doriac/tests/fixtures/native_parity_examples.txt',
         'indexedFixture' => 'examples/native/main_indexed_foreach.doria',
@@ -143,11 +142,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'ForeachIterationKind::SequenceIndex',
         'ForeachIterationKind::DictionaryKey',
         'one zero-based positional traversal CFG',
-    ]);
-    $require($paths['php'], $files['php'], [
-        'ForeachIterationKind::SequenceIndex',
-        '__doria_sequence_index',
-        'ForeachIterationKind::DictionaryKey',
     ]);
     $require($paths['tests'], $files['tests'], [
         'parser_preserves_neutral_bindings_and_exact_authored_spans',

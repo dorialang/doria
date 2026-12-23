@@ -453,6 +453,8 @@ Run documentation guardrails for documentation changes:
 php scripts/check_docs_authority.php
 ```
 
+`php scripts/run_guards.php` runs every `check_*.php` and `test_*.php` guard. CI and the validation runner both call it, so a new guard needs no registration. Guard behavior, not generator source text: a check that names a private function of a generator breaks when the generator changes and proves nothing about the output. PHP output is guarded by `php_native_comparison_tests`, which runs every program on disk under PHP and as a native executable and compares the two.
+
 Run backend-specific checks only when the touched task depends on that backend. For the current PHP compatibility backend:
 
 ```bash
