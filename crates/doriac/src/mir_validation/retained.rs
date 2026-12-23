@@ -264,7 +264,9 @@ pub(super) fn validate_contract(
             || !sources.insert((source.local, source.inherited, source.owned_path.clone()))
             || (!source.inherited && local.owned)
             || (!source.inherited && source.writable && !local.writable)
-            || !matches!(function.return_type, mir::ReturnType::Value(ty) if ty.has_move_ownership() || byte_regions::kind(ty).is_some())
+            // A moved value can hold a source its type does not show.
+            || !matches!(function.return_type, mir::ReturnType::Value(ty)
+                if ty.has_move_ownership() || carries_source(program, ty))
         {
             return Err(malformed_mir(
                 "retained return must name a unique live input source",
@@ -1138,9 +1140,17 @@ pub(super) fn borrowed_sources(
     }
 }
 
-/// Sources as a region holds them. Ending a region runs no cleanup, whatever
-/// the elements it views hold, so none outlasts its last use.
-pub(super) fn region_held(sources: HashSet<Source>) -> HashSet<Source> {
+/// Sources as a value of type `ty` holds them. Ending a region or a copied
+/// enum runs no cleanup, so none of its sources outlasts its last use.
+pub(super) fn held_as(ty: mir::Type, sources: HashSet<Source>) -> HashSet<Source> {
+    match ty.retained_lifetime() {
+        mir::RetainedLifetime::LastUse => last_use_only(sources),
+        mir::RetainedLifetime::Cleanup => sources,
+    }
+}
+
+/// Sources held only until their holder's last use.
+pub(super) fn last_use_only(sources: HashSet<Source>) -> HashSet<Source> {
     sources
         .into_iter()
         .map(|mut source| {
@@ -1394,18 +1404,20 @@ pub(super) fn value_sources(
     }
     if carries_source(program, value.ty()) {
         if let Some(source) = collection_element_source(value) {
-            let sources = element_sources(value.ty(), &loans[source.0]);
-            return Ok(if byte_regions::kind(value.ty()).is_some() {
-                region_held(sources)
-            } else {
-                sources
-            });
+            return Ok(held_as(
+                value.ty(),
+                element_sources(value.ty(), &loans[source.0]),
+            ));
         }
     }
     match value {
-        mir::Rvalue::PayloadEnum(value) => payload_enum_sources(program, value, roots, loans),
-        mir::Rvalue::NullablePayloadEnum(value) => {
-            nullable_payload_enum_sources(program, value, roots, loans)
+        mir::Rvalue::PayloadEnum(expression) => {
+            payload_enum_sources(program, expression, roots, loans)
+                .map(|sources| held_as(value.ty(), sources))
+        }
+        mir::Rvalue::NullablePayloadEnum(expression) => {
+            nullable_payload_enum_sources(program, expression, roots, loans)
+                .map(|sources| held_as(value.ty(), sources))
         }
         mir::Rvalue::Collection(mir::CollectionExpression::Literal { entries, .. }) => {
             let mut sources = HashSet::new();
@@ -1421,9 +1433,11 @@ pub(super) fn value_sources(
             let held = value_sources(program, value, roots, loans)?;
             Ok(marked_viewed(held, false).collect())
         }
-        mir::Rvalue::Region(value) => region_sources(program, value, roots, loans).map(region_held),
+        mir::Rvalue::Region(value) => {
+            region_sources(program, value, roots, loans).map(last_use_only)
+        }
         mir::Rvalue::NullableRegion(value) => {
-            nullable_region_sources(program, value, roots, loans).map(region_held)
+            nullable_region_sources(program, value, roots, loans).map(last_use_only)
         }
         mir::Rvalue::Interface(mir::InterfaceExpression {
             value: mir::InterfaceValue::NewCollectionIterator { source, .. },

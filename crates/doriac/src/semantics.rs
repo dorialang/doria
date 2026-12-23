@@ -7848,6 +7848,7 @@ impl<'program> Checker<'program> {
                     definition
                         .source_type
                         .map_arguments(|argument| self.types.resolved(*argument)),
+                    definition.capabilities.copy,
                     definition
                         .cases
                         .iter()

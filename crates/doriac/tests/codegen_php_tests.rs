@@ -1672,6 +1672,11 @@ fn php_preserves_optimizer_fixture_ownership_and_cleanup() {
             include_str!("fixtures/native_io/main_nullable_from_elements/expected_stdout"),
         ),
         (
+            "returned enums holding regions",
+            include_str!("../../../examples/native/main_enum_region_returns.doria"),
+            include_str!("fixtures/native_io/main_enum_region_returns/expected_stdout"),
+        ),
+        (
             "text values under class keys",
             include_str!("../../../examples/native/main_class_key_text_values.doria"),
             include_str!("fixtures/native_io/main_class_key_text_values/expected_stdout"),
