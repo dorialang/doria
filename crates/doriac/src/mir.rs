@@ -2091,6 +2091,24 @@ impl Type {
         }
     }
 
+    /// How long a value of this type needs the sources it carries. Ending a
+    /// region or a copied enum runs no code that could read them.
+    pub const fn retained_lifetime(self) -> RetainedLifetime {
+        match self {
+            Self::Region(_)
+            | Self::NullableRegion(_)
+            | Self::PayloadEnum(PayloadEnumType {
+                capabilities: EnumCapabilities { copy: true, .. },
+                ..
+            })
+            | Self::NullablePayloadEnum(PayloadEnumType {
+                capabilities: EnumCapabilities { copy: true, .. },
+                ..
+            }) => RetainedLifetime::LastUse,
+            _ => RetainedLifetime::Cleanup,
+        }
+    }
+
     pub const fn has_move_ownership(self) -> bool {
         matches!(
             self,
@@ -8474,7 +8492,7 @@ pub struct RetainedReturnedStorage {
 impl RetainedReturnedStorage {
     /// Describes a value taken from one of `owner`'s properties as keeping what
     /// `owner` keeps. An interface value's properties have no name of their own.
-    /// A region taken from a property needs that only until its last use.
+    /// The returned type tells for how long (see [`Type::retained_lifetime`]).
     pub(crate) fn keep_whole(&mut self, owner: LocalId, returned: ReturnType) {
         let selected = self.selections.len();
         self.selections
@@ -8484,10 +8502,8 @@ impl RetainedReturnedStorage {
             inherited: true,
             writable: false,
             lifetime: match returned {
-                ReturnType::Value(Type::Region(_) | Type::NullableRegion(_)) => {
-                    RetainedLifetime::LastUse
-                }
-                _ => RetainedLifetime::Cleanup,
+                ReturnType::Value(ty) => ty.retained_lifetime(),
+                ReturnType::Void => RetainedLifetime::Cleanup,
             },
             owned_path: Vec::new(),
         };

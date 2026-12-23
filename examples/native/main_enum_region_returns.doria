@@ -1,0 +1,93 @@
+// An enum can hold a region. Returning such an enum keeps the region's array in
+// use, and only until the enum is used for the last time.
+
+enum Slice
+{
+    case Some(ArrayRegion<int> $items);
+    case Named(ArrayRegion<int> $items, string $name);
+    case None;
+}
+
+interface HasSlice
+{
+    function slice(): Slice;
+}
+
+class Page implements HasSlice
+{
+    function __construct(take Slice $kept) {}
+
+    function slice(): Slice
+    {
+        return $this->kept;
+    }
+}
+
+function same(Slice $slice): Slice
+{
+    return $slice;
+}
+
+function own<T>(take T $value): T
+{
+    return $value;
+}
+
+function onlyIf(Slice $slice, bool $wanted): ?Slice
+{
+    return $wanted ? $slice : null;
+}
+
+function firstOf(int[] $numbers, int $count): Slice
+{
+    return $count == 0 ? Slice::None : same(Slice::Some($numbers->getRegion(0, $count)));
+}
+
+function describe(Slice $slice): string
+{
+    return match ($slice) {
+        Slice::Some($items) => "{$items->length} from {$items[0]}",
+        Slice::Named($items, $name) => "{$name}: {$items->length} from {$items[0]}",
+        Slice::None => "nothing",
+    };
+}
+
+function consume(take int[] $numbers): int
+{
+    return $numbers->length;
+}
+
+function main(): void
+{
+    writable int[] $numbers = [1, 2, 3];
+
+    let $slice = same(Slice::Some($numbers->getRegion(0, 2)));
+    echo "function: {describe($slice)}\n";
+    // The slice is not used again, so the array can change.
+    $numbers[0] = 10;
+
+    let $named = own(same(Slice::Named($numbers->getRegion(1, 2), "tail of {$numbers->length}")));
+    let $copy = $named;
+    echo "generic: {describe($copy)}\n";
+
+    let $maybe = onlyIf(Slice::Some($numbers->getRegion(0, 3)), true);
+    if ($maybe != null) {
+        echo "nullable: {describe($maybe)}\n";
+    }
+
+    echo "chosen: {describe(firstOf($numbers, 1))}, {describe(firstOf($numbers, 0))}\n";
+
+    for (writable int $round = 0; $round < 2; $round++) {
+        let $page = new Page(Slice::Named($numbers->getRegion(0, 1), "round {$round}"));
+        let $read = $page->kept;
+        HasSlice $source = $page;
+        echo "object: {describe($read)}; interface: {describe($source->slice())}\n";
+    }
+
+    List<Slice> $slices = [$copy, same($copy)];
+    let $element = $slices[1];
+    let $later = fn() with ($element) => describe($element);
+    echo "closure: {$later()}\n";
+
+    echo "consumed: {consume($numbers)}\n";
+}

@@ -137,18 +137,18 @@ impl Contents {
         }
     }
 
-    /// What a value of type `ty` read out of these contents holds. A region
-    /// holds what it views. Where its owner kept it says nothing about the
-    /// region's own storage.
+    /// What a value of type `ty` read out of these contents holds. A region or
+    /// a copied enum holds what it views. Where its owner kept it says nothing
+    /// about the value's own storage.
     fn read_as(self, ty: mir::Type) -> Self {
-        if byte_regions::kind(ty).is_none() {
+        if ty.retained_lifetime() == mir::RetainedLifetime::Cleanup {
             return self;
         }
         Self {
             direct: self
                 .direct
                 .is_some()
-                .then(|| retained::region_held(self.sources())),
+                .then(|| retained::held_as(ty, self.sources())),
             ..Self::default()
         }
     }
@@ -456,6 +456,8 @@ impl Storage {
         for local in &function.locals {
             if function.params.contains(&local.id)
                 && local.owned
+                // A copied value has no storage that others could change.
+                && local.ty.has_move_ownership()
                 && retained::carries_source(program, local.ty)
                 && !matches!(
                     local.ty,
@@ -1572,7 +1574,7 @@ impl State {
         sources: HashSet<Source>,
     ) {
         let sources = if self.storage.regions.contains(&place.local) {
-            retained::region_held(sources)
+            retained::last_use_only(sources)
         } else {
             sources
         };

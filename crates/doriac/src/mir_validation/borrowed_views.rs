@@ -211,11 +211,7 @@ impl State {
                         HashSet::from_iter([Source::input(
                             local.id,
                             byte_regions::kind(local.ty).is_some_and(mir::RegionType::is_writable),
-                            if byte_regions::kind(local.ty).is_some() {
-                                mir::RetainedLifetime::LastUse
-                            } else {
-                                mir::RetainedLifetime::Cleanup
-                            },
+                            local.ty.retained_lifetime(),
                         )])
                     } else {
                         HashSet::default()
@@ -1776,11 +1772,7 @@ impl State {
                     .unwrap_or_default()
             };
             let ty = local_in(function, result)?.ty;
-            let loans = if byte_regions::kind(ty).is_some() {
-                retained::region_held(loans)
-            } else {
-                loans
-            };
+            let loans = retained::held_as(ty, loans);
             let returned_storage = returned_storage.map(|storage| storage.read_as(ty));
             state.assign(function, result, roots);
             state.view_parents[result.0] = view_parents;

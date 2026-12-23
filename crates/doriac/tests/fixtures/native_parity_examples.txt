@@ -459,3 +459,5 @@ examples/native/main_class_key_updates.doria
 examples/native/main_foreach_source_temporaries.doria
 examples/native/main_unsafe_narrowed_values.doria
 examples/native/main_region_properties.doria
+examples/native/main_enum_region_returns.doria
+examples/native/main_nullable_from_elements.doria
