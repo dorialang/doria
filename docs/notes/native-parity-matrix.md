@@ -127,6 +127,10 @@ leaves the loop through `continue`, `break`, a checked error, and a nested loop.
 `main_shared_object_storage.doria` creates shared objects that die in the pass that
 made them, outlive it in a list, leave a weak reference behind, or fail to
 construct. Optimized builds store them in their control block.
+`main_nested_recursion_panic.doria` calls small functions recursively, with
+strings, objects and checked errors, and panics several calls deep. Optimized
+builds hold some of those calls inside the function, and the call path has to
+list each one.
 `performance_report_tests.rs` covers opt-in code-size/optimizer evidence for
 standalone and multi-file builds. Specialized/erased workloads and specialization
 growth belong to the pinned benchmarks repository, not a second runner here.

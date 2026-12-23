@@ -564,6 +564,79 @@ fn loop_objects_use_stack_storage_only_when_every_pass_drops_them() {
     }
 }
 
+/// A small function that calls itself holds some of its own calls, all in one
+/// diagnostic frame, and calls itself from the innermost only.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn small_recursive_functions_hold_some_of_their_own_calls() {
+    let program = program(include_str!(
+        "../../../examples/native/main_nested_recursion_panic.doria"
+    ));
+    let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    for name in [
+        "fib",
+        "countdown",
+        "spell",
+        "ackermann",
+        "small",
+        "Node::total",
+    ] {
+        let function = function(&program, name);
+        let symbol = format!("@__doria_fn_{}_", function.id.0);
+        let bodies = ir
+            .split("\ndefine ")
+            .filter(|body| body.lines().next().unwrap().contains(&symbol))
+            .collect::<Vec<_>>();
+        assert!(bodies.len() > 1, "{name}");
+        for body in &bodies {
+            let (signature, body) = body.split_once('\n').unwrap();
+            let nested = signature.contains(".nested");
+            // Only the function itself makes a frame.
+            assert_eq!(
+                body.contains("%doria.frame = alloca"),
+                !nested,
+                "{signature}"
+            );
+            let innermost = signature.contains(&format!(".nested{}", bodies.len() - 1));
+            let calls = body
+                .lines()
+                .filter(|line| line.contains(" call ") && line.contains(&symbol));
+            for call in calls {
+                assert_eq!(call.contains(".nested"), !innermost, "{call}");
+            }
+        }
+    }
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    // Block labels keep the names of inlined bodies; symbols must not.
+    let left = optimized.split('@').skip(1).find(|symbol| {
+        symbol
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+            .next()
+            .is_some_and(|name| name.contains(".nested"))
+    });
+    assert_eq!(left, None, "a nested body was not inlined");
+}
+
+/// Nesting multiplies code, so a function has to be small, and long
+/// expressions count.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn large_recursive_functions_keep_their_calls() {
+    let source = format!(
+        "function sum(int $n): int {{ if ($n == 0) {{ return 0; }} return sum($n - 1){}; }} \
+         function main(): void {{ echo sum(3); }}",
+        " + 1".repeat(5_000)
+    );
+    // The expression is deeper than a test thread's stack holds.
+    let ir = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || doriac::codegen_llvm::lower_mir_to_llvm_ir(&program(&source)).unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(!ir.contains(".nested"));
+}
+
 fn drops(function: &mir::Function) -> Vec<(usize, usize)> {
     let blocks = function.blocks.iter().enumerate();
     let statements = blocks.flat_map(|(block, body)| {

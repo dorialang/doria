@@ -92,6 +92,7 @@ use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerVa
 mod c_entry;
 mod collection_access;
 mod companion;
+mod nested_calls;
 mod process;
 mod readiness_set;
 mod shared_control;
@@ -386,15 +387,28 @@ fn build_module<'ctx>(
     };
     let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
     for function in &program.functions {
-        define_function(
-            context,
-            &module,
-            &target_data,
-            program,
-            function,
-            &declarations,
-            &optimization.functions[function.id.0],
-        )?;
+        let optimization = &optimization.functions[function.id.0];
+        match nested_calls::depth(program, function, optimization.recursion) {
+            0 => define_function(
+                context,
+                &module,
+                &target_data,
+                program,
+                function,
+                &declarations,
+                optimization,
+            )?,
+            depth => nested_calls::define(
+                context,
+                &module,
+                &target_data,
+                program,
+                function,
+                &declarations,
+                optimization,
+                depth,
+            )?,
+        }
     }
     c_entry::define(
         context,
@@ -1328,6 +1342,17 @@ fn apply_integer_extension_attribute(
     function.add_attribute(location, context.create_enum_attribute(kind, 0));
 }
 
+fn declared_function<'ctx>(
+    declarations: &DeclaredProgram<'ctx>,
+    function: &mir::Function,
+) -> Result<FunctionValue<'ctx>, BackendError> {
+    declarations
+        .functions
+        .get(function.id.0)
+        .copied()
+        .ok_or_else(|| malformed_mir(format!("function{} was not declared", function.id.0)))
+}
+
 fn define_function<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1337,10 +1362,33 @@ fn define_function<'ctx>(
     declarations: &DeclaredProgram<'ctx>,
     optimization: &mir_validation::FunctionOptimizationFacts,
 ) -> Result<(), BackendError> {
-    let llvm_function = *declarations
-        .functions
-        .get(function.id.0)
-        .ok_or_else(|| malformed_mir(format!("function{} was not declared", function.id.0)))?;
+    define_body(
+        context,
+        module,
+        target_data,
+        program,
+        function,
+        declarations,
+        optimization,
+        declared_function(declarations, function)?,
+        None,
+    )
+}
+
+/// Lowers the body of `function` into `llvm_function`: its own declaration, or
+/// one of the bodies [`nested_calls`] puts inside it.
+#[allow(clippy::too_many_arguments)]
+fn define_body<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    target_data: &TargetData,
+    program: &mir::Program,
+    function: &mir::Function,
+    declarations: &DeclaredProgram<'ctx>,
+    optimization: &mir_validation::FunctionOptimizationFacts,
+    llvm_function: FunctionValue<'ctx>,
+    nested_calls: Option<nested_calls::NestedCalls<'ctx>>,
+) -> Result<(), BackendError> {
     let builder = context.create_builder();
     let prologue = context.append_basic_block(llvm_function, "prologue");
     let blocks = function
@@ -1480,7 +1528,11 @@ fn define_function<'ctx>(
         )
         .ok_or_else(|| malformed_mir("LLVM function is missing its parent frame"))?
         .into_pointer_value();
-    let current_frame = if function.owns_diagnostic_frame() {
+    // A nested body runs in the frame of the function around it.
+    let nested = nested_calls
+        .as_ref()
+        .is_some_and(nested_calls::NestedCalls::is_nested);
+    let current_frame = if function.owns_diagnostic_frame() && !nested {
         let frame_type = diagnostic_frame_type(context);
         let frame = build(builder.build_alloca(frame_type, "doria.frame"))?;
         let callable = callable_record(context, module, target_data, program, function);
@@ -1489,7 +1541,11 @@ fn define_function<'ctx>(
         build(builder.build_store(field, callable))?;
         let field = build(builder.build_struct_gep(frame_type, frame, 2, "doria.frame.active"))?;
         let active = active_span_word(function, function.source_span);
-        build(builder.build_store(field, context.i64_type().const_int(active, false)))?;
+        let active = match &nested_calls {
+            Some(nested) => nested.active_word(&builder, context.i64_type(), active)?,
+            None => context.i64_type().const_int(active, false),
+        };
+        build(builder.build_store(field, active))?;
         frame
     } else {
         parent
@@ -1531,6 +1587,7 @@ fn define_function<'ctx>(
     }
     let mut lowerer = FunctionLowerer {
         active_site: Default::default(),
+        nested_calls,
         context,
         module,
         target_data,
@@ -1661,6 +1718,7 @@ fn define_class_drop_functions<'ctx>(
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
             active_site: Default::default(),
+            nested_calls: None,
             context,
             module,
             target_data,
@@ -1739,6 +1797,7 @@ fn define_collection_drop_functions<'ctx>(
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
             active_site: Default::default(),
+            nested_calls: None,
             context,
             module,
             target_data,
@@ -1806,6 +1865,7 @@ fn define_closure_drop_functions<'ctx>(
         let function = function_in(program, descriptor.entry_function)?;
         let mut lowerer = FunctionLowerer {
             active_site: Default::default(),
+            nested_calls: None,
             context,
             module,
             target_data,
@@ -2357,6 +2417,8 @@ enum ClassStorage<'ctx> {
 struct FunctionLowerer<'ctx, 'program> {
     /// The block, span and store of the last active site written.
     active_site: std::cell::Cell<Option<(BasicBlock<'ctx>, u64, InstructionValue<'ctx>)>>,
+    /// Set in the bodies of a function that holds some of its own calls.
+    nested_calls: Option<nested_calls::NestedCalls<'ctx>>,
     context: &'ctx Context,
     module: &'program Module<'ctx>,
     target_data: &'program TargetData,
@@ -7482,16 +7544,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                             "checked.virtual.call",
                         ))?
                     } else {
-                        let callee = *self.functions.get(function.0).ok_or_else(|| {
-                            malformed_mir(format!("function{} does not exist", function.0))
-                        })?;
-                        build(self.builder.build_call(callee, &values, "checked.call"))?
+                        self.build_direct_call(*function, &mut values, *span, "checked.call")?
                     }
                 } else {
-                    let callee = *self.functions.get(function.0).ok_or_else(|| {
-                        malformed_mir(format!("function{} does not exist", function.0))
-                    })?;
-                    build(self.builder.build_call(callee, &values, "checked.call"))?
+                    self.build_direct_call(*function, &mut values, *span, "checked.call")?
                 };
                 apply_call_abi_attributes(self.context, call, callee_definition)?;
                 let status = call
@@ -25515,17 +25571,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     "virtual.call",
                 ))?
             } else {
-                let callee = *self.functions.get(function.0).ok_or_else(|| {
-                    malformed_mir(format!("function{} does not exist", function.0))
-                })?;
-                build(self.builder.build_call(callee, &values, "call"))?
+                self.build_direct_call(function, &mut values, span, "call")?
             }
         } else {
-            let callee = *self
-                .functions
-                .get(function.0)
-                .ok_or_else(|| malformed_mir(format!("function{} does not exist", function.0)))?;
-            build(self.builder.build_call(callee, &values, "call"))?
+            self.build_direct_call(function, &mut values, span, "call")?
         };
         apply_call_abi_attributes_for_return(
             self.context,
@@ -27431,6 +27480,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         define_bytes(self.context, self.module, bytes, &name)
     }
 
+    /// What the frame's active word holds while `span`, an
+    /// [`active_span_word`], is active.
+    fn active_word(&self, span: u64) -> Result<IntValue<'ctx>, BackendError> {
+        let word = self.context.i64_type();
+        match &self.nested_calls {
+            Some(nested) => nested.active_word(&self.builder, word, span),
+            None => Ok(word.const_int(span, false)),
+        }
+    }
+
     fn set_active_panic_site(&self, span: crate::source::Span) -> Result<(), BackendError> {
         if !self.function.owns_diagnostic_frame() {
             return Ok(());
@@ -27444,7 +27503,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
                 if block.and_then(|block| block.get_last_instruction()) == Some(store) {
                     // Nothing ran since the previous site was written.
-                    if !store.set_operand(0, self.context.i64_type().const_int(active, false)) {
+                    self.builder.position_before(&store);
+                    let word = self.active_word(active)?;
+                    self.builder.position_at_end(written);
+                    if !store.set_operand(0, word) {
                         return Err(backend_failure("an active site store has no value"));
                     }
                     self.active_site.set(Some((written, active, store)));
@@ -27458,10 +27520,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             2,
             "doria.frame.active",
         ))?;
-        let store = build(
-            self.builder
-                .build_store(field, self.context.i64_type().const_int(active, false)),
-        )?;
+        let store = build(self.builder.build_store(field, self.active_word(active)?))?;
         self.active_site
             .set(block.map(|block| (block, active, store)));
         Ok(())
@@ -27926,10 +27985,33 @@ fn callable_record<'ctx>(
     program: &mir::Program,
     function: &mir::Function,
 ) -> PointerValue<'ctx> {
-    let name = format!("__doria_callable_{}", function.id.0);
+    let name = callable_symbol(function);
     if let Some(global) = module.get_global(&name) {
         return global.as_pointer_value();
     }
+    // An active word is a span unless the record lists sites.
+    let no_sites = context.ptr_type(AddressSpace::default()).const_null();
+    let value = callable_value(context, module, target_data, program, function, no_sites);
+    let global = module.add_global(value.get_type(), None, &name);
+    global.set_initializer(&value);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.as_pointer_value()
+}
+
+fn callable_symbol(function: &mir::Function) -> String {
+    format!("__doria_callable_{}", function.id.0)
+}
+
+/// The fields of [`callable_record`], with `active_sites` as its last.
+fn callable_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    target_data: &TargetData,
+    program: &mir::Program,
+    function: &mir::Function,
+    active_sites: PointerValue<'ctx>,
+) -> inkwell::values::StructValue<'ctx> {
     let usize_type = context.ptr_sized_int_type(target_data, None);
     let callable_name = program.diagnostic_callable_name(function);
     let source = program
@@ -27938,7 +28020,7 @@ fn callable_record<'ctx>(
     let symbols = frame_data_symbols(function.id, source);
     let data = |name: &str, bytes: &[u8]| define_bytes(context, module, bytes, name);
     let word = |value: usize| usize_type.const_int(value as u64, false).into();
-    let value = context.const_struct(
+    context.const_struct(
         &[
             data(&symbols.name, callable_name.as_bytes()).into(),
             word(callable_name.len()),
@@ -27947,15 +28029,10 @@ fn callable_record<'ctx>(
             data(&symbols.text, source.text.as_bytes()).into(),
             word(source.text.len()),
             word(function.source_span.start),
-            word(function.source_span.end),
+            active_sites.into(),
         ],
         false,
-    );
-    let global = module.add_global(value.get_type(), None, &name);
-    global.set_initializer(&value);
-    global.set_constant(true);
-    global.set_linkage(Linkage::Private);
-    global.as_pointer_value()
+    )
 }
 
 fn frame_data_symbols(
@@ -28401,6 +28478,11 @@ mod tests {
             "{imports:?}"
         );
         crate::codegen_cranelift::runtime_data_tests::assert_exports_entries(&companion, &library);
+    }
+
+    #[test]
+    fn active_words_number_sites_as_the_runtime_reads_them() {
+        assert_eq!(nested_calls::ACTIVE_SITE_BITS, doria_rt::ACTIVE_SITE_BITS);
     }
 
     #[test]

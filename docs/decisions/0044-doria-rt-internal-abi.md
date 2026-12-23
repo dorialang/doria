@@ -42,6 +42,17 @@ source path, source text and function span, which every V2 frame stored again
 on each call. The bounded frame chain, the panic-site identity and the V2
 outcome record are unchanged.
 
+## Nested calls amendment
+
+A function that calls itself can hold a few of its own nested calls in one
+frame. Its active word then lists one 12-bit site number for each of those
+calls, the innermost in the lowest bits. `DrCallableV1` holds a pointer to the
+spans those numbers name, in place of the end of the function's span, which the
+runtime did not read. The pointer is null when an active word is a span. The
+runtime reads such a frame back as separate calls, so a panic's call path has
+one entry for every call the source made. Only the LLVM profile makes such
+frames.
+
 Stage 12 `doria-rt` owns:
 
 - process entry policy

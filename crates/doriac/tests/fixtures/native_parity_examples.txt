@@ -459,3 +459,4 @@ examples/native/main_class_key_updates.doria
 examples/native/main_foreach_source_temporaries.doria
 examples/native/main_unsafe_narrowed_values.doria
 examples/native/main_region_properties.doria
+examples/native/main_nested_recursion_panic.doria

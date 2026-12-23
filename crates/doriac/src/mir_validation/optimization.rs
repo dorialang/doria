@@ -19,6 +19,34 @@ pub struct FunctionOptimizationFacts {
     /// Temporaries that hold no reference to the string they name.
     pub borrowed_strings: HashSet<mir::LocalId>,
     pub constructed_closures: HashSet<mir::ClosureDescriptorId>,
+    pub recursion: Recursion,
+}
+
+/// What a backend needs to decide how a function's calls of itself are lowered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recursion {
+    /// How many places in the function call it directly.
+    pub calls: usize,
+    /// How much code the function is: its statements, terminators and the
+    /// expressions in them.
+    pub size: usize,
+}
+
+impl Recursion {
+    fn count(&mut self, function: &mir::Function, accesses: &ClassLocalAccesses<'_>) {
+        self.size += 1 + accesses.expressions;
+        self.calls += accesses
+            .accesses
+            .iter()
+            .filter(|access| {
+                matches!(
+                    access,
+                    ClassLocalAccess::Call(CallTarget::Direct { function: callee, .. }, _)
+                        if *callee == function.id
+                )
+            })
+            .count();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -206,15 +234,18 @@ pub(crate) fn optimization_facts_with_metrics(
                 }
             }
             let mut constructed_closures = HashSet::default();
+            let mut recursion = Recursion::default();
             for block in &function.blocks {
                 for statement in &block.statements {
                     let accesses = collect_statement_class_local_accesses(statement);
+                    recursion.count(function, &accesses);
                     if let Some(metrics) = metrics.as_deref_mut() {
                         metrics.calls(program, &accesses);
                     }
                     constructed_closures.extend(accesses.closure_constructions);
                 }
                 let accesses = collect_terminator_class_local_accesses(&block.terminator);
+                recursion.count(function, &accesses);
                 if let Some(metrics) = metrics.as_deref_mut() {
                     metrics.calls(program, &accesses);
                     if let mir::Terminator::IndirectCall { callee, .. }
@@ -244,6 +275,7 @@ pub(crate) fn optimization_facts_with_metrics(
                 stack_classes,
                 borrowed_strings: borrowed_strings::borrowed_strings(function),
                 constructed_closures,
+                recursion,
             }
         })
         .collect();

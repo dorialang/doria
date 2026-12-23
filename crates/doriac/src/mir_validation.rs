@@ -35,7 +35,7 @@ pub use iterator_storage::{stack_collection_iterators, StackCollectionIterator};
 pub(crate) use optimization::optimization_facts_with_metrics;
 pub use optimization::{
     optimization_facts, FunctionOptimizationFacts, OptimizationFacts, OptimizationMetrics,
-    ParameterFacts,
+    ParameterFacts, Recursion,
 };
 
 pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
@@ -13210,6 +13210,8 @@ enum StorageAccess<'a> {
 #[derive(Default)]
 struct ClassLocalAccesses<'a> {
     accesses: Vec<ClassLocalAccess<'a>>,
+    /// How many values, numbers, strings and conditions were visited.
+    expressions: usize,
     // Canonical postorder call ordinals let provenance consumers distinguish
     // repeated calls inside one statement, including calls inside operands.
     direct_calls: usize,
@@ -13457,6 +13459,7 @@ fn collect_rvalue_class_local_accesses<'a>(
     value: &'a mir::Rvalue,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     accesses
         .value_call_starts
         .push((value, accesses.direct_calls));
@@ -14451,6 +14454,7 @@ fn collect_value_class_local_accesses<'a>(
     value: &'a mir::ValueExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::ValueExpression::Integer(value) => {
             collect_integer_class_local_accesses(value, accesses)
@@ -14551,6 +14555,7 @@ fn collect_operand_class_local_accesses<'a>(
     operand: &'a mir::Operand,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match operand {
         mir::Operand::RegionLength(local) => accesses.resource_read(*local),
         mir::Operand::RegionIndex { region, index, .. } => {
@@ -14598,6 +14603,7 @@ fn collect_integer_class_local_accesses<'a>(
     value: &'a mir::IntegerExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::IntegerExpression::InlineWord(value) => {
             collect_inline_class_local_accesses(value, accesses);
@@ -14656,6 +14662,7 @@ fn collect_float_class_local_accesses<'a>(
     value: &'a mir::FloatExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::FloatExpression::Use { operand, .. } => {
             collect_operand_class_local_accesses(operand, accesses);
@@ -14697,6 +14704,7 @@ fn collect_string_class_local_accesses<'a>(
     value: &'a mir::StringExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::StringExpression::Concat(parts) => {
             for part in parts {
@@ -14777,6 +14785,7 @@ fn collect_nullable_string_class_local_accesses<'a>(
     value: &'a mir::NullableStringExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::NullableStringExpression::String(value) => {
             collect_string_class_local_accesses(value, accesses);
@@ -15025,6 +15034,7 @@ fn collect_bool_class_local_accesses<'a>(
     value: &'a mir::BoolExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::BoolExpression::CancellationRequested { source } => accesses.borrow(*source),
         mir::BoolExpression::NominalIs { local, .. } => accesses.borrow(*local),

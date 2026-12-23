@@ -124,7 +124,9 @@ pub struct DrCallableV1 {
     pub source_text: *const u8,
     pub source_text_length: usize,
     pub function_span_start: usize,
-    pub function_span_end: usize,
+    /// The spans that the active words of this function's frames number, or
+    /// null when an active word is a span itself. See [`Activation`].
+    pub active_sites: *const u64,
 }
 
 // SAFETY: the record is never written, and its pointers name static data.
@@ -136,6 +138,7 @@ pub struct DrStackFrameV3 {
     pub callable: *const DrCallableV1,
     /// The active span, relative to the start of the function's span. A
     /// function's code therefore does not change when the function moves.
+    /// A function with [`DrCallableV1::active_sites`] keeps site numbers here.
     pub active_start: u32,
     pub active_end: u32,
 }
@@ -152,18 +155,14 @@ impl DrStackFrameV3 {
     ///
     /// `self.callable` points to a valid record.
     pub unsafe fn active_span_start(&self) -> usize {
-        self.active_offset(self.active_start)
+        Activation::innermost(self).span().0
     }
 
     /// # Safety
     ///
     /// `self.callable` points to a valid record.
     pub unsafe fn active_span_end(&self) -> usize {
-        self.active_offset(self.active_end)
-    }
-
-    unsafe fn active_offset(&self, relative: u32) -> usize {
-        (self.callable().function_span_start as u32).wrapping_add(relative) as usize
+        Activation::innermost(self).span().1
     }
 
     /// A frame without a caller. Its record lives until the test process ends.
@@ -187,9 +186,85 @@ impl DrStackFrameV3 {
                 source_text: source.as_ptr(),
                 source_text_length: source.len(),
                 function_span_start: function.start,
-                function_span_end: function.end,
+                active_sites: ptr::null(),
             })),
         }
+    }
+}
+
+/// How many bits of an active word number one call's site.
+pub const ACTIVE_SITE_BITS: u32 = 12;
+
+/// One call on the call path.
+///
+/// A frame usually stands for one call. A function that calls itself can hold
+/// a few of its own nested calls in one frame. Its active word then lists
+/// their sites, innermost in the lowest [`ACTIVE_SITE_BITS`] bits, and each
+/// site is a one-based index into the function's
+/// [`DrCallableV1::active_sites`].
+#[derive(Clone, Copy)]
+struct Activation {
+    frame: *const DrStackFrameV3,
+    word: u64,
+}
+
+impl Activation {
+    /// # Safety
+    ///
+    /// `frame` is null or points to a valid frame.
+    unsafe fn innermost(frame: *const DrStackFrameV3) -> Self {
+        let word = if frame.is_null() {
+            0
+        } else {
+            u64::from((*frame).active_start) | u64::from((*frame).active_end) << 32
+        };
+        Self { frame, word }
+    }
+
+    fn is_none(&self) -> bool {
+        self.frame.is_null()
+    }
+
+    /// The call that made this one.
+    ///
+    /// # Safety
+    ///
+    /// This call exists, and its frame's chain is valid.
+    unsafe fn caller(self) -> Self {
+        let outer = self.word >> ACTIVE_SITE_BITS;
+        if self.callable().active_sites.is_null() || outer == 0 {
+            Self::innermost((*self.frame).parent)
+        } else {
+            Self {
+                word: outer,
+                ..self
+            }
+        }
+    }
+
+    /// # Safety
+    ///
+    /// This call exists, and its frame's record is valid.
+    unsafe fn callable(&self) -> &DrCallableV1 {
+        (*self.frame).callable()
+    }
+
+    /// The active span in the source.
+    ///
+    /// # Safety
+    ///
+    /// This call exists, and its frame's record is valid.
+    unsafe fn span(&self) -> (usize, usize) {
+        let callable = self.callable();
+        let relative = if callable.active_sites.is_null() {
+            self.word
+        } else {
+            let site = self.word & ((1 << ACTIVE_SITE_BITS) - 1);
+            *callable.active_sites.add(site as usize - 1)
+        };
+        let offset =
+            |part: u64| (callable.function_span_start as u32).wrapping_add(part as u32) as usize;
+        (offset(relative), offset(relative >> 32))
     }
 }
 
@@ -2267,7 +2342,7 @@ unsafe fn process_status(
         source_text,
         source_text_length,
         function_span_start: source_span_start,
-        function_span_end: source_span_end,
+        active_sites: ptr::null(),
     };
     let frame = DrStackFrameV3 {
         parent: ptr::null(),
@@ -2594,7 +2669,7 @@ unsafe fn render_runtime_assertion(
             source_text: (*origin).source_text,
             source_text_length: (*origin).source_text_length,
             function_span_start: (*origin).span_start,
-            function_span_end: (*origin).span_end,
+            active_sites: ptr::null(),
         };
         let frame = DrStackFrameV3 {
             parent: ptr::null(),
@@ -2640,7 +2715,7 @@ unsafe fn render_runtime_error(
             source_text: (*origin).source_text,
             source_text_length: (*origin).source_text_length,
             function_span_start: (*origin).span_start,
-            function_span_end: (*origin).span_end,
+            active_sites: ptr::null(),
         };
         let frame = DrStackFrameV3 {
             parent: ptr::null(),
@@ -3228,27 +3303,27 @@ pub unsafe extern "C" fn dr_v2_panic_code_with_facts(
     }
     if !current_frame.is_null() {
         write_panic_fragment(b"\n\nCall Path");
-        let mut frame = current_frame;
-        while !frame.is_null() {
+        let mut call = Activation::innermost(current_frame);
+        while !call.is_none() {
             write_panic_fragment(b"\n");
             write_panic_bytes(
-                (*frame).callable().function_name,
-                (*frame).callable().function_name_length,
+                call.callable().function_name,
+                call.callable().function_name_length,
             );
-            if (*frame).callable().source_path_length != 0 {
+            if call.callable().source_path_length != 0 {
                 write_panic_fragment(b" \xc2\xb7 ");
                 write_panic_bytes(
-                    (*frame).callable().source_path,
-                    (*frame).callable().source_path_length,
+                    call.callable().source_path,
+                    call.callable().source_path_length,
                 );
                 write_panic_fragment(b":");
                 write_usize(source_line(
-                    (*frame).callable().source_text,
-                    (*frame).callable().source_text_length,
-                    (*frame).active_span_start(),
+                    call.callable().source_text,
+                    call.callable().source_text_length,
+                    call.span().0,
                 ));
             }
-            frame = (*frame).parent;
+            call = call.caller();
         }
     }
     write_panic_fragment(b"\n\nProcess Exited With Status 101\n");
@@ -3576,16 +3651,16 @@ unsafe fn write_runtime_outcome_record(
         return false;
     }
     let mut frame_count = 0_usize;
-    let mut frame = current_frame;
-    while !frame.is_null() {
+    let mut call = Activation::innermost(current_frame);
+    while !call.is_none() {
         if frame_count == MAX_FRAMES
-            || (*frame).callable().function_name_length > MAX_FUNCTION
-            || (*frame).callable().source_path_length > MAX_PATH
+            || call.callable().function_name_length > MAX_FUNCTION
+            || call.callable().source_path_length > MAX_PATH
         {
             return false;
         }
         frame_count += 1;
-        frame = (*frame).parent;
+        call = call.caller();
     }
 
     for index in 0..fact_count {
@@ -3667,35 +3742,32 @@ unsafe fn write_runtime_outcome_record(
         }
     }
 
-    frame = current_frame;
-    while !frame.is_null() {
+    call = Activation::innermost(current_frame);
+    while !call.is_none() {
         let mut frame_header = [0_u8; 22];
         put_u16(
             &mut frame_header[..2],
-            (*frame).callable().function_name_length as u16,
+            call.callable().function_name_length as u16,
         );
         put_u32(
             &mut frame_header[2..6],
-            (*frame).callable().source_path_length as u32,
+            call.callable().source_path_length as u32,
         );
-        put_u64(
-            &mut frame_header[6..14],
-            (*frame).active_span_start() as u64,
-        );
-        put_u64(&mut frame_header[14..22], (*frame).active_span_end() as u64);
+        put_u64(&mut frame_header[6..14], call.span().0 as u64);
+        put_u64(&mut frame_header[14..22], call.span().1 as u64);
         if !record.append(&frame_header)
             || !record.append(core::slice::from_raw_parts(
-                (*frame).callable().function_name,
-                (*frame).callable().function_name_length,
+                call.callable().function_name,
+                call.callable().function_name_length,
             ))
             || !record.append(core::slice::from_raw_parts(
-                (*frame).callable().source_path,
-                (*frame).callable().source_path_length,
+                call.callable().source_path,
+                call.callable().source_path_length,
             ))
         {
             return false;
         }
-        frame = (*frame).parent;
+        call = call.caller();
     }
     record.publish()
 }
@@ -5329,6 +5401,35 @@ mod tests {
             let found = unsafe { frame.active_span_start()..frame.active_span_end() };
             assert_eq!(found, active);
         }
+    }
+
+    #[test]
+    fn a_frame_that_lists_sites_reports_one_call_for_each() {
+        let sites = [20 | 25 << 32, 40 | 48 << 32];
+        let caller = DrStackFrameV3::for_test(b"caller", b"p", b"", 0..9, 3..4);
+        // SAFETY: the caller's record is live.
+        let shared = unsafe { caller.callable() };
+        let callable = DrCallableV1 {
+            active_sites: sites.as_ptr(),
+            ..*shared
+        };
+        let word = 1_u64 | 2 << ACTIVE_SITE_BITS | 2 << (2 * ACTIVE_SITE_BITS);
+        let frame = DrStackFrameV3 {
+            parent: &caller,
+            callable: &callable,
+            active_start: word as u32,
+            active_end: (word >> 32) as u32,
+        };
+        let mut spans = Vec::new();
+        // SAFETY: both frames and their records are live.
+        unsafe {
+            let mut call = Activation::innermost(&frame);
+            while !call.is_none() {
+                spans.push(call.span());
+                call = call.caller();
+            }
+        }
+        assert_eq!(spans, [(20, 25), (40, 48), (40, 48), (3, 4)]);
     }
 
     #[test]

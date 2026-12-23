@@ -1,0 +1,21 @@
+Panic[P1101]: Integer Addition Overflowed
+
+Where
+examples/native/main_nested_recursion_panic.doria · line 82 · small
+
+ 82          return $a + $b;
+                    ^^^^^^^
+                    Addition Overflowed Here
+
+Why
+The mathematical addition result cannot be represented by the operation's integer type.
+
+Call Path
+small · examples/native/main_nested_recursion_panic.doria:82
+small · examples/native/main_nested_recursion_panic.doria:80
+small · examples/native/main_nested_recursion_panic.doria:80
+small · examples/native/main_nested_recursion_panic.doria:80
+small · examples/native/main_nested_recursion_panic.doria:80
+main · examples/native/main_nested_recursion_panic.doria:106
+
+Process Exited With Status 101

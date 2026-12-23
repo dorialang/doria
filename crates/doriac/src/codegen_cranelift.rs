@@ -2045,7 +2045,8 @@ fn callable_record(
         0,
         source.text.len(),
         function.source_span.start,
-        function.source_span.end,
+        // An active word is a span, so the record lists no sites.
+        0,
     ] {
         append_target_word(&mut bytes, word as u64, width);
     }

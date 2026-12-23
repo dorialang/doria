@@ -1,0 +1,107 @@
+class TooDeep implements Error
+{
+    function __construct(string $message) {}
+}
+
+class Node
+{
+    function __construct(int $value, take ?Node $left, take ?Node $right) {}
+
+    function __destruct()
+    {
+        Log::dropped += 1;
+    }
+
+    function total(): int
+    {
+        writable int $sum = $this->value;
+        $sum += $this->left?->total() ?? 0;
+        $sum += $this->right?->total() ?? 0;
+        return $sum;
+    }
+}
+
+class Log
+{
+    static writable int $dropped = 0;
+}
+
+function build(int $depth, int $value): Node
+{
+    if ($depth == 0) {
+        return new Node($value, null, null);
+    }
+    return new Node($value, build($depth - 1, $value * 2), build($depth - 1, $value * 2 + 1));
+}
+
+function fib(int $n): int
+{
+    if ($n < 2) {
+        return $n;
+    }
+    return fib($n - 1) + fib($n - 2);
+}
+
+function countdown(int $n, int $limit): int throws TooDeep
+{
+    if ($n == $limit) {
+        throw new TooDeep("stopped at {$n}");
+    }
+    if ($n == 0) {
+        return 0;
+    }
+    return 1 + countdown($n - 1, $limit);
+}
+
+function spell(string $text, int $times): string
+{
+    if ($times == 0) {
+        return "";
+    }
+    return "{$text}{$times} " . spell("{$text}{$times}", $times - 1);
+}
+
+function ackermann(int $m, int $n): int
+{
+    if ($m == 0) {
+        return $n + 1;
+    }
+    if ($n == 0) {
+        return ackermann($m - 1, 1);
+    }
+    return ackermann($m - 1, ackermann($m, $n - 1));
+}
+
+function small(int $n): int8
+{
+    if ($n < 2) {
+        return Int8::from($n);
+    }
+    int8 $a = small($n - 1);
+    int8 $b = small($n - 2);
+    return $a + $b;
+}
+
+function attempt(int $limit): void
+{
+    try {
+        echo "counted {countdown(9, $limit)}\n";
+    } catch (TooDeep $error) {
+        echo "{$error->message}\n";
+    }
+}
+
+function main(): void
+{
+    echo "fib {fib(20)}\n";
+    let $root = build(6, 1);
+    echo "total {$root->total()}\n";
+    attempt(-1);
+    attempt(0);
+    attempt(4);
+    attempt(7);
+    echo spell("x", 7) . "\n";
+    echo "ackermann {ackermann(2, 5)}\n";
+    echo "small {small(11)}\n";
+    echo "small {small(16)}\n";
+}
