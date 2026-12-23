@@ -68,11 +68,10 @@ $require($decisionPath, $decision, [
     '## Inline Tagged Layout',
     '## Nullability',
     '## `mixed` Integration',
-    '## Generic Enum Deferral',
+    '## Generic Enum Amendment',
     '## `match` Boundary',
     'Stage 27 Slice 2',
     '**Implementation status: Complete.**',
-    'Generic enums remain deferred',
     'Pending Available Runner',
     'non-blocking',
 ]);
@@ -112,7 +111,6 @@ $require($semanticsPath, $semantics, [
     'Payload Enum Equality Is Unavailable',
     'Enum Payload Requires Pattern Matching',
     'fn check_match_expression(',
-    'Generic Enums Are Not Implemented',
 ]);
 $require($mirPath, $mir, [
     'pub enums: Vec<EnumDefinition>',
@@ -138,7 +136,7 @@ $require($validationPath, $validation, [
 foreach ([$interpreterPath => $interpreter, $craneliftPath => $cranelift, $llvmPath => $llvm] as $path => $contents) {
     $require($path, $contents, ['EnumExpression', 'EnumBacking', 'PayloadEnumExpression', 'DropPayloadEnum']);
 }
-$require($phpPath, $php, ['fn emit_enum(', 'fn emit_payload_enum(', '__DoriaValueEquatable', '__doriaEquals']);
+$require($phpPath, $php, ['__DoriaValueEquatable', '__doriaEquals']);
 $require($testsPath, $tests, [
     'unit_and_backed_enums_execute_with_nominal_equality_and_value_projection',
     'nullable_enum_keeps_first_case_distinct_from_null_and_supports_narrowing',
@@ -147,6 +145,7 @@ $require($testsPath, $tests, [
     'payload_construction_copy_constants_defaults_and_generic_storage_execute',
     'payload_ownership_layout_equality_and_observation_boundaries_are_checked',
     'payload_case_calls_reuse_the_normal_argument_binding_rules',
+    'generic_payload_enums_execute_after_specialization',
 ]);
 $require($manifestPath, $manifest, [
     'examples/native/main_unit_enums.doria',

@@ -967,6 +967,7 @@ function fresh(RegistrationKey<BorrowingReady> $seed): RegistrationKey<Borrowing
         stores: vec![mir::RetainedStore {
             destination: function.params[0],
             path: Vec::new(),
+            through_region: false,
             identity: identity.clone(),
             sources: vec![mir::RetainedSource {
                 local: function.params[1],

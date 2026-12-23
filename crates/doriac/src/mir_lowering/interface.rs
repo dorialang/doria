@@ -922,6 +922,9 @@ fn build_entry(
         .retained_sources_plan()
         .map(|plan| plan.forwarded(remap))
         .unwrap_or_default();
+    if let Some(storage) = &mut plan.returned_storage {
+        storage.keep_whole(params[0]);
+    }
     plan.state_region_contract(
         contract.return_type,
         contract.return_borrow,

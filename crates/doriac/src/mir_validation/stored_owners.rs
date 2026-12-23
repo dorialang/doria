@@ -12,10 +12,47 @@ pub(super) struct Storage {
     forwarding_site: Option<Span>,
     /// The region locals formed in this function.
     regions: HashSet<mir::LocalId>,
+    writable: HashSet<mir::LocalId>,
+    /// The locals of a type that can borrow.
+    carriers: HashSet<mir::LocalId>,
+    signature: std::rc::Rc<Signature>,
+    /// The locals that carry an enum payload's contents. A payload has no place
+    /// of its own to find them at.
+    payloads: HashSet<mir::LocalId>,
+    /// The locals that hold a copy of a collection's element.
+    elements: HashMap<mir::LocalId, ElementCopy>,
+}
+
+/// A copy of an element that is still in its collection. Writing it back adds
+/// only what changed since it was read.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ElementCopy {
+    collection: mir::LocalId,
+    /// What replaced the element or was stored in it. A new value of the local
+    /// has none until its sources are known.
+    changed: Option<HashSet<Source>>,
+}
+
+/// What a store through a region needs to know about the function it is in.
+#[derive(Default, PartialEq, Eq)]
+struct Signature {
+    types: Vec<mir::Type>,
+    borrowed_params: HashSet<mir::LocalId>,
+    stores: Vec<mir::RetainedStore>,
+    exceptional_stores: Vec<mir::RetainedStore>,
+}
+
+/// The storage behind a region that a value is stored through.
+#[derive(Default)]
+struct RegionStorage {
+    owners: HashSet<Place>,
+    /// The inputs that hold the region. The storage it views belongs to the
+    /// caller.
+    inputs: HashSet<Place>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-struct Contents {
+pub(super) struct Contents {
     direct: Option<HashSet<Source>>,
     members: Vec<Member>,
     inputs: HashSet<mir::LocalId>,
@@ -41,13 +78,28 @@ impl Assignment {
         self.contents.sources()
     }
 
+    /// These contents, where `sources` are the loans no part is known to hold
+    /// unless the contents already say which those are.
+    pub(super) fn into_contents(mut self, sources: HashSet<Source>) -> Contents {
+        self.contents.direct.get_or_insert(sources);
+        self.contents
+    }
+
     pub(super) fn normalized_sources(&self) -> Option<HashSet<Source>> {
         self.contents.direct.as_ref().map(|_| self.sources())
     }
 }
 
 impl Contents {
-    fn join(
+    /// Sources of which only the owner is known.
+    pub(super) fn unpartitioned(sources: HashSet<Source>) -> Self {
+        Self {
+            direct: Some(sources),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn join(
         &mut self,
         incoming: &Self,
         sources: &HashSet<Source>,
@@ -79,7 +131,7 @@ impl Contents {
         }
     }
 
-    fn retain(&mut self, keep: impl Fn(&Source) -> bool) {
+    pub(super) fn retain(&mut self, keep: impl Fn(&Source) -> bool) {
         for sources in self.held_mut() {
             sources.retain(&keep);
         }
@@ -94,14 +146,14 @@ impl Contents {
         self
     }
 
-    fn held_mut(&mut self) -> impl Iterator<Item = &mut HashSet<Source>> {
+    pub(super) fn held_mut(&mut self) -> impl Iterator<Item = &mut HashSet<Source>> {
         self.direct
             .iter_mut()
             .chain(self.members.iter_mut().map(|member| &mut member.sources))
             .chain(self.selections.iter_mut().map(|(_, sources)| sources))
     }
 
-    fn sources(&self) -> HashSet<Source> {
+    pub(super) fn sources(&self) -> HashSet<Source> {
         self.direct
             .iter()
             .flatten()
@@ -127,6 +179,16 @@ impl Contents {
         }
     }
 
+    /// What the part of these contents at `path` holds. Sources without a known
+    /// member can be anywhere in the owner, so every part keeps them.
+    fn project(&mut self, path: &[crate::class_layout::PropertyId]) {
+        self.members
+            .retain(|member| member.path.starts_with(path) || path.starts_with(&member.path));
+        for member in &mut self.members {
+            member.path.drain(..member.path.len().min(path.len()));
+        }
+    }
+
     fn remove(
         &mut self,
         path: &[crate::class_layout::PropertyId],
@@ -142,6 +204,7 @@ impl Contents {
                     ..Self::default()
                 };
             } else {
+                self.direct.get_or_insert_with(|| direct.clone());
                 self.members.retain(|member| {
                     if member.path.starts_with(path) {
                         sources.extend(member.sources.iter().cloned());
@@ -157,17 +220,27 @@ impl Contents {
         let unknown =
             selectors.is_empty() || selectors.contains(&mir::RetainedStorageSelector::Unknown);
         self.members.retain(|member| {
-            if member.path != path
-                || (!unknown
-                    && !selectors.contains(&mir::RetainedStorageSelector::Member(
-                        member.identity.clone(),
-                    )))
+            if member.path != path {
+                // What was stored as part of a larger or smaller place can be
+                // here too, and stays with its owner.
+                if member.path.starts_with(path) || path.starts_with(&member.path) {
+                    sources.extend(member.sources.iter().cloned());
+                }
+                return true;
+            }
+            if !unknown
+                && !selectors.contains(&mir::RetainedStorageSelector::Member(
+                    member.identity.clone(),
+                ))
             {
                 return true;
             }
             sources.extend(member.sources.iter().cloned());
             unknown || selectors.len() != 1 || member.repeated
         });
+        for (_, selected) in &self.selections {
+            sources.extend(selected.iter().cloned());
+        }
         sources
     }
 }
@@ -213,24 +286,141 @@ impl Storage {
         self.contents[local.0].retain(keep);
     }
 
-    pub(super) fn collection_value(&self, source: mir::LocalId) -> Assignment {
+    pub(super) fn collection_value(
+        &self,
+        source: mir::LocalId,
+        roots: &[HashSet<Place>],
+        loans: &[HashSet<Source>],
+    ) -> Assignment {
         Assignment {
-            contents: self.contents[source.0].clone(),
+            contents: self.held(source, roots, loans),
             selectors: HashSet::default(),
         }
     }
 
+    /// What `local` holds. A view owns nothing: it holds what the places it
+    /// views hold. Of a view a call returned, only the owner is known, so it
+    /// holds what the call returned, and whatever was stored through it since.
+    fn held(
+        &self,
+        local: mir::LocalId,
+        roots: &[HashSet<Place>],
+        loans: &[HashSet<Source>],
+    ) -> Contents {
+        if !self.carriers.contains(&local)
+            || self.payloads.contains(&local)
+            || roots[local.0].is_empty()
+            || roots[local.0].contains(&Place::local(local))
+        {
+            return self.contents[local.0].clone();
+        }
+        let held = self.held_at(roots[local.0].iter(), loans);
+        if !roots[local.0].iter().any(|place| place.opaque) {
+            return held;
+        }
+        let mut returned = self.contents[local.0].clone();
+        returned
+            .direct
+            .get_or_insert_with(|| loans[local.0].clone());
+        if self.writable.contains(&local) {
+            let known = returned.sources();
+            let direct = returned.direct.as_mut().expect("normalized storage");
+            direct.extend(held.sources().difference(&known).cloned());
+        }
+        returned
+    }
+
+    /// What a stored property holds.
+    pub(super) fn property_value(
+        &self,
+        object: mir::LocalId,
+        property: crate::class_layout::PropertyId,
+        roots: &[HashSet<Place>],
+        loans: &[HashSet<Source>],
+    ) -> Assignment {
+        let contents = if roots[object.0].is_empty() {
+            // Without a known owner, the property can hold all of the object's
+            // sources.
+            Contents::unpartitioned(loans[object.0].clone())
+        } else {
+            let places = roots[object.0]
+                .iter()
+                .map(|place| place.project(property))
+                .collect::<Vec<_>>();
+            self.held_at(places.iter(), loans)
+        };
+        Assignment {
+            contents,
+            selectors: HashSet::default(),
+        }
+    }
+
+    fn held_at<'a>(
+        &self,
+        places: impl Iterator<Item = &'a Place>,
+        loans: &[HashSet<Source>],
+    ) -> Contents {
+        let mut held = Contents {
+            direct: Some(HashSet::default()),
+            ..Default::default()
+        };
+        for place in places {
+            let mut contents = self.contents[place.local.0].clone();
+            let direct = contents
+                .direct
+                .get_or_insert_with(|| loans[place.local.0].clone());
+            // Sources a caller keeps in a parameter are known to that caller
+            // by the property they are in.
+            if !place.fields.is_empty() && contents.inputs.is_empty() {
+                let inherited = std::mem::take(direct);
+                let unknown = HashSet::from_iter([mir::RetainedStorageSelector::Unknown]);
+                contents.select(selection_at_place(place, &unknown), inherited);
+            }
+            contents.project(&place.fields);
+            held.join(&contents, &HashSet::default(), &HashSet::default());
+        }
+        held
+    }
+
     pub(super) fn new(program: &mir::Program, function: &mir::Function) -> Self {
         let count = function.locals.len();
+        let plan = retained::contract(function);
         let mut storage = Self {
+            signature: std::rc::Rc::new(Signature {
+                types: function.locals.iter().map(|local| local.ty).collect(),
+                borrowed_params: function
+                    .params
+                    .iter()
+                    .copied()
+                    .filter(|local| !function.locals[local.0].owned)
+                    .collect(),
+                stores: plan.map(|plan| plan.stores.clone()).unwrap_or_default(),
+                exceptional_stores: plan
+                    .map(|plan| plan.exceptional_stores.clone())
+                    .unwrap_or_default(),
+            }),
             contents: vec![Contents::default(); count],
             selectors: vec![HashSet::default(); count],
             removals: HashSet::default(),
+            payloads: HashSet::default(),
+            elements: HashMap::default(),
             forwarding_site: program
                 .interface_vtables
                 .iter()
                 .any(|table| table.methods.contains(&function.id))
                 .then_some(function.source_span),
+            writable: function
+                .locals
+                .iter()
+                .filter(|local| local.writable)
+                .map(|local| local.id)
+                .collect(),
+            carriers: function
+                .locals
+                .iter()
+                .filter(|local| retained::carries_source(program, local.ty))
+                .map(|local| local.id)
+                .collect(),
             regions: function
                 .locals
                 .iter()
@@ -363,15 +553,23 @@ impl Storage {
         }
         let source = value.direct_place_local();
         let contents = if let Some(source) = source {
-            self.contents[source.0].clone()
+            if byte_regions::kind(value.ty()).is_some() {
+                self.contents[source.0].clone()
+            } else {
+                self.held(source, roots, loans)
+            }
         } else if let Some(source) = retained::collection_element_source(value)
             .filter(|_| retained::carries_source(program, value.ty()))
         {
-            let mut contents = self.contents[source.0].clone();
+            let mut contents = self.held(source, roots, loans);
             if !value.ty().has_move_ownership() {
                 contents.retain(|source| !source.viewed);
             }
             contents
+        } else if let Some((object, property)) = retained::stored_property(value)
+            .filter(|_| retained::carries_source(program, value.ty()))
+        {
+            self.property_value(object, property, roots, loans).contents
         } else {
             match value {
                 mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Construct {
@@ -436,7 +634,7 @@ impl Storage {
                 | mir::Rvalue::Function(mir::FunctionExpression::MixedPayload {
                     mixed: local,
                     ..
-                }) => self.contents[local.0].clone(),
+                }) => self.held(*local, roots, loans),
                 mir::Rvalue::Class(mir::ClassExpression::Call {
                     function,
                     args,
@@ -696,8 +894,9 @@ impl Storage {
         for candidate in
             retained::possible_callees(program, callee.id, retained::receiver_class(args))?
         {
+            let inputs = CallInputs::to(callee, args);
             let incoming =
-                self.instantiate_contents(program, candidate, args.into(), span, roots, loans)?;
+                self.instantiate_contents(program, candidate, inputs, span, roots, loans)?;
             contents.join(&incoming, &HashSet::default(), &HashSet::default());
         }
         Ok(contents)
@@ -750,8 +949,24 @@ impl Storage {
             let input = argument(callee, args, selection.destination)?;
             let places = retained::source_roots(program, input, roots)?;
             let selectors = self.selection_selectors(program, callee, args, selection, span)?;
+            let path = args.owned_path(program, callee, selection.destination, &selection.path);
+            // A temporary owner has no place to select a part of, and a property
+            // of an implementation has no name behind an interface.
+            if places.is_empty()
+                || path.len() < selection.path.len()
+                || self.forwarding_site.is_some()
+                    && callee.params.first() == Some(&selection.destination)
+                    && !path.is_empty()
+            {
+                contents
+                    .direct
+                    .as_mut()
+                    .expect("normalized storage")
+                    .extend(retained::value_sources(program, input, roots, loans)?);
+                continue;
+            }
             for mut place in places {
-                for property in &selection.path {
+                for property in path {
                     place = place.project(*property);
                 }
                 let mut incoming = self.contents[place.local.0].clone();
@@ -979,7 +1194,7 @@ impl Storage {
     }
 
     pub(super) fn assign(&mut self, target: mir::LocalId, value: &Assignment, owned: bool) {
-        self.contents[target.0] = if owned {
+        self.contents[target.0] = if owned || !self.regions.contains(&target) {
             value.contents.clone()
         } else {
             Contents::default()
@@ -987,8 +1202,17 @@ impl Storage {
         self.selectors[target.0] = value.selectors.clone();
     }
 
+    pub(super) fn hold_payload(&mut self, target: mir::LocalId, contents: Contents) {
+        self.contents[target.0] = contents;
+        self.payloads.insert(target);
+    }
+
     pub(super) fn reset(&mut self, target: mir::LocalId, ty: mir::Type) {
         self.contents[target.0] = Contents::default();
+        self.payloads.remove(&target);
+        // A collection that is replaced no longer holds the elements read.
+        self.elements
+            .retain(|local, element| *local != target && element.collection != target);
         self.selectors[target.0].clear();
         if is_key(ty) {
             self.selectors[target.0].insert(mir::RetainedStorageSelector::Unknown);
@@ -1011,6 +1235,90 @@ impl Storage {
         }
         self.removals
             .retain(|selection| incoming.removals.contains(selection));
+        self.payloads.extend(&incoming.payloads);
+        self.elements.retain(|local, element| {
+            let Some(incoming) = incoming
+                .elements
+                .get(local)
+                .filter(|incoming| incoming.collection == element.collection)
+            else {
+                return false;
+            };
+            element
+                .changed
+                .get_or_insert_default()
+                .extend(incoming.changed.iter().flatten().cloned());
+            true
+        });
+    }
+
+    /// The element that `target` is a copy of once `statement` assigns it.
+    pub(super) fn copied_element(
+        &self,
+        target: mir::LocalId,
+        statement: &mir::Statement,
+    ) -> Option<ElementCopy> {
+        let read = |collection| ElementCopy {
+            collection,
+            changed: Some(HashSet::default()),
+        };
+        match statement {
+            mir::Statement::CoreCollection {
+                collection,
+                operation: mir::CoreCollectionOperation::ValueAt { .. },
+            } => Some(read(*collection)),
+            mir::Statement::AssignLocal { value, .. } => value
+                .copied_element_collection()
+                .map(read)
+                .or_else(|| self.elements.get(&value.direct_place_local()?).cloned())
+                .or_else(|| {
+                    Some(ElementCopy {
+                        collection: self.elements.get(&target)?.collection,
+                        changed: None,
+                    })
+                }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn hold_element(
+        &mut self,
+        target: mir::LocalId,
+        mut element: ElementCopy,
+        sources: &HashSet<Source>,
+    ) {
+        element
+            .changed
+            .get_or_insert_with(|| retained::marked_viewed(sources.clone(), false).collect());
+        self.elements.insert(target, element);
+    }
+
+    /// `incoming` without what `collection` already holds, for a statement that
+    /// writes a copied element back to its position.
+    pub(super) fn written_back(
+        &self,
+        collection: mir::LocalId,
+        value: &mir::Rvalue,
+        mut incoming: Assignment,
+        sources: HashSet<Source>,
+    ) -> Assignment {
+        let Some(element) = value
+            .direct_place_local()
+            .and_then(|local| self.elements.get(&local))
+            .filter(|element| element.collection == collection)
+        else {
+            return incoming;
+        };
+        let changed = retained::marked_viewed(sources, false)
+            .filter(|source| {
+                element
+                    .changed
+                    .as_ref()
+                    .is_none_or(|changed| changed.contains(source))
+            })
+            .collect();
+        incoming.contents = Contents::unpartitioned(changed);
+        incoming
     }
 }
 
@@ -1067,13 +1375,10 @@ impl State {
                             .flatten()
                     }),
             )?,
-            CallInputs {
-                args: if receiver.is_some() { &inputs } else { args },
-                implicit: if receiver.is_some() {
-                    0
-                } else {
-                    parameter_offset
-                },
+            if receiver.is_some() {
+                CallInputs::after(&inputs, 0)
+            } else {
+                CallInputs::after(args, parameter_offset)
             },
             None,
             true,
@@ -1135,7 +1440,7 @@ impl State {
                         };
                         for target in &origin.targets {
                             let callee = function_in(program, *target)?;
-                            let inputs = CallInputs { args, implicit: 1 };
+                            let inputs = CallInputs::after(args, 1);
                             let incoming = self.storage.instantiate_contents(
                                 program,
                                 callee,
@@ -1231,26 +1536,175 @@ impl State {
         }
     }
 
-    /// A region formed in this function keeps nothing itself: the storage it
-    /// views holds the value.
+    /// Stores into `place` itself. A region formed in this function owns
+    /// nothing, but sees what is stored through it.
     fn store_sources(
         &mut self,
         place: Place,
         identity: mir::RetainedStorageIdentity,
         sources: HashSet<Source>,
     ) {
-        if !self.storage.regions.contains(&place.local) {
-            return self.store_owned_sources(place, identity, sources);
+        let sources = if self.storage.regions.contains(&place.local) {
+            retained::region_held(sources)
+        } else {
+            sources
+        };
+        self.store_owned_sources(place, identity, sources);
+    }
+
+    /// Stores behind the region `value`: in the array it views, and in
+    /// everything that holds the region.
+    fn store_through_region(
+        &mut self,
+        program: &mir::Program,
+        value: &mir::Rvalue,
+        identity: &mir::RetainedStorageIdentity,
+        sources: &HashSet<Source>,
+    ) -> Result<(), BackendError> {
+        let Some(array) = byte_regions::kind(value.ty())
+            .filter(|kind| kind.is_writable())
+            .and_then(|kind| kind.array)
+        else {
+            return Ok(());
+        };
+        let (borrowed, mut parents) = match value.direct_place_local() {
+            Some(local) => (self.loans[local.0].clone(), vec![local]),
+            None => (
+                retained::value_sources(program, value, &self.roots, &self.loans)?,
+                Self::value_parents(program, value)?.into_iter().collect(),
+            ),
+        };
+        let mut storage = RegionStorage::default();
+        let mut seen = HashSet::default();
+        while let Some(parent) = parents.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let region = byte_regions::kind(self.storage.signature.types[parent.0]).is_some();
+            for place in &self.roots[parent.0] {
+                if region || self.holds_region(program, place, array)? {
+                    storage.owners.insert(place.clone());
+                }
+            }
+            if region {
+                parents.extend(&self.view_parents[parent.0]);
+            }
         }
-        let viewed = self.loans[place.local.0]
-            .iter()
-            .filter(|source| source.viewed && !source.inherited)
-            .map(|source| source.place.clone())
-            .collect::<HashSet<_>>();
-        for owner in viewed {
-            self.store_owned_sources(owner, identity.clone(), sources.clone());
+        for source in borrowed {
+            if source.inherited {
+                // A store into a parameter that is this region is already part
+                // of the contract.
+                let direct = seen.contains(&source.local)
+                    && byte_regions::kind(self.storage.signature.types[source.local.0])
+                        .is_some_and(|kind| kind.array == Some(array))
+                    && self
+                        .storage
+                        .signature
+                        .borrowed_params
+                        .contains(&source.local);
+                if !direct && self.holds_region(program, &source.place, array)? {
+                    storage.inputs.insert(source.place);
+                }
+            } else if source.writable
+                && (self.place_type(program, &source.place)? == Some(mir::Type::Collection(array))
+                    || self.holds_region(program, &source.place, array)?)
+            {
+                storage.owners.insert(source.place);
+            }
         }
-        self.store_owned_sources(place, identity, retained::region_held(sources));
+        self.store_in_region_storage(storage, identity, sources)
+    }
+
+    /// Stores behind the writable regions that `value` holds at `path`. A call
+    /// does not say which of them a value went through.
+    fn store_through_held_regions(
+        &mut self,
+        program: &mir::Program,
+        value: &mir::Rvalue,
+        path: &[crate::class_layout::PropertyId],
+        identity: &mir::RetainedStorageIdentity,
+        sources: &HashSet<Source>,
+    ) -> Result<(), BackendError> {
+        let held = retained::value_sources(program, value, &self.roots, &self.loans)?;
+        let mut contents = self
+            .storage
+            .value(program, value, &self.roots, &self.loans)?
+            .into_contents(held);
+        contents.project(path);
+        let mut storage = RegionStorage::default();
+        for source in contents.sources() {
+            if self
+                .place_type(program, &source.place)?
+                .is_some_and(|ty| !retained::carries_source(program, ty))
+            {
+                continue;
+            }
+            if source.inherited {
+                storage.inputs.insert(source.place);
+            } else if source.writable {
+                storage.owners.insert(source.place);
+            }
+        }
+        self.store_in_region_storage(storage, identity, sources)
+    }
+
+    fn store_in_region_storage(
+        &mut self,
+        storage: RegionStorage,
+        identity: &mir::RetainedStorageIdentity,
+        sources: &HashSet<Source>,
+    ) -> Result<(), BackendError> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let signature = &self.storage.signature;
+        for input in &storage.inputs {
+            for stores in [&signature.stores, &signature.exceptional_stores] {
+                let declared = stores.iter().any(|store| {
+                    store.through_region
+                        && store.destination == input.local
+                        && input.fields.starts_with(&store.path)
+                        && store.identity == *identity
+                        && sources.iter().all(|source| store_accepts(store, source))
+                });
+                if !declared {
+                    return Err(malformed_mir(
+                        "a store through a caller's region is missing from the contract",
+                    ));
+                }
+            }
+        }
+        for owner in storage.owners {
+            self.store_sources(owner, identity.clone(), sources.clone());
+        }
+        Ok(())
+    }
+
+    /// The type of the value at `place`, unless only its owner is known.
+    fn place_type(
+        &self,
+        program: &mir::Program,
+        place: &Place,
+    ) -> Result<Option<mir::Type>, BackendError> {
+        if place.opaque {
+            return Ok(None);
+        }
+        Ok(Some(match place.fields.last() {
+            Some(field) => property_in(program, field.class, *field)?.ty,
+            None => self.storage.signature.types[place.local.0],
+        }))
+    }
+
+    /// Whether the value at `place` can hold a writable region over `array`.
+    fn holds_region(
+        &self,
+        program: &mir::Program,
+        place: &Place,
+        array: mir::CollectionTypeId,
+    ) -> Result<bool, BackendError> {
+        Ok(self
+            .place_type(program, place)?
+            .is_none_or(|ty| type_holds_region(program, ty, array)))
     }
 
     fn store_owned_sources(
@@ -1260,6 +1714,11 @@ impl State {
         sources: HashSet<Source>,
     ) {
         let sources = retained::marked_viewed(sources, false).collect::<HashSet<_>>();
+        if let Some(element) = self.storage.elements.get_mut(&place.local) {
+            if let Some(changed) = &mut element.changed {
+                changed.extend(sources.iter().cloned());
+            }
+        }
         let contents = &mut self.storage.contents[place.local.0];
         contents
             .direct
@@ -1287,11 +1746,26 @@ impl State {
         collection: mir::LocalId,
         origin: Option<Span>,
         incoming: Assignment,
+        program: &mir::Program,
         function: &mir::Function,
     ) -> Result<(), BackendError> {
         let sources = incoming.sources();
         if sources.is_empty() {
             return Ok(());
+        }
+        if let (Some(kind), Some(origin)) =
+            (byte_regions::kind(function.locals[collection.0].ty), origin)
+        {
+            let region = mir::Rvalue::Region(mir::RegionExpression::Local {
+                kind,
+                local: collection,
+                transfer: false,
+            });
+            let identity = mir::RetainedStorageIdentity {
+                origin,
+                callers: Vec::new(),
+            };
+            self.store_through_region(program, &region, &identity, &sources)?;
         }
         for place in self.roots[collection.0].clone() {
             if let Some(origin) = origin {
@@ -1325,6 +1799,9 @@ impl State {
         place: &Place,
         selectors: &HashSet<mir::RetainedStorageSelector>,
     ) -> HashSet<Source> {
+        // An element read before this can be the only one left to hold what it
+        // borrows.
+        self.storage.elements.clear();
         let contents = &mut self.storage.contents[place.local.0];
         let sources = contents.remove(&place.fields, selectors, &self.loans[place.local.0]);
         if contents.direct.is_some() {
@@ -1462,7 +1939,7 @@ impl State {
             return self.dispatch_storage_call(
                 program,
                 retained::possible_callees(program, *constructor, None)?,
-                CallInputs { args, implicit: 1 },
+                CallInputs::after(args, 1),
                 None,
                 *success == target,
                 *span,
@@ -1560,15 +2037,17 @@ impl State {
                 &self.roots,
                 &self.loans,
             )?;
+            let identity = self.storage.call_identity(&store.identity, span);
+            if store.through_region {
+                self.store_through_held_regions(program, input, &store.path, &identity, &sources)?;
+                continue;
+            }
+            self.store_through_region(program, input, &identity, &sources)?;
             for mut place in retained::source_roots(program, input, &self.roots)? {
                 for property in &store.path {
                     place = place.project(*property);
                 }
-                self.store_sources(
-                    place,
-                    self.storage.call_identity(&store.identity, span),
-                    sources.clone(),
-                );
+                self.store_sources(place, identity.clone(), sources.clone());
             }
         }
         self.apply_call_removals(
@@ -1722,7 +2201,8 @@ impl State {
             for member in &self.storage.contents[parameter.0].members {
                 let store = declared.and_then(|stores| {
                     stores.iter().find(|store| {
-                        store.destination == *parameter
+                        !store.through_region
+                            && store.destination == *parameter
                             && store.path == member.path
                             && store.identity == member.identity
                     })
@@ -1730,15 +2210,7 @@ impl State {
                 if member.sources.iter().any(|source| {
                     !function.params.contains(&source.local)
                         || (!source.inherited && function.locals[source.local.0].owned)
-                        || store.is_none_or(|store| {
-                            !store.sources.iter().any(|declared| {
-                                declared.local == source.local
-                                    && declared.inherited == source.inherited
-                                    && source.place.fields.starts_with(&declared.owned_path)
-                                    && (!source.writable || declared.writable)
-                                    && declared.lifetime.accepts(source.lifetime)
-                            })
-                        })
+                        || store.is_none_or(|store| !store_accepts(store, source))
                 }) {
                     return Err(malformed_mir(
                         "stored owner loses or outlives a retained input source",
@@ -1890,7 +2362,7 @@ fn map_call_sources(
             )?
         };
         for mut incoming in incoming {
-            for property in &source.owned_path {
+            for property in inputs.owned_path(program, callee, source.local, &source.owned_path) {
                 incoming.place = incoming.place.project(*property);
             }
             incoming.contract.owned_path = incoming.place.fields.clone();
@@ -1963,6 +2435,36 @@ fn is_key(ty: mir::Type) -> bool {
     )
 }
 
+/// Whether the contract of `store` covers `source`.
+fn store_accepts(store: &mir::RetainedStore, source: &Source) -> bool {
+    store.sources.iter().any(|declared| {
+        declared.local == source.local
+            && declared.inherited == source.inherited
+            && source.place.fields.starts_with(&declared.owned_path)
+            && (!source.writable || declared.writable)
+            && declared.lifetime.accepts(source.lifetime)
+    })
+}
+
+/// Whether a value of type `ty` can hold a writable region over `array`.
+fn type_holds_region(program: &mir::Program, ty: mir::Type, array: mir::CollectionTypeId) -> bool {
+    let holds = |ty| type_holds_region(program, ty, array);
+    let elements = |collection: mir::CollectionTypeId| &program.collection_types[collection.0];
+    match ty {
+        mir::Type::Region(kind) | mir::Type::NullableRegion(kind) => {
+            (kind.is_writable() && kind.array == Some(array))
+                || kind
+                    .array
+                    .is_some_and(|viewed| holds(elements(viewed).value))
+        }
+        mir::Type::Collection(collection) | mir::Type::NullableCollection(collection) => {
+            let collection = elements(collection);
+            collection.key.is_some_and(holds) || holds(collection.value)
+        }
+        other => retained::carries_source(program, other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1983,6 +2485,11 @@ mod tests {
                 removals: HashSet::default(),
                 forwarding_site: None,
                 regions: HashSet::default(),
+                writable: HashSet::default(),
+                carriers: HashSet::default(),
+                signature: Default::default(),
+                payloads: HashSet::default(),
+                elements: HashMap::default(),
             },
         }
     }
@@ -2218,7 +2725,7 @@ mod guard_tests {
                             &program,
                             &callee,
                             operation,
-                            CallInputs { args, implicit },
+                            CallInputs::after(args, implicit),
                             None,
                             *span,
                         )
