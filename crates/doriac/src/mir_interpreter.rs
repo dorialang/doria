@@ -4500,19 +4500,16 @@ impl<'a> Interpreter<'a> {
                         let old = std::mem::replace(&mut current.entries_mut()[position].1, value);
                         self.queue_value_drops(old)?;
                     }
-                    Err(_) if keyed => {
-                        self.collection_local(collection)?
-                            .entries_mut()
-                            .push((Some(index), value));
+                    Err(_) if keyed && !positional => {
+                        let collection = self.collection_local(collection)?;
+                        collection.entries_mut().push((Some(index), value));
+                        // Only a new key can change the order.
+                        let definition = &self.program.collection_types[collection.ty.0];
+                        if definition.kind == mir::CollectionKind::SortedDictionary {
+                            order_collection_entries(definition, &mut collection.entries_mut())?;
+                        }
                     }
                     Err(error) => return self.collection_access_panic_step(error),
-                }
-                let collection = self.collection_local(collection)?;
-                if self.program.collection_types[collection.ty.0].kind
-                    == mir::CollectionKind::SortedDictionary
-                {
-                    let definition = &self.program.collection_types[collection.ty.0];
-                    order_collection_entries(definition, &mut collection.entries_mut())?;
                 }
             }
             EvaluationTask::CollectionHas {

@@ -217,35 +217,22 @@ fn lower_foreach_in_scope(
     context: &mut LoweringContext<'_>,
 ) -> DiagnosticResult<()> {
     let span = foreach.span;
-    let mut source = None;
+    let value = lower_loop_source(context, |context| {
+        materialize_nested_collection_places(&foreach.iterable, false, context)?;
+        let ty = context.expression_type(&foreach.iterable)?;
+        lower_rvalue_as_borrowed(&foreach.iterable, ty, context)
+    })?;
+    let source = loop_local(value, false, context);
     let mut cursor = None;
     let mut calls = Vec::new();
     lower_with_statement_temporaries(context, |context| {
-        materialize_nested_collection_places(&foreach.iterable, false, context)?;
-        let ty = context.expression_type(&foreach.iterable)?;
-        let value = lower_rvalue_as_borrowed(&foreach.iterable, ty, context)?;
-        let source_owners = std::mem::take(
-            &mut context
-                .statement_owned_locals
-                .last_mut()
-                .expect("source temporaries")
-                .drops,
-        );
-        context
-            .scope_owned_locals
-            .last_mut()
-            .expect("loop scope")
-            .extend(source_owners);
-        let local = loop_local(value, false, context);
-        source = Some(local);
-        let (value, plan) = invoke(IterationOperation::Acquire, local, span, context)?;
+        let (value, plan) = invoke(IterationOperation::Acquire, source, span, context)?;
         calls.push(plan);
         let value =
             value.ok_or_else(|| vec![unsupported(span, "iterator acquisition returned void")])?;
         cursor = Some(loop_local(value, true, context));
         Ok(())
     })?;
-    let source = source.expect("evaluated source");
     let cursor = cursor.expect("acquired iterator");
     let header = context.create_block();
     let body = context.create_block();

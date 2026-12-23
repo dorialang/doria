@@ -1107,16 +1107,31 @@ impl Checker<'_> {
         let source = Value::Expression(assignment.value.span());
         graph.flow(source, Value::Expression(assignment.target.span()));
         if let Expr::Index {
-            collection, index, ..
+            collection: stored,
+            index,
+            ..
         } = Self::ungroup_expr(&assignment.target)
         {
-            let collection = Value::Expression(collection.span());
+            let collection = Value::Expression(stored.span());
             graph.packed_fields.insert((
                 source,
                 collection,
                 StoredField::Element(literal_collection_key(index)),
             ));
             graph.flow(source, collection);
+            let stores_key = assignment.op == crate::ast::AssignOp::Assign
+                && self
+                    .expression_types
+                    .get(&stored.span())
+                    .and_then(CollectionFamily::from_resolved)
+                    == Some(CollectionFamily::Dictionary);
+            if stores_key {
+                let key = Value::Expression(index.span());
+                graph
+                    .packed_fields
+                    .insert((key, collection, StoredField::Element(None)));
+                graph.flow(key, collection);
+            }
         }
         if let Some(setter) = self
             .property_accessor_calls
