@@ -12204,6 +12204,14 @@ impl<'program> Checker<'program> {
         }
     }
 
+    /// The type of a present value: `T` for `?T`, and any other type itself.
+    fn present_type(&self, ty: TypeId) -> TypeId {
+        match self.types.kind(ty) {
+            TypeKind::Nullable(inner) => *inner,
+            _ => ty,
+        }
+    }
+
     fn record_collection_construction_type(&mut self, expr: &Expr, expected: TypeId) {
         if let Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } = expr {
             self.record_collection_construction_type(expr, expected);
@@ -12214,10 +12222,7 @@ impl<'program> Checker<'program> {
         {
             return;
         }
-        let expected = match self.types.kind(expected) {
-            TypeKind::Nullable(inner) => *inner,
-            _ => expected,
-        };
+        let expected = self.present_type(expected);
         if matches!(
             self.types.kind(expected),
             TypeKind::TypedArray(_)
@@ -23597,7 +23602,7 @@ impl<'program> Checker<'program> {
         self.complete_generic_call_from_expected(value_expr, target);
 
         if matches!(value_expr, Expr::Array { .. }) {
-            let constructor = match self.types.kind(target) {
+            let constructor = match self.types.kind(self.present_type(target)) {
                 TypeKind::SortedDictionary(_, _) => Some("SortedDictionary::from"),
                 TypeKind::SortedSet(_) => Some("SortedSet::from"),
                 TypeKind::PriorityQueue(_) => Some("PriorityQueue::from"),
@@ -23739,9 +23744,18 @@ impl<'program> Checker<'program> {
             return fits;
         }
 
-        match value_expr {
+        // A construction form may take its element types from the target. Any
+        // other value, and any form that takes nothing from it, is assignable
+        // by its own type.
+        let fits_from_context = match value_expr {
             Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
-                self.is_expr_assignable_impl(target, expr, scopes, method_context, false)
+                return self.is_expr_assignable_impl(target, expr, scopes, method_context, false);
+            }
+            Expr::Array { elements, .. } => {
+                return self.is_array_literal_assignable(target, elements, scopes, method_context);
+            }
+            Expr::ArrayRepeat { value, .. } => {
+                return self.is_repeat_literal_assignable(target, value, scopes, method_context);
             }
             Expr::New { shared: true, .. } => self.is_contextual_shared_construction_assignable(
                 target,
@@ -23761,17 +23775,13 @@ impl<'program> Checker<'program> {
                 scopes,
                 method_context,
             ),
-            Expr::Array { elements, .. } => {
-                self.is_array_literal_assignable(target, elements, scopes, method_context)
-            }
-            Expr::ArrayRepeat { value, .. } => {
-                self.is_repeat_literal_assignable(target, value, scopes, method_context)
-            }
-            _ => {
-                let value = self.infer_expr_type(value_expr, scopes, method_context);
-                self.is_assignable(target, value)
-            }
+            _ => false,
+        };
+        if fits_from_context {
+            return true;
         }
+        let value = self.infer_expr_type(value_expr, scopes, method_context);
+        self.is_assignable(target, value)
     }
 
     fn is_contextual_shared_construction_assignable(
@@ -23781,10 +23791,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> bool {
-        let target = match self.types.kind(target).clone() {
-            TypeKind::Nullable(inner) => inner,
-            _ => target,
-        };
+        let target = self.present_type(target);
         let TypeKind::SharedHandle(SharedHandleKind::SharedReference, target_payload) =
             self.types.kind(target).clone()
         else {
@@ -23813,10 +23820,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> bool {
-        let target = match self.types.kind(target) {
-            TypeKind::Nullable(inner) => *inner,
-            _ => target,
-        };
+        let target = self.present_type(target);
         let Some(class_name) = self.static_qualifier_class_name(qualifier, method_context) else {
             return false;
         };
@@ -23837,10 +23841,7 @@ impl<'program> Checker<'program> {
     }
 
     fn contextualize_scalar_literals(&mut self, target: TypeId, value_expr: &Expr) -> Option<bool> {
-        let target = match *self.types.kind(target) {
-            TypeKind::Nullable(inner) => inner,
-            _ => target,
-        };
+        let target = self.present_type(target);
         match *self.types.kind(target) {
             TypeKind::Integer(integer) => {
                 if let Some(fits) = self.check_contextual_integer_literal(value_expr, integer) {
@@ -23861,6 +23862,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> bool {
+        let target = self.present_type(target);
         let target_kind = self.types.kind(target).clone();
 
         match target_kind {
@@ -24053,6 +24055,7 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> bool {
+        let target = self.present_type(target);
         match self.types.kind(target).clone() {
             TypeKind::Mixed | TypeKind::Unknown => true,
             TypeKind::TypedArray(element) | TypeKind::List(element) => {
@@ -24076,6 +24079,7 @@ impl<'program> Checker<'program> {
         method_context: Option<&MethodContext>,
         destination: AssignmentDestination,
     ) -> bool {
+        let target = self.present_type(target);
         match self.types.kind(target).clone() {
             TypeKind::Set(_) | TypeKind::Dictionary(_, _) => {
                 self.diagnostics.push(

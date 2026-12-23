@@ -1,0 +1,60 @@
+class Money
+{
+    function __construct(int $cents) {}
+
+    static function from(int $euros): Money
+    {
+        return new Money($euros * 100);
+    }
+}
+
+function total(Money[] $prices): int
+{
+    let writable $total = 0;
+    foreach ($prices as Money $price) {
+        $total += $price->cents;
+    }
+    return $total;
+}
+
+function sum(int32[] $sizes): int
+{
+    let writable $total = 0;
+    foreach ($sizes as int32 $size) {
+        $total += Int::from($size);
+    }
+    return $total;
+}
+
+function main(): void
+{
+    Money[] $prices = [Money::from(2), Money::from(3)];
+    echo "{total($prices)}\n";
+    echo "{total([Money::from(4)])}\n";
+    int32[] $sizes = [Int32::from(20), 3, Int32::from(5)];
+    echo "{sum($sizes)}\n";
+    int32[] $same = [Int32::from(7); 3];
+    echo "{sum($same)}\n";
+    List<int32> $list = [Int32::from(1), 2];
+    echo "{$list->count}\n";
+    Dictionary<string, Money> $named = ["coffee" => Money::from(5)];
+    echo "{$named["coffee"]->cents}\n";
+    List<?int32> $maybe = [Int32::from(9), null];
+    echo "{$maybe->count}\n";
+    List<mixed> $mixed = [Money::from(1), Int32::from(2)];
+    echo "{$mixed->count}\n";
+    List<Set<int32>> $sets = [Set::from([Int32::from(1), 1, 2])];
+    echo "{$sets[0]->count}\n";
+    int32[][] $rows = [[Int32::from(1)], [Int32::from(2), Int32::from(3)]];
+    echo "{$rows[1]->length}\n";
+    ?int32[] $perhaps = [Int32::from(4), 5];
+    if ($perhaps != null) {
+        echo "{sum($perhaps)}\n";
+    }
+    ?int[] $zeros = [0; 4];
+    if ($zeros != null) {
+        echo "{$zeros->length}\n";
+    }
+    List<int[]> $grid = [[1, 2], [3; 5]];
+    echo "{$grid[1]->length}\n";
+}
