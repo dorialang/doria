@@ -6128,6 +6128,31 @@ fn lower_with_statement_temporaries(
     result
 }
 
+/// Lowers what a loop walks. The temporaries it needs belong to the loop's
+/// scope, since the loop may walk what one of them owns, so they are
+/// released on every way out of the loop.
+fn lower_loop_source<T>(
+    context: &mut LoweringContext,
+    lower: impl FnOnce(&mut LoweringContext) -> DiagnosticResult<T>,
+) -> DiagnosticResult<T> {
+    context.begin_statement_temporaries();
+    let result = lower(context);
+    let owners = std::mem::take(
+        &mut context
+            .statement_owned_locals
+            .last_mut()
+            .expect("the loop source's temporaries")
+            .drops,
+    );
+    context
+        .scope_owned_locals
+        .last_mut()
+        .expect("the loop's scope")
+        .extend(owners);
+    context.finish_statement_temporaries(result.is_ok());
+    result
+}
+
 fn lower_with_statement_temporaries_at(
     context: &mut LoweringContext,
     span: Span,
@@ -8984,44 +9009,52 @@ fn lower_foreach_statement(
     // walks is a writable place, exactly as for an indexed write. Checking
     // already proved the source may be written.
     let writable = foreach.value_binding.writable;
-    materialize_nested_collection_places(collection_expr, writable, context)?;
-    if writable {
-        materialize_collection_place(collection_expr, true, context)?;
-    }
-    let (collection, collection_type) = match lower_collection_local(collection_expr, context) {
-        Ok(place) => place,
-        Err(_) => {
-            let mir::Type::Collection(collection_type) =
-                context.expression_type(collection_expr)?
-            else {
-                return Err(vec![unsupported(
-                    collection_expr.span(),
-                    "foreach iterable is not a collection",
-                )]);
-            };
-            let borrowed = collection_place_is_borrowed(collection_expr, context);
-            let value =
-                lower_collection_expression(collection_expr, collection_type, !borrowed, context)?;
-            let local = if borrowed {
-                context.declare_borrowed_temp(mir::Type::Collection(collection_type), writable)
-            } else {
-                context.declare_owned_temp(mir::Type::Collection(collection_type))
-            };
-            context.push_statement(mir::Statement::AssignLocal {
-                target: local,
-                value: mir::Rvalue::Collection(value),
-            });
-            (local, collection_type)
+    let source = lower_loop_source(context, |context| {
+        materialize_nested_collection_places(collection_expr, writable, context)?;
+        if writable {
+            materialize_collection_place(collection_expr, true, context)?;
         }
-    };
-    let result = lower_collection_foreach_in_scope(
-        foreach,
-        collection,
-        collection_type,
-        projection,
-        return_type,
-        context,
-    );
+        match lower_collection_local(collection_expr, context) {
+            Ok(place) => Ok(place),
+            Err(_) => {
+                let mir::Type::Collection(collection_type) =
+                    context.expression_type(collection_expr)?
+                else {
+                    return Err(vec![unsupported(
+                        collection_expr.span(),
+                        "foreach iterable is not a collection",
+                    )]);
+                };
+                let borrowed = collection_place_is_borrowed(collection_expr, context);
+                let value = lower_collection_expression(
+                    collection_expr,
+                    collection_type,
+                    !borrowed,
+                    context,
+                )?;
+                let local = if borrowed {
+                    context.declare_borrowed_temp(mir::Type::Collection(collection_type), writable)
+                } else {
+                    context.declare_owned_temp(mir::Type::Collection(collection_type))
+                };
+                context.push_statement(mir::Statement::AssignLocal {
+                    target: local,
+                    value: mir::Rvalue::Collection(value),
+                });
+                Ok((local, collection_type))
+            }
+        }
+    });
+    let result = source.and_then(|(collection, collection_type)| {
+        lower_collection_foreach_in_scope(
+            foreach,
+            collection,
+            collection_type,
+            projection,
+            return_type,
+            context,
+        )
+    });
     context.pop_scope();
     result
 }
@@ -9357,8 +9390,10 @@ fn lower_region_foreach_in_scope(
     let writable = foreach.value_binding.writable;
     // As for a collection, a writable binding makes every place on the way to
     // the region writable.
-    materialize_nested_collection_places(&foreach.iterable, writable, context)?;
-    let region = byte_region::local(&foreach.iterable, writable, context)?;
+    let region = lower_loop_source(context, |context| {
+        materialize_nested_collection_places(&foreach.iterable, writable, context)?;
+        byte_region::local(&foreach.iterable, writable, context)
+    })?;
     let index_type = IntegerType::Int64;
     let index_local = context.declare_temp(true, index_type);
     context.push_statement(mir::Statement::AssignLocal {
@@ -10069,25 +10104,28 @@ fn lower_range_foreach_in_scope(
         )]);
     }
 
-    let start_value = lower_integer_expression(start, context)?;
-    ensure_expression_type(&start_value, integer_type, start.span())?;
-    // The walk's position, which starts at the range's start, and the
-    // range's end are named for their roles, so readable output names them
-    // too.
-    let current_local = context.declare_role_temp("range_position", integer_type);
-    context.push_statement(mir::Statement::AssignLocal {
-        target: current_local,
-        value: mir::Rvalue::Value(mir::ValueExpression::Integer(start_value)),
-    });
+    let (current_local, end_local) = lower_loop_source(context, |context| {
+        let start_value = lower_integer_expression(start, context)?;
+        ensure_expression_type(&start_value, integer_type, start.span())?;
+        // The walk's position, which starts at the range's start, and the
+        // range's end are named for their roles, so readable output names
+        // them too.
+        let current_local = context.declare_role_temp("range_position", integer_type);
+        context.push_statement(mir::Statement::AssignLocal {
+            target: current_local,
+            value: mir::Rvalue::Value(mir::ValueExpression::Integer(start_value)),
+        });
 
-    let end_value = lower_integer_expression(end, context)?;
-    ensure_expression_type(&end_value, integer_type, end.span())?;
-    let end_local = context.declare_role_temp("range_end", integer_type);
-    context.locals[end_local.0].writable = false;
-    context.push_statement(mir::Statement::AssignLocal {
-        target: end_local,
-        value: mir::Rvalue::Value(mir::ValueExpression::Integer(end_value)),
-    });
+        let end_value = lower_integer_expression(end, context)?;
+        ensure_expression_type(&end_value, integer_type, end.span())?;
+        let end_local = context.declare_role_temp("range_end", integer_type);
+        context.locals[end_local.0].writable = false;
+        context.push_statement(mir::Statement::AssignLocal {
+            target: end_local,
+            value: mir::Rvalue::Value(mir::ValueExpression::Integer(end_value)),
+        });
+        Ok((current_local, end_local))
+    })?;
 
     let header_block = context.create_block();
     let body_block = context.create_block();
@@ -13186,6 +13224,14 @@ enum ScalarPlace {
         index: mir::Rvalue,
         index_span: Span,
     },
+    /// The value at `position`, where looking up a key through its own
+    /// `hash`, `equals` or `compareTo` found it. `current` is that value.
+    CollectionPosition {
+        collection: mir::LocalId,
+        position: mir::LocalId,
+        current: mir::LocalId,
+        index_span: Span,
+    },
 }
 
 impl ScalarPlace {
@@ -13222,6 +13268,7 @@ impl ScalarPlace {
                 index: Box::new(index.clone()),
                 remove: false,
             },
+            Self::CollectionPosition { current, .. } => mir::Operand::Local(*current),
         }
     }
 
@@ -13288,6 +13335,18 @@ impl ScalarPlace {
                 positional: false,
                 collection,
                 index,
+                value: mir::Rvalue::Value(value),
+            },
+            Self::CollectionPosition {
+                collection,
+                position,
+                index_span,
+                ..
+            } => mir::Statement::AssignCollectionIndex {
+                index_span,
+                positional: true,
+                collection,
+                index: collection_offset_rvalue(position),
                 value: mir::Rvalue::Value(value),
             },
         }
@@ -13424,6 +13483,21 @@ fn lower_scalar_place(
                 .unwrap_or(mir::Type::Scalar(mir::ScalarType::Integer(
                     IntegerType::Int64,
                 )));
+            if info.key.is_some() && info.uses_core_operations() {
+                // Reading and writing back one place looks its key up once,
+                // and only borrows it: the entry keeps the key it has.
+                let (position, current) =
+                    core_collection::existing(collection, &info, index, *span, context)?;
+                return Ok((
+                    ScalarPlace::CollectionPosition {
+                        collection,
+                        position,
+                        current,
+                        index_span: *span,
+                    },
+                    scalar,
+                ));
+            }
             // A mutation borrows one evaluated place through its read and write.
             // Snapshot its index even when it is currently a local: evaluating
             // the right-hand side may change the source used to select it.

@@ -12,6 +12,15 @@ use crate::types::ResolvedType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValueId(pub usize);
 
+/// What a value stored in a collection becomes there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StoredElement {
+    Key,
+    /// A set's element, which is its own key.
+    Member,
+    Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum CollectionKey {
     Integer(i128),
@@ -397,6 +406,38 @@ impl super::Checker<'_> {
             .get_by_canonical(binding)
             .map_or(scopes.lexical_depth(), |(_, binding)| binding.scope_depth);
         scopes.1.put(Slot::Binding(binding), values, depth);
+    }
+
+    /// Records that `collection` now owns `values`, what `expression` left.
+    pub(super) fn cleanup_store_element(
+        &mut self,
+        collection: &crate::ast::Expr,
+        expression: &crate::ast::Expr,
+        element: StoredElement,
+        values: HashSet<ValueId>,
+        roots: &HashSet<ValueId>,
+        site: Span,
+    ) {
+        self.cleanup_analysis
+            .value_flows
+            .insert((expression.span(), collection.span()));
+        self.cleanup_analysis.source_flows.insert((
+            Source::Expression(expression.span()),
+            Source::CollectionElement {
+                collection: collection.span(),
+                key: element == StoredElement::Key,
+            },
+        ));
+        for root in roots {
+            if let Some(value) = self.cleanup_analysis.values.get_mut(root) {
+                value.contents.extend(&values);
+            }
+        }
+        if element != StoredElement::Value {
+            // An equal key or member already there is kept, and the newly
+            // supplied owner is dropped. These are conditional releases.
+            self.cleanup_release(site, values, Cause::Replacement);
+        }
     }
 
     pub(super) fn cleanup_store_place(

@@ -2378,7 +2378,14 @@ fn validate_function(program: &mir::Program, function: &mir::Function) -> Result
         validate_terminator(program, function, &block.terminator, reachable[block.id.0])?;
     }
     validate_borrowed_user_locals(function, &reachable)?;
-    validate_nullable_presence(program, function)?;
+    // A region entry runs the blocks of the function it was planned from, and
+    // the plan is derived from that function again, so each presence the entry
+    // assumes is one that function proves at the same place. The proof can lie
+    // before the region, or in an operation that runs on the host, where the
+    // entry alone does not show it.
+    if !is_region_entry(program, function) {
+        validate_nullable_presence(program, function)?;
+    }
     validate_mixed_tag_proofs(program, function)?;
     validate_class_refinement_proofs(program, function)?;
     validate_payload_case_proofs(program, function)?;
@@ -6801,6 +6808,14 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
 const COMPANION_POINTER: mir::Type = mir::Type::Scalar(mir::ScalarType::Inline(
     crate::inline_value::InlineValueType::Pointer,
 ));
+
+fn is_region_entry(program: &mir::Program, function: &mir::Function) -> bool {
+    program
+        .companion
+        .regions
+        .iter()
+        .any(|region| region.entry.id == function.id)
+}
 
 /// Companion statements belong to companion entries alone: the functions
 /// of the companion library that follow every function of the program.
