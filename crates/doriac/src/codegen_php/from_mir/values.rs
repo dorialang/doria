@@ -1045,6 +1045,18 @@ impl Walk<'_, '_> {
             (mir::StringIntrinsicKind::FromBytes, [bytes]) => {
                 Ok(format!("{}->__doriaUtf8String()", self.rvalue(bytes)?))
             }
+            (mir::StringIntrinsicKind::TextAt, [bytes, start, length]) => Ok(format!(
+                "{}->__doriaUtf8String({}, {})",
+                self.rvalue(bytes)?,
+                self.rvalue(start)?,
+                self.rvalue(length)?
+            )),
+            (mir::StringIntrinsicKind::LineEnd, [bytes, start, end]) => Ok(format!(
+                "{}->__doriaLineEnd({}, {})",
+                self.rvalue(bytes)?,
+                self.rvalue(start)?,
+                self.rvalue(end)?
+            )),
             // A test assertion's failure text (`from_mir::assertions`).
             (kind, args) => {
                 let function = match kind {
@@ -1104,6 +1116,8 @@ impl Walk<'_, '_> {
             call.kind,
             Kind::Hash
                 | Kind::FromBytes
+                | Kind::TextAt
+                | Kind::LineEnd
                 | Kind::AssertionQuote
                 | Kind::AssertionDifference
                 | Kind::AssertionBytesDifference

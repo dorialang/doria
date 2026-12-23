@@ -16517,6 +16517,9 @@ fn string_intrinsic_signature(
                 vec![None, None, None],
                 string,
             ),
+            Kind::TextAt | Kind::LineEnd => {
+                unreachable!("the line readers lower these over their own parameters")
+            }
             Kind::AssertionQuote => (vec![string], vec!["text"], vec![None], string),
             Kind::AssertionDifference => (
                 vec![string, string, int],
@@ -16604,19 +16607,25 @@ fn lower_text_intrinsic(
         span,
         argument_spans: vec![span; params.len()],
     };
+    let int_call = |types: &[mir::Type]| {
+        mir::Rvalue::Value(mir::ValueExpression::Integer(mir::IntegerExpression::Use {
+            ty: IntegerType::Int64,
+            operand: mir::Operand::StringIntrinsic(Box::new(call(int, types))),
+        }))
+    };
     let value = match intrinsic {
-        TextFunction::GraphemeBoundaryAfter => {
-            mir::Rvalue::Value(mir::ValueExpression::Integer(mir::IntegerExpression::Use {
-                ty: IntegerType::Int64,
-                operand: mir::Operand::StringIntrinsic(Box::new(call(
-                    int,
-                    &[mir::Type::String, int],
-                ))),
-            }))
-        }
+        TextFunction::GraphemeBoundaryAfter => int_call(&[mir::Type::String, int]),
+        TextFunction::LineEnd => int_call(&[context.local_type(params[0]), int, int]),
         TextFunction::TextBetween => mir::Rvalue::String(mir::StringExpression::Intrinsic(
             Box::new(call(mir::Type::String, &[mir::Type::String, int, int])),
         )),
+        TextFunction::TextAt => {
+            let bytes = context.local_type(params[0]);
+            mir::Rvalue::NullableString(mir::NullableStringExpression::Intrinsic(Box::new(call(
+                mir::Type::NullableString,
+                &[bytes, int, int],
+            ))))
+        }
     };
     context.cleanup_scopes_from(0);
     context.terminate_current(mir::Terminator::Return(value));

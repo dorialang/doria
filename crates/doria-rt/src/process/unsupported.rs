@@ -35,9 +35,9 @@ pub(super) unsafe fn kill(process: &mut Process) -> Result<(), Failure> {
 }
 
 pub(super) unsafe fn drain(
+    _: *const DrStackFrameV3,
     _: [Option<NativeHandle>; 2],
-    _: &mut dyn FnMut(&[u8]),
-    _: &mut dyn FnMut(&[u8]),
+    _: &mut [super::Capture; 2],
 ) -> Result<(), (usize, Failure)> {
     Ok(())
 }

@@ -16167,6 +16167,21 @@ impl<'a> Interpreter<'a> {
                 };
                 self.push_scalar(mir::ScalarValue::Integer(value))?;
             }
+            Kind::LineEnd => {
+                let start = local_int(&arguments, 1)?;
+                let end = local_int(&arguments, 2)?;
+                let bytes = collection_byte_range(
+                    local_collection(&arguments, 0)?,
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX),
+                )?;
+                let length = doria_unicode::find_byte(&bytes, b'\n').unwrap_or(bytes.len());
+                let place = i128::from(start) + length as i128;
+                self.push_scalar(mir::ScalarValue::Integer(
+                    IntegerValue::from_i128(IntegerType::Int64, place)
+                        .ok_or_else(|| InterpreterError::new("line end is outside int range"))?,
+                ))?;
+            }
             Kind::TextBetween => {
                 let text = local_string(&arguments, 0)?;
                 let part = match (
@@ -16261,8 +16276,17 @@ impl<'a> Interpreter<'a> {
                 }
                 self.push_string(unsafe { String::from_utf8_unchecked(output) })?;
             }
-            Kind::FromBytes => {
-                let bytes = collection_bytes(local_collection(&arguments, 0)?)?;
+            Kind::FromBytes | Kind::TextAt => {
+                let buffer = local_collection(&arguments, 0)?;
+                let (start, length) = if kind == Kind::FromBytes {
+                    (0, buffer.entries().len())
+                } else {
+                    (
+                        usize::try_from(local_int(&arguments, 1)?).unwrap_or(usize::MAX),
+                        usize::try_from(local_int(&arguments, 2)?).unwrap_or(usize::MAX),
+                    )
+                };
+                let bytes = collection_byte_range(buffer, start, length)?;
                 match String::from_utf8(bytes) {
                     Ok(value) => self.push_nullable_string(Some(value.into()))?,
                     Err(_) => self.push_nullable_string(None)?,
@@ -18856,9 +18880,21 @@ fn collection_result_id(ty: mir::Type) -> Result<mir::CollectionTypeId, Interpre
 }
 
 fn collection_bytes(collection: &CollectionValue) -> Result<Vec<u8>, InterpreterError> {
-    collection
-        .entries()
-        .iter()
+    let length = collection.entries().len();
+    collection_byte_range(collection, 0, length)
+}
+
+fn collection_byte_range(
+    collection: &CollectionValue,
+    start: usize,
+    length: usize,
+) -> Result<Vec<u8>, InterpreterError> {
+    let entries = collection.entries();
+    let part = start
+        .checked_add(length)
+        .and_then(|end| entries.get(start..end))
+        .ok_or_else(|| InterpreterError::new("MIR byte range lies outside its buffer"))?;
+    part.iter()
         .map(|(_, value)| match value {
             LocalValue::Scalar(mir::ScalarValue::Integer(value))
                 if value.ty == IntegerType::UInt8 =>

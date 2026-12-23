@@ -3,7 +3,7 @@
 //! and deadline waits through kqueue (macOS) or a pidfd (Linux).
 use core::{ffi::c_char, ptr};
 
-use super::Request;
+use super::{Capture, Request, READ_SPACE};
 use crate::native_handle::{NativeHandle, OwnedHandle};
 use crate::platform_io::{last_failure, Failure};
 use crate::DrStackFrameV3;
@@ -172,18 +172,17 @@ pub(super) unsafe fn kill(process: &mut Process) -> Result<(), Failure> {
 
 /// Reads both outputs to their end, whichever is ready first, so neither
 /// pipe can fill and stall the child. Each sink receives its stream's chunks.
-pub(super) unsafe fn drain<'a>(
+pub(super) unsafe fn drain(
+    frame: *const DrStackFrameV3,
     handles: [Option<NativeHandle>; 2],
-    output: &'a mut dyn FnMut(&[u8]),
-    errors: &'a mut dyn FnMut(&[u8]),
+    captures: &mut [Capture; 2],
 ) -> Result<(), (usize, Failure)> {
-    let sinks = [output, errors];
     let mut descriptors = handles.map(|handle| libc::pollfd {
         fd: handle.unwrap_or(-1),
         events: libc::POLLIN,
         revents: 0,
     });
-    let mut chunk = [0u8; 16384];
+    let mut scratch = [0u8; READ_SPACE];
     while descriptors.iter().any(|descriptor| descriptor.fd >= 0) {
         if libc::poll(descriptors.as_mut_ptr(), 2, -1) < 0 {
             let failure = last_failure();
@@ -197,9 +196,10 @@ pub(super) unsafe fn drain<'a>(
             if descriptor.fd < 0 || descriptor.revents == 0 {
                 continue;
             }
-            let count = libc::read(descriptor.fd, chunk.as_mut_ptr().cast(), chunk.len());
+            let (space, length) = captures[index].space(frame, &mut scratch);
+            let count = libc::read(descriptor.fd, space.cast(), length);
             if count > 0 {
-                (sinks[index])(&chunk[..count as usize]);
+                captures[index].filled(count as usize);
             } else if count == 0 {
                 descriptor.fd = -1;
             } else {

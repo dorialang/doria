@@ -802,6 +802,9 @@ fn authored_member(class: &str, member: &crate::ast::ClassMember) -> bool {
                 if property.name == "isInteractive");
     };
     match class {
+        "LineReader" | "BorrowedLineReader" => {
+            !matches!(method.name.as_str(), "textAt" | "lineEnd")
+        }
         "FileLock" | "LockedFile" => !matches!(method.name.as_str(), "releaseFile" | "abandonFile"),
         "ReadableFile" | "WritableFile" | "DuplexFile" => matches!(
             method.name.as_str(),
@@ -889,12 +892,10 @@ class LineReader<S implements Doria\Std\Io\ReadableStream> {
 
     writable function readLine(): Doria\Std\Io\LineOutcome throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error {
         while (true) {
-            while ($this->scanned < $this->end) {
-                if ($this->buffer[$this->scanned] == 10) {
-                    let $lineEnd = $this->scanned;
-                    return $this->takeLine($lineEnd, true);
-                }
-                $this->scanned++;
+            $this->scanned = self::lineEnd($this->buffer, $this->scanned, $this->end);
+            if ($this->scanned < $this->end) {
+                let $lineEnd = $this->scanned;
+                return $this->takeLine($lineEnd, true);
             }
             if ($this->ended) {
                 if ($this->start == $this->end) {
@@ -941,11 +942,9 @@ class LineReader<S implements Doria\Std\Io\ReadableStream> {
         if ($terminated && $length > 0 && $this->buffer[$lineEnd - 1] == 13) {
             $length--;
         }
-        let writable $line = Bytes::allocate($length);
-        $line->getWritableRegion(0, $length)->copyFrom($this->buffer->getRegion($this->start, $length));
         // One validation pass for valid input; only invalid input pays for the
         // scan that locates the error, before any reader state changes.
-        let $text = String::fromBytes($line);
+        let $text = self::textAt($this->buffer, $this->start, $length);
         if ($text == null) {
             $this->checkUtf8($lineEnd, $terminated);
             panic("a line that failed UTF-8 conversion passed the line validator; report this compiler defect");
@@ -956,6 +955,9 @@ class LineReader<S implements Doria\Std\Io\ReadableStream> {
         $this->scanned = $next;
         return Doria\Std\Io\LineOutcome::Line($text);
     }
+
+    internal static function lineEnd(Bytes $buffer, int $start, int $end): int {}
+    internal static function textAt(Bytes $buffer, int $start, int $length): ?string {}
 
     internal function checkUtf8(int $lineEnd, bool $terminated): void throws Doria\Std\Io\InvalidUtf8Error {
         let writable $index = $this->start;
@@ -1038,12 +1040,10 @@ class BorrowedLineReader<S implements Doria\Std\Io\ReadableStream> {
 
     writable function readLine(): Doria\Std\Io\LineOutcome throws Doria\Std\Io\IoError, Doria\Std\Io\InvalidUtf8Error {
         while (true) {
-            while ($this->scanned < $this->end) {
-                if ($this->buffer[$this->scanned] == 10) {
-                    let $lineEnd = $this->scanned;
-                    return $this->takeLine($lineEnd, true);
-                }
-                $this->scanned++;
+            $this->scanned = self::lineEnd($this->buffer, $this->scanned, $this->end);
+            if ($this->scanned < $this->end) {
+                let $lineEnd = $this->scanned;
+                return $this->takeLine($lineEnd, true);
             }
             if ($this->ended) {
                 if ($this->start == $this->end) {
@@ -1086,11 +1086,9 @@ class BorrowedLineReader<S implements Doria\Std\Io\ReadableStream> {
         if ($terminated && $length > 0 && $this->buffer[$lineEnd - 1] == 13) {
             $length--;
         }
-        let writable $line = Bytes::allocate($length);
-        $line->getWritableRegion(0, $length)->copyFrom($this->buffer->getRegion($this->start, $length));
         // One validation pass for valid input; only invalid input pays for the
         // scan that locates the error, before any reader state changes.
-        let $text = String::fromBytes($line);
+        let $text = self::textAt($this->buffer, $this->start, $length);
         if ($text == null) {
             $this->checkUtf8($lineEnd, $terminated);
             panic("a line that failed UTF-8 conversion passed the line validator; report this compiler defect");
@@ -1101,6 +1099,9 @@ class BorrowedLineReader<S implements Doria\Std\Io\ReadableStream> {
         $this->scanned = $next;
         return Doria\Std\Io\LineOutcome::Line($text);
     }
+
+    internal static function lineEnd(Bytes $buffer, int $start, int $end): int {}
+    internal static function textAt(Bytes $buffer, int $start, int $length): ?string {}
 
     internal function checkUtf8(int $lineEnd, bool $terminated): void throws Doria\Std\Io\InvalidUtf8Error {
         let writable $index = $this->start;
@@ -2246,6 +2247,18 @@ pub fn declarations() -> &'static Program {
                     let crate::ast::ClassMember::Method(method) = member else {
                         continue;
                     };
+                    let text_function = match method.name.as_str() {
+                        "textAt" => Some(crate::compiler_known_text::TextFunction::TextAt),
+                        "lineEnd" => Some(crate::compiler_known_text::TextFunction::LineEnd),
+                        _ => None,
+                    };
+                    if let Some(function) = text_function {
+                        method.body = crate::ast::FunctionBody::Intrinsic {
+                            implementation: crate::ast::CompilerIntrinsic::Text(function),
+                            span: method.body.span(),
+                        };
+                        continue;
+                    }
                     if declaration.name == "TransferGroup" && method.name != "__construct" {
                         method.body = crate::ast::FunctionBody::Intrinsic {
                             implementation: crate::ast::CompilerIntrinsic::TransferGroup(

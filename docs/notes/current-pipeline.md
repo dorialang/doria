@@ -28,6 +28,14 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
   destructor reads a list of its regions. Replacing a region property
   outside the constructor, a static region property, and an object that
   holds a region in a shared reference or in `mixed` are E0762.
+- Reading and child output, 2026-12-23 (Decision 0044, Byte Access
+  amendment). Optimized builds read and write `Bytes` elements and byte
+  regions in place, with the bounds check in the program. `LineReader`
+  and `BorrowedLineReader` search for a line end 16 bytes at a time, and
+  validate and copy a line once, straight from their buffer; `read_line`
+  shares the search. `Child::collect` reads each stream into the storage
+  it keeps. `String::contains` settles most searches in one pass. The
+  runtime ABI is version 24. Results, errors and limits are unchanged.
 - Nested recursive calls, 2026-12-23 (Decision 0044, Nested Calls
   amendment). Optimized builds lower a small function that calls itself
   directly with up to four levels of its own calls inside, sharing one

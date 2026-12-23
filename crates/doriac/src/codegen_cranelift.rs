@@ -22,10 +22,10 @@ use crate::native_abi::{
     collection_comparator_code, collection_header_size, collection_value_width, function_symbol,
     nullable_collection_access_code, nullable_payload_type, stage26_collection_kind,
     BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL, BYTES_FREE,
-    BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET, BYTES_TO_COLLECTION,
-    BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET, BYTE_REGION_SET,
-    BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE, CHECKED_IO_ERROR_INVALID_UTF8,
-    CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
+    BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_LINE_END, BYTES_REGION, BYTES_SET,
+    BYTES_TO_COLLECTION, BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET,
+    BYTE_REGION_SET, BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE,
+    CHECKED_IO_ERROR_INVALID_UTF8, CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
     CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT,
     CHECKED_IO_META_KIND_SHIFT, CHECKED_IO_META_OPERATION_SHIFT, CHECKED_IO_META_REASON_SHIFT,
     CHECKED_IO_META_TARGET_SHIFT, CHECKED_IO_NEW_READINESS_SET, CHECKED_IO_READ_FILE_BYTES,
@@ -62,7 +62,7 @@ use crate::native_abi::{
     STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
     STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
     STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
-    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
+    STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
     STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
@@ -23961,6 +23961,22 @@ fn lower_string_intrinsic_call(
             &[argument(0)?, argument(1)?],
             resources,
         )?),
+        Kind::LineEnd => {
+            set_active_panic_site(builder, call.span, resources);
+            LoweredValue::Single(call_runtime(
+                builder,
+                BYTES_LINE_END,
+                &[pointer, pointer, types::I64, types::I64],
+                types::I64,
+                &[
+                    resources.current_frame,
+                    argument(0)?,
+                    argument(1)?,
+                    argument(2)?,
+                ],
+                resources,
+            )?)
+        }
         Kind::TextBetween => {
             set_active_panic_site(builder, call.span, resources);
             LoweredValue::Single(call_runtime(
@@ -24080,6 +24096,24 @@ fn lower_string_intrinsic_call(
                 &[pointer],
                 pointer,
                 &[argument(0)?],
+                resources,
+            )?;
+            let present = presence_word(builder, payload, pointer);
+            LoweredValue::Nullable { present, payload }
+        }
+        Kind::TextAt => {
+            set_active_panic_site(builder, call.span, resources);
+            let payload = call_runtime(
+                builder,
+                STRING_FROM_BYTES_AT,
+                &[pointer, pointer, types::I64, types::I64],
+                pointer,
+                &[
+                    resources.current_frame,
+                    argument(0)?,
+                    argument(1)?,
+                    argument(2)?,
+                ],
                 resources,
             )?;
             let present = presence_word(builder, payload, pointer);

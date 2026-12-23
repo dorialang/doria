@@ -617,6 +617,28 @@ fn small_recursive_functions_hold_some_of_their_own_calls() {
     assert_eq!(left, None, "a nested body was not inlined");
 }
 
+/// A byte is read and written in place, after a check of its position.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn bytes_are_accessed_without_the_runtime() {
+    let program = program(
+        "use Doria\\Std\\Io\\{ByteRegion, WritableByteRegion}; \
+         function touch(writable Bytes $bytes, ByteRegion $region, writable WritableByteRegion $out): int { \
+             $bytes[0] = $region[1]; $out[2] = $bytes[3]; return $bytes->length; } \
+         function main(): void { writable Bytes $a = Bytes::allocate(4); let $b = Bytes::allocate(4); \
+             writable Bytes $c = Bytes::allocate(4); let writable $out = $c->getWritableRegion(0, 4); \
+             echo touch($a, $b->getRegion(0, 4), $out); }",
+    );
+    let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let touch = llvm_body(&ir, function(&program, "touch"));
+    let calls = touch.lines().filter(|line| line.contains("@dr_"));
+    let calls = calls.collect::<Vec<_>>();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    for call in calls {
+        assert!(call.contains("@dr_v2_panic_index_out_of_bounds("), "{call}");
+    }
+}
+
 /// Nesting multiplies code, so a function has to be small, and long
 /// expressions count.
 #[test]

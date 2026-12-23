@@ -53,6 +53,18 @@ runtime reads such a frame back as separate calls, so a panic's call path has
 one entry for every call the source made. Only the LLVM profile makes such
 frames.
 
+## Byte access amendment
+
+The LLVM profile reads the length and data pointer of a `Bytes` buffer from its
+`{ length, data }` header, so the order of those two words is part of the ABI.
+It checks each index in the program and calls the runtime only to panic. The
+Cranelift profile and the interpreter keep the runtime calls.
+
+`dr_v2_bytes_line_end` finds the first line feed in part of a buffer.
+`dr_v2_string_from_bytes_at` makes text from part of a buffer in one step and
+returns null when the bytes are not UTF-8. The line readers use both. A part
+outside the buffer panics with P1304.
+
 Stage 12 `doria-rt` owns:
 
 - process entry policy

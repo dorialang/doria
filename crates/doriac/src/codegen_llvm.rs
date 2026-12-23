@@ -29,9 +29,9 @@ use crate::mir_validation;
 use crate::native_abi::{
     collection_comparator_code, collection_value_width, function_symbol,
     nullable_collection_access_code, nullable_payload_type, stage26_collection_kind,
-    BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_EQUAL, BYTES_FREE,
-    BYTES_FROM_COLLECTION, BYTES_GET, BYTES_LENGTH, BYTES_REGION, BYTES_SET, BYTES_TO_COLLECTION,
-    BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN, BYTE_REGION_GET, BYTE_REGION_SET,
+    BYTES_ALLOCATE, BYTES_ASSERTION_DIFFERENCE, BYTES_DATA, BYTES_DATA_FIELD, BYTES_EQUAL,
+    BYTES_FREE, BYTES_FROM_COLLECTION, BYTES_LENGTH, BYTES_LENGTH_FIELD, BYTES_LINE_END,
+    BYTES_REGION, BYTES_TO_COLLECTION, BYTE_REGION_COPY, BYTE_REGION_COPY_WITHIN,
     BYTE_REGION_SUBREGION, CHECKED_IO, CHECKED_IO_APPEND_FILE, CHECKED_IO_ERROR_INVALID_UTF8,
     CHECKED_IO_ERROR_IO, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT,
     CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT,
@@ -70,8 +70,8 @@ use crate::native_abi::{
     STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
     STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
     STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
-    STRING_FROM_BYTES, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
-    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    STRING_FROM_BYTES, STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64,
+    STRING_FROM_U64, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -6166,26 +6166,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let region = self.lower_byte_region_local(*region, false)?;
                 let (data, length) = self.byte_region_parts(region)?;
                 self.set_active_panic_site(*index_span)?;
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let word = self.context.ptr_sized_int_type(self.target_data, None);
-                self.call_runtime(
-                    BYTE_REGION_SET,
-                    &[
-                        pointer.into(),
-                        pointer.into(),
-                        word.into(),
-                        self.context.i64_type().into(),
-                        self.context.i8_type().into(),
-                    ],
-                    None,
-                    &[
-                        self.current_frame.into(),
-                        data.into(),
-                        length.into(),
-                        index.into(),
-                        value.into(),
-                    ],
-                )?;
+                let address = self.checked_byte_address((data, length), index.into_int_value())?;
+                self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
             }
             mir::Statement::CopyWithinByteRegion {
                 region,
@@ -14044,12 +14026,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     }
 
     /// The address of element `index` of the `length` elements at `values`,
-    /// which panics with P1310 when there is no such element.
+    /// which panics with `code` when there is no such element.
     fn checked_element_address(
         &mut self,
         (values, length): (PointerValue<'ctx>, IntValue<'ctx>),
         index: IntValue<'ctx>,
         value_type: mir::Type,
+        code: &'static str,
     ) -> Result<PointerValue<'ctx>, BackendError> {
         let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
         let (comparable_index, comparable_length) = match index
@@ -14083,7 +14066,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         ))?;
         // Keep the active source site established by the containing MIR operation,
         // matching collection accesses that go through the shared runtime.
-        self.lower_index_bounds_panic_if(out_of_bounds, "P1310", index, length)?;
+        self.lower_index_bounds_panic_if(out_of_bounds, code, index, length)?;
 
         let element_index = match index
             .get_type()
@@ -14110,6 +14093,59 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 "collection.value.address",
             )
         })
+    }
+
+    /// The address of a byte of a `Bytes` value or a byte region, which
+    /// panics with P1301 when there is no such byte.
+    fn checked_byte_address(
+        &mut self,
+        bytes: (PointerValue<'ctx>, IntValue<'ctx>),
+        index: IntValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let byte = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8));
+        self.checked_element_address(bytes, index, byte, "P1301")
+    }
+
+    /// Reads a byte in place, and records where it is for a borrow of it.
+    fn load_byte(
+        &mut self,
+        bytes: (PointerValue<'ctx>, IntValue<'ctx>),
+        index: IntValue<'ctx>,
+        source_type: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let address = self.checked_byte_address(bytes, index)?;
+        let value = self.load_collection_memory(
+            self.context.i8_type(),
+            address,
+            "byte.value",
+            CollectionMemoryRegion::Values,
+        )?;
+        self.evaluated_borrow_homes.insert(
+            value,
+            BorrowHome {
+                address,
+                source_type,
+            },
+        );
+        Ok(value)
+    }
+
+    /// The storage and length of a live `Bytes` value.
+    fn bytes_parts(
+        &self,
+        bytes: PointerValue<'ctx>,
+    ) -> Result<(PointerValue<'ctx>, IntValue<'ctx>), BackendError> {
+        let header = bytes_header_type(self.context, self.target_data);
+        let field = |index, name| {
+            let ty = header
+                .get_field_type_at_index(index)
+                .ok_or_else(|| backend_failure("a byte buffer header has two fields"))?;
+            let address = build(self.builder.build_struct_gep(header, bytes, index, name))?;
+            self.load_collection_memory(ty, address, name, CollectionMemoryRegion::Header)
+        };
+        let data = field(BYTES_DATA_FIELD, "bytes.data")?.into_pointer_value();
+        let length = field(BYTES_LENGTH_FIELD, "bytes.length")?.into_int_value();
+        Ok((data, length))
     }
 
     fn lower_collection_expression(
@@ -15064,45 +15100,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             let index = self.lower_rvalue(index)?.into_int_value();
             self.set_active_panic_site(index_span)?;
-            let value = self
-                .call_runtime(
-                    BYTES_GET,
-                    &[pointer.into(), pointer.into(), usize_type.into()],
-                    Some(self.context.i8_type().into()),
-                    &[
-                        self.current_frame.into(),
-                        collection_value.into(),
-                        index.into(),
-                    ],
-                )?
-                .ok_or_else(|| backend_failure("byte index produced no result"))?;
-            // BYTES_GET retains the canonical indexed bounds diagnostic. The
-            // successful read proves this offset safe before deriving its home.
-            let data = self
-                .call_runtime(
-                    BYTES_DATA,
-                    &[pointer.into()],
-                    Some(pointer.into()),
-                    &[collection_value.into()],
-                )?
-                .ok_or_else(|| backend_failure("Bytes data access produced no result"))?
-                .into_pointer_value();
-            let address = unsafe {
-                build(self.builder.build_gep(
-                    self.context.i8_type(),
-                    data,
-                    &[index],
-                    "bytes.element.home",
-                ))?
-            };
-            self.evaluated_borrow_homes.insert(
-                value,
-                BorrowHome {
-                    address,
-                    source_type: self.element_home_type_key(definition.value),
-                },
-            );
-            return Ok(value);
+            let bytes = self.bytes_parts(collection_value)?;
+            return self.load_byte(bytes, index, self.element_home_type_key(definition.value));
         }
         let index_type = match (positional, definition.key) {
             (false, Some(key)) => key,
@@ -16273,7 +16272,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.set_active_panic_site(index_span)?;
             let region = self.lower_byte_region_local(collection, false)?;
             let elements = self.byte_region_parts(region)?;
-            let address = self.checked_element_address(elements, index, definition.value)?;
+            let address =
+                self.checked_element_address(elements, index, definition.value, "P1310")?;
             return self.store_collection_memory(address, value, CollectionMemoryRegion::Values);
         }
         let collection_value = self.collection_pointer(collection)?;
@@ -16423,22 +16423,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let value = self.lower_rvalue(value)?;
         self.set_active_panic_site(index_span)?;
         if definition.kind == mir::CollectionKind::Bytes {
-            let _ = self.call_runtime(
-                BYTES_SET,
-                &[
-                    pointer.into(),
-                    pointer.into(),
-                    usize_type.into(),
-                    self.context.i8_type().into(),
-                ],
-                None,
-                &[
-                    self.current_frame.into(),
-                    collection_value.into(),
-                    index.into_int_value().into(),
-                    value.into_int_value().into(),
-                ],
-            )?;
+            let bytes = self.bytes_parts(collection_value)?;
+            let address = self.checked_byte_address(bytes, index.into_int_value())?;
+            self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
             return Ok(());
         }
         if let Some(key_type) = definition.key.filter(|_| !positional) {
@@ -16497,7 +16484,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let storage_type =
             collection_storage_type(self.context, self.target_data, self.program, value_type)?;
-        let address = self.checked_element_address(elements, index, value_type)?;
+        let address = self.checked_element_address(elements, index, value_type, "P1310")?;
         let value = self.load_collection_memory(
             storage_type,
             address,
@@ -16612,7 +16599,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
 
         self.builder.position_at_end(direct_block);
         let elements = self.collection_elements(collection)?;
-        let address = self.checked_element_address(elements, index, value_type)?;
+        let address = self.checked_element_address(elements, index, value_type, "P1310")?;
         self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
         build(self.builder.build_unconditional_branch(done_block))?;
 
@@ -20447,6 +20434,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| {
                     backend_failure("grapheme boundary runtime call produced no result")
                 })?,
+            Kind::LineEnd => {
+                self.set_active_panic_site(call.span)?;
+                self.call_runtime(
+                    BYTES_LINE_END,
+                    &[
+                        pointer.into(),
+                        pointer.into(),
+                        i64_type.into(),
+                        i64_type.into(),
+                    ],
+                    Some(i64_type.into()),
+                    &[
+                        self.current_frame.into(),
+                        argument(0)?.into(),
+                        argument(1)?.into(),
+                        argument(2)?.into(),
+                    ],
+                )?
+                .ok_or_else(|| backend_failure("line end runtime call produced no result"))?
+            }
             Kind::TextBetween => {
                 self.set_active_panic_site(call.span)?;
                 self.call_runtime(
@@ -20581,14 +20588,34 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?
                 .ok_or_else(|| backend_failure("String padding produced no result"))?
             }
-            Kind::FromBytes => {
-                let payload = self
-                    .call_runtime(
+            Kind::FromBytes | Kind::TextAt => {
+                let payload = if call.kind == Kind::FromBytes {
+                    self.call_runtime(
                         STRING_FROM_BYTES,
                         &[pointer.into()],
                         Some(pointer.into()),
                         &[argument(0)?.into()],
                     )?
+                } else {
+                    self.set_active_panic_site(call.span)?;
+                    self.call_runtime(
+                        STRING_FROM_BYTES_AT,
+                        &[
+                            pointer.into(),
+                            pointer.into(),
+                            i64_type.into(),
+                            i64_type.into(),
+                        ],
+                        Some(pointer.into()),
+                        &[
+                            self.current_frame.into(),
+                            argument(0)?.into(),
+                            argument(1)?.into(),
+                            argument(2)?.into(),
+                        ],
+                    )?
+                };
+                let payload = payload
                     .ok_or_else(|| backend_failure("String UTF-8 validation produced no result"))?
                     .into_pointer_value();
                 let present = build(
@@ -24695,45 +24722,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let (data, length) = self.byte_region_parts(region)?;
                 let index = self.lower_rvalue(index)?;
                 self.set_active_panic_site(*index_span)?;
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let word = self.context.ptr_sized_int_type(self.target_data, None);
-                let value = self
-                    .call_runtime(
-                        BYTE_REGION_GET,
-                        &[
-                            pointer.into(),
-                            pointer.into(),
-                            word.into(),
-                            self.context.i64_type().into(),
-                        ],
-                        Some(self.context.i8_type().into()),
-                        &[
-                            self.current_frame.into(),
-                            data.into(),
-                            length.into(),
-                            index.into(),
-                        ],
-                    )?
-                    .ok_or_else(|| backend_failure("byte region indexed read produced no result"))?
-                    .into_int_value();
-                let address = unsafe {
-                    build(self.builder.build_gep(
-                        self.context.i8_type(),
-                        data,
-                        &[index.into_int_value()],
-                        "byte-region.element.home",
-                    ))?
-                };
-                self.evaluated_borrow_homes.insert(
-                    value.into(),
-                    BorrowHome {
-                        address,
-                        source_type: self.borrow_home_type_key(mir::Type::Scalar(
-                            mir::ScalarType::Integer(IntegerType::UInt8),
-                        )),
-                    },
-                );
-                Ok(value)
+                let byte = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8));
+                let home = self.borrow_home_type_key(byte);
+                Ok(self
+                    .load_byte((data, length), index.into_int_value(), home)?
+                    .into_int_value())
             }
             mir::Operand::CollectionIteratorPosition { receiver, .. } => {
                 let cursor = self.collection_pointer(*receiver)?;
@@ -24799,8 +24792,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             ))?
             .into_int_value()),
             mir::Operand::CollectionLength(collection) if ty == IntegerType::Int64 => {
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 let local = local_in(self.function, *collection)?;
                 let mir::Type::Collection(collection_type) = local.ty else {
                     return Err(malformed_mir("collection length uses non-collection local"));
@@ -24810,15 +24801,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 if kind != mir::CollectionKind::Bytes {
                     return self.collection_length(collection);
                 }
-                Ok(self
-                    .call_runtime(
-                        BYTES_LENGTH,
-                        &[pointer.into()],
-                        Some(usize_type.into()),
-                        &[collection.into()],
-                    )?
-                    .ok_or_else(|| backend_failure("Bytes length produced no result"))?
-                    .into_int_value())
+                Ok(self.bytes_parts(collection)?.1)
             }
             mir::Operand::CollectionIndex {
                 index_span,
@@ -27728,6 +27711,13 @@ fn interface_vtable_header_type<'ctx>(
     )
 }
 
+/// Mirrors `#[repr(C)] DrBytesV1`.
+fn bytes_header_type<'ctx>(context: &'ctx Context, target_data: &TargetData) -> StructType<'ctx> {
+    let word = context.ptr_sized_int_type(target_data, None);
+    let pointer = context.ptr_type(AddressSpace::default());
+    context.struct_type(&[word.into(), pointer.into()], false)
+}
+
 fn collection_header_type<'ctx>(
     context: &'ctx Context,
     target_data: &TargetData,
@@ -28483,6 +28473,22 @@ mod tests {
     #[test]
     fn active_words_number_sites_as_the_runtime_reads_them() {
         assert_eq!(nested_calls::ACTIVE_SITE_BITS, doria_rt::ACTIVE_SITE_BITS);
+    }
+
+    #[test]
+    fn bytes_header_layout_matches_the_runtime_abi() {
+        let context = Context::create();
+        let target_data = TargetData::create("");
+        let header = bytes_header_type(&context, &target_data);
+        for (field, expected) in [
+            (BYTES_LENGTH_FIELD, doria_rt::DR_BYTES_LENGTH_OFFSET),
+            (BYTES_DATA_FIELD, doria_rt::DR_BYTES_DATA_OFFSET),
+        ] {
+            assert_eq!(
+                target_data.offset_of_element(&header, field),
+                Some(expected as u64)
+            );
+        }
     }
 
     #[test]

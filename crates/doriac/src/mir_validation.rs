@@ -10520,11 +10520,20 @@ fn validate_string_intrinsic(
             exact(&[string, int, string])?;
             require_string_intrinsic_result(call, string)
         }
-        Kind::FromBytes => {
-            if call.args.len() != 1 {
+        Kind::FromBytes | Kind::TextAt | Kind::LineEnd => {
+            let expected = if call.kind == Kind::FromBytes { 1 } else { 3 };
+            if call.args.len() != expected {
                 return Err(malformed_mir(format!(
-                    "String fromBytes expects 1 argument, got {}",
+                    "String {} expects {expected} arguments, got {}",
+                    call.kind,
                     call.args.len()
+                )));
+            }
+            if let Some(position) = call.args[1..].iter().find(|arg| arg.ty() != int) {
+                return Err(malformed_mir(format!(
+                    "String {} has a position of type {}",
+                    call.kind,
+                    position.ty()
                 )));
             }
             require_collection_shape(
@@ -10534,8 +10543,13 @@ fn validate_string_intrinsic(
                 None,
                 mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8)),
             )?;
-            require_borrowed_collection_argument(&call.args[0], "String fromBytes")?;
-            require_string_intrinsic_result(call, mir::Type::NullableString)
+            require_borrowed_collection_argument(&call.args[0], "String bytes")?;
+            let result = if call.kind == Kind::LineEnd {
+                int
+            } else {
+                mir::Type::NullableString
+            };
+            require_string_intrinsic_result(call, result)
         }
     }
 }
@@ -14592,6 +14606,11 @@ fn collect_operand_class_local_accesses<'a>(
         mir::Operand::MixedPayload { mixed, tag } => accesses.assume_mixed_tag(*mixed, *tag),
         mir::Operand::StringIntrinsic(call) => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses);
+            if call.kind == mir::StringIntrinsicKind::LineEnd {
+                if let Some(source) = call.args.first() {
+                    accesses.contents_value(source);
+                }
+            }
         }
         mir::Operand::CollectionLength(local) => accesses.resource_read(*local),
         mir::Operand::Local(local) => accesses.resource_read(*local),
@@ -14852,7 +14871,10 @@ fn collect_nullable_string_class_local_accesses<'a>(
         }
         mir::NullableStringExpression::Intrinsic(call) => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses);
-            if call.kind == mir::StringIntrinsicKind::FromBytes {
+            if matches!(
+                call.kind,
+                mir::StringIntrinsicKind::FromBytes | mir::StringIntrinsicKind::TextAt
+            ) {
                 if let Some(source) = call.args.first() {
                     accesses.contents_value(source);
                 }
