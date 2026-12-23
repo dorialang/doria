@@ -3753,6 +3753,48 @@ UnknownThing $value = 1;
     }));
 }
 
+/// The names other languages give a collection, and the one the compiler once
+/// gave a type it could not read, belong to the program that declares them.
+#[test]
+fn a_program_can_declare_types_named_as_other_languages_name_collections() {
+    for name in [
+        "Queue",
+        "Stack",
+        "HashMap",
+        "HashSet",
+        "SortedMap",
+        "Unknown",
+    ] {
+        for (declaration, ty) in [
+            (
+                format!("class {name} {{ int $size = 3; }}"),
+                name.to_string(),
+            ),
+            (
+                format!("class {name}<T> {{ function __construct(take T $value) {{}} }}"),
+                format!("{name}<int>"),
+            ),
+            (format!("interface {name} {{}}"), name.to_string()),
+            (format!("enum {name} {{ case One; }}"), name.to_string()),
+        ] {
+            let source = format!(
+                "{declaration}\nfunction pass(take {ty} $value): ?{ty} {{ return $value; }}\n\
+                 function count(List<{ty}> $values): int {{ return $values->count; }}"
+            );
+            for source in [source.clone(), format!("namespace App;\n{source}")] {
+                doriac::check_source("names.doria", &source)
+                    .unwrap_or_else(|error| panic!("{source}\n{error:#?}"));
+            }
+        }
+        let undeclared = format!("function count({name} $values): void {{}}");
+        let errors = doriac::check_source("names.doria", &undeclared).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].code, "E0401");
+        assert_eq!(errors[0].message, format!("unknown type `{name}`"));
+        assert_eq!(errors[0].help.is_some(), name != "Unknown", "{name}");
+    }
+}
+
 #[test]
 fn reports_object_as_unknown_type_with_help() {
     let err = doriac::check_source("test.doria", "object $value = 1;")

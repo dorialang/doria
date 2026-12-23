@@ -65,6 +65,14 @@ pub(super) fn place_of(value: &Rvalue) -> Option<Place<'_>> {
                 ..
             },
         )) => return Some(Place::MixedPayload(*mixed)),
+        // A present collection read as a nullable one is the same PHP array.
+        Rvalue::NullableCollection(mir::NullableCollectionExpression::Collection(
+            mir::CollectionExpression::Local {
+                local,
+                transfer: false,
+                ..
+            },
+        )) => return Some(Place::Local(*local)),
         Rvalue::Interface(value) => {
             if let Some(local) = narrowed_local(&value.value) {
                 return Some(Place::Narrowed(local));
