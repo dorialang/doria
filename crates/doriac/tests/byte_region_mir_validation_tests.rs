@@ -1319,3 +1319,174 @@ function main(): void {
         );
     }
 }
+
+const REGION_OWNERS: &str = r#"
+class View { function __construct(ArrayRegion<int> $items) {} }
+class Editor { function __construct(take writable WritableArrayRegion<int> $items) {} }
+class Child { ArrayRegion<int> $items; function __construct(parameter ArrayRegion<int> $source) { $this->items = $source; } }
+function first(View $view): ArrayRegion<int> { return $view->items; }
+function main(): void {
+    writable int[] $numbers = [1, 2];
+    { let $view = new View($numbers->getRegion(0, 2)); echo $view->items[0]; echo first($view)[1]; }
+    $numbers[0] = 3;
+    { let $child = new Child($numbers->getRegion(0, 1)); echo $child->items[0]; }
+    {
+        let writable $editor = new Editor($numbers->getWritableRegion(0, 2));
+        $editor->items[0] = 4;
+    }
+    echo $numbers[0];
+}
+"#;
+
+fn named<'a>(program: &'a mut mir::Program, name: &str) -> &'a mut mir::Function {
+    program
+        .functions
+        .iter_mut()
+        .find(|function| function.name == name)
+        .unwrap()
+}
+
+fn retained_plan(function: &mut mir::Function) -> &mut mir::RetainedSourcesPlan {
+    function
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.statements)
+        .find_map(|statement| match statement {
+            Statement::ControlFlowPlan(mir::ControlFlowPlan::RetainedSources(plan)) => Some(plan),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The first local that `matches` accepts the assigned value of.
+fn assigned(
+    function: &mut mir::Function,
+    matches: impl Fn(&Rvalue) -> bool,
+) -> (mir::LocalId, &mut Rvalue) {
+    function
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.statements)
+        .find_map(|statement| match statement {
+            Statement::AssignLocal { target, value } if matches(value) => Some((*target, value)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn array_write(collection: mir::LocalId) -> Statement {
+    Statement::AssignCollectionIndex {
+        collection,
+        positional: true,
+        index: integer(IntegerType::Int64, 0),
+        value: integer(IntegerType::Int64, 7),
+        index_span: doriac::source::Span::new(0, 0),
+    }
+}
+
+#[test]
+fn a_region_property_keeps_its_source_in_use_while_the_object_lives() {
+    // The write comes after the object's last use. Destroying the object can
+    // still read the region.
+    for owner in ["view", "child", "editor"] {
+        let mut program = lower(REGION_OWNERS);
+        let function = main(&mut program);
+        let numbers = local(function, "numbers");
+        let owner = local(function, owner);
+        let (block, index) = function
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(block, contents)| {
+                let index = contents.statements.iter().position(|statement| {
+                    matches!(statement, Statement::DropClass { local, .. } if *local == owner)
+                })?;
+                Some((block, index))
+            })
+            .unwrap();
+        function.blocks[block]
+            .statements
+            .insert(index, array_write(numbers));
+        reject(
+            &program,
+            "is mutated or ended while a live value retains it",
+        );
+    }
+}
+
+#[test]
+fn a_constructor_cannot_hide_or_shorten_the_region_it_keeps() {
+    for constructor in [
+        "View::__construct",
+        "Child::__construct",
+        "Editor::__construct",
+    ] {
+        let mut erased = lower(REGION_OWNERS);
+        retained_plan(named(&mut erased, constructor))
+            .constructs
+            .clear();
+        reject(&erased, "retained source");
+
+        let mut shortened = lower(REGION_OWNERS);
+        for source in &mut retained_plan(named(&mut shortened, constructor)).constructs {
+            source.lifetime = mir::RetainedLifetime::LastUse;
+        }
+        reject(&shortened, "inherit an input's loans until cleanup");
+    }
+    // The caller still owns a writable region it only lends.
+    let mut lent = lower(REGION_OWNERS);
+    let constructor = named(&mut lent, "Editor::__construct");
+    let parameter = constructor.params[1];
+    constructor.locals[parameter.0].owned = false;
+    reject(&lent, "inherit an input's loans until cleanup");
+}
+
+#[test]
+fn a_function_cannot_return_a_region_property_without_its_owner() {
+    let mut program = lower(REGION_OWNERS);
+    retained_plan(named(&mut program, "first")).returns.clear();
+    reject(&program, "retained source");
+}
+
+#[test]
+fn a_region_property_read_keeps_its_type_access_and_owner() {
+    let region = |value: &Rvalue| {
+        matches!(
+            value,
+            Rvalue::Region(mir::RegionExpression::Property { kind, .. }) if kind.is_writable()
+        )
+    };
+    let mut readonly = lower(REGION_OWNERS);
+    for class in &mut readonly.classes {
+        if class.name == "Editor" {
+            for property in &mut class.properties {
+                property.writable = false;
+            }
+        }
+    }
+    reject(&readonly, "readonly property");
+
+    let mut receiver = lower(REGION_OWNERS);
+    let function = main(&mut receiver);
+    let editor = local(function, "editor");
+    function.locals[editor.0].writable = false;
+    reject(&receiver, "readonly property");
+
+    let mut owned = lower(REGION_OWNERS);
+    let function = main(&mut owned);
+    let (target, _) = assigned(function, region);
+    function.locals[target.0].owned = true;
+    reject(&owned, "ownership");
+
+    let mut retyped = lower(REGION_OWNERS);
+    let function = main(&mut retyped);
+    let (target, value) = assigned(function, region);
+    let Rvalue::Region(mir::RegionExpression::Property { kind, .. }) = value else {
+        unreachable!()
+    };
+    kind.access = ByteRegionKind::Readonly;
+    let readonly = Type::Region(*kind);
+    function.locals[target.0].ty = readonly;
+    function.locals[target.0].writable = false;
+    reject(&retyped, "property");
+}

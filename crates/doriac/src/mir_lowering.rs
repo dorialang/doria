@@ -22382,7 +22382,11 @@ fn borrowed_stored_property_rvalue(
                 property,
             })
         }
-        Type::Region(_) | Type::NullableRegion(_) | Type::ClosureEnvironment(_) => {
+        Type::Region(kind) => field!(Region, RegionExpression, kind: kind),
+        Type::NullableRegion(kind) => {
+            field!(NullableRegion, NullableRegionExpression, kind: kind)
+        }
+        Type::ClosureEnvironment(_) => {
             return Err(vec![unsupported(
                 span,
                 "this type has no stored-property MIR representation",
@@ -22734,6 +22738,7 @@ fn materialize_checked_rvalue(
                 key,
                 value_type,
                 access,
+                consume_result,
                 expr.span(),
             )
             .map(Some);
@@ -24292,9 +24297,14 @@ fn lower_mixed_expression(
             return Ok(mir::MixedExpression::Property { object, property });
         }
     }
-    if let hir::Expr::Index {
-        collection, index, ..
-    } = unparenthesized_place(expr, context)
+    // An element of another type is boxed by its checked type below.
+    let is_mixed = context.expression_type(expr)? == mir::Type::Mixed;
+    if let (
+        true,
+        hir::Expr::Index {
+            collection, index, ..
+        },
+    ) = (is_mixed, unparenthesized_place(expr, context))
     {
         let (collection, index) =
             lower_collection_index_operand(collection, index, mir::Type::Mixed, context)?;
@@ -24310,8 +24320,7 @@ fn lower_mixed_expression(
     // A call yields a `mixed` value of its own only when it returns one;
     // any other result, including a compiler intrinsic's, is boxed by its
     // checked type below.
-    let returns_mixed = context.expression_type(expr)? == mir::Type::Mixed;
-    if let (true, hir::Expr::FunctionCall { name, args, span }) = (returns_mixed, expr) {
+    if let (true, hir::Expr::FunctionCall { name, args, span }) = (is_mixed, expr) {
         let signature = context.lookup_function(name, *span)?;
         if signature.return_type == mir::ReturnType::Value(mir::Type::Mixed) {
             return Ok(mir::MixedExpression::Call {
@@ -24331,7 +24340,7 @@ fn lower_mixed_expression(
             span,
             ..
         },
-    ) = (returns_mixed, expr)
+    ) = (is_mixed, expr)
     {
         let (signature, args) = lower_instance_method_call(object, method, args, *span, context)?;
         if signature.return_type == mir::ReturnType::Value(mir::Type::Mixed) {
@@ -24364,7 +24373,7 @@ fn lower_mixed_expression(
             span,
             ..
         },
-    ) = (returns_mixed, expr)
+    ) = (is_mixed, expr)
     {
         let (signature, args) = lower_static_method_call(class_name, method, args, *span, context)?;
         if signature.return_type == mir::ReturnType::Value(mir::Type::Mixed) {
@@ -26883,7 +26892,7 @@ fn lower_collection_method_statement(
                 return Ok(false);
             };
             let value =
-                nullable_collection_access_rvalue(collection, key, value_type, access, span)?;
+                nullable_collection_access_rvalue(collection, key, value_type, access, true, span)?;
             let value =
                 if info.kind == mir::CollectionKind::PriorityQueue && info.uses_core_operations() {
                     core_ordered::pop(collection, &info, value.ty(), span, true, context)?
@@ -26897,11 +26906,14 @@ fn lower_collection_method_statement(
     Ok(true)
 }
 
+/// Reads an element that may be absent. `keeps` tells that the place it goes
+/// to outlives the statement, so a Copy element that owns contents is copied.
 fn nullable_collection_access_rvalue(
     collection: mir::LocalId,
     key: mir::Rvalue,
     value_type: mir::Type,
     access: mir::NullableCollectionAccess,
+    keeps: bool,
     index_span: Span,
 ) -> DiagnosticResult<mir::Rvalue> {
     let key = Box::new(key);
@@ -27082,7 +27094,7 @@ fn nullable_collection_access_rvalue(
                     key,
                     access,
                     stored_nullable,
-                    mode: payload_enum_use_mode(ty, mutating),
+                    mode: payload_enum_use_mode(ty, keeps || mutating),
                 },
             ))
         }
@@ -27132,6 +27144,13 @@ fn lower_discarded_rvalue(value: mir::Rvalue, context: &mut LoweringContext) {
     });
     if owned || byte_region::is_type(ty) {
         context.emit_drop_obligations(&[drop_obligation_for_owned_local(local, ty)]);
+    }
+}
+
+/// Ends the value an operation left in `slot`, which nothing reads.
+fn discard_slot(slot: mir::LocalId, ty: mir::Type, context: &mut LoweringContext) {
+    if user_local_type_owns_value(ty) || byte_region::is_type(ty) {
+        context.emit_drop_obligations(&[drop_obligation_for_owned_local(slot, ty)]);
     }
 }
 

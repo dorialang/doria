@@ -900,7 +900,8 @@ fn region(value: &RegionExpression, flows: &mut Vec<LocalId>, reads: &mut Vec<Lo
             nullable_region(left, flows, reads);
             region(right, flows, reads);
         }
-        RegionExpression::CollectionIndex { .. }
+        RegionExpression::Property { .. }
+        | RegionExpression::CollectionIndex { .. }
         | RegionExpression::Call { .. }
         | RegionExpression::Foreign { .. } => {}
     }
@@ -915,6 +916,7 @@ fn nullable_region(
         NullableRegionExpression::Present(value) => region(value, flows, reads),
         NullableRegionExpression::Local { local, .. } => flows.push(*local),
         NullableRegionExpression::Null { .. }
+        | NullableRegionExpression::Property { .. }
         | NullableRegionExpression::CollectionIndex { .. }
         | NullableRegionExpression::CollectionGet { .. }
         | NullableRegionExpression::Call { .. } => {}

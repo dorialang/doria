@@ -314,6 +314,14 @@ pub fn direct_borrow_home_place(value: &mir::Rvalue) -> Option<BorrowHomePlace> 
             property,
             ..
         })
+        | mir::Rvalue::Region(mir::RegionExpression::Property {
+            object, property, ..
+        })
+        | mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Property {
+            object,
+            property,
+            ..
+        })
         | mir::Rvalue::String(mir::StringExpression::Property { object, property })
         | mir::Rvalue::NullableString(mir::NullableStringExpression::Property {
             object,

@@ -499,7 +499,7 @@ fn a_constructor_keeps_only_the_inputs_it_declares() {
             (
                 "/constructs/*/local",
                 Change::Set("0"),
-                "constructed source must borrow an input or inherit an owned carrier's cleanup loans",
+                "constructed source must borrow an input or inherit an input's loans until cleanup",
             ),
             (
                 "/constructs/*/owned_path",

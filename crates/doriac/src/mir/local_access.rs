@@ -1394,6 +1394,7 @@ impl Walker<'_, '_> {
                 self.rvalue(offset);
                 self.rvalue(length);
             }
+            RegionExpression::Property { object, .. } => self.read(*object),
             RegionExpression::Local {
                 local, transfer, ..
             } => self.local(*local, *transfer),
@@ -1439,6 +1440,7 @@ impl Walker<'_, '_> {
                 self.rvalue(key);
                 self.read(*collection);
             }
+            NullableRegionExpression::Property { object, .. } => self.read(*object),
             NullableRegionExpression::Null { .. } => {}
             NullableRegionExpression::Present(value) => self.region(value),
             NullableRegionExpression::Local {
