@@ -1,6 +1,7 @@
 //! Source loans carried by iterators and byte regions, independently of carrier ownership.
 
 use super::*;
+use crate::class_layout::PropertyId;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct SourceTypes {
@@ -180,6 +181,8 @@ pub(super) struct Analysis {
     pub(super) call_graph: HashMap<Span, HashSet<Span>>,
     /// Declarations with bodies, before dispatch joins their implementations.
     pub(super) body_declarations: HashSet<Span>,
+    /// What a caller knows its receiver to have, for each dispatched method.
+    receiver_properties: HashMap<Span, HashSet<PropertyId>>,
     live_bindings: HashMap<Span, HashMap<Span, HashSet<BindingId>>>,
     ancestors: HashMap<String, Vec<String>>,
     pub(super) pending_boundaries: HashSet<Span>,
@@ -190,7 +193,8 @@ pub(super) struct Analysis {
     pub(super) findings: HashMap<(Span, Option<String>), Findings>,
 }
 
-/// The groups of nodes that reach each other, callees before callers.
+/// The groups of nodes that reach each other, callees before callers. The
+/// order follows source positions, so a table's own order never shows.
 pub(super) fn strongly_connected(graph: &HashMap<Span, HashSet<Span>>) -> Vec<HashSet<Span>> {
     #[derive(Clone, Copy)]
     struct Node {
@@ -201,7 +205,9 @@ pub(super) fn strongly_connected(graph: &HashMap<Span, HashSet<Span>>) -> Vec<Ha
     let mut nodes = HashMap::<Span, Node>::default();
     let mut open = Vec::new();
     let mut components = Vec::new();
-    for &root in graph.keys() {
+    let mut roots = graph.keys().copied().collect::<Vec<_>>();
+    roots.sort_unstable();
+    for root in roots {
         if nodes.contains_key(&root) {
             continue;
         }
@@ -219,10 +225,14 @@ pub(super) fn strongly_connected(graph: &HashMap<Span, HashSet<Span>>) -> Vec<Ha
                     },
                 );
                 open.push(span);
-                path.push((
-                    span,
-                    graph.get(&span).into_iter().flatten().copied().collect(),
-                ));
+                let mut callees = graph
+                    .get(&span)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                callees.sort_unstable();
+                path.push((span, callees));
             }
             let Some((span, callees)) = path.last_mut() else {
                 break;
@@ -616,7 +626,7 @@ impl Analysis {
         }
     }
 
-    fn carries_source(&self, ty: &ResolvedType) -> bool {
+    pub(super) fn carries_source(&self, ty: &ResolvedType) -> bool {
         self.source_types.carries(ty)
     }
 
@@ -887,6 +897,29 @@ impl Checker<'_> {
                 self.retained.analyzed_callables.insert(*requirement);
             }
         }
+        // A requirement's implementations can include classes a receiver is
+        // not, so a call can only name what its own receiver has: the called
+        // class's properties, and none behind an interface.
+        let mut known = HashMap::<Span, HashSet<PropertyId>>::default();
+        for requirement in self.retained.implementations.keys() {
+            if self.retained.requirements.contains_key(requirement) {
+                known.insert(*requirement, HashSet::default());
+            }
+        }
+        for (function, receiver) in &callables {
+            let Some(receiver) = receiver else { continue };
+            if self.retained.implementations.contains_key(&function.span) {
+                known.entry(function.span).or_insert_with(|| {
+                    self.retained
+                        .properties
+                        .iter()
+                        .filter(|((class, _), _)| class == receiver)
+                        .map(|(_, (property, _))| *property)
+                        .collect()
+                });
+            }
+        }
+        self.retained.receiver_properties = known;
         self.index_recursive_retained_calls(program);
         self.retained.body_declarations = body_declarations;
         let requirements = self
@@ -1054,12 +1087,9 @@ impl Checker<'_> {
                         ..Default::default()
                     });
             let mut returns = candidate.returns;
-            // An interface receiver is opaque, and a requirement's
-            // implementations can include classes this receiver is
-            // not, so a path into one of them names nothing here.
-            if self.retained.requirements.contains_key(&requirement) {
-                whole_receiver_sources(&mut returns);
-                storage.retain_whole_receivers();
+            if let Some(known) = self.retained.receiver_properties.get(&requirement) {
+                name_receiver(&mut returns, known);
+                storage.name_receiver(known);
             }
             summary
                 .returned_storage
@@ -1877,7 +1907,9 @@ impl Checker<'_> {
                 return Some(iterator_value(loans));
             }
         }
-        let (signature, receiver, args) = self.retained_call(expr, scopes)?;
+        let Some((signature, receiver, args)) = self.retained_call(expr, scopes) else {
+            return self.stored_property_value(expr, scopes);
+        };
         // One join covers every specialization of a generic requirement. A
         // call whose own result cannot carry a loan keeps none of them.
         if self.calls_requirement(expr)
@@ -1895,34 +1927,11 @@ impl Checker<'_> {
                 .map(iterator_value);
         }
         if !matches!(ungroup_expr(expr), Expr::New { .. }) {
-            let info = signature
+            let storage = signature
                 .declaration
                 .and_then(|declaration| self.retained.callables.get(&declaration))
-                .map(RetainedCallableInfo::for_callers);
-            let mut storage = info.and_then(|info| info.returned_storage.clone());
-            for candidate in signature
-                .declaration
-                .and_then(|declaration| self.retained.implementations.get(&declaration))
-                .into_iter()
-                .flatten()
-                .filter_map(|candidate| self.retained.callables.get(candidate))
-            {
-                if storage.is_none() && candidate.returned_storage.is_some() {
-                    storage = Some(owned_storage::ReturnedStorage {
-                        direct: info.map(|info| info.returns.clone()).unwrap_or_default(),
-                        ..Default::default()
-                    });
-                }
-                if let Some(storage) = &mut storage {
-                    storage.merge(candidate.returned_storage.clone().unwrap_or_else(|| {
-                        owned_storage::ReturnedStorage {
-                            direct: candidate.returns.clone(),
-                            ..Default::default()
-                        }
-                    }));
-                }
-            }
-            if let Some(storage) = &storage {
+                .and_then(|info| info.for_callers().returned_storage.as_ref());
+            if let Some(storage) = storage {
                 return self.returned_storage_from_call(
                     storage,
                     expr.span(),
@@ -2505,9 +2514,15 @@ pub(super) fn append_loans(destination: &mut Vec<RetainedLoan>, incoming: &[Reta
     }
 }
 
-pub(super) fn whole_receiver_sources(sources: &mut [RetainedSource]) {
+/// Whether `path` names something in a value with the properties `known`.
+pub(super) fn names(known: &HashSet<PropertyId>, path: &[PropertyId]) -> bool {
+    path.first().is_none_or(|property| known.contains(property))
+}
+
+/// Widens a path the receiver is not known to have to the whole receiver.
+pub(super) fn name_receiver(sources: &mut [RetainedSource], known: &HashSet<PropertyId>) {
     for source in sources {
-        if source.source == BorrowSource::Receiver {
+        if source.source == BorrowSource::Receiver && !names(known, &source.owned_path) {
             source.owned_path.clear();
         }
     }

@@ -1048,7 +1048,7 @@ struct Binding {
     writeback_homes: Vec<writeback::Home>,
     /// Where the element a `foreach` binding names stays, grouped by owner. A
     /// value stored through the binding is kept there.
-    iterated: Vec<Vec<BorrowPlace>>,
+    iterated: owned_storage::Destinations,
     writable: bool,
     state: State,
     function_type: Option<crate::types::SemanticFunctionType<ResolvedType>>,
@@ -1100,6 +1100,23 @@ impl RetainedValueState {
             .collect()
     }
 
+    fn holds_beyond(&self, known: &[&Self]) -> bool {
+        self.leases.iter().any(|loan| {
+            !known
+                .iter()
+                .any(|value| value.leases.iter().any(|known| known.same_owner(loan)))
+        }) || self
+            .storage
+            .holds_beyond(&known.iter().map(|value| &value.storage).collect::<Vec<_>>())
+            || self.enum_payloads.iter().flatten().any(|(field, payload)| {
+                let known = known
+                    .iter()
+                    .filter_map(|value| value.enum_payloads.as_ref()?.get(field))
+                    .collect::<Vec<_>>();
+                payload.holds_beyond(&known)
+            })
+    }
+
     fn refresh_stored_loans(&mut self) {
         self.leases = self.storage.loans();
         self.provenance = retained::loan_provenance(&self.leases);
@@ -1149,6 +1166,16 @@ impl RetainedLoan {
             && self.pending_capture == other.pending_capture
             && self.carried == other.carried
             && self.root_key == other.root_key
+    }
+
+    /// Whether both borrow from one owner in the same way, whichever part of it
+    /// they borrow. A loop can reach ever longer paths, but only so many owners.
+    fn same_owner(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.access == other.access
+            && self.inherited == other.inherited
+            && self.lifetime == other.lifetime
+            && self.carried == other.carried
     }
 
     fn places(&self) -> impl Iterator<Item = (&BorrowPlace, BorrowAccess)> {
@@ -1492,13 +1519,25 @@ impl Scopes {
         if let Some(required) = &mut required {
             // A live borrowed carrier keeps its source carrier's dependencies
             // live too, even when that source is never invoked directly again.
+            // So does a view of the source, and a loop over it until it ends.
             loop {
                 let before = required.len();
+                let mut viewed = HashSet::default();
                 for binding in self.0.iter().flat_map(|scope| scope.bindings()) {
                     if matches!(binding.state, State::Given { .. }) {
                         continue;
                     }
                     let live = binding.canonical_id.is_none_or(|id| required.contains(&id));
+                    viewed.extend(binding.iterated.places().map(|place| &place.owner));
+                    if live {
+                        viewed.extend(
+                            binding
+                                .borrow_root
+                                .iter()
+                                .flat_map(BorrowSourceRoot::places)
+                                .map(|place| &place.owner),
+                        );
+                    }
                     for loan in binding
                         .retained_value
                         .iter()
@@ -1508,6 +1547,16 @@ impl Scopes {
                             if let BorrowRoot::Binding(id) = loan.root {
                                 required.insert(id);
                             }
+                        }
+                    }
+                }
+                if !viewed.is_empty() {
+                    for (name, binding) in self.0.iter().flat_map(|scope| scope.iter()) {
+                        if let Some(id) = binding
+                            .canonical_id
+                            .filter(|_| viewed.contains(&binding_identity_key(binding.id, name)))
+                        {
+                            required.insert(id);
                         }
                     }
                 }
@@ -1583,6 +1632,25 @@ impl Scopes {
                 );
             });
         }
+    }
+}
+
+impl Scopes {
+    /// Whether a binding holds something here that it holds in none of `known`.
+    fn stores_beyond(&self, known: &[Self]) -> bool {
+        self.0.iter().enumerate().any(|(index, scope)| {
+            scope.iter().any(|(name, binding)| {
+                let Some(value) = binding.retained_value.as_ref() else {
+                    return false;
+                };
+                let known = known
+                    .iter()
+                    .filter_map(|state| state.0.get(index)?.get(name)?)
+                    .filter_map(|binding| binding.retained_value.as_ref())
+                    .collect::<Vec<_>>();
+                value.holds_beyond(&known)
+            })
+        })
     }
 }
 
@@ -1843,7 +1911,7 @@ fn program_callables(
 }
 
 /// The declaration tables of a checked program, for checking its instances.
-pub(crate) struct CheckedTables(Tables, EarlyConstructors);
+pub(crate) struct CheckedTables(Tables);
 
 pub(crate) fn check_program_with_inferred_move_returns(
     program: &ast::Program,
@@ -1888,8 +1956,7 @@ fn check_selected_program(
         BodySelection::Callable(declaration) => Some(declaration),
         _ => None,
     };
-    let (tables, early_constructors) = build_tables(program, context);
-    let mut checker = Checker::new(context, tables);
+    let mut checker = Checker::new(context, build_tables(program, context));
     checker.infer_retained_callables(program);
     let mut top_level_scopes = Scopes::new();
     let mut top_level_falls_through = true;
@@ -2028,7 +2095,7 @@ fn check_selected_program(
         }
     }
     let (analysis, tables) = checker.into_analysis();
-    (analysis, CheckedTables(tables, early_constructors))
+    (analysis, CheckedTables(tables))
 }
 
 /// The declarations a body analysis looks up. They describe the program, so
@@ -2050,82 +2117,7 @@ struct Tables {
     writeback: writeback::Analysis,
 }
 
-type EarlyConstructors = HashMap<String, Option<Signature>>;
-
-struct SignatureFacts<'a> {
-    context: &'a OwnershipAnalysisContext<'a>,
-    classes: &'a HashSet<String>,
-    move_nominal_names: &'a HashSet<String>,
-    early_constructors: &'a EarlyConstructors,
-    retained: &'a retained::Analysis,
-}
-
-/// The signature of `function`, and the retained return its body implies.
-fn callable_signature(
-    function: &ast::FunctionDecl,
-    owner: Option<&str>,
-    type_params: &[ast::TypeParamDecl],
-    facts: &SignatureFacts<'_>,
-) -> (Signature, Option<ReturnBorrow>) {
-    let mut signature = signature(
-        function,
-        facts.classes,
-        facts.move_nominal_names,
-        facts.context.inferred_move_returns,
-        facts.context.return_borrows,
-        owner,
-        type_params,
-    );
-    let source_lifetime = |ty: &ResolvedType| facts.retained.source_lifetime(ty);
-    let constructor_sources = |expr: &Expr| {
-        let Expr::New { args, .. } = expr else {
-            return None;
-        };
-        let ResolvedType::Class(class) = facts.context.resolved_types.get(&expr.span())? else {
-            return None;
-        };
-        let Some(constructor) = facts.early_constructors.get(&class.name)? else {
-            return Some(Vec::new());
-        };
-        let bound = constructor.bind_arguments(args);
-        constructor
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| parameter.borrow)
-            .map(|(index, _)| bound.param_to_arg.get(index).copied().flatten())
-            .collect::<Option<Vec<_>>>()
-    };
-    let retained = returned_retained_provenance(
-        function,
-        facts.context.closures,
-        facts.context.binding_resolution,
-        &mut |_| ReturnBorrowLookup::Unresolved,
-        &source_lifetime,
-        &constructor_sources,
-    );
-    match retained {
-        Some(ReturnedClosureProvenance::Retained(borrow))
-            if signature
-                .return_borrow
-                .is_none_or(|borrow| borrow.kind != ReturnBorrowKind::Value)
-                || function
-                    .return_type
-                    .as_ref()
-                    .is_some_and(|ty| ty.function.is_some()) =>
-        {
-            signature.return_borrow = Some(borrow);
-            signature.returns_move_type = true;
-            (signature, Some(borrow))
-        }
-        _ => (signature, None),
-    }
-}
-
-fn build_tables(
-    program: &ast::Program,
-    context: &OwnershipAnalysisContext<'_>,
-) -> (Tables, EarlyConstructors) {
+fn build_tables(program: &ast::Program, context: &OwnershipAnalysisContext<'_>) -> Tables {
     let OwnershipAnalysisContext {
         inferred_move_returns,
         return_borrows,
@@ -2172,50 +2164,18 @@ fn build_tables(
     let mut retained_analysis =
         retained::Analysis::new(class_semantics, contracts, move_enum_names, source_types);
     retained_analysis.seed_callables(retained_callable_seed, composition);
-    let early_constructors = program
-        .items
-        .iter()
-        .filter_map(|item| {
-            let Item::Class(class) = item else {
-                return None;
-            };
-            let constructor = class.members.iter().find_map(|member| match member {
-                ClassMember::Method(method) if method.name == "__construct" => Some(method),
-                _ => None,
-            });
-            Some((
-                class.name.clone(),
-                constructor.map(|constructor| {
-                    signature(
-                        constructor,
-                        &classes,
-                        &move_nominal_names,
-                        inferred_move_returns,
-                        return_borrows,
-                        Some(&class.name),
-                        &class.type_params,
-                    )
-                }),
-            ))
-        })
-        .collect::<HashMap<_, _>>();
-    let signature_facts = SignatureFacts {
-        context,
-        classes: &classes,
-        move_nominal_names: &move_nominal_names,
-        early_constructors: &early_constructors,
-        retained: &retained_analysis,
-    };
-
-    let mut resolved_return_borrows = return_borrows.clone();
     for item in &program.items {
         match item {
             Item::Function(function) => {
-                let (function_signature, retained_return) =
-                    callable_signature(function, None, &[], &signature_facts);
-                if let Some(borrow) = retained_return {
-                    resolved_return_borrows.insert(function.span, Some(borrow));
-                }
+                let function_signature = signature(
+                    function,
+                    &classes,
+                    &move_nominal_names,
+                    inferred_move_returns,
+                    return_borrows,
+                    None,
+                    &[],
+                );
                 signatures.insert(function.name.clone(), function_signature);
             }
             Item::Class(_) | Item::Trait(_) => {
@@ -2297,15 +2257,15 @@ fn build_tables(
                         | ClassMember::Method(_) => {}
                     }
                     for callable in crate::property_hooks::member_callables(member, class.context) {
-                        let (method_signature, retained_return) = callable_signature(
+                        let method_signature = signature(
                             &callable,
+                            &classes,
+                            &move_nominal_names,
+                            inferred_move_returns,
+                            return_borrows,
                             Some(class.name.as_str()),
                             class.type_params,
-                            &signature_facts,
                         );
-                        if let Some(borrow) = retained_return {
-                            resolved_return_borrows.insert(callable.span, Some(borrow));
-                        }
                         methods.insert(
                             (class.name.clone(), callable.name.clone()),
                             method_signature.clone(),
@@ -2407,7 +2367,7 @@ fn build_tables(
     }
     retained_analysis.add_template_fields(&properties);
 
-    let tables = Tables {
+    Tables {
         classes,
         receiver_type_params,
         signatures,
@@ -2417,13 +2377,12 @@ fn build_tables(
         properties,
         static_properties,
         inferred_move_returns: inferred_move_returns.clone(),
-        return_borrows: resolved_return_borrows,
+        return_borrows: return_borrows.clone(),
         move_enum_names: move_enum_names.clone(),
         move_nominal_names,
         retained: retained_analysis,
         writeback: writeback::Analysis::new(program, class_semantics, composition),
-    };
-    (tables, early_constructors)
+    }
 }
 
 /// An unresolved property may still be a stored-field projection. A resolved
@@ -4153,7 +4112,7 @@ impl Checker<'_> {
                     borrow_root: Some(BorrowSourceRoot::Place("$this".into())),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: false,
                     state: State::Owned,
                     function_type: None,
@@ -4233,7 +4192,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: param.writable,
                     state: if promotion_transfers_parameter {
                         State::Given { at: param.span }
@@ -4637,7 +4596,7 @@ impl Checker<'_> {
                                     Vec::new()
                                 },
                                 writeback_homes,
-                                iterated: Vec::new(),
+                                iterated: owned_storage::Destinations::default(),
                                 writable: decl.writable,
                                 state: if function_type.is_some() && index > 0 {
                                     State::Given { at: decl.span }
@@ -4936,7 +4895,7 @@ impl Checker<'_> {
                             if let Some(value) =
                                 pending_value.as_ref().filter(|_| target.is_iterated())
                             {
-                                self.store_collection_sources(
+                                self.store_element_sources(
                                     &assignment.target,
                                     value,
                                     assignment.span,
@@ -4972,7 +4931,7 @@ impl Checker<'_> {
                                 .as_ref()
                                 .filter(|_| target.as_ref().is_some_and(Binding::is_iterated))
                             {
-                                self.store_collection_sources(
+                                self.store_element_sources(
                                     &assignment.target,
                                     value,
                                     assignment.span,
@@ -5054,10 +5013,9 @@ impl Checker<'_> {
                                 UseMode::Read
                             },
                         );
-                        if !borrowed_value
-                            && valid_function_storage
-                            && (slot.value_move || slot.value_mixed)
-                        {
+                        let moves = slot.value_move || slot.value_mixed;
+                        // A copied value brings its loans along as well.
+                        if valid_function_storage && !(moves && borrowed_value) {
                             if let Some(value) =
                                 self.retained_value_from_expr(&assignment.value, scopes)
                             {
@@ -5068,6 +5026,8 @@ impl Checker<'_> {
                                     scopes,
                                 );
                             }
+                        }
+                        if valid_function_storage && !borrowed_value && moves {
                             self.cleanup_store_place(
                                 &assignment.target,
                                 &assignment.value,
@@ -5386,11 +5346,13 @@ impl Checker<'_> {
                     self.use_expr(&statement.condition, repeat, UseMode::Read);
                     self.cleanup_release_temporaries(repeat, statement.condition.span());
                 }
-                self.check_second_iteration(
+                let (breaks, backedges) = self.check_repeated_block(
                     &statement.body,
                     &body_flow.backedges,
                     return_move_type,
                 );
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let condition = constant_bool(&statement.condition);
                 let mut exits = body_flow.breaks;
                 let returns = body_flow.returns;
@@ -5448,7 +5410,10 @@ impl Checker<'_> {
                 for repeat in &mut body_flow.backedges {
                     self.check_for_tail(statement, repeat, return_move_type);
                 }
-                self.check_for_second_iteration(statement, &body_flow.backedges, return_move_type);
+                let (breaks, backedges) =
+                    self.check_repeated_for(statement, &body_flow.backedges, return_move_type);
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
                 let mut exits = body_flow.breaks;
                 if statement.condition.as_ref().and_then(constant_bool) != Some(true)
@@ -5478,11 +5443,10 @@ impl Checker<'_> {
                 if body_flow.falls_through {
                     body_flow.backedges.push(body);
                 }
-                self.check_foreach_second_iteration(
-                    statement,
-                    &body_flow.backedges,
-                    return_move_type,
-                );
+                let (breaks, backedges) =
+                    self.check_repeated_foreach(statement, &body_flow.backedges, return_move_type);
+                body_flow.breaks.extend(breaks);
+                body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
                 let mut exits = body_flow.backedges;
                 exits.extend(body_flow.breaks);
@@ -5497,12 +5461,16 @@ impl Checker<'_> {
                     return Flow::fallthrough();
                 }
                 for root in self.borrow_root_keys(&increment.target, scopes) {
-                    self.check_live_retained_conflict(
-                        &root,
-                        UseMode::Write,
-                        increment.target.span(),
-                        scopes,
-                    );
+                    // The target is read below, which reports a writable access
+                    // that is still active.
+                    if !self.has_active_conflict(&root, UseMode::Read) {
+                        self.check_live_retained_conflict(
+                            &root,
+                            UseMode::Write,
+                            increment.target.span(),
+                            scopes,
+                        );
+                    }
                     // An increment replaces the value it updates.
                     if let Some(pin) = self.breaking_pin(&root, UseMode::Write) {
                         self.report_broken_pin(
@@ -5600,7 +5568,7 @@ impl Checker<'_> {
                                 borrow_root: None,
                                 borrow_parents: Vec::new(),
                                 writeback_homes: Vec::new(),
-                                iterated: Vec::new(),
+                                iterated: owned_storage::Destinations::default(),
                                 writable: false,
                                 state: State::Owned,
                                 function_type: None,
@@ -5776,7 +5744,10 @@ impl Checker<'_> {
             self.use_expr(&statement.condition, repeat, UseMode::Read);
             self.cleanup_release_temporaries(repeat, statement.condition.span());
         }
-        self.check_second_iteration(&statement.body, &body_flow.backedges, return_move_type);
+        let (breaks, backedges) =
+            self.check_repeated_block(&statement.body, &body_flow.backedges, return_move_type);
+        body_flow.breaks.extend(breaks);
+        body_flow.backedges.extend(backedges);
         let returns = body_flow.returns;
         let mut exits = body_flow.breaks;
         if constant_bool(&statement.condition) != Some(true) {
@@ -5827,10 +5798,17 @@ impl Checker<'_> {
         };
         self.activate_place_borrow(&statement.iterable, mode, scopes);
         self.activate_region_storage(&statement.iterable, mode, scopes);
-        let iterated = self.stored_places(&statement.iterable, scopes);
+        let mut iterated = self.stored_places(&statement.iterable, scopes);
+        if self.element_is_written_back(&statement.value_binding) {
+            iterated = iterated.written_back(statement.span);
+        }
         scopes.push();
         if let Some(first_binding) = &statement.first_binding {
-            self.declare_foreach_binding(first_binding, Vec::new(), scopes);
+            self.declare_foreach_binding(
+                first_binding,
+                owned_storage::Destinations::default(),
+                scopes,
+            );
         }
         self.declare_foreach_binding(&statement.value_binding, iterated, scopes);
         let mut flow = self.check_block(&statement.body, scopes, return_move_type, false);
@@ -5839,10 +5817,25 @@ impl Checker<'_> {
         flow
     }
 
+    /// Whether the loop works on a copy of the element `binding` names and
+    /// writes it back. Regions and values without move ownership are copied.
+    fn element_is_written_back(&self, binding: &ast::ForeachBinding) -> bool {
+        binding.writable
+            && binding.ty.as_ref().is_some_and(|ty| {
+                crate::types::ByteRegionKind::from_region_name(&ty.name).is_some()
+                    || !type_ref_is_move_type_with_nominals(
+                        ty,
+                        &self.classes,
+                        &self.move_nominal_names,
+                        self.receiver_class.as_deref(),
+                    )
+            })
+    }
+
     fn declare_foreach_binding(
         &mut self,
         binding: &ast::ForeachBinding,
-        iterated: Vec<Vec<BorrowPlace>>,
+        iterated: owned_storage::Destinations,
         scopes: &mut Scopes,
     ) {
         let Some(ty) = &binding.ty else {
@@ -5886,57 +5879,79 @@ impl Checker<'_> {
         );
     }
 
-    fn check_foreach_second_iteration(
+    fn check_repeated_foreach(
         &mut self,
         statement: &ast::ForeachStmt,
         entries: &[Scopes],
         return_move_type: bool,
-    ) {
-        for entry in entries {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = entry.clone();
-            let _ =
-                self.check_foreach_iteration(statement, &mut second_iteration, return_move_type);
-            self.deduplicate_diagnostics_from(diagnostics_before);
-        }
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(entries, |checker, state| {
+            checker.check_foreach_iteration(statement, state, return_move_type)
+        })
     }
 
-    fn check_second_iteration(
+    fn check_repeated_block(
         &mut self,
         body: &ast::Block,
         backedges: &[Scopes],
         return_move_type: bool,
-    ) {
-        for backedge in backedges {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = backedge.clone();
-            let _ = self.check_block(body, &mut second_iteration, return_move_type, true);
-            self.deduplicate_diagnostics_from(diagnostics_before);
-        }
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(backedges, |checker, state| {
+            checker.check_block(body, state, return_move_type, true)
+        })
     }
 
-    fn check_for_second_iteration(
+    fn check_repeated_for(
         &mut self,
         statement: &ast::ForStmt,
         entries: &[Scopes],
         return_move_type: bool,
-    ) {
-        for entry in entries {
-            let diagnostics_before = self.diagnostics.len();
-            let mut second_iteration = entry.clone();
-            let mut flow = self.check_block(
-                &statement.body,
-                &mut second_iteration,
-                return_move_type,
-                true,
-            );
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        self.check_repeated_body(entries, |checker, state| {
+            let mut flow = checker.check_block(&statement.body, state, return_move_type, true);
             if flow.falls_through {
-                flow.backedges.push(second_iteration);
+                flow.backedges.push(state.clone());
+                flow.falls_through = false;
             }
             for backedge in &mut flow.backedges {
-                self.check_for_tail(statement, backedge, return_move_type);
+                checker.check_for_tail(statement, backedge, return_move_type);
             }
-            self.deduplicate_diagnostics_from(diagnostics_before);
+            flow
+        })
+    }
+
+    /// Checks a loop body again from each state that reaches its start, until
+    /// repeating it stores nothing new. What only a repeated body does, such as
+    /// storing at one site twice, is in the states this returns: those that
+    /// leave by `break`, and those that repeat.
+    fn check_repeated_body(
+        &mut self,
+        entries: &[Scopes],
+        mut check: impl FnMut(&mut Self, &mut Scopes) -> Flow,
+    ) -> (Vec<Scopes>, Vec<Scopes>) {
+        let mut entries = std::borrow::Cow::Borrowed(entries);
+        let mut breaks = Vec::new();
+        let mut backedges = Vec::new();
+        loop {
+            let repeats = backedges.len();
+            for entry in entries.iter() {
+                let diagnostics_before = self.diagnostics.len();
+                let mut state = entry.clone();
+                let flow = check(self, &mut state);
+                self.deduplicate_diagnostics_from(diagnostics_before);
+                breaks.extend(flow.breaks);
+                backedges.extend(flow.backedges);
+                if flow.falls_through {
+                    backedges.push(state);
+                }
+            }
+            let repeats = &backedges[repeats..];
+            if !repeats.iter().any(|state| state.stores_beyond(&entries)) {
+                return (breaks, backedges);
+            }
+            let mut next = entries[0].clone();
+            merge_reachable_states(&mut next, &[entries.as_ref(), repeats].concat());
+            entries = std::borrow::Cow::Owned(vec![next]);
         }
     }
 
@@ -6456,9 +6471,15 @@ impl Checker<'_> {
                 .closure_values
                 .get(&ClosureId::from_span(closure.span))
                 .cloned(),
-            Expr::Variable { name, .. } => scopes
-                .get(name)
-                .and_then(|binding| binding.retained_value.clone()),
+            Expr::Variable { name, .. } => {
+                let binding = scopes.get(name)?;
+                binding.retained_value.clone().or_else(|| {
+                    self.resolved_type(expr)
+                        .is_some_and(|ty| self.retained.carries_source(ty))
+                        .then(|| self.viewed_value(name, binding, scopes))
+                        .flatten()
+                })
+            }
             Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
                 self.retained_value_from_expr(expr, scopes)
             }
@@ -6966,6 +6987,27 @@ impl Checker<'_> {
         false
     }
 
+    /// A loop over a region both holds what the region views and keeps the
+    /// region's own loan alive. `check_active_borrow_conflict`, which follows
+    /// this, reports the loop, so the loan is not reported as well.
+    fn check_retained_conflict_unless_active(
+        &mut self,
+        root: &BorrowPlace,
+        requested: UseMode,
+        span: Span,
+        scopes: &Scopes,
+    ) {
+        if !self.has_active_conflict(root, requested) {
+            self.check_live_retained_conflict(root, requested, span, scopes);
+        }
+    }
+
+    fn has_active_conflict(&self, root: &BorrowPlace, requested: UseMode) -> bool {
+        self.active_borrows.iter().any(|borrow| {
+            borrow.root.overlaps(root) && borrow_modes_conflict(borrow.mode, requested)
+        })
+    }
+
     fn check_live_retained_conflict(
         &mut self,
         root: &BorrowPlace,
@@ -7304,7 +7346,7 @@ impl Checker<'_> {
             }
             Expr::This { .. } => {
                 for place in places {
-                    self.check_live_retained_conflict(place, mode, site, scopes);
+                    self.check_retained_conflict_unless_active(place, mode, site, scopes);
                     self.check_active_borrow_conflict(place, mode, site);
                     self.check_assignment_write_conflict(place, mode, site);
                 }
@@ -7347,7 +7389,7 @@ impl Checker<'_> {
                 .unwrap_or_default()
         });
         for root in &roots {
-            self.check_live_retained_conflict(root, mode, site, scopes);
+            self.check_retained_conflict_unless_active(root, mode, site, scopes);
         }
         {
             let through = scopes
@@ -7952,7 +7994,7 @@ impl Checker<'_> {
                 self.active_borrows.truncate(borrow_depth);
             }
             Expr::This { span } => {
-                self.check_live_retained_conflict(&"$this".into(), mode, *span, scopes);
+                self.check_retained_conflict_unless_active(&"$this".into(), mode, *span, scopes);
                 if matches!(mode, UseMode::Read | UseMode::Write) {
                     self.check_active_borrow_conflict(&"$this".into(), mode, *span);
                 } else if mode == UseMode::Give {
@@ -8597,7 +8639,7 @@ impl Checker<'_> {
                 borrow_root: borrowed.then_some(borrow_root).flatten(),
                 borrow_parents: Vec::new(),
                 writeback_homes: Vec::new(),
-                iterated: Vec::new(),
+                iterated: owned_storage::Destinations::default(),
                 writable: false,
                 state: if borrowed {
                     State::Borrowed
@@ -8739,7 +8781,7 @@ impl Checker<'_> {
                     }),
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: capture.mode != ast::ClosureCaptureMode::Readonly,
                     state: if borrowed {
                         State::Borrowed
@@ -8791,7 +8833,7 @@ impl Checker<'_> {
                     borrow_root: None,
                     borrow_parents: Vec::new(),
                     writeback_homes: Vec::new(),
-                    iterated: Vec::new(),
+                    iterated: owned_storage::Destinations::default(),
                     writable: parameter.writable,
                     state: if ownership == BindingOwnership::Owned {
                         State::Owned
@@ -9249,8 +9291,11 @@ impl Checker<'_> {
         let Some(value) = self.retained_value_from_expr(region, scopes) else {
             return;
         };
+        // A writable region views only what it borrows writably. A region out of
+        // a collection comes with what that collection's elements borrow.
+        let viewed = |access| mode != UseMode::Write || access == BorrowAccess::Writable;
         for loan in value.leases.iter().filter(|loan| !loan.carried) {
-            for (place, _) in loan.places() {
+            for (place, _) in loan.places().filter(|(_, access)| viewed(*access)) {
                 self.active_borrows.push(ActiveBorrow {
                     root: place.clone(),
                     mode,
@@ -9280,7 +9325,7 @@ impl Checker<'_> {
         through: &[OwnershipSlotId],
         scopes: &Scopes,
     ) {
-        self.check_live_retained_conflict(root, mode, span, scopes);
+        self.check_retained_conflict_unless_active(root, mode, span, scopes);
         {
             if let Some(alias) = scopes.borrowed_from(root, through, mode) {
                 self.diagnostics.push(

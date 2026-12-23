@@ -1295,10 +1295,16 @@ function main(): void {
         assert_eq!(function.return_borrow.unwrap().kind, kind, "{name}");
         let mut forged = program.clone();
         let function = &mut forged.functions[function.id.0];
-        function.return_borrow.as_mut().unwrap().kind = match kind {
-            mir::ReturnBorrowKind::Value => mir::ReturnBorrowKind::Retained,
-            mir::ReturnBorrowKind::Retained => mir::ReturnBorrowKind::Value,
-        };
+        let borrow = function.return_borrow.as_mut().unwrap();
+        match kind {
+            // The stored function's own sources last until cleanup, so a
+            // retained result would have to last that long too.
+            mir::ReturnBorrowKind::Value => {
+                borrow.kind = mir::ReturnBorrowKind::Retained;
+                borrow.lifetime = mir::RetainedLifetime::Cleanup;
+            }
+            mir::ReturnBorrowKind::Retained => borrow.kind = mir::ReturnBorrowKind::Value,
+        }
         assert_malformed(
             &forged,
             "move-value return loses its declared borrow provenance",

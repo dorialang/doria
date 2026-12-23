@@ -19,7 +19,6 @@ pub(crate) struct InstanceChecker<'a> {
     program: &'a ast::Program,
     /// Present between instances.
     tables: Option<Tables>,
-    early_constructors: EarlyConstructors,
     callables: HashMap<Span, Callable<'a>>,
     components: HashMap<Span, std::rc::Rc<HashSet<Span>>>,
     /// The dependent callees of declarations with selected closures.
@@ -40,12 +39,11 @@ impl<'a> InstanceChecker<'a> {
         context: &OwnershipAnalysisContext<'_>,
         checked: Option<CheckedTables>,
     ) -> Self {
-        let CheckedTables(tables, early_constructors) = checked.unwrap_or_else(|| {
-            let (tables, early_constructors) = build_tables(program, context);
-            let mut checker = Checker::new(context, tables);
+        let CheckedTables(tables) = checked.unwrap_or_else(|| {
+            let mut checker = Checker::new(context, build_tables(program, context));
             checker.infer_retained_callables(program);
             checker.retained.findings.clear();
-            CheckedTables(checker.into_tables(), early_constructors)
+            CheckedTables(checker.into_tables())
         });
         let mut callables = HashMap::default();
         for item in &program.items {
@@ -90,7 +88,6 @@ impl<'a> InstanceChecker<'a> {
             program,
             selected_closures,
             tables: Some(tables),
-            early_constructors,
             callables,
             components,
             with_closures: HashMap::default(),
@@ -129,23 +126,16 @@ impl<'a> InstanceChecker<'a> {
         let mut tables = self.tables.take().expect("instance tables were returned");
 
         // The declaration's own signature is the instance's.
-        let (signature, retained_return) = callable_signature(
+        let signature = signature(
             &selected.function,
+            &tables.classes,
+            &tables.move_nominal_names,
+            context.inferred_move_returns,
+            context.return_borrows,
             selected.owner,
             selected.type_params,
-            &SignatureFacts {
-                context,
-                classes: &tables.classes,
-                move_nominal_names: &tables.move_nominal_names,
-                early_constructors: &self.early_constructors,
-                retained: &tables.retained,
-            },
         );
-        let borrow = match retained_return {
-            Some(borrow) => Some(Some(borrow)),
-            None => context.return_borrows.get(&declaration).copied(),
-        };
-        let previous_borrow = match borrow {
+        let previous_borrow = match context.return_borrows.get(&declaration).copied() {
             Some(borrow) => tables.return_borrows.insert(declaration, borrow),
             None => tables.return_borrows.remove(&declaration),
         };
