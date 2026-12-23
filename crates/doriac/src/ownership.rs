@@ -3664,6 +3664,10 @@ struct Checker<'a> {
     current_return_borrow: Option<UseMode>,
     active_assignment_writes: HashSet<BorrowPlace>,
     active_assignment_targets: HashSet<String>,
+    /// The `$dictionary[$key]` a plain assignment is storing through, whose
+    /// key becomes the dictionary's as `set` takes it. Every other indexed
+    /// place only reads its key.
+    storing_index: Option<Span>,
     active_borrows: Vec<ActiveBorrow>,
     /// Innermost last; a closure body starts with none.
     unsafe_pins: Vec<UnsafePins>,
@@ -3746,6 +3750,7 @@ impl<'a> Checker<'a> {
             current_return_borrow: None,
             active_assignment_writes: HashSet::default(),
             active_assignment_targets: HashSet::default(),
+            storing_index: None,
             active_borrows: Vec::new(),
             unsafe_pins: Vec::new(),
             when_result_modes: Vec::new(),
@@ -4977,10 +4982,26 @@ impl Checker<'_> {
                     if let Some(slot) = indexed_slot {
                         let borrowed_value = self.expr_returns_borrow(&assignment.value, scopes);
                         let retained_value = self.prepare_retained_value(&assignment.value, scopes);
-                        let Expr::Index { collection, .. } = ungroup_expr(&assignment.target)
+                        let place = ungroup_expr(&assignment.target);
+                        let Expr::Index {
+                            collection, index, ..
+                        } = place
                         else {
                             unreachable!()
                         };
+                        let stored_key = (slot.family == CollectionFamily::Dictionary
+                            && self
+                                .prepare_retained_value(index, scopes)
+                                .is_none_or(|key| {
+                                    self.validate_collection_destination(
+                                        collection,
+                                        &key,
+                                        index.span(),
+                                        scopes,
+                                    )
+                                }))
+                        .then_some(index);
+                        self.storing_index = stored_key.map(|_| place.span());
                         let valid_function_storage = retained_value.as_ref().is_none_or(|value| {
                             self.validate_collection_destination(
                                 collection,
@@ -5013,6 +5034,27 @@ impl Checker<'_> {
                                 UseMode::Read
                             },
                         );
+                        self.storing_index = None;
+                        if let Some(key) = stored_key {
+                            if let Some(value) = self.retained_value_from_expr(key, scopes) {
+                                self.store_collection_sources(
+                                    collection,
+                                    &value,
+                                    key.span(),
+                                    scopes,
+                                );
+                            }
+                            let values = self.cleanup_take_expr(key, scopes);
+                            let roots = self.cleanup_collection_roots(collection, scopes);
+                            self.cleanup_store_element(
+                                collection,
+                                key,
+                                cleanup::StoredElement::Key,
+                                values,
+                                &roots,
+                                assignment.span,
+                            );
+                        }
                         let moves = slot.value_move || slot.value_mixed;
                         // A copied value brings its loans along as well.
                         if valid_function_storage && !(moves && borrowed_value) {
@@ -5151,6 +5193,7 @@ impl Checker<'_> {
                             );
                             self.use_expr(expr, scopes, UseMode::Read);
                         } else {
+                            self.check_branch_access(expr, scopes, mode);
                             let value = self.evaluate_retained_value(expr, scopes, mode);
                             let previous = self
                                 .retained
@@ -5991,6 +6034,16 @@ impl Checker<'_> {
             })
         });
         self.diagnostics.extend(additions);
+    }
+
+    /// Uses the index of the indexed place `place`.
+    fn use_index(&mut self, place: &Expr, index: &Expr, scopes: &mut Scopes) {
+        if self.storing_index == Some(place.span()) {
+            self.storing_index = None;
+            self.use_owned_expression(index, scopes);
+        } else {
+            self.use_expr(index, scopes, UseMode::Read);
+        }
     }
 
     fn use_assignment_operands(&mut self, target: &Expr, value: &Expr, scopes: &mut Scopes) {
@@ -7127,6 +7180,21 @@ impl Checker<'_> {
         } else {
             mode
         };
+        // Writing through a chosen value writes through whichever branch was
+        // chosen; each branch is checked for that access as it is used.
+        if mode == UseMode::Write
+            && matches!(
+                expr,
+                Expr::When(_)
+                    | Expr::Match { .. }
+                    | Expr::Binary {
+                        op: BinaryOp::Coalesce,
+                        ..
+                    }
+            )
+        {
+            self.writable_borrow_sources.insert(expr.span());
+        }
         if check_pending {
             self.check_pending_storage_access(expr, mode, scopes);
         }
@@ -7361,7 +7429,7 @@ impl Checker<'_> {
                 collection, index, ..
             } => {
                 self.use_place_base(collection, scopes, mode, places, site);
-                self.use_expr(index, scopes, UseMode::Read);
+                self.use_index(expr, index, scopes);
             }
             _ => {
                 self.use_expr_with_pending_access(expr, scopes, mode, false);
@@ -7922,7 +7990,7 @@ impl Checker<'_> {
                         UseMode::Read
                     },
                 );
-                self.use_expr(index, scopes, UseMode::Read);
+                self.use_index(expr, index, scopes);
             }
             Expr::Unary { expr, .. } => self.use_expr(expr, scopes, UseMode::Read),
             Expr::IsType { expr, .. } => self.use_expr(expr, scopes, UseMode::Read),
@@ -7959,16 +8027,19 @@ impl Checker<'_> {
             } => {
                 match self.flow_fact(left) {
                     Some(Fact::NonNull | Fact::Exact(_) | Fact::Constructed { .. }) => {
+                        self.check_branch_access(left, scopes, mode);
                         self.use_expr(left, scopes, mode);
                         return;
                     }
                     Some(Fact::Null) => {
                         self.use_expr(left, scopes, UseMode::Read);
+                        self.check_branch_access(right, scopes, mode);
                         self.use_expr(right, scopes, mode);
                         return;
                     }
                     None if matches!(ungroup_expr(left), Expr::Null { .. }) => {
                         self.use_expr(left, scopes, UseMode::Read);
+                        self.check_branch_access(right, scopes, mode);
                         self.use_expr(right, scopes, mode);
                         return;
                     }
@@ -7976,9 +8047,11 @@ impl Checker<'_> {
                 }
                 let before = scopes.clone();
                 let mut selected = before.clone();
+                self.check_branch_access(left, &selected, mode);
                 self.use_expr(left, &mut selected, mode);
                 let mut fallback = before;
                 self.use_expr(left, &mut fallback, UseMode::Read);
+                self.check_branch_access(right, &fallback, mode);
                 self.use_expr(right, &mut fallback, mode);
                 scopes.merge_from(&selected, &fallback);
             }
@@ -8518,6 +8591,7 @@ impl Checker<'_> {
             } else {
                 mode
             };
+            self.check_branch_access(&arm.value, &selected, result_mode);
             let value = self.evaluate_retained_value(&arm.value, &mut selected, result_mode);
             result_value = join_retained_value(result_value.as_ref(), value.as_ref());
             let result = self.cleanup_take_expr(&arm.value, &mut selected);
@@ -9530,6 +9604,14 @@ impl Checker<'_> {
         self.use_expr(expr, scopes, UseMode::Read);
         self.activate_place_input_borrows(expr, scopes);
         self.record_checked_borrow(expr, UseMode::Read, scopes);
+    }
+
+    /// A branch whose value may be chosen for `mode`. It needs the same
+    /// writable path as if it were used there directly.
+    fn check_branch_access(&mut self, branch: &Expr, scopes: &Scopes, mode: UseMode) {
+        if mode == UseMode::Write {
+            self.check_writable_move_argument(branch, scopes);
+        }
     }
 
     fn check_writable_move_argument(&mut self, expr: &Expr, scopes: &Scopes) {
@@ -11080,29 +11162,12 @@ impl Checker<'_> {
             let values = scopes
                 .1
                 .take(&cleanup::Slot::PendingArgument { call: span, index });
-            let key = collection == CollectionFamily::Dictionary && index == 0;
-            self.cleanup_analysis
-                .value_flows
-                .insert((args[index].value.span(), object.span()));
-            self.cleanup_analysis.source_flows.insert((
-                cleanup::Source::Expression(args[index].value.span()),
-                cleanup::Source::CollectionElement {
-                    collection: object.span(),
-                    key,
-                },
-            ));
-            for root in &roots {
-                if let Some(value) = self.cleanup_analysis.values.get_mut(root) {
-                    value.contents.extend(&values);
-                }
-            }
-            if (collection == CollectionFamily::Set && method == "add")
-                || (collection == CollectionFamily::Dictionary && method == "set" && key)
-            {
-                // Duplicate insertion keeps the stored element/key and drops
-                // the newly supplied owner. These are conditional releases.
-                self.cleanup_release(span, values, cleanup::Cause::Replacement);
-            }
+            let element = match (collection, method) {
+                (CollectionFamily::Dictionary, _) if index == 0 => cleanup::StoredElement::Key,
+                (CollectionFamily::Set, "add") => cleanup::StoredElement::Member,
+                _ => cleanup::StoredElement::Value,
+            };
+            self.cleanup_store_element(object, &args[index].value, element, values, &roots, span);
         }
         let receiver_type = self.resolved_type(object).cloned();
         let receiver_type = match &receiver_type {

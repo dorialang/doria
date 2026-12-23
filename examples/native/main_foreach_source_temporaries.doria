@@ -1,0 +1,67 @@
+class Log
+{
+    static writable string $text = "";
+}
+
+class Shelf
+{
+    List<string> $books = ["one", "two", "three"];
+
+    function __construct(string $name) {}
+
+    function __destruct()
+    {
+        Log::text = Log::text . "closed {$this->name}; ";
+    }
+}
+
+function shelf(string $name): Shelf
+{
+    return new Shelf($name);
+}
+
+function length(string $text): int
+{
+    return $text->length;
+}
+
+function firstLong(string $names): string
+{
+    foreach (String::split($names . ",last", ",") as string $name) {
+        if ($name->length > 3) {
+            return $name;
+        }
+    }
+    return "none";
+}
+
+/// What a `foreach` walks can be built from values made on the spot. Each
+/// lives until the loop ends, however it ends.
+function main(): void
+{
+    foreach (String::split("éx", "") as string $part) {
+        echo "[{$part}]";
+    }
+    echo "\n";
+    foreach (String::split("a" . ",b", ",") as int $index => string $part) {
+        echo "{$index}{$part} ";
+    }
+    echo "\n";
+    foreach (0..length("ab" . "c") as int $step) {
+        echo "{$step} ";
+    }
+    echo "\n";
+    Dictionary<string, List<int>> $groups = ["ab" => [1, 2], "cd" => [3]];
+    foreach ($groups["a" . "b"] as int $number) {
+        echo "{$number} ";
+    }
+    echo "\n";
+    foreach (shelf("up" . "per")->books as string $book) {
+        if ($book == "two") {
+            break;
+        }
+        echo "{$book} {Log::text}\n";
+    }
+    echo "{Log::text}\n";
+    echo firstLong("al" . ",bo,carol") . " " . firstLong("al") . "\n";
+}

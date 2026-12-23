@@ -1,0 +1,54 @@
+use Doria\Std\Ffi\Pointer;
+use Doria\Std\Ffi\WritablePointer;
+
+class Counter
+{
+    function __construct(int32 $start) {}
+
+    function next(int32 $step): ?int32
+    {
+        return $step > 0 ? $this->start + $step : null;
+    }
+}
+
+function doubled(?int32 $value): int32
+{
+    if ($value == null) {
+        return 0;
+    }
+    unsafe {
+        return Pointer::to($value)->read() * 2;
+    }
+}
+
+/// A value checked for null before an unsafe context is present inside it.
+function main(): void
+{
+    writable ?int32 $maybe = 4;
+    if ($maybe is int32) {
+        unsafe {
+            let $pointer = WritablePointer::to($maybe);
+            $pointer->write($pointer->read() + 46);
+        }
+    }
+    echo "{$maybe ?? 0}\n";
+    if ($maybe != null) {
+        let $read = unsafe(Pointer::to($maybe)->read());
+        echo "{$read}\n";
+    }
+
+    let $counter = new Counter(10);
+    writable int32 $slot = 0;
+    unsafe {
+        let $found = $counter->next(5);
+        if ($found != null) {
+            WritablePointer::to($slot)->write($found + 1);
+        }
+        let $missing = $counter->next(0);
+        if ($missing != null && $counter->start > 0) {
+            WritablePointer::to($slot)->write($missing);
+        }
+    }
+    echo "{$slot}\n";
+    echo "{doubled(21)} {doubled(null)}\n";
+}
