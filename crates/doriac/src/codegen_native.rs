@@ -918,6 +918,7 @@ mod tests {
             Path::new("libdoria_rt.a"),
             Path::new("main"),
         );
+        let startup = |name: &str| toolchain.libraries.join(name).display().to_string();
         let position = |name: &str| {
             arguments
                 .iter()
@@ -926,13 +927,13 @@ mod tests {
         };
         let order = [
             "main",
-            "/usr/lib64/Scrt1.o",
-            "/usr/lib64/crti.o",
+            &startup("Scrt1.o"),
+            &startup("crti.o"),
             "main.o",
             "libdoria_rt.a",
             "-lc",
             "-lm",
-            "/usr/lib64/crtn.o",
+            &startup("crtn.o"),
         ]
         .map(position);
         assert!(order.is_sorted(), "{arguments:?}");
