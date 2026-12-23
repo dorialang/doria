@@ -41,11 +41,7 @@ foreach ([
     'doria_reclaim_obsolete_tests(' => $validator,
     '--reclaim-obsolete --plan' => $contributing,
     '--reclaim-obsolete --approve-plan <planId>' => $agents,
-    "'scripts/check_build_artifact_policy.php'" => $validator,
-    "'scripts/check_docs_authority.php'" => $validator,
-    "'scripts/check_diagnostic_style.php'" => $validator,
-    "'scripts/check_panic_catalogue.php'" => $validator,
-    "'scripts/check_runtime_diagnostic_architecture.php'" => $validator,
+    "'scripts/run_guards.php'" => $validator,
     "getenv('DORIA_VALIDATION_TARGET_DIR')" => $refresh,
     "'toolchain-install'" => $refresh,
     "'cargo', 'clean', '--target-dir', \$installTarget" => $refresh,
@@ -70,7 +66,7 @@ foreach ([
     'Installation acceptance therefore deletes the entire installation' => $runtimeDecision,
     'struct ScratchDirectory' => $runtimeReproducibility,
     'remove_dir_all(&self.path)' => $runtimeReproducibility,
-    'php scripts/check_build_artifact_policy.php' => $ci,
+    'php scripts/run_guards.php' => $ci,
 ] as $needle => $contents) {
     if (!str_contains($contents, $needle)) {
         $failures[] = "missing required artifact-policy marker: {$needle}";

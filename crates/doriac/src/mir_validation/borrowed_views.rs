@@ -94,7 +94,7 @@ type PayloadLoans = HashMap<(crate::enums::EnumCaseId, usize), PayloadFieldLoans
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct PayloadFieldLoans {
-    sources: HashSet<Source>,
+    contents: stored_owners::Contents,
     nested: Option<PayloadLoans>,
 }
 
@@ -107,7 +107,9 @@ fn merge_payload_loans(target: &mut PayloadLoans, incoming: &PayloadLoans) {
             }
             Entry::Occupied(mut entry) => {
                 let field = entry.get_mut();
-                field.sources.extend(incoming.sources.iter().cloned());
+                field
+                    .contents
+                    .join(&incoming.contents, &HashSet::default(), &HashSet::default());
                 if let (Some(left), Some(right)) = (&mut field.nested, &incoming.nested) {
                     merge_payload_loans(left, right);
                 } else {
@@ -121,7 +123,7 @@ fn merge_payload_loans(target: &mut PayloadLoans, incoming: &PayloadLoans) {
 fn retain_payload_cleanup_loans(fields: &mut PayloadLoans) {
     for field in fields.values_mut() {
         field
-            .sources
+            .contents
             .retain(|source| source.lifetime == mir::RetainedLifetime::Cleanup);
         if let Some(nested) = &mut field.nested {
             retain_payload_cleanup_loans(nested);
@@ -144,7 +146,9 @@ fn widen_sources_on_cycle(old: &HashSet<Source>, next: &mut HashSet<Source>) {
 
 fn widen_payload_loans_on_cycle(old: &HashSet<Source>, next: &mut PayloadLoans) {
     for field in next.values_mut() {
-        widen_sources_on_cycle(old, &mut field.sources);
+        for sources in field.contents.held_mut() {
+            widen_sources_on_cycle(old, sources);
+        }
         if let Some(nested) = &mut field.nested {
             widen_payload_loans_on_cycle(old, nested);
         }
@@ -426,16 +430,15 @@ impl State {
             E::Construct { case, fields, .. } => {
                 let mut result = HashMap::default();
                 for (index, field) in fields.iter().enumerate() {
-                    let mut sources =
+                    let sources =
                         retained::value_sources(program, field, &self.roots, &self.loans)?;
-                    sources.extend(
-                        self.storage
-                            .value(program, field, &self.roots, &self.loans)?
-                            .sources(),
-                    );
+                    let contents = self
+                        .storage
+                        .value(program, field, &self.roots, &self.loans)?
+                        .into_contents(sources);
                     let nested = self.exact_payload_loans(program, field)?;
-                    if !sources.is_empty() || nested.is_some() {
-                        result.insert((*case, index), PayloadFieldLoans { sources, nested });
+                    if !contents.sources().is_empty() || nested.is_some() {
+                        result.insert((*case, index), PayloadFieldLoans { contents, nested });
                     }
                 }
                 Ok(Some(result))
@@ -1142,7 +1145,8 @@ impl State {
                     | mir::CoreCollectionOperation::Exchange { .. },
             } => Some((
                 self.loans[collection.0].clone(),
-                self.storage.collection_value(*collection),
+                self.storage
+                    .collection_value(*collection, &self.roots, &self.loans),
             )),
             _ => None,
         };
@@ -1192,6 +1196,18 @@ impl State {
                 &self.roots,
                 &self.loans,
             )?;
+            let incoming = match statement {
+                mir::Statement::AssignCollectionIndex {
+                    positional: true,
+                    value,
+                    ..
+                } => {
+                    let sources = incoming.sources();
+                    self.storage
+                        .written_back(collection, value, incoming, sources)
+                }
+                _ => incoming,
+            };
             Ok::<_, BackendError>((collection, origin, incoming))
         })
         .transpose()?;
@@ -1257,7 +1273,7 @@ impl State {
             {
                 return Err(malformed_mir("collection retains an ended source owner"));
             }
-            self.store_collection_sources(collection, origin, incoming, function)?;
+            self.store_collection_sources(collection, origin, incoming, program, function)?;
         }
         if let mir::Statement::CollectionClear { collection, .. } = statement {
             self.clear_collection_sources(*collection);
@@ -1266,6 +1282,7 @@ impl State {
             if checking {
                 self.conflicting_definition(function, target)?;
             }
+            let element = self.storage.copied_element(target, statement);
             self.assign(function, target, roots);
             self.view_parents[target.0] = assigned_view_parents;
             self.loans[target.0] = assigned_loans.clone();
@@ -1279,6 +1296,10 @@ impl State {
                 if let Some(sources) = value.normalized_sources() {
                     self.loans[target.0] = sources;
                 }
+            }
+            if let Some(element) = element {
+                self.storage
+                    .hold_element(target, element, &self.loans[target.0]);
             }
         }
         match statement {
@@ -1322,11 +1343,22 @@ impl State {
             mir::Statement::ExtractErrorObject { target, .. } => {
                 self.assign(function, *target, HashSet::default())
             }
-            // The moved field may hold any of its receiver's loans.
-            mir::Statement::TakeProperty { target, object, .. } => {
-                let loans = self.loans[object.0].clone();
+            mir::Statement::TakeProperty {
+                target,
+                object,
+                property,
+                ..
+            } => {
+                let value = retained::carries_source(program, local_in(function, *target)?.ty)
+                    .then(|| {
+                        self.storage
+                            .property_value(*object, *property, &self.roots, &self.loans)
+                    });
                 self.assign(function, *target, HashSet::default());
-                self.loans[target.0] = loans;
+                if let Some(value) = value {
+                    self.loans[target.0] = value.sources();
+                    self.storage.assign(*target, &value, true);
+                }
             }
             mir::Statement::BindPayloadEnumFields {
                 source,
@@ -1355,16 +1387,19 @@ impl State {
                     self.assign(function, *target, roots);
                     let field = self.payload_loans.get(source).map_or_else(
                         || PayloadFieldLoans {
-                            sources: if retained::carries_source(program, definition.ty) {
-                                source_loans.clone()
-                            } else {
-                                HashSet::default()
-                            },
+                            contents: stored_owners::Contents::unpartitioned(
+                                if retained::carries_source(program, definition.ty) {
+                                    source_loans.clone()
+                                } else {
+                                    HashSet::default()
+                                },
+                            ),
                             nested: None,
                         },
                         |fields| fields.get(&(*case, index)).cloned().unwrap_or_default(),
                     );
-                    self.loans[target.0] = field.sources;
+                    self.loans[target.0] = field.contents.sources();
+                    self.storage.hold_payload(*target, field.contents);
                     if let Some(nested) = field.nested {
                         self.payload_loans.insert(*target, nested);
                     }
@@ -1452,8 +1487,7 @@ impl State {
                     fields.retain(|(candidate, _), _| (*candidate == *case) == selected);
                     state.loans[local.0] = fields
                         .values()
-                        .flat_map(|field| &field.sources)
-                        .cloned()
+                        .flat_map(|field| field.contents.sources())
                         .collect();
                     state
                         .storage
@@ -1562,10 +1596,17 @@ impl State {
                 if let Some(source) = readiness_source {
                     state.roots[source.0].clone()
                 } else {
+                    // A call can return any part of what it borrows.
                     borrow
                         .map(|value| state.sources(program, value))
                         .transpose()?
                         .unwrap_or_default()
+                        .into_iter()
+                        .map(|mut place| {
+                            place.opaque = true;
+                            place
+                        })
+                        .collect()
                 }
             } else {
                 HashSet::default()
@@ -2344,11 +2385,15 @@ mod worklist_tests {
         let mut payload = HashMap::from_iter([(
             case,
             PayloadFieldLoans {
-                sources: HashSet::from_iter([grown.clone()]),
+                contents: stored_owners::Contents::unpartitioned(HashSet::from_iter([
+                    grown.clone()
+                ])),
                 nested: Some(HashMap::from_iter([(
                     case,
                     PayloadFieldLoans {
-                        sources: HashSet::from_iter([grown]),
+                        contents: stored_owners::Contents::unpartitioned(HashSet::from_iter([
+                            grown,
+                        ])),
                         nested: None,
                     },
                 )])),
@@ -2357,8 +2402,9 @@ mod worklist_tests {
         widen_payload_loans_on_cycle(&previous, &mut payload);
         let field = &payload[&case];
         let nested = &field.nested.as_ref().unwrap()[&case];
-        assert_eq!(field.sources, nested.sources);
-        let loan = nested.sources.iter().next().unwrap();
+        let loans = nested.contents.sources();
+        assert_eq!(field.contents.sources(), loans);
+        let loan = loans.iter().next().unwrap();
         assert!(loan.place.opaque);
         assert_eq!(loan.contract.owned_path, loan.place.fields);
     }
@@ -2477,8 +2523,7 @@ function main(): void { let $sum = split(Split::Both(fn() => 1, fn() => 2), fn()
             .unwrap();
         state.loans[source.0] = exact
             .values()
-            .flat_map(|field| &field.sources)
-            .cloned()
+            .flat_map(|field| field.contents.sources())
             .collect();
         state.payload_loans.insert(*source, exact);
         let mut guarded = state.clone();
