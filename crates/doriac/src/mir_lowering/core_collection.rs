@@ -436,9 +436,7 @@ pub(super) fn expression(
         return Ok(None);
     };
     let (collection, _) = lower_collection_local(object, context)?;
-    let key = lower_rvalue_as_borrowed(key, key_ty, context)?;
-    let key = core_value::materialize_value(key, context);
-    let (position, _, _) = lookup(collection, &definition, key, expr.span(), context)?;
+    let position = position_of(collection, &definition, key_ty, key, expr.span(), context)?;
     if required {
         operation(collection, Op::RequireKey { position }, context);
         return value_at(collection, position, definition.value, expr.span(), context).map(Some);
@@ -480,6 +478,37 @@ pub(super) fn expression(
         context.track_statement_owned_local(result, expected);
     }
     Ok(Some(local_rvalue(result, expected, owned && consume)))
+}
+
+/// The position of the entry under `key`, or -1. The lookup borrows `key`.
+fn position_of(
+    collection: mir::LocalId,
+    definition: &mir::CollectionType,
+    key_ty: mir::Type,
+    key: &hir::Expr,
+    span: Span,
+    context: &mut LoweringContext<'_>,
+) -> DiagnosticResult<mir::LocalId> {
+    let key = lower_rvalue_as_borrowed(key, key_ty, context)?;
+    let key = core_value::materialize_value(key, context);
+    Ok(lookup(collection, definition, key, span, context)?.0)
+}
+
+/// The position and value of the entry `$collection[$key]` updates in place.
+/// Its absence is the failure reading it has.
+pub(super) fn existing(
+    collection: mir::LocalId,
+    definition: &mir::CollectionType,
+    key: &hir::Expr,
+    span: Span,
+    context: &mut LoweringContext<'_>,
+) -> DiagnosticResult<(mir::LocalId, mir::LocalId)> {
+    let key_ty = definition.key.expect("a dictionary has a key type");
+    let position = position_of(collection, definition, key_ty, key, span, context)?;
+    operation(collection, Op::RequireKey { position }, context);
+    let value = value_at(collection, position, definition.value, span, context)?;
+    let (current, _) = core_value::materialize_value(value, context);
+    Ok((position, current))
 }
 
 pub(super) fn set(

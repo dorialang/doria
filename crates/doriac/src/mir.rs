@@ -1613,6 +1613,9 @@ pub struct VirtualMethodFamily {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct VirtualMethodSlot {
+    /// The name every implementation has, which for a property's getter or
+    /// setter is `property_hooks::accessor_name`.
+    pub name: String,
     pub family: VirtualMethodFamily,
     /// The selected declaration's contract survives inactive body admission.
     pub receiver_mode: ReceiverMode,
