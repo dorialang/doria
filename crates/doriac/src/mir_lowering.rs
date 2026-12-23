@@ -14508,6 +14508,11 @@ fn lower_nullable_scalar_expression(
         };
         return Ok(value);
     }
+    // Read a value that is present as what it is before adding presence.
+    let resolved = context.resolved_expression_type(expr)?;
+    if context.mir_resolved_type(&resolved) == Some(mir::Type::Scalar(expected)) {
+        return lower_value_expression(expr, context).map(mir::NullableScalarExpression::Value);
+    }
     if is_branching_expr(expr) {
         let mir::Rvalue::NullableScalar(value) =
             lower_branching_rvalue(expr, mir::Type::NullableScalar(expected), false, context)?

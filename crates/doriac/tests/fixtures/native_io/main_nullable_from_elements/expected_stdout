@@ -1,0 +1,7 @@
+bindings: 4 1.5 true name 2 note 2
+small: present
+argument: 5
+result: 5
+enum: high, none
+assigned: 5
+stored: none 4 note 2

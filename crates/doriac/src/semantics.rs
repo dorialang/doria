@@ -16958,8 +16958,11 @@ impl<'program> Checker<'program> {
         }
     }
 
+    /// Gives a number literal the type its context wants.
     fn record_integer_expression_type(&mut self, expr: &Expr, integer: IntegerType) {
         self.integer_expression_types.insert(expr.span(), integer);
+        self.expression_types
+            .insert(expr.span(), ResolvedType::Integer(integer));
         match expr {
             Expr::Grouped { expr, .. }
             | Expr::Unsafe { expr, .. }
@@ -17038,6 +17041,8 @@ impl<'program> Checker<'program> {
 
     fn record_float_expression_type(&mut self, expr: &Expr, float: FloatType) {
         self.float_expression_types.insert(expr.span(), float);
+        self.expression_types
+            .insert(expr.span(), ResolvedType::Float(float));
         self.check_float_literal_range(expr, float);
         if let Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } = expr {
             self.record_float_expression_type(expr, float);
@@ -17091,6 +17096,8 @@ impl<'program> Checker<'program> {
                 self.contextualize_float_literals(left, target);
                 self.contextualize_float_literals(right, target);
                 self.float_expression_types.insert(expr.span(), target);
+                self.expression_types
+                    .insert(expr.span(), ResolvedType::Float(target));
             }
             _ => {}
         }
