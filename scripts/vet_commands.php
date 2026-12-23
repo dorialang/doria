@@ -27,6 +27,7 @@ function llvm_test_suites(): array
         'stage25a_tests',
         'stage27_tests',
         'return_borrow_alias_tests',
+        'removed_element_sources_tests',
         'writable_borrow_writeback_tests',
         'returned_closure_transport_tests',
         'stage35_runtime_tests',

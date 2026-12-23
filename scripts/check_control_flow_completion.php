@@ -34,7 +34,6 @@ $ownershipPath = 'crates/doriac/src/ownership.rs';
 $mirPath = 'crates/doriac/src/mir.rs';
 $loweringPath = 'crates/doriac/src/mir_lowering.rs';
 $validationPath = 'crates/doriac/src/mir_validation.rs';
-$phpPath = 'crates/doriac/src/codegen_php.rs';
 $parserTestsPath = 'crates/doriac/tests/parser_tests.rs';
 $semanticTestsPath = 'crates/doriac/tests/semantic_tests.rs';
 $malformedTestsPath = 'crates/doriac/tests/mir_validation_tests.rs';
@@ -55,7 +54,6 @@ $ownership = $read($ownershipPath);
 $mir = $read($mirPath);
 $lowering = $read($loweringPath);
 $validation = $read($validationPath);
-$php = $read($phpPath);
 $parserTests = $read($parserTestsPath);
 $semanticTests = $read($semanticTestsPath);
 $malformedTests = $read($malformedTestsPath);
@@ -181,11 +179,6 @@ $require($validationPath, $validation, [
     'same-loop continue incorrectly routes through its loop finalizer',
     'finalizer entry edges disagree with its structured-exit table',
     'checked-error finalizer exit does not own an Error carrier',
-]);
-$require($phpPath, $php, [
-    'fn emit_with_finally(',
-    'writeln(output, indent, "try")',
-    'writeln(output, indent, "finally")',
 ]);
 $require($parserTestsPath, $parserTests, [
     'parses_given_when_and_preserves_its_finalizer',

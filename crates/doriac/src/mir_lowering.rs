@@ -4567,6 +4567,7 @@ fn lower_function(
                 stores: vec![mir::RetainedStore {
                     destination: params[0],
                     path: Vec::new(),
+                    through_region: false,
                     identity: identity.clone(),
                     sources: vec![mir::RetainedSource {
                         local: params[1],
@@ -4817,6 +4818,7 @@ fn insert_retained_sources_plan(
                 mir::RetainedStore {
                     destination,
                     path: owned_path(destination, &store.path),
+                    through_region: store.through_region,
                     identity: mir::RetainedStorageIdentity {
                         origin: store.identity.origin,
                         callers: store.identity.callers.clone(),

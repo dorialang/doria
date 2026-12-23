@@ -40,10 +40,9 @@ function check_vet_covers_ci(string $root): array
         }
     }
 
-    preg_match_all('#php (scripts/check_[a-z0-9_]+\.php)#', $workflow, $checks);
-    foreach (array_unique($checks[1]) as $check) {
-        if (!str_contains($vet, "'{$check}'")) {
-            $errors[] = "CI runs `{$check}` but the local vet does not: add it to the checks in scripts/validate_work_unit.php";
+    foreach (['ci.yml' => $workflow, 'scripts/validate_work_unit.php' => $vet] as $path => $contents) {
+        if (!str_contains($contents, 'scripts/run_guards.php')) {
+            $errors[] = "{$path} does not run the guard scripts: add `php scripts/run_guards.php`";
         }
     }
 
