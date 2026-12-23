@@ -1,0 +1,80 @@
+// An element of a collection can go wherever a nullable value of its type is
+// wanted.
+
+enum Level
+{
+    case Low;
+    case High;
+}
+
+enum Note
+{
+    case Text(string $text);
+    case Blank;
+}
+
+function show(?int $value): string
+{
+    if ($value == null) {
+        return "none";
+    }
+    return "{$value}";
+}
+
+function second(int[] $values): ?int
+{
+    return $values[1];
+}
+
+function levelOf(Dictionary<string, Level> $levels, string $key): ?Level
+{
+    return $levels->containsKey($key) ? $levels[$key] : null;
+}
+
+function read(?Note $note): string
+{
+    if ($note == null) {
+        return "none";
+    }
+    return match ($note) {
+        Note::Text($text) => $text,
+        Note::Blank => "blank",
+    };
+}
+
+function main(): void
+{
+    int[] $numbers = [4, 5];
+    Dictionary<int, float> $ratios = [1 => 1.5];
+    List<bool> $flags = [true];
+    List<int8> $small = [7];
+    List<string> $names = ["name {$numbers->length}"];
+    List<Note> $notes = [Note::Text("note {$numbers->length}")];
+    Dictionary<string, Level> $levels = ["disk" => Level::High];
+
+    ?int $number = $numbers[0];
+    ?float $ratio = $ratios[1];
+    ?bool $flag = $flags[0];
+    ?int8 $tiny = $small[0];
+    ?string $name = $names[0];
+    ?Note $note = $notes[0];
+    echo "bindings: {show($number)} {$ratio ?? 0.0} {$flag ?? false} {$name ?? "none"} {read($note)}\n";
+    echo $tiny == null ? "small: none\n" : "small: present\n";
+
+    echo "argument: {show($numbers[1])}\n";
+    echo "result: {show(second($numbers))}\n";
+    echo levelOf($levels, "disk") == Level::High ? "enum: high" : "enum: other";
+    echo levelOf($levels, "memory") == null ? ", none\n" : ", other\n";
+
+    writable ?int $latest = null;
+    foreach ($numbers as int $index => int $value) {
+        $latest = $numbers[$index];
+    }
+    echo "assigned: {show($latest)}\n";
+
+    writable List<?int> $stored = [null];
+    $stored->add($numbers[0]);
+    writable List<?Note> $kept = [];
+    $kept->add($notes[0]);
+    echo "stored: {show($stored[0])} {show($stored[1])} {read($kept[0])}\n";
+}

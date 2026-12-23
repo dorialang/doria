@@ -5211,7 +5211,7 @@ impl Checker<'_> {
                         self.cleanup_stage_yield(expr, scopes);
                         return Flow::yields(scopes);
                     }
-                    // Only a value known before evaluation is checked here. A
+                    // Only what is known before evaluation is checked here. A
                     // call's result, such as a stream a readiness set returns,
                     // exists once the call is evaluated and is checked below.
                     self.prepare_retained_evaluation(expr, scopes);
@@ -5256,7 +5256,15 @@ impl Checker<'_> {
                     if let Some(value) = self.retained_value_from_expr(expr, scopes) {
                         // Nested calls supply their selectors during evaluation.
                         self.record_returned_storage_selectors(&value);
-                        if prepared.is_none() {
+                        // They also supply loans, such as those of an enum
+                        // that an argument constructs.
+                        let known = prepared.as_ref().map(|value| &value.leases);
+                        if known.is_none_or(|known| {
+                            value
+                                .leases
+                                .iter()
+                                .any(|loan| !known.iter().any(|known| known.same_source(loan)))
+                        }) {
                             self.validate_returned_function_value(&value, expr.span());
                         }
                     }
@@ -6517,16 +6525,16 @@ impl Checker<'_> {
         scopes: &Scopes,
     ) -> Option<RetainedValueState> {
         let mut value = self.recorded_retained_value(expr, scopes)?;
-        // Ending a region runs no cleanup, so what it views is in use until
-        // the region's last use, also when an owner it was read from needs the
-        // same source until that owner is destroyed.
+        // Ending a region or a copied enum runs no cleanup, so what it views
+        // is in use until its last use, also when an owner it was read from
+        // needs the same source until that owner is destroyed.
         if self
             .resolved_type(expr)
-            .is_some_and(|ty| crate::types::ByteRegionKind::from_resolved(ty).is_some())
+            .is_some_and(|ty| self.retained.source_lifetime(ty) == Some(RetainedLifetime::LastUse))
         {
             value.end_at_last_use();
-            // A region read out of an owner holds what it views. Where the
-            // owner keeps it says nothing about the region's own storage.
+            // Such a value read out of an owner holds what it views. Where the
+            // owner keeps it says nothing about the value's own storage.
             if !matches!(ungroup_expr(expr), Expr::Variable { .. }) {
                 value.storage = owned_storage::Contents::default();
             }

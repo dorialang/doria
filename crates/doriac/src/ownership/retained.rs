@@ -7,7 +7,8 @@ use crate::class_layout::PropertyId;
 pub(crate) struct SourceTypes {
     classes: HashSet<crate::types::ClassType<ResolvedType>>,
     interfaces: HashSet<crate::types::InterfaceType<ResolvedType>>,
-    enums: HashSet<crate::enums::EnumType>,
+    /// Each enum that can carry a source, and whether it is copied.
+    enums: HashMap<crate::enums::EnumType, bool>,
 }
 
 impl SourceTypes {
@@ -42,6 +43,7 @@ impl SourceTypes {
                 .map(|definition| {
                     (
                         definition.source_type.clone(),
+                        definition.capabilities.copy,
                         definition
                             .cases
                             .iter()
@@ -61,11 +63,11 @@ impl SourceTypes {
             bool,
             Vec<ResolvedType>,
         )],
-        enums: &[(crate::enums::EnumType, Vec<ResolvedType>)],
+        enums: &[(crate::enums::EnumType, bool, Vec<ResolvedType>)],
         contracts: &crate::semantics::contracts::ContractFacts,
     ) -> Self {
         let mut sources = Self {
-            enums: HashSet::default(),
+            enums: HashMap::default(),
             classes: classes
                 .iter()
                 .filter(|(name, borrowed, _)| {
@@ -97,9 +99,9 @@ impl SourceTypes {
         };
         loop {
             let before = sources.classes.len() + sources.interfaces.len() + sources.enums.len();
-            for (ty, fields) in enums {
+            for (ty, copy, fields) in enums {
                 if fields.iter().any(|field| sources.carries(field)) {
-                    sources.enums.insert(ty.clone());
+                    sources.enums.insert(ty.clone(), *copy);
                 }
             }
             for (name, _, properties) in classes {
@@ -138,18 +140,27 @@ impl SourceTypes {
             }
             ResolvedType::Class(class) => self.classes.contains(class),
             ResolvedType::Interface(interface) => self.interfaces.contains(interface),
-            ResolvedType::Enum(ty) => self.enums.contains(ty),
+            ResolvedType::Enum(ty) => self.enums.contains_key(ty),
             _ => false,
         }
     }
 
+    /// How long a value of type `ty` needs the sources it carries. Ending a
+    /// region or a copied enum runs no code that could read them.
     pub(crate) fn lifetime(&self, ty: &ResolvedType) -> Option<RetainedLifetime> {
-        if crate::types::ByteRegionKind::from_resolved(ty).is_some() {
-            Some(RetainedLifetime::LastUse)
-        } else if self.carries(ty) {
-            Some(RetainedLifetime::Cleanup)
-        } else {
-            None
+        match ty {
+            ResolvedType::Nullable(inner) => self.lifetime(inner),
+            ResolvedType::ByteRegion(_) | ResolvedType::ArrayRegion(..) => {
+                Some(RetainedLifetime::LastUse)
+            }
+            ResolvedType::Enum(ty) => self.enums.get(ty).map(|copy| {
+                if *copy {
+                    RetainedLifetime::LastUse
+                } else {
+                    RetainedLifetime::Cleanup
+                }
+            }),
+            _ => self.carries(ty).then_some(RetainedLifetime::Cleanup),
         }
     }
 }
@@ -291,15 +302,21 @@ mod enum_source_tests {
                 vec![ResolvedType::Enum(carrying.clone())],
             )],
             &[
-                (outer.clone(), vec![ResolvedType::Class(class)]),
-                (plain.clone(), vec![ResolvedType::Bool]),
-                (carrying.clone(), vec![region]),
+                (outer.clone(), false, vec![ResolvedType::Class(class)]),
+                (plain.clone(), true, vec![ResolvedType::Bool]),
+                (carrying.clone(), true, vec![region]),
             ],
             &Default::default(),
         );
         assert_eq!(
             sources.lifetime(&ResolvedType::Enum(outer)),
             Some(RetainedLifetime::Cleanup)
+        );
+        assert_eq!(
+            sources.lifetime(&ResolvedType::Nullable(Box::new(ResolvedType::Enum(
+                carrying.clone()
+            )))),
+            Some(RetainedLifetime::LastUse)
         );
         assert!(sources.carries(&ResolvedType::Enum(carrying)));
         assert!(!sources.carries(&ResolvedType::Enum(plain)));
@@ -1224,11 +1241,10 @@ impl Checker<'_> {
                 capture_span: declaration.span.unwrap_or_default(),
                 source_depth: 0,
                 inherited: true,
-                lifetime: if crate::types::ByteRegionKind::from_resolved(ty).is_some() {
-                    RetainedLifetime::LastUse
-                } else {
-                    RetainedLifetime::Cleanup
-                },
+                lifetime: self
+                    .retained
+                    .source_lifetime(ty)
+                    .unwrap_or(RetainedLifetime::Cleanup),
                 reborrows: Vec::new(),
                 pending_capture: None,
                 carried: false,

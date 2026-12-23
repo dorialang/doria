@@ -1,0 +1,8 @@
+function: 2 from 1
+generic: tail of 3: 2 from 2
+nullable: 3 from 10
+chosen: 1 from 10, nothing
+object: round 0: 1 from 10; interface: round 0: 1 from 10
+object: round 1: 1 from 10; interface: round 1: 1 from 10
+closure: tail of 3: 2 from 2
+consumed: 3

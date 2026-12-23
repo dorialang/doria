@@ -1310,3 +1310,70 @@ fn region_properties_keep_the_access_and_ownership_rules_of_properties() {
         rejects(&format!("{REGION_OWNERS}{body}"), code);
     }
 }
+
+const REGION_ENUMS: &str = r#"
+enum Slice { case Some(ArrayRegion<int> $items); case Named(ArrayRegion<int> $items, string $name); case None; }
+interface HasSlice { function slice(): Slice; }
+class Page implements HasSlice { function __construct(take Slice $kept) {} function slice(): Slice { return $this->kept; } }
+function same(Slice $slice): Slice { return $slice; }
+function own<T>(take T $value): T { return $value; }
+function onlyIf(Slice $slice, bool $wanted): ?Slice { return $wanted ? $slice : null; }
+function use(?Slice $slice): void {}
+function consume(take int[] $values): void {}
+"#;
+
+/// Ways to pass an enum that holds a region through a function or an object.
+const RETURNED_SLICES: [&str; 6] = [
+    "same(Slice::Some($a->getRegion(0, 1)))",
+    "same(Slice::Named($a->getRegion(0, 1), \"first of {$a->length}\"))",
+    "own(Slice::Some($a->getRegion(0, 1)))",
+    "own(Slice::Named($a->getRegion(0, 1), \"first of {$a->length}\"))",
+    "onlyIf(Slice::Some($a->getRegion(0, 1)), true)",
+    "onlyIf(same(own(Slice::Some($a->getRegion(0, 1)))), true)",
+];
+
+#[test]
+fn a_returned_enum_holding_a_region_cannot_outlive_its_source() {
+    for value in RETURNED_SLICES {
+        for body in [
+            format!("return {value};"),
+            format!("let $kept = {value}; return $kept;"),
+        ] {
+            rejects(
+                &format!(
+                    "{REGION_ENUMS}function make(): ?Slice {{ int[] $a = [1]; {body} }}\nfunction main(): void {{}}"
+                ),
+                "E0762",
+            );
+        }
+    }
+    rejects(
+        &format!(
+            "{REGION_ENUMS}function make(): Slice {{ int[] $a = [1]; let $page = new Page(Slice::Some($a->getRegion(0, 1))); return $page->slice(); }}\nfunction main(): void {{}}"
+        ),
+        "E0762",
+    );
+}
+
+#[test]
+fn a_returned_enum_holding_a_region_keeps_its_source_until_its_last_use() {
+    for value in RETURNED_SLICES {
+        for change in ["$a[0] = 2;", "$a = [2];", "consume($a);"] {
+            let program = |body: String| {
+                format!(
+                    "{REGION_ENUMS}function main(): void {{ writable int[] $a = [1]; let $kept = {value}; {body} }}"
+                )
+            };
+            rejects(&program(format!("{change} use($kept);")), "E0763");
+            check(&program(format!("use($kept); {change}")));
+        }
+    }
+    for read in ["$page->slice()", "$page->kept", "$named->slice()"] {
+        rejects(
+            &format!(
+                "{REGION_ENUMS}function main(): void {{ writable int[] $a = [1]; let $page = new Page(Slice::Some($a->getRegion(0, 1))); HasSlice $named = $page; let $kept = {read}; $a[0] = 2; use($kept); }}"
+            ),
+            "E0763",
+        );
+    }
+}
