@@ -1,0 +1,42 @@
+// A running total that passes through many loops, each bounded by the total
+// before it. Optimized builds shorten such long sums before LLVM rewrites the
+// loops, and the result stays the same.
+
+function climb(int $limit, int $step): int
+{
+    let writable $sum = 0;
+    for (let writable $index = 0; $index < $limit; $index++) {
+        $sum = ($sum + $index * $step) % 9973;
+    }
+    return $sum;
+}
+
+function main(): void
+{
+    let writable $total = 7;
+    $total = $total + climb($total % 60 + 3, 2);
+    $total = $total + climb($total % 60 + 3, 3);
+    $total = $total + climb($total % 60 + 3, 4);
+    $total = $total + climb($total % 60 + 3, 5);
+    $total = $total + climb($total % 60 + 3, 6);
+    $total = $total + climb($total % 60 + 3, 7);
+    $total = $total + climb($total % 60 + 3, 8);
+    $total = $total + climb($total % 60 + 3, 9);
+    $total = $total + climb($total % 60 + 3, 10);
+    $total = $total + climb($total % 60 + 3, 11);
+    $total = $total + climb($total % 60 + 3, 12);
+    $total = $total + climb($total % 60 + 3, 13);
+    $total = $total + climb($total % 60 + 3, 14);
+    $total = $total + climb($total % 60 + 3, 15);
+    $total = $total + climb($total % 60 + 3, 16);
+    $total = $total + climb($total % 60 + 3, 17);
+    $total = $total + climb($total % 60 + 3, 18);
+    $total = $total + climb($total % 60 + 3, 19);
+    $total = $total + climb($total % 60 + 3, 20);
+    $total = $total + climb($total % 60 + 3, 21);
+    $total = $total + climb($total % 60 + 3, 22);
+    $total = $total + climb($total % 60 + 3, 23);
+    $total = $total + climb($total % 60 + 3, 24);
+    $total = $total + climb($total % 60 + 3, 25);
+    echo "{$total}\n";
+}

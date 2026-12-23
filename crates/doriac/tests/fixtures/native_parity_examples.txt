@@ -462,3 +462,4 @@ examples/native/main_region_properties.doria
 examples/native/main_enum_region_returns.doria
 examples/native/main_nullable_from_elements.doria
 examples/native/main_literals_of_converted_values.doria
+examples/native/main_total_through_many_loops.doria

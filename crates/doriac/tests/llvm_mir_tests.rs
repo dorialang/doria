@@ -1433,3 +1433,52 @@ fn a_borrowed_value_of_an_unexpected_storage_type_stops_the_program() {
         }
     }
 }
+
+/// A program whose running total passes through `pairs` loops: each loop is
+/// bounded by the total so far and adds to it.
+fn loops_chained_by_a_total(pairs: usize) -> String {
+    let mut source = String::from("class Counter { writable int $value = 0; }\n");
+    for index in 0..pairs {
+        source.push_str(&format!(
+            "function work{index}(int $n): int\n{{\n    let $owner = new WritableSharedReference(new Counter());\n    let writable $access = $owner->acquireWritableAccess();\n    for (let writable $index = 0; $index < $n; $index++) {{\n        $access->value = ($access->value + ($index * {}) - $index) % 1000000007;\n    }}\n    return $access->value;\n}}\n",
+            index + 3
+        ));
+    }
+    source.push_str(
+        "function main(List<string> $args): void\n{\n    let writable $total = $args->count;\n",
+    );
+    for index in 0..pairs {
+        source.push_str(&format!(
+            "    $total = $total + work{index}($total) + $total;\n"
+        ));
+    }
+    source.push_str("    echo \"{$total}\\n\";\n}\n");
+    source
+}
+
+#[test]
+fn a_total_carried_through_many_loops_compiles_in_line_with_its_size() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        assert_object(&loops_chained_by_a_total(60));
+        let _ = sender.send(());
+    });
+    // Without a limit on its terms, LLVM rewrites the total for minutes.
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the program should compile within 120 seconds");
+}
+
+#[test]
+fn only_a_long_sum_is_frozen() {
+    let frozen = |pairs| {
+        let program =
+            doriac::lower_source_to_mir("total.doria", &*loops_chained_by_a_total(pairs)).unwrap();
+        doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program)
+            .unwrap()
+            .matches(" = freeze i64 ")
+            .count()
+    };
+    assert_eq!(frozen(2), 0);
+    assert!(frozen(20) > 0);
+}
