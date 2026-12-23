@@ -201,6 +201,11 @@ pub(crate) fn validate_structure(program: &mir::Program) -> Result<(), BackendEr
             )));
         }
     }
+    // Other class rules follow parents and compare fields by position.
+    for class in &program.classes {
+        validate_class_ancestry(program, class)?;
+    }
+    validate_lifecycle_tables(program)?;
     let mut class_specializations = HashSet::default();
     for (index, class) in program.classes.iter().enumerate() {
         if !class_specializations.insert((
@@ -1572,25 +1577,10 @@ fn validate_class(
         .transpose()?;
     let parent_properties = parent.map_or(&[][..], |class| class.properties.as_slice());
     for (property_index, property) in class.properties.iter().enumerate() {
-        if parent_properties
-            .get(property_index)
-            .is_some_and(|parent| parent.borrowed_source != property.borrowed_source)
-        {
-            return Err(malformed_mir(
-                "inherited property changes its retained source access",
-            ));
-        }
         if property.borrowed_source.is_some() && (!property.promoted || property.writable) {
             return Err(malformed_mir(
                 "retained source must be a readonly promoted property",
             ));
-        }
-        if property.borrowed_source.is_some()
-            && parent_properties
-                .get(property_index)
-                .is_some_and(|inherited| inherited.ty != property.ty)
-        {
-            return Err(malformed_mir("inherited retained field changes its type"));
         }
         // Only a constructed class has a constructor to map its retained
         // sources (Decision 0148 section 17).
@@ -1624,13 +1614,6 @@ fn validate_class(
         validate_type(program, property.ty)?;
         reject_stored_request(program, property.ty)?;
     }
-    if parent_properties
-        .iter()
-        .skip(class.properties.len())
-        .any(|property| property.borrowed_source.is_some())
-    {
-        return Err(malformed_mir("class omits an inherited retained source"));
-    }
 
     let pointer_size = std::mem::size_of::<usize>() as u32;
     let mut expected_layout = compute_class_layout(
@@ -1645,23 +1628,6 @@ fn validate_class(
         }),
         pointer_size,
     );
-    if let Some(parent) = parent {
-        for (index, property) in parent_properties.iter().enumerate() {
-            if property.borrowed_source.is_some()
-                && parent
-                    .layout
-                    .properties
-                    .get(index)
-                    .map(|field| field.offset)
-                    != expected_layout
-                        .properties
-                        .get(index)
-                        .map(|field| field.offset)
-            {
-                return Err(malformed_mir("inherited retained field changes its offset"));
-            }
-        }
-    }
     let expected_origin_offset = class
         .error_descriptor
         .map(|_| append_hidden_pointer(&mut expected_layout, pointer_size));
@@ -1852,6 +1818,80 @@ fn validate_class(
     Ok(())
 }
 
+/// Construction and destruction read the class table, so a lifecycle method
+/// missing from it would never run.
+fn validate_lifecycle_tables(program: &mir::Program) -> Result<(), BackendError> {
+    for function in &program.functions {
+        let Some(method) = &function.method else {
+            continue;
+        };
+        let class = class_in(program, method.class)?;
+        let declared = match method.name.as_str() {
+            "__construct" => class.constructor,
+            "__destruct" => class.destructor,
+            _ => continue,
+        };
+        if declared != Some(function.id) {
+            return Err(malformed_mir(format!(
+                "class#{} does not run its {}",
+                class.id.0, function.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// An object is used as each of its ancestors, so it must begin with the
+/// parent's fields. Every parent has one ancestor fewer than its child, so
+/// following parents ends.
+fn validate_class_ancestry(program: &mir::Program, class: &mir::Class) -> Result<(), BackendError> {
+    let Some(parent) = class.parent else {
+        if !class.ancestors.is_empty() || class.properties.iter().any(|field| field.inherited) {
+            return Err(malformed_mir("class without a parent inherits"));
+        }
+        return Ok(());
+    };
+    let parent = class_in(program, parent)?;
+    if !parent.is_open {
+        return Err(malformed_mir("class derives from a closed class"));
+    }
+    if !class
+        .ancestors
+        .iter()
+        .eq(std::iter::once(&parent.id).chain(&parent.ancestors))
+    {
+        return Err(malformed_mir(
+            "class ancestors are not its parent and the parent's ancestors",
+        ));
+    }
+    if parent.error_descriptor.is_some() && class.error_descriptor.is_none() {
+        return Err(malformed_mir("class drops its parent's Error conformance"));
+    }
+    if class.properties.len() < parent.properties.len() {
+        return Err(malformed_mir("class omits an inherited field"));
+    }
+    for (inherited, declared) in parent.properties.iter().zip(&class.properties) {
+        let expected = mir::Property {
+            id: crate::class_layout::PropertyId {
+                class: class.id,
+                ..inherited.id
+            },
+            inherited: true,
+            ..inherited.clone()
+        };
+        if *declared != expected {
+            return Err(malformed_mir("class changes an inherited field"));
+        }
+    }
+    if class.properties[parent.properties.len()..]
+        .iter()
+        .any(|property| property.inherited)
+    {
+        return Err(malformed_mir("class adds an inherited field"));
+    }
+    Ok(())
+}
+
 fn validate_lifecycle(
     program: &mir::Program,
     class: ClassId,
@@ -1860,6 +1900,21 @@ fn validate_lifecycle(
     receiver_only: bool,
 ) -> Result<(), BackendError> {
     let function = function_in(program, function)?;
+    let name = if receiver_only {
+        "__destruct"
+    } else {
+        "__construct"
+    };
+    if !function
+        .method
+        .as_ref()
+        .is_some_and(|method| method.class == class && method.name == name)
+    {
+        return Err(malformed_mir(format!(
+            "class#{} {kind} {} is not its {name}",
+            class.0, function.name
+        )));
+    }
     if function.return_type != mir::ReturnType::Void {
         return Err(malformed_mir(format!(
             "class#{} {kind} {} does not return void",
