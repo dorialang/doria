@@ -55,9 +55,19 @@ pub fn generate_linked_executable(
     profile: NativeProfile,
     linking: &NativeLinking,
 ) -> Result<LinkedExecutable, BackendError> {
+    crate::mir_validation::validate_program(program)?;
+    generate_validated_executable(program, profile, linking)
+}
+
+/// The executable of a program that has passed MIR validation.
+pub(crate) fn generate_validated_executable(
+    program: &mir::Program,
+    profile: NativeProfile,
+    linking: &NativeLinking,
+) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
     let object_bytes = match profile {
-        NativeProfile::Fast => codegen_cranelift::lower_mir_to_object(program)?,
+        NativeProfile::Fast => codegen_cranelift::lower_validated_mir_to_object(program)?,
         NativeProfile::Release => lower_release_object(program)?,
     };
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
@@ -142,7 +152,7 @@ pub(crate) fn generate_executable_with_performance(
 
 #[cfg(feature = "llvm-backend")]
 fn lower_release_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
-    crate::codegen_llvm::lower_mir_to_object(program)
+    crate::codegen_llvm::lower_validated_mir_to_object(program)
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -219,6 +229,12 @@ fn invoke_linker(
     // Doria does not generate C source or use C semantics as an oracle.
     let cc_is_set = env::var_os("CC").is_some();
     let msvc_host = cfg!(all(windows, target_env = "msvc"));
+    if !cc_is_set && plan.items.is_empty() {
+        if let Some(toolchain) = ElfToolchain::find() {
+            let arguments = toolchain.arguments(object_path, runtime_path, executable_path);
+            return run_linker(toolchain.linker, arguments, cc_is_set, msvc_host);
+        }
+    }
     let linker = env::var("CC").unwrap_or_else(|_| default_linker(msvc_host).to_string());
     let arguments = linker_arguments(
         &linker,
@@ -234,6 +250,74 @@ fn invoke_linker(
         },
     );
     run_linker(linker, arguments, cc_is_set, msvc_host)
+}
+
+/// LLD and the C startup files of an x86-64 GNU/Linux host. A program without
+/// foreign libraries needs nothing else a compiler driver would find, and
+/// calling LLD directly saves the driver's own work and its slower linker.
+struct ElfToolchain {
+    linker: String,
+    libraries: PathBuf,
+}
+
+const ELF_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+const ELF_STARTUP: [&str; 3] = ["Scrt1.o", "crti.o", "crtn.o"];
+
+impl ElfToolchain {
+    /// The host's toolchain, or `None` where a compiler driver must link.
+    fn find() -> Option<Self> {
+        if !cfg!(all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_arch = "x86_64"
+        )) || !Path::new(ELF_LOADER).is_file()
+        {
+            return None;
+        }
+        let linker = env::split_paths(&env::var_os("PATH")?)
+            .map(|directory| directory.join("ld.lld"))
+            .find(|linker| linker.is_file())?
+            .into_os_string()
+            .into_string()
+            .ok()?;
+        // Debian and its relatives, then Fedora and its relatives, then Arch.
+        let libraries = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"]
+            .map(PathBuf::from)
+            .into_iter()
+            .find(|directory| {
+                ELF_STARTUP
+                    .iter()
+                    .chain(&["libc.so", "libm.so"])
+                    .all(|file| directory.join(file).is_file())
+            })?;
+        Some(Self { linker, libraries })
+    }
+
+    fn arguments(&self, object: &Path, runtime: &Path, executable: &Path) -> Vec<OsString> {
+        let [entry, before, after] = ELF_STARTUP.map(|file| self.libraries.join(file));
+        let mut search = OsString::from("-L");
+        search.push(&self.libraries);
+        // One program and one runtime object link faster without LLD's thread
+        // pool, which also aborts when the system refuses it a thread.
+        let mut arguments = [
+            "--threads=1",
+            "-pie",
+            "--hash-style=gnu",
+            "--eh-frame-hdr",
+            "--gc-sections",
+            "-zrelro",
+            "-znow",
+            "--dynamic-linker",
+            ELF_LOADER,
+            "-o",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        arguments.extend([executable.into(), entry.into(), before.into()]);
+        arguments.extend([object.into(), runtime.into(), search]);
+        arguments.extend(["-lc".into(), "-lm".into(), after.into()]);
+        arguments
+    }
 }
 
 /// Runs `linker` with `arguments`, finding the Visual Studio environment
@@ -631,6 +715,8 @@ fn linker_arguments(
     if windows {
         arguments.push(OsString::from("-lshell32"));
         arguments.push(OsString::from("-lbcrypt"));
+    } else if cfg!(target_os = "linux") {
+        arguments.push(OsString::from("-Wl,--gc-sections"));
     }
     arguments
 }
@@ -820,6 +906,38 @@ fn is_msvc_style_compiler_driver(linker: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_elf_link_names_startup_files_before_and_after_the_program() {
+        let toolchain = ElfToolchain {
+            linker: "/usr/bin/ld.lld".to_string(),
+            libraries: PathBuf::from("/usr/lib64"),
+        };
+        let arguments = toolchain.arguments(
+            Path::new("main.o"),
+            Path::new("libdoria_rt.a"),
+            Path::new("main"),
+        );
+        let position = |name: &str| {
+            arguments
+                .iter()
+                .position(|argument| argument == name)
+                .unwrap_or_else(|| panic!("no {name} in {arguments:?}"))
+        };
+        let order = [
+            "main",
+            "/usr/lib64/Scrt1.o",
+            "/usr/lib64/crti.o",
+            "main.o",
+            "libdoria_rt.a",
+            "-lc",
+            "-lm",
+            "/usr/lib64/crtn.o",
+        ]
+        .map(position);
+        assert!(order.is_sorted(), "{arguments:?}");
+        assert_eq!(position("--dynamic-linker") + 1, position(ELF_LOADER));
+    }
 
     #[test]
     fn windows_default_uses_msvc_compiler_driver_arguments() {

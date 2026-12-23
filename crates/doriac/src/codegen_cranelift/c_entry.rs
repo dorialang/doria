@@ -221,61 +221,18 @@ fn define_entry_frame(
     function: &mir::Function,
 ) -> Result<DataId, BackendError> {
     let width = usize::from(module.target_config().pointer_bytes());
-    let callable_name = program.diagnostic_callable_name(function);
-    let source = program
-        .source_for_span(function.source_span)
-        .unwrap_or(&program.source);
-    let mut words = vec![0_u64; 11];
-    words[2] = callable_name.len() as u64;
-    words[4] = source.path.len() as u64;
-    words[6] = source.text.len() as u64;
-    words[7] = function.source_span.start as u64;
-    words[8] = function.source_span.end as u64;
-    words[9] = function.source_span.start as u64;
-    words[10] = function.source_span.end as u64;
-    let mut bytes = Vec::with_capacity(width * words.len());
-    for word in words {
-        append_target_word(&mut bytes, word, width);
-    }
+    let mut bytes = vec![0; width * 2];
+    append_target_word(
+        &mut bytes,
+        active_span_word(function, function.source_span),
+        8,
+    );
+    let callable = callable_record(module, program, function)?;
     let mut description = DataDescription::new();
     description.set_align(width as u64);
     description.define(bytes.into_boxed_slice());
-    for (word, data, bytes) in [
-        (
-            1,
-            frame_data_symbols(function.id).name,
-            callable_name.as_bytes(),
-        ),
-        (
-            3,
-            frame_data_symbols(function.id).path,
-            source.path.as_bytes(),
-        ),
-        (
-            5,
-            frame_data_symbols(function.id).text,
-            source.text.as_bytes(),
-        ),
-    ] {
-        // A function that owns its frame defined this data; a binding
-        // entry, which runs at its caller's frame, has its own here.
-        let id = match module.get_name(&data) {
-            Some(cranelift_module::FuncOrDataId::Data(id)) => id,
-            _ => {
-                let id = module
-                    .declare_data(&data, Linkage::Local, false, false)
-                    .map_err(|error| backend_failure(error.to_string()))?;
-                let mut contents = DataDescription::new();
-                contents.define(bytes.to_vec().into_boxed_slice());
-                module
-                    .define_data(id, &contents)
-                    .map_err(|error| backend_failure(error.to_string()))?;
-                id
-            }
-        };
-        let reference = module.declare_data_in_data(id, &mut description);
-        description.write_data_addr((word * width) as u32, reference, 0);
-    }
+    let reference = module.declare_data_in_data(callable, &mut description);
+    description.write_data_addr(width as u32, reference, 0);
     let id = module
         .declare_data(
             &entry_frame_symbol(function.id),
@@ -368,7 +325,7 @@ fn emit(
         };
         (symbol, [entry_frame, caller])
     } else {
-        let marker = slot(builder, pointer.bytes() * 11, pointer.bytes(), pointer);
+        let marker = slot(builder, pointer.bytes() * 2 + 8, pointer.bytes(), pointer);
         (crate::native_abi::ENTER_C_FUNCTION, [marker, entry_frame])
     };
     let mut enter = module.make_signature();
@@ -383,8 +340,8 @@ fn emit(
 
     // Each aggregate argument, rebuilt from the registers or memory C
     // passed it in.
-    let mut aggregates: HashMap<usize, Value> = HashMap::new();
-    let mut scalars: HashMap<usize, Value> = HashMap::new();
+    let mut aggregates: HashMap<usize, Value> = HashMap::default();
+    let mut scalars: HashMap<usize, Value> = HashMap::default();
     let mut result_address = None;
     for (parameter, value) in physical.parameters.iter().zip(&received) {
         match parameter {

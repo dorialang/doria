@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 
@@ -50,8 +50,8 @@ use crate::native_abi::{
     COLLECTION_FINISH_DETACHED_CLEANUP, COLLECTION_FREE, COLLECTION_INDEX_FIELD,
     COLLECTION_INDEX_OF, COLLECTION_INSERT_AT, COLLECTION_INSERT_AT_NULLABLE,
     COLLECTION_KEYED_GET_NULLABLE, COLLECTION_KEYED_HAS, COLLECTION_KEYED_SET,
-    COLLECTION_KEYED_SET_NULLABLE, COLLECTION_KEY_AT, COLLECTION_LENGTH, COLLECTION_LENGTH_FIELD,
-    COLLECTION_NEW, COLLECTION_NULLABLE_ACCESS, COLLECTION_PUSH, COLLECTION_PUSH_FRONT,
+    COLLECTION_KEYED_SET_NULLABLE, COLLECTION_KEY_AT, COLLECTION_LENGTH_FIELD, COLLECTION_NEW,
+    COLLECTION_NULLABLE_ACCESS, COLLECTION_PUSH, COLLECTION_PUSH_FRONT,
     COLLECTION_PUSH_FRONT_NULLABLE, COLLECTION_PUSH_NULLABLE, COLLECTION_PUSH_UNIQUE,
     COLLECTION_REMOVE_AT, COLLECTION_REMOVE_VALUE, COLLECTION_RESET_AFTER_CLEANUP,
     COLLECTION_SET_ALGEBRA, COLLECTION_SET_AT, COLLECTION_SET_AT_NULLABLE,
@@ -71,7 +71,7 @@ use crate::native_abi::{
     STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
     STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
     STRING_FROM_BYTES, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
-    STRING_FROM_UTF8, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -90,9 +90,11 @@ use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
 
 mod c_entry;
+mod collection_access;
 mod companion;
 mod process;
 mod readiness_set;
+mod shared_control;
 mod stream_callbacks;
 mod terminal;
 
@@ -203,7 +205,11 @@ fn optimize_module(
     target_machine: &TargetMachine,
 ) -> Result<(), BackendError> {
     let pass_options = PassBuilderOptions::create();
-    pass_options.set_verify_each(true);
+    // `build_module` verified the module, and the result is verified below.
+    // Checking it after every pass as well finds which LLVM pass broke it. That
+    // walks the whole program each time, so only a compiler built with debug
+    // assertions does it.
+    pass_options.set_verify_each(cfg!(debug_assertions));
     module
         .run_passes("default<O3>", target_machine, pass_options)
         .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))?;
@@ -287,6 +293,7 @@ fn build_module<'ctx>(
             statics: Vec::new(),
             interface_vtables: Vec::new(),
             error_origins: Vec::new(),
+            borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
         };
         for function in &program.functions {
             if library.emitted.contains(&function.id) {
@@ -375,6 +382,7 @@ fn build_module<'ctx>(
         statics,
         interface_vtables,
         error_origins,
+        borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
     };
     let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
     for function in &program.functions {
@@ -433,6 +441,7 @@ struct DeclaredProgram<'ctx> {
     statics: Vec<GlobalValue<'ctx>>,
     interface_vtables: Vec<GlobalValue<'ctx>>,
     error_origins: Vec<GlobalValue<'ctx>>,
+    borrow_homes: native_closure_abi::BorrowHomeIndex,
 }
 
 fn declare_closure_drop_functions<'ctx>(
@@ -1089,18 +1098,9 @@ fn define_interface_metadata<'ctx>(
             .source_for_span(origin.span)
             .unwrap_or(&program.source);
         let prefix = format!("__doria_error_origin_{}", origin.id.0);
-        let path = define_bytes(
-            context,
-            module,
-            doria_source.path.as_bytes(),
-            &format!("{prefix}_path"),
-        );
-        let source = define_bytes(
-            context,
-            module,
-            doria_source.text.as_bytes(),
-            &format!("{prefix}_source"),
-        );
+        let symbols = SourceDataSymbols::new(doria_source);
+        let path = define_bytes(context, module, doria_source.path.as_bytes(), &symbols.path);
+        let source = define_bytes(context, module, doria_source.text.as_bytes(), &symbols.text);
         let callable = define_bytes(
             context,
             module,
@@ -1408,7 +1408,7 @@ fn define_function<'ctx>(
         .index_of(native_closure_abi::NativeCallableHiddenInput::ResultBorrowHomeOut)
         .and_then(|index| llvm_function.get_nth_param(index as u32))
         .map(BasicValueEnum::into_pointer_value);
-    let mut writable_parameter_addresses = HashMap::new();
+    let mut writable_parameter_addresses = HashMap::default();
     for (index, parameter) in function.params.iter().enumerate() {
         let value = llvm_function
             .get_nth_param(index as u32 + signature_plan.source_parameter_offset() as u32)
@@ -1472,8 +1472,6 @@ fn define_function<'ctx>(
         }
     }
 
-    let pointer = context.ptr_type(AddressSpace::default());
-    let usize_type = context.ptr_sized_int_type(target_data, None);
     let parent = llvm_function
         .get_nth_param(
             signature_plan
@@ -1483,78 +1481,15 @@ fn define_function<'ctx>(
         .ok_or_else(|| malformed_mir("LLVM function is missing its parent frame"))?
         .into_pointer_value();
     let current_frame = if function.owns_diagnostic_frame() {
-        let frame_type = context.struct_type(
-            &[
-                pointer.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-            ],
-            false,
-        );
-        let frame = build(builder.build_alloca(frame_type, "doria.frame.v2"))?;
-        let callable_name = program.diagnostic_callable_name(function);
-        let frame_data = frame_data_symbols(function.id);
-        let function_name =
-            define_bytes(context, module, callable_name.as_bytes(), &frame_data.name);
-        let doria_source = program
-            .source_for_span(function.source_span)
-            .unwrap_or(&program.source);
-        let source_path = define_bytes(
-            context,
-            module,
-            doria_source.path.as_bytes(),
-            &frame_data.path,
-        );
-        let source_text = define_bytes(
-            context,
-            module,
-            doria_source.text.as_bytes(),
-            &frame_data.text,
-        );
-        let frame_values: [BasicValueEnum<'ctx>; 11] = [
-            parent.into(),
-            function_name.into(),
-            usize_type
-                .const_int(callable_name.len() as u64, false)
-                .into(),
-            source_path.into(),
-            usize_type
-                .const_int(doria_source.path.len() as u64, false)
-                .into(),
-            source_text.into(),
-            usize_type
-                .const_int(doria_source.text.len() as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.start as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.end as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.start as u64, false)
-                .into(),
-            usize_type
-                .const_int(function.source_span.end as u64, false)
-                .into(),
-        ];
-        for (index, value) in frame_values.into_iter().enumerate() {
-            let field = build(builder.build_struct_gep(
-                frame_type,
-                frame,
-                index as u32,
-                "doria.frame.field",
-            ))?;
-            build(builder.build_store(field, value))?;
-        }
+        let frame_type = diagnostic_frame_type(context);
+        let frame = build(builder.build_alloca(frame_type, "doria.frame"))?;
+        let callable = callable_record(context, module, target_data, program, function);
+        build(builder.build_store(frame, parent))?;
+        let field = build(builder.build_struct_gep(frame_type, frame, 1, "doria.frame.callable"))?;
+        build(builder.build_store(field, callable))?;
+        let field = build(builder.build_struct_gep(frame_type, frame, 2, "doria.frame.active"))?;
+        let active = active_span_word(function, function.source_span);
+        build(builder.build_store(field, context.i64_type().const_int(active, false)))?;
         frame
     } else {
         parent
@@ -1563,14 +1498,14 @@ fn define_function<'ctx>(
         native_closure_abi::return_borrow_source_parameter(function)?,
         signature_plan.index_of(native_closure_abi::NativeCallableHiddenInput::BorrowHome),
     ) {
-        (Some(local), Some(index)) => HashMap::from([(
+        (Some(local), Some(index)) => HashMap::from_iter([(
             local,
             llvm_function
                 .get_nth_param(index as u32)
                 .ok_or_else(|| malformed_mir("LLVM function is missing its borrow home"))?
                 .into_pointer_value(),
         )]),
-        (_, None) => HashMap::new(),
+        (_, None) => HashMap::default(),
         _ => {
             return Err(malformed_mir(
                 "callable borrow-home ABI plan is inconsistent",
@@ -1595,6 +1530,7 @@ fn define_function<'ctx>(
         }
     }
     let mut lowerer = FunctionLowerer {
+        active_site: Default::default(),
         context,
         module,
         target_data,
@@ -1610,14 +1546,16 @@ fn define_function<'ctx>(
         statics: &declarations.statics,
         interface_vtables: &declarations.interface_vtables,
         error_origins: &declarations.error_origins,
+        borrow_homes: &declarations.borrow_homes,
         local_slots,
         closure_environment_slots,
-        closure_bound_fields: HashMap::new(),
-        stack_collection_iterators: HashMap::new(),
-        stack_classes: HashMap::new(),
-        region_views: HashMap::new(),
+        closure_bound_fields: HashMap::default(),
+        stack_collection_iterators: HashMap::default(),
+        stack_classes: HashMap::default(),
+        borrowed_strings: HashSet::default(),
+        region_views: HashMap::default(),
         borrow_home_addresses,
-        evaluated_borrow_homes: HashMap::new(),
+        evaluated_borrow_homes: HashMap::default(),
         writable_parameter_addresses,
         blocks,
         current_frame,
@@ -1642,6 +1580,9 @@ fn define_function<'ctx>(
         }
     }
     lowerer.retain_string_parameters()?;
+    lowerer
+        .borrowed_strings
+        .clone_from(&optimization.borrowed_strings);
     for local in &function.locals {
         if let Some(class) = optimization.stack_classes.get(&local.id) {
             let layout = &program.classes[class.0].layout;
@@ -1687,8 +1628,11 @@ fn define_class_drop_functions<'ctx>(
     declarations: &DeclaredProgram<'ctx>,
 ) -> Result<(), BackendError> {
     let function = function_in(program, program.entry)?;
+    // Every class has a drop that frees its object. A class whose objects are
+    // stored in a shared control block also has one that leaves the storage.
+    let mut definitions = Vec::with_capacity(program.classes.len());
     for class in &program.classes {
-        let llvm_function = *declarations
+        let owning = *declarations
             .class_drop_functions
             .get(class.id.0)
             .ok_or_else(|| {
@@ -1697,6 +1641,13 @@ fn define_class_drop_functions<'ctx>(
                     class.id.0
                 ))
             })?;
+        definitions.push((class, owning, true));
+        let contents = shared_control::class_contents_drop_name(class.id);
+        if let Some(contents) = module.get_function(&contents) {
+            definitions.push((class, contents, false));
+        }
+    }
+    for (class, llvm_function, free_storage) in definitions {
         let builder = context.create_builder();
         let entry = context.append_basic_block(llvm_function, "entry");
         builder.position_at_end(entry);
@@ -1709,6 +1660,7 @@ fn define_class_drop_functions<'ctx>(
             .ok_or_else(|| malformed_mir("class drop function is missing its object"))?
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -1724,15 +1676,17 @@ fn define_class_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -1752,7 +1706,7 @@ fn define_class_drop_functions<'ctx>(
                 lowerer.release_inline_value(value, ty)?;
             }
         } else {
-            lowerer.drop_class_value(object, class.id)?;
+            lowerer.drop_class_value_impl(object, class.id, true, free_storage)?;
         }
         build(lowerer.builder.build_return(None))?;
     }
@@ -1784,6 +1738,7 @@ fn define_collection_drop_functions<'ctx>(
             .ok_or_else(|| malformed_mir("collection drop function is missing its value"))?
             .into_pointer_value();
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -1799,15 +1754,17 @@ fn define_collection_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -1848,6 +1805,7 @@ fn define_closure_drop_functions<'ctx>(
             .into_pointer_value();
         let function = function_in(program, descriptor.entry_function)?;
         let mut lowerer = FunctionLowerer {
+            active_site: Default::default(),
             context,
             module,
             target_data,
@@ -1863,15 +1821,17 @@ fn define_closure_drop_functions<'ctx>(
             statics: &declarations.statics,
             interface_vtables: &declarations.interface_vtables,
             error_origins: &declarations.error_origins,
+            borrow_homes: &declarations.borrow_homes,
             local_slots: Vec::new(),
-            region_views: HashMap::new(),
+            region_views: HashMap::default(),
             closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             blocks: Vec::new(),
             current_frame,
             return_address: None,
@@ -2096,13 +2056,13 @@ fn define_process_main<'ctx>(
             context,
             module,
             doria_source.path.as_bytes(),
-            "__doria_process_source_path",
+            &SourceDataSymbols::new(doria_source).path,
         );
         let source_text = define_bytes(
             context,
             module,
             doria_source.text.as_bytes(),
-            "__doria_process_source_text",
+            &SourceDataSymbols::new(doria_source).text,
         );
         runtime_args.push(source_path.into());
         runtime_args.push(
@@ -2383,7 +2343,20 @@ fn define_immortal_string<'ctx>(
     global.as_pointer_value()
 }
 
+/// Where a constructed object is stored.
+#[derive(Clone, Copy)]
+enum ClassStorage<'ctx> {
+    /// An allocation of its own.
+    Heap,
+    /// The function's own frame, for an object proven not to leave it.
+    Frame(PointerValue<'ctx>),
+    /// After the control block of the shared reference that will own it.
+    SharedControl(shared_control::Family),
+}
+
 struct FunctionLowerer<'ctx, 'program> {
+    /// The block, span and store of the last active site written.
+    active_site: std::cell::Cell<Option<(BasicBlock<'ctx>, u64, InstructionValue<'ctx>)>>,
     context: &'ctx Context,
     module: &'program Module<'ctx>,
     target_data: &'program TargetData,
@@ -2400,6 +2373,7 @@ struct FunctionLowerer<'ctx, 'program> {
     statics: &'program [GlobalValue<'ctx>],
     interface_vtables: &'program [GlobalValue<'ctx>],
     error_origins: &'program [GlobalValue<'ctx>],
+    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
     local_slots: Vec<Option<PointerValue<'ctx>>>,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -2407,6 +2381,7 @@ struct FunctionLowerer<'ctx, 'program> {
     closure_bound_fields: HashMap<mir::LocalId, BoundClosureField<'ctx>>,
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, PointerValue<'ctx>)>,
     stack_classes: HashMap<mir::LocalId, PointerValue<'ctx>>,
+    borrowed_strings: HashSet<mir::LocalId>,
     borrow_home_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
     evaluated_borrow_homes: HashMap<BasicValueEnum<'ctx>, BorrowHome<'ctx>>,
     writable_parameter_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -4142,7 +4117,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         target: mir::Type,
         mut operation: impl FnMut(native_closure_abi::BorrowHomeStorage) -> Result<(), BackendError>,
     ) -> Result<(), BackendError> {
-        let sources = native_closure_abi::borrow_home_projection_storage(self.program, target);
+        let sources = self.borrow_homes.projection_storage(self.program, target);
         if sources.is_empty() {
             return operation(native_closure_abi::BorrowHomeStorage::Value(target));
         }
@@ -4168,8 +4143,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         build(self.builder.build_switch(home.source_type, invalid, &cases))?;
         self.builder.position_at_end(invalid);
         // Keys are private compiler-generated ABI data. No source-level
-        // recovery or alternative ownership rule exists for an invalid key.
-        build(self.builder.build_unreachable())?;
+        // recovery or alternative ownership rule exists for an invalid key,
+        // so the program stops, as the fast profile's does.
+        self.trap_invalid_borrow_transport()?;
         for (source, (_, block)) in sources.into_iter().zip(cases) {
             self.builder.position_at_end(block);
             operation(source)?;
@@ -4617,6 +4593,92 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    /// Reads a scalar whose home stores either `T` or `?T`: one load, at the
+    /// offset the storage key selects. With a load per storage type, LLVM
+    /// merges the loads before it knows the key, and a loop that calls an
+    /// inlined closure reads the capture again on every round.
+    fn load_scalar_home(
+        &self,
+        home: BorrowHome<'ctx>,
+        ty: mir::Type,
+    ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
+        use native_closure_abi::BorrowHomeStorage as Storage;
+        let mir::Type::Scalar(scalar) = ty else {
+            return Ok(None);
+        };
+        let plain = Storage::Value(ty);
+        let nullable = Storage::Value(mir::Type::NullableScalar(scalar));
+        let sources = self.borrow_homes.projection_storage(self.program, ty);
+        if native_closure_abi::nullable_scalar_is_zero_is_null(scalar)
+            || sources.len() != 2
+            || !sources.contains(&plain)
+            || !sources.contains(&nullable)
+        {
+            return Ok(None);
+        }
+        let word = self.context.ptr_sized_int_type(self.target_data, None);
+        let payload = scalar_type(self.context, scalar);
+        let payload_offset = self
+            .target_data
+            .offset_of_element(&self.nullable_type(payload), 1)
+            .ok_or_else(|| malformed_mir("nullable scalar storage has no payload"))?;
+        let function = current_function(&self.builder)?;
+        let block = |name| self.context.append_basic_block(function, name);
+        let (invalid, optional, read) = (
+            block("borrow.home.invalid"),
+            block("borrow.home.optional"),
+            block("borrow.home.read"),
+        );
+        let nullable_key = word.const_int(nullable.key(), false);
+        build(self.builder.build_switch(
+            home.source_type,
+            invalid,
+            &[
+                (word.const_int(plain.key(), false), read),
+                (nullable_key, optional),
+            ],
+        ))?;
+        self.builder.position_at_end(invalid);
+        self.trap_invalid_borrow_transport()?;
+        self.builder.position_at_end(optional);
+        let present = build(
+            self.builder
+                .build_load(word, home.address, "borrow.home.presence"),
+        )?
+        .into_int_value();
+        self.require_present_borrow(present)?;
+        build(self.builder.build_unconditional_branch(read))?;
+        self.builder.position_at_end(read);
+        let is_nullable = build(self.builder.build_int_compare(
+            IntPredicate::EQ,
+            home.source_type,
+            nullable_key,
+            "borrow.home.is-nullable",
+        ))?;
+        let offset = build(self.builder.build_select(
+            is_nullable,
+            word.const_int(payload_offset, false),
+            word.const_zero(),
+            "borrow.home.offset",
+        ))?
+        .into_int_value();
+        // SAFETY: the offset is zero or the payload's own offset in the
+        // storage type that the key names.
+        let address = unsafe {
+            build(self.builder.build_in_bounds_gep(
+                self.context.i8_type(),
+                home.address,
+                &[offset],
+                "borrow.home.value",
+            ))?
+        };
+        build(
+            self.builder
+                .build_load(payload, address, "borrow.home.original"),
+        )
+        .map(Some)
+    }
+
     fn bind_borrow_home(
         &self,
         home: BorrowHome<'ctx>,
@@ -4659,21 +4721,25 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.builder.position_at_end(present);
             Some(done)
         };
-        self.with_borrow_home_type(home, ty, |source| {
-            let source_ty = self.borrow_home_storage_type(source);
-            let value = build(self.builder.build_load(
-                source_ty,
-                home.address,
-                "borrow.home.original",
-            ))?;
-            let value = self.project_stored_value(
-                value,
-                source,
-                native_closure_abi::BorrowHomeStorage::Value(ty),
-            )?;
+        if let Some(value) = self.load_scalar_home(home, ty)? {
             build(self.builder.build_store(target, value))?;
-            Ok(())
-        })?;
+        } else {
+            self.with_borrow_home_type(home, ty, |source| {
+                let source_ty = self.borrow_home_storage_type(source);
+                let value = build(self.builder.build_load(
+                    source_ty,
+                    home.address,
+                    "borrow.home.original",
+                ))?;
+                let value = self.project_stored_value(
+                    value,
+                    source,
+                    native_closure_abi::BorrowHomeStorage::Value(ty),
+                )?;
+                build(self.builder.build_store(target, value))?;
+                Ok(())
+            })?;
+        }
         if let Some(done) = absent_done {
             build(self.builder.build_unconditional_branch(done))?;
             self.builder.position_at_end(done);
@@ -6162,9 +6228,15 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Statement::AssignLocal { target, value } => {
                 let local = local_in(self.function, *target)?;
                 let slot = local_slot(&self.local_slots, *target)?;
+                let borrows_string = self.borrowed_strings.contains(target);
                 let evaluated = match (value, self.stack_classes.get(target).copied()) {
-                    (mir::Rvalue::Class(expression), Some(storage)) => {
-                        self.lower_class_expression_with_storage(expression, Some(storage))?
+                    (mir::Rvalue::Class(expression), Some(storage)) => self
+                        .lower_class_expression_with_storage(
+                            expression,
+                            ClassStorage::Frame(storage),
+                        )?,
+                    (mir::Rvalue::String(expression), _) if borrows_string => {
+                        self.load_stored_string(expression)?.into()
                     }
                     _ => self.lower_rvalue(value)?,
                 };
@@ -6218,6 +6290,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .transpose()?;
                 let old: Option<(PointerValue<'ctx>, Option<crate::class_layout::ClassId>)> =
                     match local.ty {
+                        mir::Type::String if borrows_string => None,
                         mir::Type::String => Some((
                             build(self.builder.build_load(
                                 self.context.ptr_type(AddressSpace::default()),
@@ -6374,7 +6447,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::Statement::EchoStringLiteral(value) => self.lower_echo(value.as_bytes())?,
             mir::Statement::EchoString(value) => {
-                let value = self.lower_string_expression(value)?;
+                let (value, owned) = self.lower_string_operand(value, true)?;
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let _ = self.call_runtime(
                     STRING_WRITE_STDOUT,
@@ -6382,7 +6455,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     None,
                     &[self.current_frame.into(), value.into()],
                 )?;
-                self.release_string(value)?;
+                self.release_string_operand(owned)?;
             }
             mir::Statement::CallVoid {
                 function,
@@ -6406,7 +6479,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.lower_null_safe_statement_call(object, *function, args, *span)?
             }
             mir::Statement::WriteStderr(value) => {
-                let value = self.lower_string_expression(value)?;
+                let (value, owned) = self.lower_string_operand(value, true)?;
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let _ = self.call_runtime(
                     STRING_WRITE_STDERR,
@@ -6414,7 +6487,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     None,
                     &[self.current_frame.into(), value.into()],
                 )?;
-                self.release_string(value)?;
+                self.release_string_operand(owned)?;
             }
             mir::Statement::Printf(format) => {
                 let value = self.lower_format_expression(format)?;
@@ -6775,8 +6848,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     self.drop_class_carrier_checked(value, class)?;
                 }
             }
-            mir::Statement::DropString { local }
-                if self.writable_parameter_addresses.contains_key(local) => {}
+            mir::Statement::DropString { local } if !self.owns_string_local(*local) => {}
             mir::Statement::DropString { local } => {
                 let slot = local_slot(&self.local_slots, *local)?;
                 let ty = local_in(self.function, *local)?.ty;
@@ -7512,7 +7584,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 debug_assert!(self.deferred_class_temporary_drops.is_empty());
                 self.defer_class_temporary_drops = true;
                 let (object, lowered) =
-                    self.lower_class_allocation(*class, properties, args, None)?;
+                    self.lower_class_allocation(*class, properties, args, ClassStorage::Heap)?;
                 let callee = *self.functions.get(constructor.0).ok_or_else(|| {
                     malformed_mir(format!("function{} does not exist", constructor.0))
                 })?;
@@ -9258,8 +9330,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(PointerValue<'ctx>, bool), BackendError> {
         match contents {
             mir::IoContents::String(value) => {
-                let value = self.lower_string_expression(value)?;
-                owned_strings.push(value);
+                let (value, owned) = self.lower_string_operand(value, true)?;
+                owned_strings.extend(owned);
                 Ok((value, false))
             }
             mir::IoContents::Format(value) => {
@@ -13416,15 +13488,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("aggregate collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(collection)?;
         let function = current_function(&self.builder)?;
         let index_slot = self.entry_alloca(usize_type, "aggregate.search.index")?;
         build(
@@ -14988,7 +15052,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             (false, Some(key)) => key,
             _ => mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64)),
         };
-        let index_value = self.lower_rvalue(index)?;
+        let (index_value, owned_index) = self.lower_lookup_value(index)?;
         self.set_active_panic_site(index_span)?;
         if !remove
             && (definition.value.has_move_ownership()
@@ -14996,18 +15060,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 || stage26_collection_kind(definition.kind).is_some())
         {
             let key = self.value_to_collection_word(index_value, index_type)?;
-            let address = self.collection_borrow_slot(
+            let address = self.borrowed_word_slot(
                 collection_value,
-                key,
-                index_type,
+                &definition,
+                (key, index_type),
                 mir::NullableCollectionAccess::Index,
                 positional,
             )?;
             let value =
                 self.load_borrowed_collection_slot(address, definition.value, definition.value)?;
-            if index_type == mir::Type::String {
-                self.release_string(index_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_index)?;
             return Ok(value);
         }
         if remove {
@@ -15279,8 +15341,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         offset: &mir::Rvalue,
         expected: mir::Type,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
         let local = local_in(self.function, collection)?;
         let mir::Type::Collection(collection_type) = local.ty else {
             return Err(malformed_mir(
@@ -15293,19 +15353,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let collection = self.collection_pointer(collection)?;
         let offset = self.lower_rvalue(offset)?;
         self.set_active_panic_site(index_span)?;
-        let word = self
-            .call_runtime(
-                COLLECTION_KEY_AT,
-                &[pointer.into(), pointer.into(), usize_type.into()],
-                Some(self.context.i64_type().into()),
-                &[
-                    self.current_frame.into(),
-                    collection.into(),
-                    offset.into_int_value().into(),
-                ],
-            )?
-            .ok_or_else(|| backend_failure("collection key read produced no result"))?
-            .into_int_value();
+        let word = self.collection_key_word(collection, offset.into_int_value())?;
         self.collection_word_to_value(word, expected)
     }
 
@@ -15346,19 +15394,22 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .access_key_type(access)
             .ok_or_else(|| malformed_mir("dictionary access has no key type"))?;
         let collection = self.collection_pointer(collection)?;
-        let key_value = self.lower_rvalue(key)?;
+        let (key_value, owned_key) = self.lower_lookup_value(key)?;
         self.set_active_panic_site(index_span)?;
         let key_word = self.value_to_collection_word(key_value, key_type)?;
         if !access.removes_element()
             && (expected.has_move_ownership() || access == mir::NullableCollectionAccess::Index)
         {
-            let address =
-                self.collection_borrow_slot(collection, key_word, key_type, access, false)?;
+            let address = self.borrowed_word_slot(
+                collection,
+                &definition,
+                (key_word, key_type),
+                access,
+                false,
+            )?;
             let value =
                 self.load_borrowed_collection_slot(address, definition.value, definition.value)?;
-            if key_type == mir::Type::String {
-                self.release_string(key_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_key)?;
             if matches!(
                 definition.value,
                 mir::Type::NullableScalar(_) | mir::Type::NullableString
@@ -15449,9 +15500,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 "dictionary.index.missing",
             ))?;
             self.lower_panic_if_code_at_active_site(missing, "P1312")?;
-            if key_type == mir::Type::String {
-                self.release_string(key_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_key)?;
             let present = build(self.builder.build_load(
                 self.context.i8_type(),
                 present,
@@ -15465,57 +15514,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             ))?;
             return Ok((present, self.collection_word_to_value(word, expected)?));
         }
-        let access_value =
-            self.context.i8_type().const_int(
-                u64::from(nullable_collection_access_code(access).ok_or_else(|| {
-                    malformed_mir("nullable index must use the direct index path")
-                })?),
-                false,
-            );
-        let word = self
-            .call_runtime(
-                COLLECTION_NULLABLE_ACCESS,
-                &[
-                    pointer.into(),
-                    self.context.i64_type().into(),
-                    self.context.i8_type().into(),
-                    self.context.i8_type().into(),
-                    pointer.into(),
-                    pointer.into(),
-                ],
-                Some(self.context.i64_type().into()),
-                &[
-                    collection.into(),
-                    key_word.into(),
-                    self.collection_compare_kind(key_type)?.into(),
-                    access_value.into(),
-                    found.into(),
-                    removed_key.into(),
-                ],
-            )?
-            .ok_or_else(|| backend_failure("nullable collection access produced no result"))?
+        let (found, word) = self.nullable_word_access(
+            collection,
+            &definition,
+            (key_word, key_type),
+            access,
+            removed_key,
+        )?;
+        self.release_string_operand(owned_key)?;
+        if key_type == mir::Type::String && access == mir::NullableCollectionAccess::Remove {
+            let removed_key = build(self.builder.build_load(
+                self.context.i64_type(),
+                removed_key,
+                "dictionary.removed.key.value",
+            ))?
             .into_int_value();
-        if key_type == mir::Type::String {
-            self.release_string(key_value.into_pointer_value())?;
-            if access == mir::NullableCollectionAccess::Remove {
-                let removed_key = build(self.builder.build_load(
-                    self.context.i64_type(),
-                    removed_key,
-                    "dictionary.removed.key.value",
-                ))?
-                .into_int_value();
-                self.release_string(
-                    self.collection_word_to_value(removed_key, mir::Type::String)?
-                        .into_pointer_value(),
-                )?;
-            }
+            self.release_string(
+                self.collection_word_to_value(removed_key, mir::Type::String)?
+                    .into_pointer_value(),
+            )?;
         }
-        let found = build(self.builder.build_load(
-            self.context.i8_type(),
-            found,
-            "dictionary.get.found.value",
-        ))?
-        .into_int_value();
         let present = build(self.builder.build_int_z_extend(
             found,
             self.context.ptr_sized_int_type(self.target_data, None),
@@ -15764,20 +15782,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ],
                 )?;
             } else {
-                let name = if op == mir::CollectionMutationOp::PushFront {
-                    COLLECTION_PUSH_FRONT_NULLABLE
-                } else {
-                    COLLECTION_PUSH_NULLABLE
-                };
-                let _ = self.call_runtime(
-                    name,
-                    &[
-                        pointer.into(),
-                        self.context.i8_type().into(),
-                        self.context.i64_type().into(),
-                    ],
-                    None,
-                    &[collection_value.into(), present.into(), word.into()],
+                self.append_word_element(
+                    collection_value,
+                    &definition,
+                    op == mir::CollectionMutationOp::PushFront,
+                    Some(present),
+                    word,
                 )?;
             }
             return Ok(());
@@ -15863,19 +15873,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("set insertion produced no result"))?
                 .into_int_value();
             self.drop_value_unless(inserted, value, definition.value)?;
-        } else if op == mir::CollectionMutationOp::PushFront {
-            let _ = self.call_runtime(
-                COLLECTION_PUSH_FRONT,
-                &[pointer.into(), self.context.i64_type().into()],
-                None,
-                &[collection_value.into(), word.into()],
-            )?;
         } else {
-            let _ = self.call_runtime(
-                COLLECTION_PUSH,
-                &[pointer.into(), self.context.i64_type().into()],
+            self.append_word_element(
+                collection_value,
+                &definition,
+                op == mir::CollectionMutationOp::PushFront,
                 None,
-                &[collection_value.into(), word.into()],
+                word,
             )?;
         }
         Ok(())
@@ -16692,15 +16696,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("copied collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(collection)?;
         let index_slot = self.entry_alloca(usize_type, "collection.copy.index")?;
         build(
             self.builder
@@ -16963,15 +16959,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?
             .ok_or_else(|| backend_failure("set allocation produced no result"))?
             .into_pointer_value();
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[source_value.into()],
-            )?
-            .ok_or_else(|| backend_failure("collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(source_value)?;
         let index_slot = self.entry_alloca(usize_type, "set.from.index")?;
         build(
             self.builder
@@ -17067,15 +17055,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let kind = stage26_collection_kind(target.kind).ok_or_else(|| {
             malformed_mir("aggregate collection conversion targets a legacy kind")
         })?;
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[source.into()],
-            )?
-            .ok_or_else(|| backend_failure("aggregate collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(source)?;
         let result = self
             .call_runtime(
                 COLLECTION_AGGREGATE_NEW,
@@ -17441,15 +17421,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         } else {
             collection
         };
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[cleanup_collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(cleanup_collection)?;
         let index_slot = self.entry_alloca(usize_type, "collection.drop.index")?;
         build(self.builder.build_store(index_slot, length))?;
         let header = self
@@ -17643,8 +17615,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .into_pointer_value();
             self.drop_inline_element_at(value, storage)?;
         } else {
-            let value_word = self
-                .call_runtime(
+            let value_word = if let Some(elements) = self.word_elements(&definition) {
+                self.stored_word(cleanup_collection, elements, current)?
+            } else {
+                self.call_runtime(
                     COLLECTION_VALUE_AT,
                     &[pointer.into(), pointer.into(), usize_type.into()],
                     Some(self.context.i64_type().into()),
@@ -17655,7 +17629,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ],
                 )?
                 .ok_or_else(|| backend_failure("collection value read produced no result"))?
-                .into_int_value();
+                .into_int_value()
+            };
             let stored_value_type =
                 nullable_payload_type(definition.value).unwrap_or(definition.value);
             let value = self.collection_word_to_value(value_word, stored_value_type)?;
@@ -17725,7 +17700,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &mut self,
         expression: &mir::ClassExpression,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let value = self.lower_class_expression_with_storage(expression, None)?;
+        let value = self.lower_class_expression_with_storage(expression, ClassStorage::Heap)?;
         self.remember_explicit_borrow_home(&mir::Rvalue::Class(expression.clone()), value)?;
         Ok(value)
     }
@@ -17733,7 +17708,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     fn lower_class_expression_with_storage(
         &mut self,
         expression: &mir::ClassExpression,
-        storage: Option<PointerValue<'ctx>>,
+        storage: ClassStorage<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         match expression {
@@ -18110,6 +18085,25 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
     }
 
+    /// The dynamic-class descriptor an interface table names.
+    fn interface_class_descriptor(
+        &self,
+        view: PointerValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let field = build(self.builder.build_struct_gep(
+            interface_vtable_header_type(self.context, self.target_data),
+            view,
+            crate::native_abi::INTERFACE_VTABLE_CLASS_DESCRIPTOR_WORD,
+            "shared.class.field",
+        ))?;
+        Ok(build(self.builder.build_load(
+            self.context.ptr_type(AddressSpace::default()),
+            field,
+            "shared.class",
+        ))?
+        .into_pointer_value())
+    }
+
     fn lower_shared_interface_payload(
         &mut self,
         local: mir::LocalId,
@@ -18205,24 +18199,38 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         );
         match expression.operation() {
             O::New { value, symbol } => {
+                if let Some((created, class, vtable)) =
+                    shared_control::direct_construction(self.program, value)
+                {
+                    let family = shared_control::Family::created_by(symbol)?;
+                    let lowered = self.lower_class_expression_with_storage(
+                        created,
+                        ClassStorage::SharedControl(family),
+                    )?;
+                    let (object, mut descriptor) = self.class_parts(lowered, created.class())?;
+                    let view = match vtable {
+                        Some(vtable) => {
+                            let view = self.class_interface_vtable(descriptor, vtable)?;
+                            descriptor = Some(self.interface_class_descriptor(view)?);
+                            Some(view)
+                        }
+                        None => None,
+                    };
+                    let control = self.own_shared_object(
+                        family,
+                        object,
+                        descriptor.unwrap_or_else(|| pointer.const_null()),
+                        class,
+                    )?;
+                    return self.shared_value(control, view);
+                }
                 let lowered = self.lower_rvalue(value)?;
                 let (object, descriptor, drop_fn, view) = match expression.payload() {
                     mir::SharedPayload::Interface(_) => {
                         let (object, view) = self.open_class_parts(lowered)?;
                         let table_type =
                             interface_vtable_header_type(self.context, self.target_data);
-                        let descriptor_field = build(self.builder.build_struct_gep(
-                            table_type,
-                            view,
-                            8,
-                            "shared.class.field",
-                        ))?;
-                        let descriptor = build(self.builder.build_load(
-                            pointer,
-                            descriptor_field,
-                            "shared.class",
-                        ))?
-                        .into_pointer_value();
+                        let descriptor = self.interface_class_descriptor(view)?;
                         let drop_field = build(self.builder.build_struct_gep(
                             table_type,
                             view,
@@ -19576,7 +19584,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::NullableScalarExpression::Parse { value, .. } => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
-                let text = self.lower_string_expression(value)?;
+                let (text, owned) = self.lower_string_operand(value, true)?;
                 let found_slot = self.entry_alloca(self.context.i8_type(), "parse.found")?;
                 let symbol = match ty {
                     mir::ScalarType::Integer(_) => INT_PARSE,
@@ -19599,7 +19607,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     )?
                     .ok_or_else(|| backend_failure("parse produced no result"))?
                     .into_int_value();
-                self.release_string(text)?;
+                self.release_string_operand(owned)?;
                 let found = build(self.builder.build_load(
                     self.context.i8_type(),
                     found_slot,
@@ -19768,7 +19776,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 Some(result) => result.fn_type(params, false),
                 None => self.context.void_type().fn_type(params, false),
             };
-            self.module.add_function(name, ty, Some(Linkage::External))
+            let function = self.module.add_function(name, ty, Some(Linkage::External));
+            shared_control::describe_allocator(self.context, name, function);
+            function
         });
         if name == "dr_v2_panic" {
             for name in ["cold", "noreturn"] {
@@ -19789,7 +19799,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         result: Option<BasicTypeEnum<'ctx>>,
         values: &[BasicMetadataValueEnum<'ctx>],
     ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
-        let function = self.runtime_function(name, params, result);
+        let function = match self.shared_operation(name, params, result)? {
+            Some(function) => function,
+            None => self.runtime_function(name, params, result),
+        };
         let call = build(self.builder.build_call(function, values, name))?;
         Ok(call.try_as_basic_value().basic())
     }
@@ -19798,6 +19811,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let _ = self.call_runtime(STRING_RELEASE, &[pointer.into()], None, &[value.into()])?;
         Ok(())
+    }
+
+    fn release_string_operand(
+        &self,
+        owned: Option<PointerValue<'ctx>>,
+    ) -> Result<(), BackendError> {
+        owned.map_or(Ok(()), |value| self.release_string(value))
     }
 
     fn retain_string(&self, value: PointerValue<'ctx>) -> Result<PointerValue<'ctx>, BackendError> {
@@ -19969,16 +19989,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let i64_type = self.context.i64_type();
         let mut arguments = Vec::with_capacity(call.args.len());
         let mut owned_strings = Vec::new();
-        for argument in &call.args {
+        for (index, argument) in call.args.iter().enumerate() {
+            if let mir::Rvalue::String(string) = argument {
+                let in_place = call.args[index + 1..]
+                    .iter()
+                    .all(mir::Rvalue::keeps_stored_strings);
+                let (value, owned) = self.lower_string_operand(string, in_place)?;
+                owned_strings.extend(owned);
+                arguments.push(value.into());
+                continue;
+            }
             let value = self.lower_rvalue(argument)?;
-            match argument.ty() {
-                mir::Type::String => owned_strings.push(value.into_pointer_value()),
-                mir::Type::NullableString => owned_strings.push(
-                    self.nullable_parts(value.into_struct_value())?
-                        .1
-                        .into_pointer_value(),
-                ),
-                _ => {}
+            if argument.ty() == mir::Type::NullableString {
+                owned_strings.push(self.borrowed_string_pointer(value, argument.ty())?);
             }
             arguments.push(value);
         }
@@ -22039,9 +22062,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    /// Whether the frame holds a reference for this string local, which its
+    /// drops and the end of the function give up.
+    fn owns_string_local(&self, local: mir::LocalId) -> bool {
+        !self.writable_parameter_addresses.contains_key(&local)
+            && !self.borrowed_strings.contains(&local)
+    }
+
     fn cleanup_string_locals(&self) -> Result<(), BackendError> {
         for local in &self.function.locals {
-            if self.writable_parameter_addresses.contains_key(&local.id) {
+            if !self.owns_string_local(local.id) {
                 continue;
             }
             if let Some(value) = self.claimed_string(local.id)? {
@@ -22426,14 +22456,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
-    fn drop_class_value(
-        &mut self,
-        object: PointerValue<'ctx>,
-        class: crate::class_layout::ClassId,
-    ) -> Result<(), BackendError> {
-        self.drop_class_value_impl(object, class, true, true)
-    }
-
     fn drop_class_value_impl(
         &mut self,
         object: PointerValue<'ctx>,
@@ -22544,56 +22566,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
-    fn lower_string_expression(
+    /// The string a place holds, which keeps its reference.
+    fn load_stored_string(
         &mut self,
         expression: &mir::StringExpression,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        if let mir::StringExpression::Local(local)
-        | mir::StringExpression::NullableLocalAssumeNonNull(local) = expression
-        {
-            self.refresh_borrowed_local(*local)?;
-        }
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        match expression {
-            mir::StringExpression::Intrinsic(call) => {
-                Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
-            }
-            mir::StringExpression::Literal(value)
-            | mir::StringExpression::Constant { value, .. } => {
-                let data = define_bytes(
-                    self.context,
-                    self.module,
-                    value.as_bytes(),
-                    &format!(
-                        "__doria_string_{}_{}",
-                        self.function.id.0, self.next_data_id
-                    ),
-                );
-                self.next_data_id += 1;
-                Ok(self
-                    .call_runtime(
-                        STRING_FROM_UTF8,
-                        &[pointer.into(), usize_type.into()],
-                        Some(pointer.into()),
-                        &[
-                            data.into(),
-                            usize_type.const_int(value.len() as u64, false).into(),
-                        ],
-                    )?
-                    .ok_or_else(|| backend_failure("string allocation produced no result"))?
-                    .into_pointer_value())
-            }
+        let (address, name) = match expression {
             mir::StringExpression::Local(local) => {
-                let value = build(self.builder.build_load(
-                    pointer,
-                    local_slot(&self.local_slots, *local)?,
-                    "string.local",
-                ))?
-                .into_pointer_value();
-                self.retain_string(value)
+                self.refresh_borrowed_local(*local)?;
+                (local_slot(&self.local_slots, *local)?, "string.local")
             }
             mir::StringExpression::NullableLocalAssumeNonNull(local) => {
+                self.refresh_borrowed_local(*local)?;
                 let value = build(self.builder.build_load(
                     llvm_type(
                         self.context,
@@ -22603,29 +22588,96 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ),
                     local_slot(&self.local_slots, *local)?,
                     "nullable-string.local",
-                ))?
-                .into_struct_value();
-                let payload = self.nullable_parts(value)?.1.into_pointer_value();
-                self.retain_string(payload)
+                ))?;
+                return self.borrowed_string_pointer(value, mir::Type::NullableString);
             }
-            mir::StringExpression::Static(id) => {
-                let value = build(self.builder.build_load(
-                    pointer,
-                    self.static_address(*id)?,
-                    "string.static",
-                ))?
-                .into_pointer_value();
+            mir::StringExpression::Static(id) => (self.static_address(*id)?, "string.static"),
+            mir::StringExpression::Property { object, property } => (
+                self.lower_property_address(*object, *property)?,
+                "string.property",
+            ),
+            mir::StringExpression::CollectionIndex {
+                index_span,
+                positional,
+                collection,
+                index,
+                remove: false,
+            } => {
+                return Ok(self
+                    .lower_collection_index(*index_span, *collection, index, false, *positional)?
+                    .into_pointer_value());
+            }
+            _ => return Err(malformed_mir("string operand has no place")),
+        };
+        Ok(build(self.builder.build_load(pointer, address, name))?.into_pointer_value())
+    }
+
+    /// Lowers a string that the next operation only reads, and what has to be
+    /// released after it. A stored string is read in place when `in_place`
+    /// says that nothing evaluated before that operation can replace it.
+    fn lower_string_operand(
+        &mut self,
+        expression: &mir::StringExpression,
+        in_place: bool,
+    ) -> Result<(PointerValue<'ctx>, Option<PointerValue<'ctx>>), BackendError> {
+        if in_place && expression.is_stored() {
+            return Ok((self.load_stored_string(expression)?, None));
+        }
+        let value = self.lower_string_expression(expression)?;
+        let owned = !matches!(
+            expression,
+            mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+        );
+        Ok((value, owned.then_some(value)))
+    }
+
+    /// Lowers a value that a lookup only compares, and the string that has to
+    /// be released after it.
+    fn lower_lookup_value(
+        &mut self,
+        value: &mir::Rvalue,
+    ) -> Result<(BasicValueEnum<'ctx>, Option<PointerValue<'ctx>>), BackendError> {
+        if let mir::Rvalue::String(value) = value {
+            let (value, owned) = self.lower_string_operand(value, true)?;
+            return Ok((value.into(), owned));
+        }
+        Ok((self.lower_rvalue(value)?, None))
+    }
+
+    fn lower_string_expression(
+        &mut self,
+        expression: &mir::StringExpression,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        match expression {
+            mir::StringExpression::Intrinsic(call) => {
+                Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
+            }
+            mir::StringExpression::Literal(value)
+            | mir::StringExpression::Constant { value, .. } => {
+                let symbol = format!(
+                    "__doria_string_{}_{}",
+                    self.function.id.0, self.next_data_id
+                );
+                self.next_data_id += 1;
+                Ok(define_immortal_string(
+                    self.context,
+                    self.module,
+                    self.target_data,
+                    value,
+                    &symbol,
+                ))
+            }
+            mir::StringExpression::Local(_)
+            | mir::StringExpression::NullableLocalAssumeNonNull(_)
+            | mir::StringExpression::Static(_)
+            | mir::StringExpression::Property { .. } => {
+                let value = self.load_stored_string(expression)?;
                 self.retain_string(value)
             }
             mir::StringExpression::MixedPayload(local) => {
                 let value = self
                     .lower_mixed_payload(*local, mir::MixedTag::String)?
-                    .into_pointer_value();
-                self.retain_string(value)
-            }
-            mir::StringExpression::Property { object, property } => {
-                let address = self.lower_property_address(*object, *property)?;
-                let value = build(self.builder.build_load(pointer, address, "string.property"))?
                     .into_pointer_value();
                 self.retain_string(value)
             }
@@ -22660,14 +22712,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.retain_string(value)
             }
             mir::StringExpression::Concat(parts) => {
-                let mut parts = parts.iter();
-                let Some(first) = parts.next() else {
+                let Some((first, parts)) = parts.split_first() else {
                     return self
                         .lower_string_expression(&mir::StringExpression::Literal(String::new()));
                 };
-                let mut value = self.lower_string_expression(first)?;
+                let Some(second) = parts.first() else {
+                    return self.lower_string_expression(first);
+                };
+                let (mut value, mut owned) =
+                    self.lower_string_operand(first, second.keeps_stored_strings())?;
                 for part in parts {
-                    let right = self.lower_string_expression(part)?;
+                    let (right, owned_right) = self.lower_string_operand(part, true)?;
                     let concatenated = self
                         .call_runtime(
                             STRING_CONCAT,
@@ -22677,9 +22732,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         )?
                         .ok_or_else(|| backend_failure("string concat produced no result"))?
                         .into_pointer_value();
-                    self.release_string(value)?;
-                    self.release_string(right)?;
-                    value = concatenated;
+                    self.release_string_operand(owned)?;
+                    self.release_string_operand(owned_right)?;
+                    (value, owned) = (concatenated, Some(concatenated));
                 }
                 Ok(value)
             }
@@ -22975,34 +23030,42 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         format: &mir::FormatExpression,
     ) -> Result<PointerValue<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let mut result =
-            self.lower_string_expression(&mir::StringExpression::Literal(String::new()))?;
+        let mut result = None;
         for piece in &format.pieces {
-            let next =
-                match piece {
-                    FormatPiece::Literal(value) => self
-                        .lower_string_expression(&mir::StringExpression::Literal(value.clone()))?,
-                    FormatPiece::Argument { index, spec } => {
-                        let argument = format.arguments.get(*index as usize).ok_or_else(|| {
-                            malformed_mir("format argument index is out of bounds")
-                        })?;
-                        self.lower_format_argument(argument, *spec)?
-                    }
-                };
+            let (next, owned_next) = match piece {
+                FormatPiece::Literal(value) => {
+                    self.lower_string_operand(&mir::StringExpression::Literal(value.clone()), true)?
+                }
+                FormatPiece::Argument { index, spec } => {
+                    let argument = format
+                        .arguments
+                        .get(*index as usize)
+                        .ok_or_else(|| malformed_mir("format argument index is out of bounds"))?;
+                    let value = self.lower_format_argument(argument, *spec)?;
+                    (value, Some(value))
+                }
+            };
+            let Some((text, owned)) = result else {
+                result = Some((next, owned_next));
+                continue;
+            };
             let concatenated = self
                 .call_runtime(
                     STRING_CONCAT,
                     &[pointer.into(), pointer.into()],
                     Some(pointer.into()),
-                    &[result.into(), next.into()],
+                    &[BasicMetadataValueEnum::from(text), next.into()],
                 )?
                 .ok_or_else(|| backend_failure("format concatenation produced no result"))?
                 .into_pointer_value();
-            self.release_string(result)?;
-            self.release_string(next)?;
-            result = concatenated;
+            self.release_string_operand(owned)?;
+            self.release_string_operand(owned_next)?;
+            result = Some((concatenated, Some(concatenated)));
         }
-        Ok(result)
+        match result {
+            Some((text, _)) => Ok(text),
+            None => self.lower_string_expression(&mir::StringExpression::Literal(String::new())),
+        }
     }
 
     fn lower_format_argument(
@@ -23019,12 +23082,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let flags = i8_type.const_int(u64::from(flags_value), false);
 
         if spec.conversion == FormatConversion::Display {
-            let string = match argument {
+            let (string, owned) = match argument {
                 mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value) => {
-                    self.lower_string_expression(value)?
+                    self.lower_string_operand(value, true)?
                 }
                 mir::FormatArgument::Value(value) => {
-                    self.lower_string_expression(&mir::StringExpression::Display(value.clone()))?
+                    self.lower_string_operand(&mir::StringExpression::Display(value.clone()), true)?
                 }
             };
             let formatted = self
@@ -23036,7 +23099,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?
                 .ok_or_else(|| backend_failure("string formatting produced no result"))?
                 .into_pointer_value();
-            self.release_string(string)?;
+            self.release_string_operand(owned)?;
             return Ok(formatted);
         }
 
@@ -23805,7 +23868,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::ForeignCallee::Pointer(_) => None,
         };
-        let mut images = HashMap::new();
+        let mut images = HashMap::default();
         let mut values = Vec::with_capacity(physical.parameters.len());
         for parameter in &physical.parameters {
             let value: BasicValueEnum<'ctx> = match parameter {
@@ -24688,18 +24751,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 };
                 let kind = self.collection_definition(collection_type)?.kind;
                 let collection = self.collection_pointer(*collection)?;
+                if kind != mir::CollectionKind::Bytes {
+                    return self.collection_length(collection);
+                }
                 Ok(self
                     .call_runtime(
-                        if kind == mir::CollectionKind::Bytes {
-                            BYTES_LENGTH
-                        } else {
-                            COLLECTION_LENGTH
-                        },
+                        BYTES_LENGTH,
                         &[pointer.into()],
                         Some(usize_type.into()),
                         &[collection.into()],
                     )?
-                    .ok_or_else(|| backend_failure("collection length produced no result"))?
+                    .ok_or_else(|| backend_failure("Bytes length produced no result"))?
                     .into_int_value())
             }
             mir::Operand::CollectionIndex {
@@ -25162,7 +25224,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         class: crate::class_layout::ClassId,
         properties: &[mir::PropertyValue],
         args: &[mir::Rvalue],
-        storage: Option<PointerValue<'ctx>>,
+        storage: ClassStorage<'ctx>,
     ) -> Result<(PointerValue<'ctx>, LoweredCallArguments<'ctx>), BackendError> {
         // Property initializers precede constructor arguments in Doria source order.
         let mut lowered_properties = Vec::with_capacity(properties.len());
@@ -25180,10 +25242,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let factory = class_definition
             .runtime_payload
             .and_then(mir::RuntimeClassPayload::constructor_factory);
+        // An object without fields still has storage, which gives it an address.
+        let storage_size = class_definition.layout.size.max(1);
         let object = if let Some(factory) = factory {
-            if storage.is_some() {
+            if !matches!(storage, ClassStorage::Heap) {
                 return Err(malformed_mir(
-                    "opaque runtime factory cannot use stack class storage",
+                    "opaque runtime factory cannot use given class storage",
                 ));
             }
             self.call_runtime(
@@ -25194,11 +25258,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?
             .ok_or_else(|| backend_failure("runtime class factory produced no result"))?
             .into_pointer_value()
-        } else if let Some(storage) = storage {
-            let bytes = self
-                .context
-                .i8_type()
-                .array_type(class_definition.layout.size.max(1));
+        } else if let Some(storage) = match storage {
+            ClassStorage::Heap => None,
+            ClassStorage::Frame(storage) => Some(storage),
+            ClassStorage::SharedControl(family) => {
+                Some(self.allocate_shared_object(family, storage_size)?)
+            }
+        } {
+            let bytes = self.context.i8_type().array_type(storage_size);
             build(self.builder.build_store(storage, bytes.const_zero()))?;
             storage
         } else {
@@ -25208,9 +25275,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 Some(pointer.into()),
                 &[
                     self.current_frame.into(),
-                    usize_type
-                        .const_int(u64::from(class_definition.layout.size), false)
-                        .into(),
+                    usize_type.const_int(u64::from(storage_size), false).into(),
                     usize_type
                         .const_int(u64::from(class_definition.layout.align), false)
                         .into(),
@@ -25845,8 +25910,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             mir::BoolExpression::StringCompare { op, left, right } => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
-                let left = self.lower_string_expression(left)?;
-                let right = self.lower_string_expression(right)?;
+                let (left, owned_left) =
+                    self.lower_string_operand(left, right.keeps_stored_strings())?;
+                let (right, owned_right) = self.lower_string_operand(right, true)?;
                 let compared = self
                     .call_runtime(
                         STRING_COMPARE,
@@ -25856,8 +25922,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     )?
                     .ok_or_else(|| backend_failure("string comparison produced no result"))?
                     .into_int_value();
-                self.release_string(left)?;
-                self.release_string(right)?;
+                self.release_string_operand(owned_left)?;
+                self.release_string_operand(owned_right)?;
                 let predicate = match op {
                     mir::CompareOp::Equal => IntPredicate::EQ,
                     mir::CompareOp::NotEqual => IntPredicate::NE,
@@ -26506,13 +26572,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     return Ok(());
                 }
                 let mixed_ownership = value.mixed_ownership();
+                // Adding keeps the value and removing drops the stored one.
+                let only_reads = !matches!(
+                    op,
+                    mir::CollectionMembershipOp::Add | mir::CollectionMembershipOp::Remove
+                );
+                let mut looked_up_string = None;
                 let (needle_present, needle, needle_type) =
                     if nullable_payload_type(stored_needle_type).is_some() {
                         self.lower_nullable_collection_parts(value, stored_needle_type)?
                     } else {
+                        let needle = if only_reads {
+                            let (needle, owned) = self.lower_lookup_value(value)?;
+                            looked_up_string =
+                                matches!(&**value, mir::Rvalue::String(_)).then_some(owned);
+                            needle
+                        } else {
+                            self.lower_rvalue(value)?
+                        };
                         (
                             self.context.i8_type().const_int(1, false),
-                            self.lower_rvalue(value)?,
+                            needle,
                             stored_needle_type,
                         )
                     };
@@ -26554,17 +26634,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                                 ],
                             )
                         };
-                        let found = self
-                            .call_runtime(
-                                name,
-                                &parameter_types,
-                                Some(self.context.i8_type().into()),
-                                &arguments,
-                            )?
-                            .ok_or_else(|| {
-                                backend_failure("collection membership produced no result")
-                            })?
-                            .into_int_value();
+                        let byte = self.context.i8_type();
+                        let found = self.collection_contains_word(
+                            collection_value,
+                            &definition,
+                            name == COLLECTION_KEYED_HAS,
+                            (needle_word, needle_type),
+                            |lowerer| {
+                                Ok(lowerer
+                                    .call_runtime(
+                                        name,
+                                        &parameter_types,
+                                        Some(byte.into()),
+                                        &arguments,
+                                    )?
+                                    .ok_or_else(|| {
+                                        backend_failure("collection membership produced no result")
+                                    })?
+                                    .into_int_value())
+                            },
+                        )?;
                         if matches!(
                             stored_needle_type,
                             mir::Type::Mixed | mir::Type::NullableMixed
@@ -26573,6 +26662,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                                 needle.into_pointer_value(),
                                 mixed_ownership,
                             )?;
+                        } else if let Some(owned) = looked_up_string {
+                            self.release_string_operand(owned)?;
                         } else {
                             self.drop_stored_value(needle, stored_needle_type)?;
                         }
@@ -26692,18 +26783,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?;
             }
             mir::BoolExpression::CollectionIsEmpty { collection } => {
-                let pointer = self.context.ptr_type(AddressSpace::default());
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 let collection = self.collection_pointer(*collection)?;
-                let length = self
-                    .call_runtime(
-                        COLLECTION_LENGTH,
-                        &[pointer.into()],
-                        Some(usize_type.into()),
-                        &[collection.into()],
-                    )?
-                    .ok_or_else(|| backend_failure("collection length produced no result"))?
-                    .into_int_value();
+                let length = self.collection_length(collection)?;
                 let empty = build(self.builder.build_int_compare(
                     IntPredicate::EQ,
                     length,
@@ -27353,36 +27435,35 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if !self.function.owns_diagnostic_frame() {
             return Ok(());
         }
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let frame_type = self.context.struct_type(
-            &[
-                pointer.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                pointer.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-                usize_type.into(),
-            ],
-            false,
-        );
-        for (index, offset) in [(9, span.start), (10, span.end)] {
-            let field = build(self.builder.build_struct_gep(
-                frame_type,
-                self.current_frame,
-                index,
-                "doria.frame.active",
-            ))?;
-            build(
-                self.builder
-                    .build_store(field, usize_type.const_int(offset as u64, false)),
-            )?;
+        let block = self.builder.get_insert_block();
+        let active = active_span_word(self.function, span);
+        if let Some((written, value, store)) = self.active_site.get() {
+            if Some(written) == block {
+                if value == active {
+                    return Ok(());
+                }
+                if block.and_then(|block| block.get_last_instruction()) == Some(store) {
+                    // Nothing ran since the previous site was written.
+                    if !store.set_operand(0, self.context.i64_type().const_int(active, false)) {
+                        return Err(backend_failure("an active site store has no value"));
+                    }
+                    self.active_site.set(Some((written, active, store)));
+                    return Ok(());
+                }
+            }
         }
+        let field = build(self.builder.build_struct_gep(
+            diagnostic_frame_type(self.context),
+            self.current_frame,
+            2,
+            "doria.frame.active",
+        ))?;
+        let store = build(
+            self.builder
+                .build_store(field, self.context.i64_type().const_int(active, false)),
+        )?;
+        self.active_site
+            .set(block.map(|block| (block, active, store)));
         Ok(())
     }
 }
@@ -27825,20 +27906,97 @@ struct FrameDataSymbols {
     text: String,
 }
 
-fn frame_data_symbols(function: mir::FunctionId) -> FrameDataSymbols {
+/// `DrStackFrameV3`: the caller's frame, this function's record, and the
+/// active span as two 32-bit offsets.
+fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    context.struct_type(
+        &[pointer.into(), pointer.into(), context.i64_type().into()],
+        false,
+    )
+}
+
+pub(crate) use crate::native_abi::active_span_word;
+
+/// `DrCallableV1`: the static record every frame of `function` refers to.
+fn callable_record<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    target_data: &TargetData,
+    program: &mir::Program,
+    function: &mir::Function,
+) -> PointerValue<'ctx> {
+    let name = format!("__doria_callable_{}", function.id.0);
+    if let Some(global) = module.get_global(&name) {
+        return global.as_pointer_value();
+    }
+    let usize_type = context.ptr_sized_int_type(target_data, None);
+    let callable_name = program.diagnostic_callable_name(function);
+    let source = program
+        .source_for_span(function.source_span)
+        .unwrap_or(&program.source);
+    let symbols = frame_data_symbols(function.id, source);
+    let data = |name: &str, bytes: &[u8]| define_bytes(context, module, bytes, name);
+    let word = |value: usize| usize_type.const_int(value as u64, false).into();
+    let value = context.const_struct(
+        &[
+            data(&symbols.name, callable_name.as_bytes()).into(),
+            word(callable_name.len()),
+            data(&symbols.path, source.path.as_bytes()).into(),
+            word(source.path.len()),
+            data(&symbols.text, source.text.as_bytes()).into(),
+            word(source.text.len()),
+            word(function.source_span.start),
+            word(function.source_span.end),
+        ],
+        false,
+    );
+    let global = module.add_global(value.get_type(), None, &name);
+    global.set_initializer(&value);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.as_pointer_value()
+}
+
+fn frame_data_symbols(
+    function: mir::FunctionId,
+    source: &crate::source::SourceFile,
+) -> FrameDataSymbols {
+    let source = SourceDataSymbols::new(source);
     FrameDataSymbols {
         name: format!("__doria_function_name_{}", function.0),
-        path: format!("__doria_source_path_{}", function.0),
-        text: format!("__doria_source_text_{}", function.0),
+        path: source.path,
+        text: source.text,
     }
 }
 
+/// One path and one text per source file: every frame, error origin and the
+/// process entry refer to the same data.
+struct SourceDataSymbols {
+    path: String,
+    text: String,
+}
+
+impl SourceDataSymbols {
+    fn new(source: &crate::source::SourceFile) -> Self {
+        Self {
+            path: format!("__doria_source_path_{}", source.id.0),
+            text: format!("__doria_source_text_{}", source.id.0),
+        }
+    }
+}
+
+/// The bytes named `name`, defined on first use. A name identifies its
+/// contents, so every later use refers to the same global.
 fn define_bytes<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     bytes: &[u8],
     name: &str,
 ) -> PointerValue<'ctx> {
+    if let Some(global) = module.get_global(name) {
+        return global.as_pointer_value();
+    }
     let value = context.const_string(bytes, false);
     let global = module.add_global(value.get_type(), None, name);
     global.set_initializer(&value);
@@ -28011,7 +28169,7 @@ fn writable_shared_release_symbol(ty: mir::Type) -> Option<&'static str> {
 fn resolve_string_locals(
     function: &mir::Function,
 ) -> Result<HashMap<mir::LocalId, Vec<u8>>, BackendError> {
-    let mut definitions = HashMap::new();
+    let mut definitions = HashMap::default();
     for block in &function.blocks {
         for statement in &block.statements {
             let (targets, value): (&[mir::LocalId], _) = match statement {
@@ -28044,9 +28202,9 @@ fn resolve_string_locals(
         }
     }
 
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     for local in definitions.keys().copied().collect::<Vec<_>>() {
-        resolve_string_local(local, &definitions, &mut values, &mut HashSet::new())?;
+        resolve_string_local(local, &definitions, &mut values, &mut HashSet::default())?;
     }
     Ok(values)
 }
@@ -28307,6 +28465,22 @@ mod tests {
                 doria_rt::DR_COLLECTION_INDEX_OFFSET,
             ),
             (
+                crate::native_abi::COLLECTION_VALUE_NULLABLE_FIELD,
+                doria_rt::DR_COLLECTION_VALUE_NULLABLE_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_SLOTS_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_SLOTS_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_KIND_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_KIND_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_KEYED_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_KEYED_OFFSET,
+            ),
+            (
                 crate::native_abi::COLLECTION_VALUE_SIZE_FIELD,
                 doria_rt::DR_COLLECTION_VALUE_SIZE_OFFSET,
             ),
@@ -28335,6 +28509,14 @@ mod tests {
         assert_eq!(
             target_data.get_abi_alignment(&header),
             doria_rt::DR_COLLECTION_ALIGN as u32
+        );
+        assert_eq!(
+            crate::native_abi::COLLECTION_HASH_SHIFT,
+            doria_rt::DR_COLLECTION_HASH_SHIFT
+        );
+        assert_eq!(
+            crate::native_abi::COLLECTION_HASH_FACTOR,
+            doria_rt::DR_COLLECTION_HASH_FACTOR
         );
     }
 }

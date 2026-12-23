@@ -47,7 +47,7 @@ enum Event {
 }
 
 impl HostGroupOwner {
-    unsafe fn poll(&mut self, frame: *const DrStackFrameV2) -> Poll<Event> {
+    unsafe fn poll(&mut self, frame: *const DrStackFrameV3) -> Poll<Event> {
         match mem::replace(&mut self.call, Call::Polling) {
             Call::Startup => match self.setup.poll(frame) {
                 Poll::Pending => {
@@ -130,7 +130,7 @@ impl HostGroupOwner {
 /// on all paths. Frame/budget/status are current, disjoint call-only storage.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_transfer_plan_configure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     budget: *const DrWaitBudgetV1,
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_plan_configure(
 /// DrDeadlineV1 storage; cancellation is null or a live claim for acquisition.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_host_transfer_plan_configure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     deadline: *const crate::deadline::DrDeadlineV1,
@@ -171,7 +171,7 @@ pub unsafe extern "C" fn dr_v2_host_transfer_plan_configure(
 }
 
 unsafe fn configure_host_plan(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     set: *mut c_void,
     plan: *mut c_void,
     status: *mut DrIoStatusV1,
@@ -369,7 +369,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_group_close(owner: *mut c_void) {
 /// terminal has its queried opaque layout. Frame is current for this poll only.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_transfer_group_poll(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     kind: *mut u8,
     index: *mut usize,
@@ -490,7 +490,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_group_action(
 /// checked_pending_request_configure_file's retained-loan contract.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_pending_request_configure_file(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     view: *mut c_void,
     file: *mut c_void,
@@ -530,7 +530,7 @@ pub unsafe extern "C" fn dr_v1_host_pending_request_configure_file(
 /// checked_pending_request_configure_standard's retained-loan contract.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_pending_request_configure_standard(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     view: *mut c_void,
     stream: u8,
@@ -565,7 +565,7 @@ pub unsafe extern "C" fn dr_v1_host_pending_request_configure_standard(
 }
 
 unsafe fn with_host_configurator(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     view: *mut c_void,
     configure: impl FnOnce() -> u8,
@@ -627,7 +627,7 @@ pub unsafe extern "C" fn dr_v1_host_transfer_group_observed(
 /// All host views/results are released and Error claims have been consumed.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_host_transfer_group_drop(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
 ) {
     if owner.is_null() {

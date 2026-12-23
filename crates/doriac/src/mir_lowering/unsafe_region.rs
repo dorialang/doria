@@ -229,7 +229,7 @@ fn region_identity(fact: &UnsafeContextFact, context: &LoweringContext) -> Strin
         .compilation_contexts
         .get(&fact.span.source)
         .unwrap_or(&context.semantic_info.compilation_context);
-    crate::foreign::region_identity(compilation, fact.span, &context.type_substitutions)
+    crate::foreign::region_identity(compilation, fact.span, context.type_substitutions)
 }
 
 /// The function's regions with their exits, once every block is final. A
@@ -374,8 +374,8 @@ pub(super) fn bind_values(program: &mut mir::Program) {
         for region in &mut regions {
             let mut outside = function.params.iter().copied().collect::<HashSet<_>>();
             let mut used = Vec::new();
-            let mut seen = HashSet::new();
-            let mut written = HashSet::new();
+            let mut seen = HashSet::default();
+            let mut written = HashSet::default();
             for block in &function.blocks {
                 let inside = region.contains(block.id);
                 let mut note = |inside: bool, local: mir::LocalId, access: LocalAccess| {

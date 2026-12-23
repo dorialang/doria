@@ -16,6 +16,8 @@ pub struct ParameterFacts {
 pub struct FunctionOptimizationFacts {
     pub parameters: Vec<ParameterFacts>,
     pub stack_classes: HashMap<mir::LocalId, ClassId>,
+    /// Temporaries that hold no reference to the string they name.
+    pub borrowed_strings: HashSet<mir::LocalId>,
     pub constructed_closures: HashSet<mir::ClosureDescriptorId>,
 }
 
@@ -150,15 +152,12 @@ pub(crate) fn optimization_facts_with_metrics(
                     facts
                 })
                 .collect();
-            let mut stack_classes = HashMap::new();
+            let mut stack_classes = HashMap::default();
             // Bound the total added frame, not each allocation independently. Large
-            // objects and repeated allocations keep the existing heap path.
+            // objects keep the heap path.
             let mut stack_bytes = 0_u32;
             for block in &function.blocks {
-                if iterator_storage::repeated_block(function, block.id) {
-                    continue;
-                }
-                for statement in &block.statements {
+                for (index, statement) in block.statements.iter().enumerate() {
                     let mir::Statement::AssignLocal {
                         target,
                         value:
@@ -177,6 +176,7 @@ pub(crate) fn optimization_facts_with_metrics(
                         || program.classes[class.0].runtime_payload.is_some()
                         || !function.locals[target.0].owned
                         || assignment_count(function, *target) != 1
+                        || !ends_before_next_construction(function, block.id, index, *target)
                         || root_effects(program, function, *target, &effects).captures
                         || constructor.is_some_and(|id| effects[id.0][0].captures)
                     {
@@ -205,7 +205,7 @@ pub(crate) fn optimization_facts_with_metrics(
                     }
                 }
             }
-            let mut constructed_closures = HashSet::new();
+            let mut constructed_closures = HashSet::default();
             for block in &function.blocks {
                 for statement in &block.statements {
                     let accesses = collect_statement_class_local_accesses(statement);
@@ -242,6 +242,7 @@ pub(crate) fn optimization_facts_with_metrics(
             FunctionOptimizationFacts {
                 parameters,
                 stack_classes,
+                borrowed_strings: borrowed_strings::borrowed_strings(function),
                 constructed_closures,
             }
         })
@@ -249,48 +250,90 @@ pub(crate) fn optimization_facts_with_metrics(
     OptimizationFacts { functions }
 }
 
+/// Whether every path from the object's construction back to that same
+/// construction drops the object first, so one storage serves them all.
+fn ends_before_next_construction(
+    function: &mir::Function,
+    block: mir::BlockId,
+    construction: usize,
+    object: mir::LocalId,
+) -> bool {
+    let ends = |statements: &[mir::Statement]| {
+        statements.iter().any(
+            |statement| matches!(statement, mir::Statement::DropClass { local, .. } if *local == object),
+        )
+    };
+    let body = &function.blocks[block.0];
+    if ends(&body.statements[construction + 1..]) {
+        return true;
+    }
+    let mut pending = body.terminator.targets();
+    let mut seen = HashSet::default();
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        let following = &function.blocks[next.0];
+        if next == block {
+            if !ends(&following.statements[..construction]) {
+                return false;
+            }
+        } else if !ends(&following.statements) {
+            pending.extend(following.terminator.targets());
+        }
+    }
+    true
+}
+
 fn assignment_count(function: &mir::Function, local: mir::LocalId) -> usize {
-    function
-        .blocks
-        .iter()
-        .map(|block| {
-            let statements = block
-                .statements
-                .iter()
-                .filter(|statement| match statement {
-                    mir::Statement::AssignLocal { target, .. } => *target == local,
-                    mir::Statement::AssignLocalGroup { targets, .. }
-                    | mir::Statement::BindPayloadEnumFields { targets, .. } => {
-                        targets.contains(&local)
-                    }
-                    mir::Statement::BindClosureEnvironment { bindings, .. } => {
-                        bindings.iter().any(|(_, target)| *target == local)
-                    }
-                    mir::Statement::CoreCollection { operation, .. } => {
-                        operation.outputs().contains(&local)
-                    }
-                    mir::Statement::ExtractErrorObject { target, .. }
-                    | mir::Statement::TakeProperty { target, .. } => *target == local,
-                    _ => false,
-                })
-                .count();
-            let result = match &block.terminator {
-                mir::Terminator::CheckedCall { result, error, .. }
-                | mir::Terminator::CheckedIndirectCall { result, error, .. }
-                | mir::Terminator::CheckedIo { result, error, .. }
-                | mir::Terminator::CheckedDeadlineFromNow { result, error, .. }
-                | mir::Terminator::CheckedCancellationRequest { result, error, .. } => {
-                    *result == Some(local) || *error == local
-                }
-                mir::Terminator::IndirectCall { result, .. } => *result == Some(local),
-                mir::Terminator::CheckedConstruct { result, error, .. } => {
-                    *result == local || *error == local
-                }
-                _ => false,
-            };
-            statements + usize::from(result)
-        })
-        .sum()
+    let mut count = 0;
+    for block in &function.blocks {
+        for_each_assigned_local(block, |target| count += usize::from(target == local));
+    }
+    count
+}
+
+/// Names each local that a statement or the terminator gives a value.
+pub(super) fn for_each_assigned_local(
+    block: &mir::BasicBlock,
+    mut assigned: impl FnMut(mir::LocalId),
+) {
+    for statement in &block.statements {
+        match statement {
+            mir::Statement::AssignLocal { target, .. }
+            | mir::Statement::ExtractErrorObject { target, .. }
+            | mir::Statement::TakeProperty { target, .. } => assigned(*target),
+            mir::Statement::AssignLocalGroup { targets, .. }
+            | mir::Statement::BindPayloadEnumFields { targets, .. } => {
+                targets.iter().copied().for_each(&mut assigned);
+            }
+            mir::Statement::BindClosureEnvironment { bindings, .. } => {
+                bindings.iter().for_each(|(_, target)| assigned(*target));
+            }
+            mir::Statement::CoreCollection { operation, .. } => {
+                operation.outputs().into_iter().for_each(&mut assigned);
+            }
+            _ => {}
+        }
+    }
+    match &block.terminator {
+        mir::Terminator::CheckedCall { result, error, .. }
+        | mir::Terminator::CheckedIndirectCall { result, error, .. }
+        | mir::Terminator::CheckedIo { result, error, .. }
+        | mir::Terminator::CheckedDeadlineFromNow { result, error, .. }
+        | mir::Terminator::CheckedCancellationRequest { result, error, .. } => {
+            result.iter().copied().for_each(&mut assigned);
+            assigned(*error);
+        }
+        mir::Terminator::IndirectCall { result, .. } => {
+            result.iter().copied().for_each(&mut assigned);
+        }
+        mir::Terminator::CheckedConstruct { result, error, .. } => {
+            assigned(*result);
+            assigned(*error);
+        }
+        _ => {}
+    }
 }
 
 fn local_alias(value: &mir::Rvalue) -> Option<mir::LocalId> {
@@ -389,7 +432,7 @@ fn root_effects(
     root: mir::LocalId,
     summaries: &[Vec<Effects>],
 ) -> Effects {
-    let mut roots = HashSet::from([root]);
+    let mut roots = HashSet::from_iter([root]);
     loop {
         let count = roots.len();
         for statement in function.blocks.iter().flat_map(|block| &block.statements) {

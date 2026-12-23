@@ -11,7 +11,7 @@ pub(super) fn validate(program: &mir::Program) -> Result<(), BackendError> {
     }
     for function in &program.functions {
         let mut incoming = vec![None; function.blocks.len()];
-        incoming[function.entry_block.0] = Some(HashSet::new());
+        incoming[function.entry_block.0] = Some(HashSet::default());
         let mut pending = VecDeque::from([function.entry_block]);
         while let Some(id) = pending.pop_front() {
             let mut state = incoming[id.0].clone().unwrap();

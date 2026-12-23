@@ -96,7 +96,7 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut reported = HashSet::new();
+        let mut reported = HashSet::default();
         for declaration in declarations {
             let ty = self.symbolic_class_type(&declaration.name);
             let Some(class) = self.class_type(ty) else {

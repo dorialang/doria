@@ -46,7 +46,7 @@
 //! every descriptor in one object is correct, and one that holds contained
 //! values in parts converts at each boundary that disagrees.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use super::local_access::{
     statement_locals, statement_uses, terminator_locals, terminator_uses, DescriptorSink,
@@ -223,14 +223,14 @@ impl<'p> Groups<'p> {
         let mut groups = Self {
             program,
             parent: (0..count).collect(),
-            closure_bodies: HashMap::new(),
-            interface_methods: HashMap::new(),
-            members: HashMap::new(),
+            closure_bodies: HashMap::default(),
+            interface_methods: HashMap::default(),
+            members: HashMap::default(),
             external: vec![false; count],
             adapted: vec![false; count],
         };
         let valid = |id: FunctionId| id.0 < count;
-        let mut families: HashMap<&VirtualMethodFamily, FunctionId> = HashMap::new();
+        let mut families: HashMap<&VirtualMethodFamily, FunctionId> = HashMap::default();
         let mut external = Vec::new();
         let mut adapted = Vec::new();
         for function in &program.functions {
@@ -511,7 +511,7 @@ impl<'p> Graph<'p> {
         Self {
             program,
             offsets,
-            parameters: HashMap::new(),
+            parameters: HashMap::default(),
             edges: vec![Vec::new(); count],
             seeds: Vec::new(),
         }
@@ -731,7 +731,7 @@ impl<'p> Graph<'p> {
             }
         }
         // Any other occurrence escapes.
-        let mut remaining: HashMap<LocalId, isize> = HashMap::new();
+        let mut remaining: HashMap<LocalId, isize> = HashMap::default();
         for local in touched {
             *remaining.entry(local).or_default() += 1;
         }

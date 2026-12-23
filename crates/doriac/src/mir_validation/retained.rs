@@ -146,8 +146,8 @@ pub(super) fn validate_contract(
     {
         return Err(malformed_mir("retained source contract is duplicated"));
     }
-    let mut sources = HashSet::new();
-    let mut selectors = HashSet::new();
+    let mut sources = HashSet::default();
+    let mut selectors = HashSet::default();
     for selector in &plan.returned_selectors {
         if !selectors.insert(selector) {
             return Err(malformed_mir("returned ownership selector is duplicated"));
@@ -195,7 +195,7 @@ pub(super) fn validate_contract(
         }
     }
     for stores in [&plan.stores, &plan.exceptional_stores] {
-        let mut destinations = HashSet::new();
+        let mut destinations = HashSet::default();
         for store in stores {
             let destination = local_in(function, store.destination)?;
             validate_source_path(
@@ -229,7 +229,7 @@ pub(super) fn validate_contract(
                     "stored source contract must name a unique writable borrowed input",
                 ));
             }
-            let mut inputs = HashSet::new();
+            let mut inputs = HashSet::default();
             for source in &store.sources {
                 validate_source_path(program, function, source)?;
                 let input = local_in(function, source.local)?;
@@ -246,7 +246,7 @@ pub(super) fn validate_contract(
         }
     }
     for selections in [&plan.removals, &plan.exceptional_removals] {
-        let mut unique = HashSet::new();
+        let mut unique = HashSet::default();
         for selection in selections {
             validate_storage_selection(program, function, selection)?;
             if !local_in(function, selection.destination)?.writable || !unique.insert(selection) {
@@ -274,14 +274,14 @@ pub(super) fn validate_contract(
         }
     }
     if let Some(storage) = &plan.returned_storage {
-        let mut selections = HashSet::new();
+        let mut selections = HashSet::default();
         for selection in &storage.selections {
             validate_storage_selection(program, function, selection)?;
             if !selections.insert(selection) {
                 return Err(malformed_mir("returned storage selection is duplicated"));
             }
         }
-        let mut inputs = HashSet::new();
+        let mut inputs = HashSet::default();
         for input in &storage.inputs {
             let local = local_in(function, *input)?;
             if !function.params.contains(input)
@@ -294,7 +294,7 @@ pub(super) fn validate_contract(
                 ));
             }
         }
-        let mut members = HashSet::new();
+        let mut members = HashSet::default();
         for member in &storage.members {
             if !members.insert((&member.identity, &member.path)) {
                 return Err(malformed_mir("returned storage member is duplicated"));
@@ -343,8 +343,8 @@ pub(super) fn validate_contract(
             ));
         }
     }
-    let mut independent = HashSet::new();
-    let mut constructed = HashSet::new();
+    let mut independent = HashSet::default();
+    let mut constructed = HashSet::default();
     for source in &plan.constructs {
         validate_source_path(program, function, source)?;
         let local = local_in(function, source.local)?;
@@ -378,7 +378,7 @@ pub(super) fn validate_contract(
             ));
         }
     }
-    let mut properties = HashSet::new();
+    let mut properties = HashSet::default();
     for (property, parameter) in &plan.promotions {
         let definition = class_in(program, property.class)?;
         let property = property_in(program, property.class, *property)?;
@@ -523,7 +523,7 @@ pub(super) fn indirect_sources(
                     "callback has no executable return-source origin",
                 ));
             }
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             for target in &origin.targets {
                 let function = function_in(program, *target)?;
                 sources.extend(direct_call_sources(
@@ -538,7 +538,7 @@ pub(super) fn indirect_sources(
             return Ok(sources);
         }
         let Some(borrow) = contract.return_borrow else {
-            return Ok(HashSet::new());
+            return Ok(HashSet::default());
         };
         let mir::BorrowSource::Parameter(index) = borrow.source else {
             return Err(malformed_mir(
@@ -559,7 +559,7 @@ pub(super) fn indirect_sources(
                 {
                     value_sources(program, source, roots, loans)
                 } else {
-                    Ok(HashSet::new())
+                    Ok(HashSet::default())
                 }
             }
             mir::ReturnBorrowKind::Retained => {
@@ -584,9 +584,9 @@ pub(super) fn indirect_sources(
         interface, slot, ..
     } = callee
     else {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     };
-    let mut sources = HashSet::new();
+    let mut sources = HashSet::default();
     if iteration_operation(program, *interface, *slot)
         == Some(crate::compiler_known_contracts::IterationOperation::Acquire)
     {
@@ -671,7 +671,7 @@ pub(super) fn call_sources(
     roots: &[HashSet<Place>],
     loans: &[HashSet<Source>],
 ) -> Result<HashSet<Source>, BackendError> {
-    let mut result = HashSet::new();
+    let mut result = HashSet::default();
     let inputs = if constructing {
         CallInputs::after(args, 1)
     } else {
@@ -769,7 +769,7 @@ pub(super) fn direct_call_sources(
     loans: &[HashSet<Source>],
 ) -> Result<HashSet<Source>, BackendError> {
     let Some(plan) = contract(callee) else {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     };
     let borrows_carrier = !constructing
         && callee
@@ -780,7 +780,7 @@ pub(super) fn direct_call_sources(
     } else {
         plan.returns.clone()
     };
-    let mut result = HashSet::new();
+    let mut result = HashSet::default();
     for source in sources {
         // A Value contract tracks the returned carrier's lifetime through view
         // roots. Only inherited plan entries describe loans inside that
@@ -845,7 +845,7 @@ pub(super) fn source_roots(
     // Literal absence has no payload owner to retain. All non-null sources
     // still require a materialized owner; nullable carrier locals keep theirs.
     if value.is_null_value() {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     }
     // A Value-return call freezes subdivision below its actual input place,
     // not below that input's containing owner. Resolve the argument first.
@@ -1034,10 +1034,10 @@ pub(super) fn static_places(
         );
     }
     let Some(last) = locals.iter().map(|local| local.0).max() else {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     };
     let roots = (0..=last)
-        .map(|index| HashSet::from([Place::local(mir::LocalId(index))]))
+        .map(|index| HashSet::from_iter([Place::local(mir::LocalId(index))]))
         .collect::<Vec<_>>();
     source_roots(program, value, &roots)
 }
@@ -1241,7 +1241,7 @@ fn nullable_region_sources(
             element_sources(mir::Type::Region(value.kind()), &loans[collection.0]),
         ),
         E::Property { object, .. } => Ok(loans[object.0].clone()),
-        E::Null { .. } => Ok(HashSet::new()),
+        E::Null { .. } => Ok(HashSet::default()),
         E::Present(value) => region_sources(program, value, roots, loans),
         E::Local { local, .. } => Ok(loans[local.0].clone()),
         E::Call { function, args, .. } => {
@@ -1397,7 +1397,7 @@ pub(super) fn value_sources(
         mir::Rvalue::PayloadEnum(_) | mir::Rvalue::NullablePayloadEnum(_)
     ) && !carries_source(program, value.ty())
     {
-        return Ok(HashSet::new());
+        return Ok(HashSet::default());
     }
     if let Some(local) = value.direct_place_local() {
         return Ok(loans[local.0].clone());
@@ -1420,7 +1420,7 @@ pub(super) fn value_sources(
                 .map(|sources| held_as(value.ty(), sources))
         }
         mir::Rvalue::Collection(mir::CollectionExpression::Literal { entries, .. }) => {
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             for entry in entries {
                 for value in entry.key.iter().chain(std::iter::once(&entry.value)) {
                     let held = value_sources(program, value, roots, loans)?;
@@ -1602,7 +1602,7 @@ pub(super) fn value_sources(
             loans,
         ),
         mir::Rvalue::Function(mir::FunctionExpression::Create { captures, .. }) => {
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             for capture in captures {
                 match capture {
                     mir::ClosureCaptureOperand::BorrowLocal { local, writable } => {
@@ -1659,7 +1659,7 @@ pub(super) fn value_sources(
         mir::Rvalue::NullableMixed(mir::NullableMixedExpression::BoxNullablePayloadEnum(value)) => {
             nullable_payload_enum_sources(program, value, roots, loans)
         }
-        _ => Ok(HashSet::new()),
+        _ => Ok(HashSet::default()),
     }
 }
 
@@ -1672,7 +1672,7 @@ fn payload_enum_sources(
     use mir::PayloadEnumExpression as E;
     match value {
         E::Construct { fields, .. } => {
-            let mut sources = HashSet::new();
+            let mut sources = HashSet::default();
             for field in fields {
                 sources.extend(value_sources(program, field, roots, loans)?);
             }
@@ -1703,7 +1703,7 @@ fn nullable_payload_enum_sources(
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::NullablePayloadEnumExpression as E;
     match value {
-        E::Null(_) => Ok(HashSet::new()),
+        E::Null(_) => Ok(HashSet::default()),
         E::Value(value) => payload_enum_sources(program, value, roots, loans),
         E::Call { function, args, .. } => {
             call_sources(program, *function, args, false, roots, loans)
@@ -1733,7 +1733,7 @@ fn payload_enum_place_sources(
         mir::PayloadEnumPlace::Property { object, .. } => loans[object.0].clone(),
         mir::PayloadEnumPlace::CollectionIndex { collection, .. } => loans[collection.0].clone(),
         mir::PayloadEnumPlace::MixedPayload { mixed } => loans[mixed.0].clone(),
-        mir::PayloadEnumPlace::Static(_) => HashSet::new(),
+        mir::PayloadEnumPlace::Static(_) => HashSet::default(),
     }
 }
 

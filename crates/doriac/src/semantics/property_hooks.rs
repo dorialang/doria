@@ -15,9 +15,29 @@ impl Checker<'_> {
         })
     }
 
+    /// The backing field each backed property reads and writes.
     pub(super) fn property_backing_fields(
         &mut self,
     ) -> HashMap<Span, crate::property_hooks::PropertyBackingField> {
+        self.backing_fields_and_conflicts().0
+    }
+
+    /// The same fields, reporting overrides that cannot share their root's.
+    pub(super) fn check_property_backing_fields(
+        &mut self,
+    ) -> HashMap<Span, crate::property_hooks::PropertyBackingField> {
+        let (fields, conflicts) = self.backing_fields_and_conflicts();
+        self.diagnostics.extend(conflicts);
+        fields
+    }
+
+    fn backing_fields_and_conflicts(
+        &mut self,
+    ) -> (
+        HashMap<Span, crate::property_hooks::PropertyBackingField>,
+        Vec<Diagnostic>,
+    ) {
+        let mut conflicts = Vec::new();
         let mut classes = self.classes.keys().cloned().collect::<Vec<_>>();
         classes.sort();
         let mut ordered = Vec::new();
@@ -32,7 +52,7 @@ impl Checker<'_> {
             }
         }
         ordered.sort_by_key(|(ancestors, _)| ancestors.len());
-        let mut fields = HashMap::<Span, crate::property_hooks::PropertyBackingField>::new();
+        let mut fields = HashMap::<Span, crate::property_hooks::PropertyBackingField>::default();
         for (ancestors, owner) in ordered {
             let properties = self.classes[&owner.name].properties.clone();
             let mut properties = properties.iter().collect::<Vec<_>>();
@@ -54,7 +74,7 @@ impl Checker<'_> {
                         let root = self.classes[&ancestor.name].properties[name].clone();
                         let root = self.specialize_property_for_class(&root, ancestor);
                         if property.ty != root.ty {
-                            self.diagnostics.push(
+                            conflicts.push(
                                 Diagnostic::new(
                                     "E0729",
                                     format!(
@@ -84,7 +104,7 @@ impl Checker<'_> {
                 }
             }
         }
-        fields
+        (fields, conflicts)
     }
 
     pub(super) fn validate_property_hook_hierarchies(&mut self) {
@@ -559,7 +579,7 @@ impl Checker<'_> {
             receiver_mode: (!is_static).then_some(accessor.receiver_mode),
             return_borrow: signature.return_borrow,
             is_static,
-            enclosing_type_bindings: HashMap::new(),
+            enclosing_type_bindings: HashMap::default(),
             type_params: signature.type_params.clone(),
             params: signature.params.clone(),
             return_ty: signature.return_ty,
@@ -744,12 +764,13 @@ impl Checker<'_> {
     pub(super) fn specialize_constrained_property_accessors(
         &mut self,
         body: &super::callable_contracts::BodyInstance,
+        sites: &crate::source::SpanIndex<()>,
     ) {
         let mut calls = std::mem::take(&mut self.property_accessor_calls);
-        for (span, accessors) in &mut calls {
-            if !body.declaration.contains(*span) {
+        for (span, ()) in sites.within(body.declaration) {
+            let Some(accessors) = calls.get_mut(span) else {
                 continue;
-            }
+            };
             for (kind, call) in [
                 (PropertyHookKind::Get, accessors.getter.as_mut()),
                 (PropertyHookKind::Set, accessors.setter.as_mut()),

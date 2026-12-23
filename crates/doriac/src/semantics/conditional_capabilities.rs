@@ -3,10 +3,10 @@ use super::{type_parameter_scope, Checker};
 use crate::ast::{
     ClassMember, FunctionDecl, Item, NominalCondition, Program, PropertyDecl, TypeParamDecl,
 };
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostics::Diagnostic;
 use crate::property_hooks::{declaration_facts, PropertyHookContext, PropertyHookStorage};
 use crate::source::Span;
-use std::collections::{HashMap, HashSet};
 
 mod bodies;
 pub(super) use bodies::AvailabilityCall;
@@ -21,7 +21,7 @@ pub(super) fn with_checked_program<R>(
     with_source_checked_program(declarations, |mut checker, initial_diagnostics| {
         let program = checker.program;
         let authored = checker.callable_body_program();
-        let fields = checker.property_backing_fields();
+        let fields = checker.check_property_backing_fields();
         let partial_cleanups = checker.check_constructor_initialization(&fields);
         let classes = super::collect_ordered_class_semantics_once(
             program,
@@ -55,6 +55,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         let global_symbols = checker.global_symbols.clone();
         let source_semantic_contexts = checker.source_semantic_contexts.clone();
         let test_semantics = checker.test_semantics.clone();
+        let flow_facts = checker.flow_facts.clone();
         let composition = checker.composition.clone();
         let conditions = checker.contracts.conditions.clone();
         let callable_conditions = checker.contracts.callable_conditions.clone();
@@ -71,7 +72,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         // Declarations and refined contracts remain complete. Only admitted
         // bodies acquire executable facts under their effective identities.
         let bodies = checked_body_program(program, &source.info);
-        let mut executable = super::callable_contracts::refined_checker(
+        let executable = super::callable_contracts::refined_checker(
             || {
                 let mut executable = Checker::new(
                     program,
@@ -82,6 +83,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                     global_symbols.clone(),
                     source_semantic_contexts.clone(),
                     test_semantics.clone(),
+                    flow_facts.clone(),
                 );
                 executable.callable_body_program = super::CallableBodyProgram::Expanded(&bodies);
                 executable.composition = composition.clone();
@@ -96,8 +98,6 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                 super::collect_concrete_instances(program, checker);
             },
         );
-        executable.check_conditional_program();
-        super::collect_concrete_instances(program, &mut executable);
         let mut result = super::finish_checked_analysis(executable, authored, source.diagnostics);
         // Editor occurrences belong to authored caller scopes, including bodies
         // that acquire no executable specialization in this compilation.
@@ -123,7 +123,7 @@ fn checked_body_program(program: &Program, facts: &super::SemanticInfo) -> Progr
             .iter()
             .map(super::callable_contracts::Instance::declaration)
             .collect::<HashSet<_>>(),
-        super::callable_contracts::Admissions::Unprepared => HashSet::new(),
+        super::callable_contracts::Admissions::Unprepared => HashSet::default(),
     };
     let selected =
         |span| !facts.contracts.callable_conditions.contains_key(&span) || admitted.contains(&span);
@@ -180,6 +180,7 @@ fn with_source_checked_program<R>(
     let (const_evaluation, const_diagnostics) =
         crate::const_eval::evaluate_program_with_diagnostics(&expanded);
     initial_diagnostics.extend(const_diagnostics);
+    let flow_facts = std::sync::Arc::new(crate::narrowing::analyze_program(&expanded));
     let make_checker = || {
         let mut checker = Checker::new(
             &expanded,
@@ -190,6 +191,7 @@ fn with_source_checked_program<R>(
             global_symbols.clone(),
             source_semantic_contexts.clone(),
             test_semantics.clone(),
+            flow_facts.clone(),
         );
         checker.callable_body_program = super::CallableBodyProgram::Authored(authored);
         checker.composition = composition.clone();
@@ -210,7 +212,6 @@ fn with_source_checked_program<R>(
         make_checker,
         Checker::check_conditional_program,
     );
-    checker.check_conditional_program();
     super::collect_concrete_instances(&expanded, &mut checker);
     inspect(checker, initial_diagnostics)
 }
@@ -483,7 +484,7 @@ impl Checker<'_> {
                 declaration: parameter.span,
             })
             .collect::<Vec<_>>();
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         let unambiguous = parameters
             .iter()
             .all(|parameter| names.insert(parameter.name.as_str()));

@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use crate::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{Item, MemberAccess, Program};
@@ -771,7 +772,7 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
         crate::const_eval::evaluate_program_with_diagnostics(&preliminary_combined);
     let mut elaborated_sources = BTreeMap::new();
     let mut test_semantics = crate::testing::TestSemanticFacts::default();
-    let mut source_semantic_contexts = HashMap::new();
+    let mut source_semantic_contexts = HashMap::default();
     for (identity, source) in &graph.sources {
         let context = crate::testing::SourceSemanticContext {
             compilation: compilation_context(source),
@@ -841,7 +842,7 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
     let mut combined = empty_program();
     let mut facts = GlobalSymbolFacts::default();
     let mut authored_sources = BTreeMap::new();
-    let mut contexts = HashMap::new();
+    let mut contexts = HashMap::default();
     let mut selected_namespace = None;
     let mut selected_namespace_declaration = None;
     let mut compiler_known_seen = BTreeSet::new();

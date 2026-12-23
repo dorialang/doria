@@ -71,7 +71,7 @@ impl<'program> Checker<'program> {
     ) -> HashMap<String, TypeId> {
         let Some(arguments) = self.stated_type_argument_types(callee, type_params.len(), span)
         else {
-            return HashMap::new();
+            return HashMap::default();
         };
         type_params
             .iter()

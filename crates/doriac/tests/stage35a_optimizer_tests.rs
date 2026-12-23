@@ -52,7 +52,7 @@ fn local_class_storage_preserves_nested_and_checked_cleanup() {
 }
 
 #[test]
-fn returned_captured_erased_and_repeated_objects_keep_heap_storage() {
+fn returned_captured_and_erased_objects_keep_heap_storage() {
     let program = program(
         r#"
 interface Value { function read(): int; }
@@ -66,18 +66,15 @@ function captured(): function(): int {
     return fn() with (take $value) => $value->read();
 }
 function erased(): Value { let $value = new Number(3); return $value; }
-function repeated(): void {
-    foreach (0..2 as int $i) { let $value = new Number($i); echo $value->read(); }
-}
 function main(): void {
     echo returned()->read();
     let $callback = captured(); echo $callback();
-    echo erased()->read(); repeated();
+    echo erased()->read();
 }
 "#,
     );
     let facts = mir_validation::optimization_facts(&program);
-    for name in ["returned", "captured", "erased", "repeated"] {
+    for name in ["returned", "captured", "erased"] {
         assert!(
             facts.functions[function(&program, name).id.0]
                 .stack_classes
@@ -356,6 +353,40 @@ function main(List<string> $args): void {
     );
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_captured_scalar_is_known_inside_the_loop_that_calls_the_closure() {
+    // `Int::parse` gives the program both an `int` and a `?int` home, so the
+    // closure has to tell them apart when it reads its capture.
+    let program = program(
+        r#"
+function main(List<string> $args): void {
+    let $count = $args->count > 0 ? Int::parse($args[0]) ?? 0 : 0;
+    let $unit = 1;
+    let $callback = fn() with ($unit) => $unit;
+    let writable $checksum = 0;
+    for (let writable $index = 0; $index < $count; $index++) {
+        $checksum += $callback();
+    }
+    echo "{$checksum}\n";
+}
+"#,
+    );
+    let main = function(&program, "main");
+    let closure = program
+        .functions
+        .iter()
+        .find(|function| function.closure.is_some())
+        .unwrap();
+    let raw = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let body = llvm_body(&raw, closure);
+    assert!(body.contains("borrow.home.is-nullable"), "{body}");
+    assert!(body.contains("call void @llvm.trap()"), "{body}");
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    let body = llvm_body(&optimized, main);
+    assert!(!body.contains("sadd.with.overflow"), "{body}");
+}
+
 #[test]
 fn generic_and_trait_calls_remain_static_and_primitive_constraints_do_not_box() {
     for source in [
@@ -411,4 +442,136 @@ fn llvm_body<'a>(ir: &'a str, function: &mir::Function) -> &'a str {
         .split("\n}")
         .next()
         .unwrap()
+}
+
+fn borrowed_strings(source: &str, name: &str) -> usize {
+    let program = program(source);
+    let facts = mir_validation::optimization_facts(&program);
+    facts.functions[function(&program, name).id.0]
+        .borrowed_strings
+        .len()
+}
+
+#[test]
+fn a_string_temporary_holds_no_reference_while_its_source_stays() {
+    let source = r#"
+class Names { static writable string $kept = "a"; }
+function change(): string { Names::kept = Names::kept . "!"; return "b"; }
+function inPlace(writable List<string> $lines, int $at): bool {
+    return String::contains($lines[$at], $lines[$at + 1]);
+}
+function branches(writable List<string> $lines, int $at): int {
+    if (String::contains($lines[$at], $lines[$at + 1])) { return 1; }
+    return 2;
+}
+function replaced(writable List<string> $lines): bool {
+    return String::contains(Names::kept, change());
+}
+function called(writable List<string> $lines): string {
+    return keep($lines[0], change());
+}
+function keep(string $first, string $second): string { return $first . $second; }
+function main(): void {
+    writable List<string> $lines = ["ab", "b"];
+    echo inPlace($lines, 0); echo branches($lines, 0);
+    echo replaced($lines); echo called($lines);
+}
+"#;
+    assert_eq!(borrowed_strings(source, "branches"), 2);
+    assert_eq!(borrowed_strings(source, "replaced"), 0);
+    assert_eq!(borrowed_strings(source, "called"), 0);
+}
+
+/// A shared object that nothing keeps needs no allocation and no counts, and
+/// one constructed for its owner shares the owner's allocation.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn shared_objects_allocate_once_when_kept_and_never_otherwise() {
+    let program = program(include_str!(
+        "../../../examples/native/main_shared_object_storage.doria"
+    ));
+    let built = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    // The optimizer may inline `passes`, which leaves nothing to look for.
+    let passes = function(&program, "passes");
+    assert!(llvm_body(&built, passes).contains("@dr_v1_shared_allocate("));
+    if optimized.contains(&format!("@__doria_fn_{}_", passes.id.0)) {
+        let body = llvm_body(&optimized, passes);
+        assert!(!body.contains("allocate("), "{body}");
+        assert!(!body.contains("shared"), "{body}");
+    }
+    let outlives = llvm_body(&built, function(&program, "outlives"));
+    assert_eq!(outlives.matches("allocate(").count(), 1, "{outlives}");
+}
+
+/// An object without fields still occupies a byte after its counters.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn shared_objects_without_fields_have_storage() {
+    let program = program(
+        "class Token {} function make(): SharedReference<Token> { return shared new Token(); } \
+         function main(): void { let $token = make(); }",
+    );
+    let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let make = llvm_body(&ir, function(&program, "make"));
+    let word = std::mem::size_of::<usize>();
+    let size = (5 * word).next_multiple_of(2 * word) + 1;
+    let call = make
+        .lines()
+        .find(|line| line.contains("@dr_v1_shared_allocate("))
+        .unwrap();
+    assert!(call.contains(&format!("i{} {size})", word * 8)), "{call}");
+}
+
+/// One storage serves every pass of a loop only while each path back to the
+/// construction drops the object.
+#[test]
+fn loop_objects_use_stack_storage_only_when_every_pass_drops_them() {
+    let program = program(include_str!(
+        "../../../examples/native/main_loop_objects.doria"
+    ));
+    assert_eq!(
+        doriac::mir_interpreter::interpret(&program).unwrap().stdout,
+        include_bytes!("fixtures/native_io/main_loop_objects/expected_stdout")
+    );
+    let facts = mir_validation::optimization_facts(&program);
+    // Each generic instance keeps one storage for each of its two objects.
+    let pairs = program.functions.iter().filter(|body| body.name == "pairs");
+    let objects = pairs.map(|body| facts.functions[body.id.0].stack_classes.len());
+    assert_eq!(objects.collect::<Vec<_>>(), [2, 2]);
+    for (name, objects) in [("continues", 1), ("fails", 1), ("nests", 2)] {
+        let function = function(&program, name).id.0;
+        assert_eq!(
+            facts.functions[function].stack_classes.len(),
+            objects,
+            "{name}"
+        );
+        let mut returning = 0;
+        for (block, statement) in drops(&program.functions[function]) {
+            let mut damaged = program.clone();
+            damaged.functions[function].blocks[block]
+                .statements
+                .remove(statement);
+            let kept = mir_validation::optimization_facts(&damaged).functions[function]
+                .stack_classes
+                .len();
+            // A drop on the way out of the loop never reaches the construction.
+            returning += objects - kept;
+        }
+        // `continues` returns to its loop on two paths, `fails` on one, and
+        // `nests` on one for each loop.
+        assert_eq!(returning, if name == "fails" { 1 } else { 2 }, "{name}");
+    }
+}
+
+fn drops(function: &mir::Function) -> Vec<(usize, usize)> {
+    let blocks = function.blocks.iter().enumerate();
+    let statements = blocks.flat_map(|(block, body)| {
+        let statements = body.statements.iter().enumerate();
+        statements.map(move |(index, statement)| (block, index, statement))
+    });
+    statements
+        .filter(|(_, _, statement)| matches!(statement, mir::Statement::DropClass { .. }))
+        .map(|(block, index, _)| (block, index))
+        .collect()
 }

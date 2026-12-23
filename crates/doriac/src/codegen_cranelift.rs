@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -62,7 +62,7 @@ use crate::native_abi::{
     STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
     STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
     STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
-    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64, STRING_FROM_UTF8,
+    STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
     STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
@@ -87,6 +87,7 @@ const RUNTIME_RETURNED_TRAP: u8 = 1;
 
 mod c_entry;
 mod companion;
+mod parallel;
 mod process;
 mod readiness_set;
 #[cfg(test)]
@@ -105,6 +106,7 @@ struct DeclaredNativeItems<'a> {
     class_descriptor_ids: &'a [DataId],
     static_ids: &'a [DataId],
     runtime_data: crate::native_abi::RuntimeDataAccess,
+    borrow_homes: &'a native_closure_abi::BorrowHomeIndex,
 }
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
@@ -173,6 +175,7 @@ fn lower_validated_mir_to_object_for_isa(
     let isa = isa_builder
         .finish(native_flags()?)
         .map_err(|error| backend_failure(error.to_string()))?;
+    let compiler_isa = isa.clone();
     let mut module = ObjectModule::new(
         ObjectBuilder::new(isa, "doria_stage_13", default_libcall_names())
             .map_err(|error| backend_failure(error.to_string()))?,
@@ -186,6 +189,7 @@ fn lower_validated_mir_to_object_for_isa(
     let emits = |function: &mir::Function| {
         companion.is_none_or(|library| library.emitted.contains(&function.id))
     };
+    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
     let mut function_ids = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         if !emits(function) {
@@ -210,16 +214,21 @@ fn lower_validated_mir_to_object_for_isa(
             class_descriptor_ids: &[],
             static_ids: &[],
             runtime_data,
+            borrow_homes: &borrow_homes,
         };
-        for function in program.functions.iter().filter(|function| emits(function)) {
-            define_function(
-                &mut module,
-                program,
-                function,
-                &declarations,
-                &optimization.functions[function.id.0],
-            )?;
-        }
+        parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
+            for function in program.functions.iter().filter(|function| emits(function)) {
+                define_function(
+                    module,
+                    compiler,
+                    program,
+                    function,
+                    &declarations,
+                    &optimization.functions[function.id.0],
+                )?;
+            }
+            Ok(())
+        })?;
         c_entry::define(&mut module, program, &c_entries, &function_ids)?;
         let mut product = module.finish();
         // The entries are declared `Linkage::Export`; a COFF object also
@@ -270,6 +279,7 @@ fn lower_validated_mir_to_object_for_isa(
         class_descriptor_ids: &class_descriptor_ids,
         static_ids: &static_ids,
         runtime_data,
+        borrow_homes: &borrow_homes,
     };
     let stream_callbacks = stream_callbacks::declare(&mut module, program)?;
 
@@ -288,25 +298,35 @@ fn lower_validated_mir_to_object_for_isa(
         .map_err(|error| backend_failure(error.to_string()))?;
 
     let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
-    for function in &program.functions {
-        define_function(
-            &mut module,
-            program,
-            function,
-            &declarations,
-            &optimization.functions[function.id.0],
-        )?;
-    }
+    parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
+        for function in &program.functions {
+            define_function(
+                module,
+                compiler,
+                program,
+                function,
+                &declarations,
+                &optimization.functions[function.id.0],
+            )?;
+        }
+        for class in &program.classes {
+            define_class_drop_function(module, compiler, program, class.id, &declarations)?;
+        }
+        for collection in &program.collection_types {
+            define_collection_drop_function(
+                module,
+                compiler,
+                program,
+                collection.id,
+                &declarations,
+            )?;
+        }
+        for descriptor in &program.closure_descriptors {
+            define_closure_drop_function(module, compiler, program, descriptor, &declarations)?;
+        }
+        Ok(())
+    })?;
     c_entry::define(&mut module, program, &c_entries, &function_ids)?;
-    for class in &program.classes {
-        define_class_drop_function(&mut module, program, class.id, &declarations)?;
-    }
-    for collection in &program.collection_types {
-        define_collection_drop_function(&mut module, program, collection.id, &declarations)?;
-    }
-    for descriptor in &program.closure_descriptors {
-        define_closure_drop_function(&mut module, program, descriptor, &declarations)?;
-    }
     stream_callbacks::define(
         &mut module,
         program,
@@ -1597,22 +1617,9 @@ fn define_static_data(
             .map_err(|error| backend_failure(error.to_string()))?;
         let mut description = DataDescription::new();
         description.set_align(pointer_bytes as u64);
-        let path_id = module
-            .declare_data(&format!("{symbol}_path"), Linkage::Local, false, false)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let mut path = DataDescription::new();
-        path.define(doria_source.path.as_bytes().to_vec().into_boxed_slice());
-        module
-            .define_data(path_id, &path)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let source_id = module
-            .declare_data(&format!("{symbol}_source"), Linkage::Local, false, false)
-            .map_err(|error| backend_failure(error.to_string()))?;
-        let mut source = DataDescription::new();
-        source.define(doria_source.text.as_bytes().to_vec().into_boxed_slice());
-        module
-            .define_data(source_id, &source)
-            .map_err(|error| backend_failure(error.to_string()))?;
+        let symbols = SourceDataSymbols::new(doria_source);
+        let path_id = shared_named_data(module, doria_source.path.as_bytes(), 1, &symbols.path)?;
+        let source_id = shared_named_data(module, doria_source.text.as_bytes(), 1, &symbols.text)?;
         let callable_id = module
             .declare_data(&format!("{symbol}_callable"), Linkage::Local, false, false)
             .map_err(|error| backend_failure(error.to_string()))?;
@@ -1656,6 +1663,7 @@ fn append_target_word(bytes: &mut Vec<u8>, value: u64, width: usize) {
 
 fn define_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     function: &mir::Function,
     declarations: &DeclaredNativeItems<'_>,
@@ -1669,6 +1677,7 @@ fn define_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = function_ids
@@ -1859,9 +1868,9 @@ fn define_function(
             signature_plan.index_of(native_closure_abi::NativeCallableHiddenInput::BorrowHome),
         ) {
             (Some(local), Some(index)) => {
-                HashMap::from([(local, builder.block_params(entry)[index])])
+                HashMap::from_iter([(local, builder.block_params(entry)[index])])
             }
-            (_, None) => HashMap::new(),
+            (_, None) => HashMap::default(),
             _ => {
                 return Err(malformed_mir(
                     "callable borrow-home ABI plan is inconsistent",
@@ -1900,100 +1909,23 @@ fn define_function(
         let current_frame = if function.owns_diagnostic_frame() {
             let frame_slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                pointer_bytes * 11,
+                pointer_bytes * 2 + 8,
                 pointer_bytes.trailing_zeros() as u8,
             ));
-            let callable_name = program.diagnostic_callable_name(function);
-            let frame_data = frame_data_symbols(function.id);
-            let function_name = define_named_data(
-                &mut builder,
-                callable_name.as_bytes(),
-                1,
-                module,
-                &frame_data.name,
-            )?;
             builder
                 .ins()
                 .stack_store(pointer_type, parent_frame, frame_slot, 0);
-            builder.ins().stack_store(
-                pointer_type,
-                function_name,
-                frame_slot,
-                pointer_bytes as i32,
-            );
-            let function_name_length = builder
+            let callable = callable_record(module, program, function)?;
+            let callable = module.declare_data_in_func(callable, builder.func);
+            let callable = builder.ins().symbol_value(pointer_type, callable);
+            builder
                 .ins()
-                .iconst(pointer_type, callable_name.len() as i64);
-            builder.ins().stack_store(
-                pointer_type,
-                function_name_length,
-                frame_slot,
-                (pointer_bytes * 2) as i32,
-            );
-            let doria_source = program
-                .source_for_span(function.source_span)
-                .unwrap_or(&program.source);
-            let source_path = define_named_data(
-                &mut builder,
-                doria_source.path.as_bytes(),
-                1,
-                module,
-                &frame_data.path,
-            )?;
-            let source_text = define_named_data(
-                &mut builder,
-                doria_source.text.as_bytes(),
-                1,
-                module,
-                &frame_data.text,
-            )?;
-            for (word, value) in [
-                (3, source_path),
-                (
-                    4,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, doria_source.path.len() as i64),
-                ),
-                (5, source_text),
-                (
-                    6,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, doria_source.text.len() as i64),
-                ),
-                (
-                    7,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.start as i64),
-                ),
-                (
-                    8,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.end as i64),
-                ),
-                (
-                    9,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.start as i64),
-                ),
-                (
-                    10,
-                    builder
-                        .ins()
-                        .iconst(pointer_type, function.source_span.end as i64),
-                ),
-            ] {
-                builder.ins().stack_store(
-                    pointer_type,
-                    value,
-                    frame_slot,
-                    (pointer_bytes * word) as i32,
-                );
-            }
+                .stack_store(pointer_type, callable, frame_slot, pointer_bytes as i32);
+            let active = active_span_word(function, function.source_span);
+            let active = builder.ins().iconst(types::I64, active as i64);
+            builder
+                .ins()
+                .stack_store(pointer_type, active, frame_slot, (pointer_bytes * 2) as i32);
             builder.ins().stack_addr(pointer_type, frame_slot, 0)
         } else {
             parent_frame
@@ -2002,24 +1934,26 @@ fn define_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            region_views: HashMap::default(),
             borrow_home_addresses,
-            evaluated_borrow_homes: HashMap::new(),
+            evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses,
             static_ids,
             local_slots: &local_slots,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: function.id,
             current_frame,
@@ -2031,6 +1965,9 @@ fn define_function(
             runtime_data: *runtime_data,
         };
         retain_string_parameters(&mut builder, function, &mut resources)?;
+        resources
+            .borrowed_strings
+            .clone_from(&optimization.borrowed_strings);
         for local in &function.locals {
             if let Some(class) = optimization.stack_classes.get(&local.id) {
                 let layout = &program.classes[class.0].layout;
@@ -2070,11 +2007,7 @@ fn define_function(
         builder.finalize(module.target_config());
     }
 
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 /// The data symbols of the function name, source path and source text that
@@ -2085,16 +2018,89 @@ struct FrameDataSymbols {
     text: String,
 }
 
-fn frame_data_symbols(function: mir::FunctionId) -> FrameDataSymbols {
+use crate::native_abi::active_span_word;
+
+/// `DrCallableV1`: the static record every frame of `function` refers to.
+fn callable_record(
+    module: &mut ObjectModule,
+    program: &mir::Program,
+    function: &mir::Function,
+) -> Result<DataId, BackendError> {
+    let symbol = format!("__doria_callable_{}", function.id.0);
+    if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(&symbol) {
+        return Ok(id);
+    }
+    let width = usize::from(module.target_config().pointer_bytes());
+    let callable_name = program.diagnostic_callable_name(function);
+    let source = program
+        .source_for_span(function.source_span)
+        .unwrap_or(&program.source);
+    let symbols = frame_data_symbols(function.id, source);
+    let mut bytes = Vec::with_capacity(width * 8);
+    for word in [
+        0,
+        callable_name.len(),
+        0,
+        source.path.len(),
+        0,
+        source.text.len(),
+        function.source_span.start,
+        function.source_span.end,
+    ] {
+        append_target_word(&mut bytes, word as u64, width);
+    }
+    let mut description = DataDescription::new();
+    description.set_align(width as u64);
+    description.define(bytes.into_boxed_slice());
+    for (word, name, contents) in [
+        (0, &symbols.name, callable_name.as_bytes()),
+        (2, &symbols.path, source.path.as_bytes()),
+        (4, &symbols.text, source.text.as_bytes()),
+    ] {
+        let id = shared_named_data(module, contents, 1, name)?;
+        let reference = module.declare_data_in_data(id, &mut description);
+        description.write_data_addr((word * width) as u32, reference, 0);
+    }
+    let id = module
+        .declare_data(&symbol, Linkage::Local, false, false)
+        .map_err(|error| backend_failure(error.to_string()))?;
+    module
+        .define_data(id, &description)
+        .map_err(|error| backend_failure(error.to_string()))?;
+    Ok(id)
+}
+
+fn frame_data_symbols(
+    function: mir::FunctionId,
+    source: &crate::source::SourceFile,
+) -> FrameDataSymbols {
+    let source = SourceDataSymbols::new(source);
     FrameDataSymbols {
         name: format!("__doria_function_name_{}", function.0),
-        path: format!("__doria_source_path_{}", function.0),
-        text: format!("__doria_source_text_{}", function.0),
+        path: source.path,
+        text: source.text,
+    }
+}
+
+/// One path and one text per source file: every frame, error origin and the
+/// process entry refer to the same data.
+struct SourceDataSymbols {
+    path: String,
+    text: String,
+}
+
+impl SourceDataSymbols {
+    fn new(source: &crate::source::SourceFile) -> Self {
+        Self {
+            path: format!("__doria_source_path_{}", source.id.0),
+            text: format!("__doria_source_text_{}", source.id.0),
+        }
     }
 }
 
 fn define_class_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     class: crate::class_layout::ClassId,
     declarations: &DeclaredNativeItems<'_>,
@@ -2107,6 +2113,7 @@ fn define_class_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *class_drop_function_ids
@@ -2129,24 +2136,26 @@ fn define_class_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: program.entry,
             current_frame,
@@ -2173,15 +2182,12 @@ fn define_class_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn define_collection_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     collection: mir::CollectionTypeId,
     declarations: &DeclaredNativeItems<'_>,
@@ -2194,6 +2200,7 @@ fn define_collection_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *collection_drop_function_ids
@@ -2216,24 +2223,26 @@ fn define_collection_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: program.entry,
             current_frame,
@@ -2249,15 +2258,12 @@ fn define_collection_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn define_closure_drop_function(
     module: &mut ObjectModule,
+    compiler: &mut parallel::FunctionCompiler,
     program: &mir::Program,
     descriptor: &mir::ClosureDescriptor,
     declarations: &DeclaredNativeItems<'_>,
@@ -2271,6 +2277,7 @@ fn define_closure_drop_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
+        borrow_homes,
         ..
     } = declarations;
     let function_id = *closure_drop_function_ids
@@ -2302,24 +2309,26 @@ fn define_closure_drop_function(
         let mut resources = LoweringResources {
             module,
             program,
+            borrow_homes,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::new(),
-            stack_collection_iterators: HashMap::new(),
-            stack_classes: HashMap::new(),
-            region_views: HashMap::new(),
-            borrow_home_addresses: HashMap::new(),
-            evaluated_borrow_homes: HashMap::new(),
-            writable_parameter_addresses: HashMap::new(),
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
             static_ids,
             local_slots: &local_slots,
             write_stdout_func_id: None,
             panic_func_id: None,
-            runtime_functions: HashMap::new(),
+            runtime_functions: HashMap::default(),
             next_data_id: 0,
             function_id: descriptor.entry_function,
             current_frame,
@@ -2384,11 +2393,7 @@ fn define_closure_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    module
-        .define_function(function_id, &mut context)
-        .map_err(|error| backend_failure(format!("{error:?}")))?;
-    module.clear_context(&mut context);
-    Ok(())
+    compiler.submit(function_id, context)
 }
 
 fn initialize_locals(
@@ -2529,7 +2534,7 @@ fn bind_parameters(
     let params = builder.block_params(entry).to_vec();
     let plan = native_closure_abi::NativeCallableSignaturePlan::direct(function);
     let mut params = params.into_iter().skip(plan.source_parameter_offset());
-    let mut writable_parameter_addresses = HashMap::new();
+    let mut writable_parameter_addresses = HashMap::default();
     for (index, parameter) in function.params.iter().enumerate() {
         let slot = local_slot(slots, *parameter)?;
         let ty = local_in(function, *parameter)?.ty;
@@ -2697,7 +2702,7 @@ fn cleanup_string_locals(
         .map(|local| local.id)
         .collect::<Vec<_>>();
     for local in string_locals {
-        if resources.writable_parameter_addresses.contains_key(&local) {
+        if !resources.owns_string_local(local) {
             continue;
         }
         if let Some(value) = claimed_string(builder, local, resources)? {
@@ -3127,14 +3132,14 @@ fn define_process_main(
                 doria_source.path.as_bytes(),
                 1,
                 module,
-                "__doria_process_source_path",
+                &SourceDataSymbols::new(doria_source).path,
             )?;
             let source_text = define_named_data(
                 &mut builder,
                 doria_source.text.as_bytes(),
                 1,
                 module,
-                "__doria_process_source_text",
+                &SourceDataSymbols::new(doria_source).text,
             )?;
             runtime_args.extend([
                 source_path,
@@ -3247,17 +3252,8 @@ fn initialize_payload_static_value(
             store_nullable_scalar(builder, expected, address, value, flags, pointer)?;
         }
         (mir::StaticValue::String(value), mir::Type::String | mir::Type::NullableString) => {
-            let mut bytes = Vec::with_capacity(pointer.bytes() as usize * 2 + value.len());
-            append_target_word(&mut bytes, u64::MAX, pointer.bytes() as usize);
-            append_target_word(&mut bytes, value.len() as u64, pointer.bytes() as usize);
-            bytes.extend_from_slice(value.as_bytes());
-            let string = define_named_data(
-                builder,
-                &bytes,
-                u64::from(pointer.bytes()),
-                module,
-                &format!("{symbol}_string"),
-            )?;
+            let string =
+                define_immortal_string(builder, u64::from(pointer.bytes()), module, value, symbol)?;
             if matches!(ty, mir::Type::NullableString) {
                 let present = builder.ins().iconst(pointer, 1);
                 builder.ins().store(flags, present, address, 0);
@@ -3382,6 +3378,7 @@ fn clif_tag_type(width: u32) -> Result<ClifType, BackendError> {
 struct LoweringResources<'module, 'program> {
     module: &'module mut ObjectModule,
     program: &'program mir::Program,
+    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
     function_ids: &'program [Option<FuncId>],
     class_drop_function_ids: &'program [FuncId],
     collection_drop_function_ids: &'program [FuncId],
@@ -3391,6 +3388,7 @@ struct LoweringResources<'module, 'program> {
     closure_bound_fields: HashMap<mir::LocalId, BoundClosureField>,
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, StackSlot)>,
     stack_classes: HashMap<mir::LocalId, StackSlot>,
+    borrowed_strings: HashSet<mir::LocalId>,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, StackSlot>,
     borrow_home_addresses: HashMap<mir::LocalId, Value>,
@@ -3439,6 +3437,13 @@ enum DeferredOwnedTemporary {
 }
 
 impl<'module, 'program> LoweringResources<'module, 'program> {
+    /// Whether the frame holds a reference for this string local, which its
+    /// drops and the end of the function give up.
+    fn owns_string_local(&self, local: mir::LocalId) -> bool {
+        !self.writable_parameter_addresses.contains_key(&local)
+            && !self.borrowed_strings.contains(&local)
+    }
+
     fn declare_write_stdout(&mut self) -> Result<FuncId, BackendError> {
         if let Some(id) = self.write_stdout_func_id {
             return Ok(id);
@@ -3544,8 +3549,9 @@ fn with_borrow_home_type(
         &mut LoweringResources<'_, '_>,
     ) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
-    let source_types =
-        native_closure_abi::borrow_home_projection_storage(resources.program, target);
+    let source_types = resources
+        .borrow_homes
+        .projection_storage(resources.program, target);
     if source_types.is_empty() {
         return action(
             builder,
@@ -4639,6 +4645,7 @@ fn lower_statement(
         }
         mir::Statement::AssignLocal { target, value } => {
             let definition = local_definition(resources.program, resources.function_id, *target)?;
+            let borrows_string = resources.borrowed_strings.contains(target);
             let new_value = match (value, resources.stack_classes.get(target).copied()) {
                 (mir::Rvalue::Class(expression), Some(storage)) => {
                     lower_class_expression_with_storage(
@@ -4647,6 +4654,9 @@ fn lower_statement(
                         Some(storage),
                         resources,
                     )?
+                }
+                (mir::Rvalue::String(expression), _) if borrows_string => {
+                    LoweredValue::Single(load_stored_string(builder, expression, resources)?)
                 }
                 _ => lower_rvalue(builder, value, resources)?,
             };
@@ -4709,6 +4719,7 @@ fn lower_statement(
                     ty if ty.shared_interface().is_some() && owns_replaced_value => {
                         Some((builder.ins().stack_load(pointer, pointer, slot, 0), None))
                     }
+                    mir::Type::String if borrows_string => None,
                     mir::Type::String => Some((
                         load_lowered_from_stack(
                             builder,
@@ -4892,7 +4903,7 @@ fn lower_statement(
             lower_echo_bytes(builder, value.as_bytes(), resources)?;
         }
         mir::Statement::EchoString(value) => {
-            let string = lower_string_expression(builder, value, resources)?;
+            let (string, owned) = lower_string_operand(builder, value, true, resources)?;
             let pointer_type = resources.module.target_config().pointer_type();
             let write_id = resources.declare_runtime(
                 STRING_WRITE_STDOUT,
@@ -4905,7 +4916,7 @@ fn lower_statement(
             builder
                 .ins()
                 .call(write, &[resources.current_frame, string]);
-            release_string(builder, string, resources)?;
+            release_string_operand(builder, owned, resources)?;
         }
         mir::Statement::CallVoid {
             function,
@@ -4929,7 +4940,7 @@ fn lower_statement(
             lower_null_safe_statement_call(builder, object, *function, args, *span, resources)?
         }
         mir::Statement::WriteStderr(value) => {
-            let string = lower_string_expression(builder, value, resources)?;
+            let (string, owned) = lower_string_operand(builder, value, true, resources)?;
             let pointer = resources.module.target_config().pointer_type();
             let _ = runtime_call(
                 builder,
@@ -4939,7 +4950,7 @@ fn lower_statement(
                 &[resources.current_frame, string],
                 resources,
             )?;
-            release_string(builder, string, resources)?;
+            release_string_operand(builder, owned, resources)?;
         }
         mir::Statement::Printf(format) => {
             let string = lower_format_expression(builder, format, resources)?;
@@ -5318,8 +5329,7 @@ fn lower_statement(
                 lower_drop_class_carrier_checked(builder, value, class, resources)?;
             }
         }
-        mir::Statement::DropString { local }
-            if resources.writable_parameter_addresses.contains_key(local) => {}
+        mir::Statement::DropString { local } if !resources.owns_string_local(*local) => {}
         mir::Statement::DropString { local } => {
             let pointer = resources.module.target_config().pointer_type();
             let slot = local_slot(resources.local_slots, *local)?;
@@ -8159,8 +8169,8 @@ fn lower_checked_io_contents(
 ) -> Result<(Value, bool), BackendError> {
     match contents {
         mir::IoContents::String(value) => {
-            let value = lower_string_expression(builder, value, resources)?;
-            owned_strings.push(value);
+            let (value, owned) = lower_string_operand(builder, value, true, resources)?;
+            owned_strings.extend(owned);
             Ok((value, false))
         }
         mir::IoContents::Format(value) => {
@@ -18994,6 +19004,14 @@ fn retain_string(
     .ok_or_else(|| backend_failure("string retain produced no result"))
 }
 
+fn release_string_operand(
+    builder: &mut FunctionBuilder,
+    owned: Option<Value>,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    owned.map_or(Ok(()), |value| release_string(builder, value, resources))
+}
+
 fn release_string(
     builder: &mut FunctionBuilder,
     value: Value,
@@ -20277,75 +20295,104 @@ fn lower_mixed_is(
     Ok(result)
 }
 
+/// The string a place holds, which keeps its reference.
+fn load_stored_string(
+    builder: &mut FunctionBuilder,
+    expression: &mir::StringExpression,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<Value, BackendError> {
+    let pointer = resources.module.target_config().pointer_type();
+    let address = match expression {
+        mir::StringExpression::Local(local)
+        | mir::StringExpression::NullableLocalAssumeNonNull(local) => {
+            refresh_borrowed_local(builder, *local, resources)?;
+            let offset = match expression {
+                mir::StringExpression::Local(_) => 0,
+                _ => pointer.bytes() as i32,
+            };
+            let slot = local_slot(resources.local_slots, *local)?;
+            return Ok(builder.ins().stack_load(pointer, pointer, slot, offset));
+        }
+        mir::StringExpression::Static(id) => lower_static_address(builder, *id, resources)?,
+        mir::StringExpression::Property { object, property } => {
+            lower_property_address(builder, *object, *property, resources)?
+        }
+        mir::StringExpression::CollectionIndex {
+            index_span,
+            positional,
+            collection,
+            index,
+            remove: false,
+        } => {
+            return lower_collection_index(
+                builder,
+                *index_span,
+                *collection,
+                index,
+                false,
+                *positional,
+                resources,
+            );
+        }
+        _ => return Err(malformed_mir("string operand has no place")),
+    };
+    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
+    Ok(builder.ins().load(pointer, flags, address, 0))
+}
+
+/// Lowers a string that the next operation only reads, and what has to be
+/// released after it. A stored string is read in place when `in_place` says
+/// that nothing evaluated before that operation can replace it.
+fn lower_string_operand(
+    builder: &mut FunctionBuilder,
+    expression: &mir::StringExpression,
+    in_place: bool,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(Value, Option<Value>), BackendError> {
+    if in_place && expression.is_stored() {
+        return Ok((load_stored_string(builder, expression, resources)?, None));
+    }
+    let value = lower_string_expression(builder, expression, resources)?;
+    let owned = !matches!(
+        expression,
+        mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
+    );
+    Ok((value, owned.then_some(value)))
+}
+
 fn lower_string_expression(
     builder: &mut FunctionBuilder,
     expression: &mir::StringExpression,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
-    if let mir::StringExpression::Local(local)
-    | mir::StringExpression::NullableLocalAssumeNonNull(local) = expression
-    {
-        refresh_borrowed_local(builder, *local, resources)?;
-    }
     let pointer = resources.module.target_config().pointer_type();
     match expression {
         mir::StringExpression::Intrinsic(call) => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
         mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
-            let data = define_data(builder, value.as_bytes(), resources)?;
-            let length = builder.ins().iconst(pointer, value.len() as i64);
-            runtime_call(
+            let symbol = format!(
+                "__doria_string_{}_{}",
+                resources.function_id.0, resources.next_data_id
+            );
+            resources.next_data_id += 1;
+            define_immortal_string(
                 builder,
-                STRING_FROM_UTF8,
-                &[pointer, pointer],
-                Some(pointer),
-                &[data, length],
-                resources,
-            )?
-            .ok_or_else(|| backend_failure("string allocation produced no result"))
+                u64::from(pointer.bytes()),
+                resources.module,
+                value,
+                &symbol,
+            )
         }
-        mir::StringExpression::Local(local) => {
-            let value = builder.ins().stack_load(
-                pointer,
-                pointer,
-                local_slot(resources.local_slots, *local)?,
-                0,
-            );
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::Static(id) => {
-            let address = lower_static_address(builder, *id, resources)?;
-            let value = builder.ins().load(
-                pointer,
-                cranelift_codegen::ir::MachMemFlags::trusted(),
-                address,
-                0,
-            );
+        mir::StringExpression::Local(_)
+        | mir::StringExpression::NullableLocalAssumeNonNull(_)
+        | mir::StringExpression::Static(_)
+        | mir::StringExpression::Property { .. } => {
+            let value = load_stored_string(builder, expression, resources)?;
             retain_string(builder, value, resources)
         }
         mir::StringExpression::MixedPayload(local) => {
             let value = lower_mixed_payload(builder, *local, mir::MixedTag::String, resources)?;
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::NullableLocalAssumeNonNull(local) => {
-            let pointer = resources.module.target_config().pointer_type();
-            let value = builder.ins().stack_load(
-                pointer,
-                pointer,
-                local_slot(resources.local_slots, *local)?,
-                pointer.bytes() as i32,
-            );
-            retain_string(builder, value, resources)
-        }
-        mir::StringExpression::Property { object, property } => {
-            let address = lower_property_address(builder, *object, *property, resources)?;
-            let value = builder.ins().load(
-                pointer,
-                cranelift_codegen::ir::MachMemFlags::trusted(),
-                address,
-                0,
-            );
             retain_string(builder, value, resources)
         }
         mir::StringExpression::ErrorMessage(error) => {
@@ -20367,17 +20414,20 @@ fn lower_string_expression(
             retain_string(builder, value, resources)
         }
         mir::StringExpression::Concat(parts) => {
-            let mut parts = parts.iter();
-            let Some(first) = parts.next() else {
+            let Some((first, parts)) = parts.split_first() else {
                 return lower_string_expression(
                     builder,
                     &mir::StringExpression::Literal(String::new()),
                     resources,
                 );
             };
-            let mut value = lower_string_expression(builder, first, resources)?;
+            let Some(second) = parts.first() else {
+                return lower_string_expression(builder, first, resources);
+            };
+            let (mut value, mut owned) =
+                lower_string_operand(builder, first, second.keeps_stored_strings(), resources)?;
             for part in parts {
-                let right = lower_string_expression(builder, part, resources)?;
+                let (right, owned_right) = lower_string_operand(builder, part, true, resources)?;
                 let concatenated = runtime_call(
                     builder,
                     STRING_CONCAT,
@@ -20387,9 +20437,9 @@ fn lower_string_expression(
                     resources,
                 )?
                 .ok_or_else(|| backend_failure("string concat produced no result"))?;
-                release_string(builder, value, resources)?;
-                release_string(builder, right, resources)?;
-                value = concatenated;
+                release_string_operand(builder, owned, resources)?;
+                release_string_operand(builder, owned_right, resources)?;
+                (value, owned) = (concatenated, Some(concatenated));
             }
             Ok(value)
         }
@@ -21034,7 +21084,7 @@ fn lower_nullable_scalar_expression(
             ))
         }
         mir::NullableScalarExpression::Parse { value, .. } => {
-            let text = lower_string_expression(builder, value, resources)?;
+            let (text, owned) = lower_string_operand(builder, value, true, resources)?;
             let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 1,
@@ -21062,7 +21112,7 @@ fn lower_nullable_scalar_expression(
                 resources,
             )?
             .ok_or_else(|| backend_failure("parse produced no result"))?;
-            release_string(builder, text, resources)?;
+            release_string_operand(builder, owned, resources)?;
             let found = builder.ins().stack_load(pointer, types::I8, found_slot, 0);
             let present = builder.ins().uextend(pointer, found);
             let payload = collection_word_to_value(builder, word, mir::Type::Scalar(ty), pointer)?;
@@ -21295,16 +21345,13 @@ fn lower_format_expression(
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
-    let mut result = lower_string_expression(
-        builder,
-        &mir::StringExpression::Literal(String::new()),
-        resources,
-    )?;
+    let mut result = None;
     for piece in &format.pieces {
-        let next = match piece {
-            FormatPiece::Literal(value) => lower_string_expression(
+        let (next, owned_next) = match piece {
+            FormatPiece::Literal(value) => lower_string_operand(
                 builder,
                 &mir::StringExpression::Literal(value.clone()),
+                true,
                 resources,
             )?,
             FormatPiece::Argument { index, spec } => {
@@ -21312,23 +21359,35 @@ fn lower_format_expression(
                     .arguments
                     .get(*index as usize)
                     .ok_or_else(|| malformed_mir("format argument index is out of bounds"))?;
-                lower_format_argument(builder, argument, *spec, resources)?
+                let value = lower_format_argument(builder, argument, *spec, resources)?;
+                (value, Some(value))
             }
+        };
+        let Some((text, owned)) = result else {
+            result = Some((next, owned_next));
+            continue;
         };
         let concatenated = runtime_call(
             builder,
             STRING_CONCAT,
             &[pointer, pointer],
             Some(pointer),
-            &[result, next],
+            &[text, next],
             resources,
         )?
         .ok_or_else(|| backend_failure("format concatenation produced no result"))?;
-        release_string(builder, result, resources)?;
-        release_string(builder, next, resources)?;
-        result = concatenated;
+        release_string_operand(builder, owned, resources)?;
+        release_string_operand(builder, owned_next, resources)?;
+        result = Some((concatenated, Some(concatenated)));
     }
-    Ok(result)
+    match result {
+        Some((text, _)) => Ok(text),
+        None => lower_string_expression(
+            builder,
+            &mir::StringExpression::Literal(String::new()),
+            resources,
+        ),
+    }
 }
 
 fn lower_format_argument(
@@ -21344,13 +21403,14 @@ fn lower_format_argument(
     let flags_value = u8::from(spec.left_align) | (u8::from(spec.zero_pad) << 1);
     let flags = builder.ins().iconst(types::I8, i64::from(flags_value));
     if spec.conversion == FormatConversion::Display {
-        let string = match argument {
+        let (string, owned) = match argument {
             mir::FormatArgument::String(value) | mir::FormatArgument::ClassDisplay(value) => {
-                lower_string_expression(builder, value, resources)?
+                lower_string_operand(builder, value, true, resources)?
             }
-            mir::FormatArgument::Value(value) => lower_string_expression(
+            mir::FormatArgument::Value(value) => lower_string_operand(
                 builder,
                 &mir::StringExpression::Display(value.clone()),
+                true,
                 resources,
             )?,
         };
@@ -21363,7 +21423,7 @@ fn lower_format_argument(
             resources,
         )?
         .ok_or_else(|| backend_failure("string formatting produced no result"))?;
-        release_string(builder, string, resources)?;
+        release_string_operand(builder, owned, resources)?;
         return Ok(formatted);
     }
 
@@ -22046,7 +22106,7 @@ fn lower_foreign_call(
         None => None,
     };
     let signature = c_entry::c_signature(resources.module, &physical);
-    let mut images = HashMap::new();
+    let mut images = HashMap::default();
     let mut values = Vec::with_capacity(physical.parameters.len());
     for parameter in &physical.parameters {
         match parameter {
@@ -23568,10 +23628,26 @@ fn lower_string_intrinsic_call(
 
     set_active_panic_site(builder, call.span, resources);
     let pointer = resources.module.target_config().pointer_type();
-    let lowered = lower_call_args(builder, &call.args, resources)?;
+    let mut arguments = Vec::with_capacity(call.args.len());
+    let mut owned_strings = Vec::new();
+    for (index, argument) in call.args.iter().enumerate() {
+        if let mir::Rvalue::String(string) = argument {
+            let in_place = call.args[index + 1..]
+                .iter()
+                .all(mir::Rvalue::keeps_stored_strings);
+            let (value, owned) = lower_string_operand(builder, string, in_place, resources)?;
+            owned_strings.extend(owned);
+            arguments.push(LoweredValue::Single(value));
+            continue;
+        }
+        let value = lower_rvalue(builder, argument, resources)?;
+        if argument.ty() == mir::Type::NullableString {
+            owned_strings.push(borrowed_string_pointer(value, argument.ty())?);
+        }
+        arguments.push(value);
+    }
     let argument = |index: usize| -> Result<Value, BackendError> {
-        lowered
-            .arguments
+        arguments
             .get(index)
             .ok_or_else(|| malformed_mir("String intrinsic argument is missing"))?
             .single()
@@ -23843,8 +23919,7 @@ fn lower_string_intrinsic_call(
             resources,
         )?),
         Kind::Slice => {
-            let (has_length, length) = lowered
-                .arguments
+            let (has_length, length) = arguments
                 .get(2)
                 .ok_or_else(|| malformed_mir("String::slice length argument is missing"))?
                 .nullable()?;
@@ -24011,14 +24086,14 @@ fn lower_string_intrinsic_call(
         }
     };
 
-    for (_, string) in lowered.owned_strings {
+    for string in owned_strings {
         release_string(builder, string, resources)?;
     }
     for index in ordered_owned_argument_indices(&call.args) {
         if let Some(collection) = call.args[index].owned_temporary_collection() {
             defer_or_drop_collection_temporary(
                 builder,
-                lowered.arguments[index].single()?,
+                arguments[index].single()?,
                 collection,
                 resources,
             )?;
@@ -24032,20 +24107,17 @@ fn set_active_panic_site(
     span: crate::source::Span,
     resources: &LoweringResources<'_, '_>,
 ) {
-    if !resources.program.functions[resources.function_id.0].owns_diagnostic_frame() {
+    let function = &resources.program.functions[resources.function_id.0];
+    if !function.owns_diagnostic_frame() {
         return;
     }
-    let pointer = resources.module.target_config().pointer_type();
-    let pointer_bytes = pointer.bytes() as i32;
-    let flags = MemFlagsData::new();
-    let start = builder.ins().iconst(pointer, span.start as i64);
-    let end = builder.ins().iconst(pointer, span.end as i64);
+    let offset = resources.module.target_config().pointer_bytes() as i32 * 2;
+    let active = builder
+        .ins()
+        .iconst(types::I64, active_span_word(function, span) as i64);
     builder
         .ins()
-        .store(flags, start, resources.current_frame, pointer_bytes * 9);
-    builder
-        .ins()
-        .store(flags, end, resources.current_frame, pointer_bytes * 10);
+        .store(MemFlagsData::new(), active, resources.current_frame, offset);
 }
 
 fn append_virtual_receiver_abi(
@@ -24781,8 +24853,9 @@ fn lower_condition_to_branch(
         }
         mir::BoolExpression::StringCompare { op, left, right } => {
             let pointer = resources.module.target_config().pointer_type();
-            let left = lower_string_expression(builder, left, resources)?;
-            let right = lower_string_expression(builder, right, resources)?;
+            let (left, owned_left) =
+                lower_string_operand(builder, left, right.keeps_stored_strings(), resources)?;
+            let (right, owned_right) = lower_string_operand(builder, right, true, resources)?;
             let compared = runtime_call(
                 builder,
                 STRING_COMPARE,
@@ -24792,8 +24865,8 @@ fn lower_condition_to_branch(
                 resources,
             )?
             .ok_or_else(|| backend_failure("string comparison produced no result"))?;
-            release_string(builder, left, resources)?;
-            release_string(builder, right, resources)?;
+            release_string_operand(builder, owned_left, resources)?;
+            release_string_operand(builder, owned_right, resources)?;
             let zero = builder.ins().iconst(types::I32, 0);
             let code = match op {
                 mir::CompareOp::Equal => IntCC::Equal,
@@ -25878,7 +25951,7 @@ fn lower_enum_operand(
 fn resolve_string_locals(
     function: &mir::Function,
 ) -> Result<HashMap<mir::LocalId, Vec<u8>>, BackendError> {
-    let mut definitions = HashMap::new();
+    let mut definitions = HashMap::default();
     for block in &function.blocks {
         for statement in &block.statements {
             let (targets, value): (&[mir::LocalId], _) = match statement {
@@ -25911,9 +25984,9 @@ fn resolve_string_locals(
         }
     }
 
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     for local in definitions.keys().copied().collect::<Vec<_>>() {
-        resolve_string_local(local, &definitions, &mut values, &mut HashSet::new())?;
+        resolve_string_local(local, &definitions, &mut values, &mut HashSet::default())?;
     }
     Ok(values)
 }
@@ -26107,6 +26180,21 @@ fn lower_runtime_panic_code(
     Ok(())
 }
 
+/// A string whose reference count never changes, in the program's data.
+fn define_immortal_string(
+    builder: &mut FunctionBuilder,
+    word: u64,
+    module: &mut ObjectModule,
+    value: &str,
+    symbol: &str,
+) -> Result<Value, BackendError> {
+    let mut bytes = Vec::with_capacity(word as usize * 2 + value.len());
+    append_target_word(&mut bytes, u64::MAX, word as usize);
+    append_target_word(&mut bytes, value.len() as u64, word as usize);
+    bytes.extend_from_slice(value.as_bytes());
+    define_named_data(builder, &bytes, word, module, &format!("{symbol}_string"))
+}
+
 fn define_named_data(
     builder: &mut FunctionBuilder,
     bytes: &[u8],
@@ -26114,6 +26202,23 @@ fn define_named_data(
     module: &mut ObjectModule,
     name: &str,
 ) -> Result<Value, BackendError> {
+    let data_id = shared_named_data(module, bytes, alignment, name)?;
+    let pointer_type = module.target_config().pointer_type();
+    let global = module.declare_data_in_func(data_id, builder.func);
+    Ok(builder.ins().symbol_value(pointer_type, global))
+}
+
+/// The data named `name`, defined on first use. A name identifies its
+/// contents, so every later use refers to the same definition.
+fn shared_named_data(
+    module: &mut ObjectModule,
+    bytes: &[u8],
+    alignment: u64,
+    name: &str,
+) -> Result<DataId, BackendError> {
+    if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(name) {
+        return Ok(id);
+    }
     let data_id = module
         .declare_data(name, Linkage::Local, false, false)
         .map_err(|error| backend_failure(error.to_string()))?;
@@ -26123,9 +26228,7 @@ fn define_named_data(
     module
         .define_data(data_id, &description)
         .map_err(|error| backend_failure(error.to_string()))?;
-    let pointer_type = module.target_config().pointer_type();
-    let global = module.declare_data_in_func(data_id, builder.func);
-    Ok(builder.ins().symbol_value(pointer_type, global))
+    Ok(data_id)
 }
 
 fn define_data(

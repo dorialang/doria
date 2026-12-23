@@ -1,0 +1,12 @@
+static: false text number 1|text number 2|
+getter: false text number 1|text number 3|
+setter: false text number 1text number 4|
+toString: false text number 1|text number 5|
+destructor: false text number 1|text number 7|
+error: true text number 8
+negative|text number 1
+may fail: false text number 1|text number 9|
+closure: false text number 1|text number 2|
+text number 1|text number 3|text number 5|
+text number 3 number 1|
+true|

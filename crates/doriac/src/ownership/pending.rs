@@ -136,8 +136,7 @@ impl Checker<'_> {
             &mut self
                 .retained
                 .callables
-                .entry(declaration)
-                .or_default()
+                .update(declaration)
                 .pending_selections,
             vec![selection],
         );
@@ -516,8 +515,7 @@ impl Checker<'_> {
                         &mut self
                             .retained
                             .callables
-                            .entry(declaration)
-                            .or_default()
+                            .update(declaration)
                             .pending_selections,
                         vec![selected],
                     );

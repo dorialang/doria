@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::collections::HashMap;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use crate::ast::{
     Argument, Block, ClosureBody, ElseBranch, Expr, ForIncrement, ForInitializer, FunctionDecl,
@@ -8,6 +10,7 @@ use crate::builtins::Builtin;
 use crate::control_flow::{build_function_cfg, Node, NodeAction};
 use crate::dataflow::{solve_forward, ForwardAnalysis};
 use crate::property_hooks::{member_callables, PropertyHookContext};
+use crate::shared_map::SharedMap;
 use crate::source::Span;
 use crate::types::{SharedHandleKind, TypeRef};
 
@@ -56,7 +59,7 @@ struct BindingId(usize);
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct State {
     reachable: bool,
-    facts: BTreeMap<BindingId, Fact>,
+    facts: SharedMap<BindingId, Fact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,10 +79,10 @@ struct Resolution {
     declaration_member_types: HashMap<BindingId, TypeRef>,
     current_class: Option<String>,
     type_params: BTreeSet<String>,
-    nullability: NullabilityCatalog,
-    member_types: MemberTypeCatalog,
+    nullability: Rc<NullabilityCatalog>,
+    member_types: Rc<MemberTypeCatalog>,
     closure_bodies: Vec<(Block, Span)>,
-    entry_facts: BTreeMap<BindingId, Fact>,
+    entry_facts: SharedMap<BindingId, Fact>,
     constructor_properties: HashMap<String, BindingId>,
     /// Each place a `WritablePointer::to` addresses, with the unsafe context it is
     /// formed in. C can write the place through the pointer during any call
@@ -157,16 +160,16 @@ struct MemberTypeCatalog {
 
 struct FlowCatalog {
     mutations: MutationCatalog,
-    nullability: NullabilityCatalog,
-    member_types: MemberTypeCatalog,
+    nullability: Rc<NullabilityCatalog>,
+    member_types: Rc<MemberTypeCatalog>,
 }
 
 impl FlowCatalog {
     fn from_program(program: &Program) -> Self {
         Self {
             mutations: MutationCatalog::from_program(program),
-            nullability: NullabilityCatalog::from_program(program),
-            member_types: MemberTypeCatalog::from_program(program),
+            nullability: Rc::new(NullabilityCatalog::from_program(program)),
+            member_types: Rc::new(MemberTypeCatalog::from_program(program)),
         }
     }
 }
@@ -551,7 +554,7 @@ impl MutationCatalog {
 fn merge_parameter_modes(
     target: &mut ParamModes,
     parameters: &[Param],
-    classes: &std::collections::HashSet<String>,
+    classes: &crate::collections::HashSet<String>,
     declaring_class: Option<&str>,
 ) {
     let modes = parameter_modes(parameters, classes, declaring_class);
@@ -560,7 +563,7 @@ fn merge_parameter_modes(
 
 fn parameter_modes(
     parameters: &[Param],
-    classes: &std::collections::HashSet<String>,
+    classes: &crate::collections::HashSet<String>,
     declaring_class: Option<&str>,
 ) -> ParamModes {
     ParamModes {
@@ -602,7 +605,7 @@ fn merge_modes(target: &mut ParamModes, incoming: &ParamModes) {
 }
 
 pub fn analyze_program(program: &Program) -> FactsByUse {
-    let mut facts = HashMap::new();
+    let mut facts = HashMap::default();
     let catalog = FlowCatalog::from_program(program);
     let top_level_span = program
         .items
@@ -791,7 +794,7 @@ impl ForwardAnalysis for NarrowingAnalysis<'_> {
     fn bottom(&self) -> Self::State {
         State {
             reachable: false,
-            facts: BTreeMap::new(),
+            facts: SharedMap::default(),
         }
     }
 
@@ -892,17 +895,10 @@ impl ForwardAnalysis for NarrowingAnalysis<'_> {
 }
 
 fn joined_facts(
-    left: &BTreeMap<BindingId, Fact>,
-    right: &BTreeMap<BindingId, Fact>,
-) -> BTreeMap<BindingId, Fact> {
-    left.iter()
-        .filter_map(|(binding, fact)| {
-            right
-                .get(binding)
-                .and_then(|right| join_fact(fact, right))
-                .map(|fact| (*binding, fact))
-        })
-        .collect()
+    left: &SharedMap<BindingId, Fact>,
+    right: &SharedMap<BindingId, Fact>,
+) -> SharedMap<BindingId, Fact> {
+    left.intersect_with(right, &join_fact)
 }
 
 fn joined_state(left: &State, right: &State) -> State {
@@ -2371,18 +2367,18 @@ impl Resolver {
         params: &[Param],
         current_class: Option<&str>,
         constructor_class: Option<&crate::ast::ClassDecl>,
-        nullability: &NullabilityCatalog,
-        member_types: &MemberTypeCatalog,
+        nullability: &Rc<NullabilityCatalog>,
+        member_types: &Rc<MemberTypeCatalog>,
         type_params: BTreeSet<String>,
     ) -> Resolution {
         let mut resolver = Self {
             next_binding: 0,
-            scopes: vec![HashMap::new()],
+            scopes: vec![HashMap::default()],
             resolution: Resolution {
                 current_class: current_class.map(str::to_string),
                 type_params,
-                nullability: nullability.clone(),
-                member_types: member_types.clone(),
+                nullability: Rc::clone(nullability),
+                member_types: Rc::clone(member_types),
                 ..Resolution::default()
             },
             unsafe_contexts: Vec::new(),
@@ -2466,7 +2462,7 @@ impl Resolver {
     }
 
     fn resolve_block(&mut self, block: &Block) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         self.resolve_statements(&block.statements);
         self.scopes.pop();
     }
@@ -2546,7 +2542,7 @@ impl Resolver {
             Stmt::Try(statement) => {
                 self.resolve_block(&statement.body);
                 for catch in &statement.catches {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     if let Some(binding) = &catch.binding {
                         self.declare(&binding.name, binding.span.start, Some(catch.ty.clone()));
                     }
@@ -2560,7 +2556,7 @@ impl Resolver {
             Stmt::If(statement) => {
                 let has_given = statement.given.is_some();
                 if let Some(given) = &statement.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 self.resolve_expr(&statement.condition);
@@ -2583,7 +2579,7 @@ impl Resolver {
             Stmt::While(statement) => {
                 let has_given = statement.given.is_some();
                 if let Some(given) = &statement.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 self.resolve_expr(&statement.condition);
@@ -2603,7 +2599,7 @@ impl Resolver {
                 }
             }
             Stmt::For(statement) => {
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 if let Some(initializer) = &statement.initializer {
                     match initializer {
                         ForInitializer::VarDecl(declaration) => {
@@ -2657,7 +2653,7 @@ impl Resolver {
             }
             Stmt::Foreach(statement) => {
                 self.resolve_expr(&statement.iterable);
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 if let Some(first_binding) = &statement.first_binding {
                     self.declare(
                         &first_binding.name,
@@ -2778,7 +2774,7 @@ impl Resolver {
                     })
                     .collect::<Vec<_>>();
 
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 for (name, span_start, ty, member_type, callable_modes) in captured {
                     let binding = self.declare(&name, span_start, ty);
                     if let Some(member_type) = member_type {
@@ -2864,7 +2860,7 @@ impl Resolver {
                     if let crate::ast::MatchPattern::Expression(pattern) = &arm.pattern {
                         self.resolve_expr(pattern);
                     }
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     match &arm.pattern {
                         crate::ast::MatchPattern::EnumCase {
                             bindings: Some(bindings),
@@ -2888,7 +2884,7 @@ impl Resolver {
             Expr::When(when) => {
                 let has_given = when.given.is_some();
                 if let Some(given) = &when.given {
-                    self.scopes.push(HashMap::new());
+                    self.scopes.push(HashMap::default());
                     self.resolve_statements(&given.block.statements);
                 }
                 for branch in &when.branches {

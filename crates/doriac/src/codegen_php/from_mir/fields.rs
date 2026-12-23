@@ -25,7 +25,7 @@
 //! may run code, such as a call that writes the other fields to variables;
 //! the rest read what it left.
 
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 use super::body::Walk;
 use super::values::Argument;
@@ -67,7 +67,7 @@ pub(super) fn fields(context: &Context<'_>, ty: Type) -> Emit<Vec<Field>> {
     let mut fields = Vec::new();
     push_fields(context, ty, "", "", false, &mut fields)?;
     // Distinct names, whatever the source calls its fields.
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (index, field) in fields.iter_mut().enumerate() {
         if !seen.insert(field.suffix.clone()) {
             field.suffix = format!("{}{index}", field.suffix);

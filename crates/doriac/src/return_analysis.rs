@@ -1,10 +1,10 @@
 use crate::ast::{Block, ElseBranch, Expr, FunctionDecl, Stmt};
+use crate::collections::HashSet;
 use crate::control_flow::{
     build_function_cfg, build_function_cfg_with_given, build_function_cfg_with_given_and_terminals,
     ControlFlowGraph, GivenSemanticInfoMap, Node, NodeAction,
 };
 use crate::dataflow::{solve_forward, ForwardAnalysis};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReturnAnalysis {

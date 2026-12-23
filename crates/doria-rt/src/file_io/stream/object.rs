@@ -5,7 +5,7 @@
 use core::{ffi::c_void, mem, mem::MaybeUninit, ptr};
 
 use crate::native_handle::ReadinessProjection;
-use crate::{string_bytes, DrStackFrameV2, DrStringV1};
+use crate::{string_bytes, DrStackFrameV3, DrStringV1};
 
 use super::{
     dr_v1_file_control, dr_v1_file_inspect, dr_v1_file_open, dr_v1_file_read, dr_v1_file_write,
@@ -417,7 +417,7 @@ pub unsafe extern "C" fn dr_v1_file_object_close(
 /// initialized, undestroyed and unborrowed.
 /// Its contents become uninitialized and must not be used or dropped again.
 #[no_mangle]
-pub unsafe extern "C" fn dr_v1_file_object_drop(_frame: *const DrStackFrameV2, file: *mut c_void) {
+pub unsafe extern "C" fn dr_v1_file_object_drop(_frame: *const DrStackFrameV3, file: *mut c_void) {
     ptr::drop_in_place(file.cast::<FileObject>());
 }
 

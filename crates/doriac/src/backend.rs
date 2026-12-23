@@ -378,8 +378,19 @@ fn emit_native(
     native_profile: NativeProfile,
     linking: &crate::native_link::NativeLinking,
 ) -> Result<BackendOutput, BackendError> {
-    let mir = lower_validated_mir(program)?;
-    let executable = codegen_native::generate_linked_executable(&mir, native_profile, linking)?;
+    let mir = mir_lowering::lower_program(program).map_err(BackendError::from_diagnostics)?;
+    crate::mir_validation::validate_structure(&mir)?;
+    // The proofs change nothing code generation reads, so both run at once.
+    // Nothing is returned unless the proofs hold.
+    let executable = std::thread::scope(|scope| {
+        let proofs = crate::parallel::spawn(scope, || crate::mir_validation::validate_proofs(&mir));
+        let executable =
+            codegen_native::generate_validated_executable(&mir, native_profile, linking);
+        proofs
+            .join()
+            .expect("MIR validation worker panicked")
+            .and(executable)
+    })?;
     Ok(BackendOutput::Executable {
         extension: native_executable_extension().to_string(),
         bytes: executable.bytes,

@@ -1,5 +1,5 @@
+use crate::collections::HashMap;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::fmt;
 
 use crate::ast::{self, Argument, BinaryOp, Expr, Item, MemberAccess, StaticQualifier, UnaryOp};
@@ -401,7 +401,7 @@ impl Evaluator {
     /// argument or a branch condition.
     fn resume(evaluation: &Evaluation) -> Self {
         Self {
-            nodes: HashMap::new(),
+            nodes: HashMap::default(),
             states: evaluation
                 .values
                 .iter()
@@ -419,15 +419,15 @@ impl Evaluator {
 
     fn collect(program: &ast::Program) -> Self {
         let mut evaluator = Self {
-            nodes: HashMap::new(),
-            states: HashMap::new(),
+            nodes: HashMap::default(),
+            states: HashMap::default(),
             stack: Vec::new(),
             diagnostics: Vec::new(),
-            enum_cases: HashMap::new(),
-            enum_names: HashMap::new(),
-            payload_cases: HashMap::new(),
-            class_parents: HashMap::new(),
-            aggregates: HashMap::new(),
+            enum_cases: HashMap::default(),
+            enum_names: HashMap::default(),
+            payload_cases: HashMap::default(),
+            class_parents: HashMap::default(),
+            aggregates: HashMap::default(),
         };
         for item in &program.items {
             if let Item::ForeignAggregate(declaration) = item {
@@ -1176,8 +1176,8 @@ impl Evaluator {
             .collect::<Option<Vec<_>>>()?;
         let mut value = schema.value;
         let mut types = TypeRegistry::new();
-        let mut bindings: HashMap<String, crate::types::TypeId> = HashMap::new();
-        let mut context = HashMap::new();
+        let mut bindings: HashMap<String, crate::types::TypeId> = HashMap::default();
+        let mut context = HashMap::default();
         let callee = format!("enum case `{enum_name}::{case_name}`");
         let mut inference_diagnostics = Vec::new();
         let contextual_application = match expected_result {
@@ -1687,7 +1687,7 @@ impl ConstType {
         self == actual
             || match (self, actual) {
                 (Self::NullOnly(expected), Self::NullOnly(actual)) => {
-                    let substitutions = HashMap::new();
+                    let substitutions = HashMap::default();
                     crate::types::resolved_type_ref_with_substitutions(expected, &substitutions)
                         .is_some_and(|expected| {
                             crate::types::resolved_type_ref_with_substitutions(
@@ -1874,7 +1874,7 @@ fn const_type_with_nominals(
             ty,
             enum_names,
             aggregates,
-            &HashMap::new(),
+            &HashMap::default(),
         )?)
     })
 }

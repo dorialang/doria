@@ -13,7 +13,7 @@ pub(super) fn builtin_acquire(
         .call_targets
         .get(span)
         .and_then(|target| {
-            target.specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+            target.specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
         })
     else {
         return Ok(None);
@@ -306,7 +306,7 @@ fn lower_foreach_in_scope(
                 pending_owned_rvalue(temporary, actual, false),
                 ty,
                 span,
-                &context.collection_registry,
+                context.collection_registry,
             )?
         };
         let owned = user_local_type_owns_value(ty) && !ty.has_move_ownership();

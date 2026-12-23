@@ -14,7 +14,7 @@ use crate::file_io::stream::transport::object::{
     file_object_handle,
 };
 use crate::platform_io::Failure;
-use crate::{DrBytesV1, DrCollectionV1, DrStackFrameV2, DrStringV1};
+use crate::{DrBytesV1, DrCollectionV1, DrStackFrameV3, DrStringV1};
 
 #[cfg(unix)]
 #[path = "process/unix.rs"]
@@ -67,7 +67,7 @@ impl Capture {
     /// Keeps what fits under `limit`; returns false when bytes were dropped.
     pub(crate) unsafe fn append(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         bytes: &[u8],
         limit: usize,
     ) -> bool {
@@ -129,7 +129,7 @@ pub(crate) struct Request<'a> {
 /// A borrowed `List<string>` read in place.
 #[derive(Clone, Copy)]
 pub(crate) struct Strings<'a> {
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     list: *const DrCollectionV1,
     marker: core::marker::PhantomData<&'a ()>,
 }
@@ -238,7 +238,7 @@ impl ChildObject {
 /// operand words have the types above; outputs are writable and disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_process(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     child: *mut c_void,
     operands: *const u64,
@@ -357,7 +357,7 @@ pub unsafe extern "C" fn dr_v1_checked_process(
 }
 
 unsafe fn launch(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operands: &[u64],
     result: *mut u64,
     outputs: IoFailureOutputs,
@@ -439,7 +439,7 @@ unsafe fn launch(
 /// `child` is a live, unborrowed `Child` payload; it is freed by this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_child_process_drop(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     child: *mut c_void,
 ) {
     let payload = child.cast::<ChildObject>();

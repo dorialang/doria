@@ -14,7 +14,7 @@ fn selected_primitive_requirement(span: Span, context: &LoweringContext<'_>) -> 
         .call_targets
         .get(&span)
         .and_then(|target| {
-            target.specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+            target.specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
         })?
     else {
         return None;
@@ -1215,6 +1215,6 @@ fn selected_target(
                 return None;
             }
             call.target
-                .specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+                .specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
         })
 }

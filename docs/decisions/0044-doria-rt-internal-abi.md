@@ -33,6 +33,15 @@ the compiler-owned `Diagnostic` facts, not a public runtime diagnostic model.
 program stdout and stderr. Standalone executables render from the same generated
 catalogue metadata and retain an allocation-free status-101 emergency fallback.
 
+## Frame records amendment
+
+`DrStackFrameV3` replaces `DrStackFrameV2`. A frame holds its parent frame, a
+pointer to a static `DrCallableV1`, and the active span as two 32-bit offsets
+from the start of the function's span. `DrCallableV1` holds the function name,
+source path, source text and function span, which every V2 frame stored again
+on each call. The bounded frame chain, the panic-site identity and the V2
+outcome record are unchanged.
+
 Stage 12 `doria-rt` owns:
 
 - process entry policy

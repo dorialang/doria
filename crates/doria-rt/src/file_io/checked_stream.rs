@@ -8,7 +8,7 @@ use crate::checked_io::{
     OP_OPEN, OP_READ, OP_RESIZE, OP_SEEK, OP_SYNCHRONIZE_DATA, OP_SYNCHRONIZE_METADATA, OP_UNLOCK,
     OP_WRITE, TARGET_FILE,
 };
-use crate::{dr_v1_class_free, dr_v2_class_allocate, panic_catalogued, DrStackFrameV2, DrStringV1};
+use crate::{dr_v1_class_free, dr_v2_class_allocate, panic_catalogued, DrStackFrameV3, DrStringV1};
 
 use super::stream::transport::object::{
     dr_v1_file_object_close, dr_v1_file_object_control_int, dr_v1_file_object_layout,
@@ -51,7 +51,7 @@ const CLOSE: u8 = 3;
 /// generated callee; neither another operation nor close may follow it.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_file_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     path: *mut DrStringV1,
     owner: *mut c_void,
@@ -115,7 +115,7 @@ pub unsafe extern "C" fn dr_v1_checked_file_io(
 /// the call; outputs contain no unreleased references. Frame is null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_file_control(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     owner: *mut c_void,
     operation: u8,
     offset: i64,
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn dr_v1_checked_file_control(
 }
 
 unsafe fn open(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     path: *mut DrStringV1,
     access: u8,
     creation: u8,
@@ -202,7 +202,7 @@ unsafe fn open(
 }
 
 unsafe fn fail_status(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     path: *mut DrStringV1,

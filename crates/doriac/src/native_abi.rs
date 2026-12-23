@@ -102,7 +102,6 @@ pub(crate) const TRANSFER_COMPLETION_CASES: [(u8, usize); 3] = [
     (TRANSFER_KIND_WATCH, 2),
 ];
 
-pub const STRING_FROM_UTF8: &str = "dr_v1_string_from_utf8";
 pub const PROCESS_EXIT: &str = "dr_v1_exit_process";
 pub const STRING_RETAIN: &str = "dr_v1_string_retain";
 pub const STRING_RELEASE: &str = "dr_v1_string_release";
@@ -221,6 +220,13 @@ pub const LAST_SYSTEM_CODE: &str = "dr_v1_last_system_code";
 /// and after every foreign call; the entry of a C-callable function, which checks
 /// the thread and links the function's frame to that record; and the
 /// recording of the thread running Doria code at process entry.
+/// The active span of a frame of `function`, relative to the function's own
+/// start, as the runtime's two 32-bit fields in one little-endian word.
+pub(crate) fn active_span_word(function: &crate::mir::Function, span: crate::source::Span) -> u64 {
+    let relative = |offset: usize| (offset as u32).wrapping_sub(function.source_span.start as u32);
+    u64::from(relative(span.start)) | u64::from(relative(span.end)) << 32
+}
+
 pub const FOREIGN_CALL_FRAME: &str = "dr_v1_foreign_call_frame";
 
 /// How generated code addresses a data symbol the runtime defines, such as
@@ -538,6 +544,8 @@ pub const CLASS_ALLOCATE: &str = "dr_v2_class_allocate";
 pub const CLASS_FREE: &str = "dr_v1_class_free";
 pub const CLOSURE_ENVIRONMENT_ALLOCATE: &str = "dr_v1_closure_environment_allocate";
 pub const CLOSURE_ENVIRONMENT_FREE: &str = "dr_v1_closure_environment_free";
+pub const SHARED_ALLOCATE: &str = "dr_v1_shared_allocate";
+pub const SHARED_FREE: &str = "dr_v1_shared_free";
 pub const SHARED_CREATE: &str = "dr_v3_shared_create";
 pub const SHARED_RETAIN: &str = "dr_v2_shared_retain";
 pub const SHARED_RELEASE: &str = "dr_v2_shared_release";
@@ -638,6 +646,7 @@ pub const COLLECTION_STAGE26_FROM_COPY: &str = "dr_v2_collection_from_copy";
 pub const COLLECTION_FILL_WORD: &str = "dr_v2_collection_fill_word";
 pub const COLLECTION_CONSTRUCTION_CAPACITY: &str = "dr_v6_collection_construction_capacity";
 pub const COLLECTION_FILL_VALUE: &str = "dr_v6_collection_fill_value";
+pub const COLLECTION_STRING_POSITION: &str = "dr_v7_collection_string_position";
 pub const COLLECTION_INITIALIZE_KEY: &str = "dr_v5_collection_initialize_key";
 pub const COLLECTION_FILL_STRING: &str = "dr_v2_collection_fill_string";
 pub const COLLECTION_FREE: &str = "dr_v1_collection_free";
@@ -697,12 +706,19 @@ pub const COLLECTION_KEYED_FIELD: u32 = 4;
 pub const COLLECTION_FIXED_FIELD: u32 = 5;
 pub const COLLECTION_VALUE_WIDTH_FIELD: u32 = 6;
 pub const COLLECTION_KIND_FIELD: u32 = 7;
+pub const COLLECTION_VALUE_NULLABLE_FIELD: u32 = 10;
 pub const COLLECTION_HEAD_FIELD: u32 = 11;
 pub const COLLECTION_INDEX_FIELD: u32 = 12;
+pub const COLLECTION_INDEX_SLOTS_FIELD: u32 = 13;
+pub const COLLECTION_INDEX_KIND_FIELD: u32 = 14;
+pub const COLLECTION_INDEX_KEYED_FIELD: u32 = 15;
 pub const COLLECTION_VALUE_SIZE_FIELD: u32 = 16;
 pub const COLLECTION_VALUE_STRIDE_FIELD: u32 = 17;
 pub const COLLECTION_VALUE_ALIGNMENT_FIELD: u32 = 18;
 pub const COLLECTION_AGGREGATE_FIELD: u32 = 19;
+/// How the runtime hashes a word for a membership index.
+pub const COLLECTION_HASH_SHIFT: u32 = 33;
+pub const COLLECTION_HASH_FACTOR: u64 = 0xff51_afd7_ed55_8ccd;
 
 pub const fn collection_header_size(pointer_bytes: u32) -> u32 {
     let prefix = align_to(4 * pointer_bytes + 7, pointer_bytes);

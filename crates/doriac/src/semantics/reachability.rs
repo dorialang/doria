@@ -87,7 +87,7 @@ impl Reachability {
     pub(super) fn compute(checker: &Checker<'_>) -> Self {
         let program = checker.callable_body_program();
         let mut regions = Vec::new();
-        let mut class_members = HashMap::<&str, Vec<Span>>::new();
+        let mut class_members = HashMap::<&str, Vec<Span>>::default();
         let mut roots = Vec::new();
         let mut root_classes = Vec::new();
         let mut entry = false;
@@ -189,7 +189,7 @@ impl Reachability {
         // The witness callables of each class's checked conformances: every
         // callable declared within a requirement's implementation, so a
         // property implementation brings its hooks.
-        let mut witnesses = HashMap::<&str, Vec<Span>>::new();
+        let mut witnesses = HashMap::<&str, Vec<Span>>::default();
         for conformance in &checker.contracts.conformances {
             let ResolvedType::Class(class) = &conformance.implementing_type else {
                 continue;
@@ -214,7 +214,7 @@ impl Reachability {
         }
 
         let dead_branches = checker.dead_branches.clone();
-        let mut by_owner = HashMap::<Owner<'_>, Vec<ReachTarget>>::new();
+        let mut by_owner = HashMap::<Owner<'_>, Vec<ReachTarget>>::default();
         for (site, target) in sites {
             if dead_branches.iter().any(|branch| branch.contains(site)) {
                 continue;
@@ -233,7 +233,7 @@ impl Reachability {
         let mut pending = vec![Owner::Root];
         pending.extend(roots.into_iter().map(Owner::Callable));
         pending.extend(root_classes.into_iter().map(Owner::Class));
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(owner) = pending.pop() {
             if !visited.insert(owner) {
                 continue;

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
@@ -557,7 +557,7 @@ pub fn validate_processor_request(request: &AttributeProcessorRequestV1) -> Diag
     if let Err(mut package_diagnostics) = validate_processor_package(&request.processor_package) {
         diagnostics.append(&mut package_diagnostics);
     }
-    let mut source_identities = HashSet::new();
+    let mut source_identities = HashSet::default();
     for source in &request.sources {
         if source.identity.is_empty()
             || source.package.is_empty()
@@ -707,8 +707,8 @@ pub fn validate_processor_response(
         .iter()
         .map(|source| (source.identity.as_str(), source.byte_length))
         .collect::<HashMap<_, _>>();
-    let mut exact = HashSet::new();
-    let mut folded = HashSet::new();
+    let mut exact = HashSet::default();
+    let mut folded = HashSet::default();
     for source in &response.generated_sources {
         if let Err(message) = validate_generated_path(&source.relative_path) {
             diagnostics.push(protocol_diagnostic(message));

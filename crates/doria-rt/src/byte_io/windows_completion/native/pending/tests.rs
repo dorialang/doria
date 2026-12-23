@@ -161,7 +161,7 @@ fn competing_pending_reads_prepare_all_and_assign_bytes_in_plan_order() {
 }
 
 unsafe extern "C" fn duplex_prepare_read(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -178,7 +178,7 @@ unsafe extern "C" fn duplex_prepare_read(
 }
 
 unsafe extern "C" fn duplex_prepare_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *const u8,
@@ -200,7 +200,7 @@ unsafe extern "C" fn duplex_prepare_write(
 }
 
 unsafe extern "C" fn duplex_complete_read(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -226,7 +226,7 @@ unsafe extern "C" fn duplex_complete_read(
 }
 
 unsafe extern "C" fn duplex_complete_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *const u8,
@@ -396,7 +396,7 @@ impl TestObject<Context> {
 }
 
 unsafe fn prepare(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     length: usize,
@@ -454,7 +454,7 @@ unsafe fn prepare(
 }
 
 unsafe extern "C" fn prepare_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -466,7 +466,7 @@ unsafe extern "C" fn prepare_read(
 }
 
 unsafe fn prepare_view(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -485,7 +485,7 @@ unsafe fn prepare_view(
 }
 
 unsafe extern "C" fn prepare_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -507,7 +507,7 @@ unsafe extern "C" fn prepare_write(
 }
 
 struct CompleteCall {
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     caller: *mut u8,
     bound: usize,
@@ -597,7 +597,7 @@ unsafe fn complete(call: CompleteCall) -> u8 {
 }
 
 unsafe extern "C" fn complete_read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *mut u8,
@@ -624,7 +624,7 @@ unsafe extern "C" fn complete_read(
 }
 
 unsafe extern "C" fn complete_write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     caller: *const u8,
@@ -695,20 +695,8 @@ fn transfer(peer: &mut Pipe<WindowsDriver>, buffer: Buffer<'_>) -> Awaited {
     peer.transfer(buffer, &mut control)
 }
 
-fn frame(name: &'static [u8]) -> DrStackFrameV2 {
-    DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: name.as_ptr(),
-        function_name_length: name.len(),
-        source_path: ptr::null(),
-        source_path_length: 0,
-        source_text: ptr::null(),
-        source_text_length: 0,
-        function_span_start: 0,
-        function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
-    }
+fn frame(name: &'static [u8]) -> DrStackFrameV3 {
+    DrStackFrameV3::for_test(name, b"", b"", 0..0, 0..0)
 }
 
 #[test]
@@ -823,11 +811,11 @@ fn attached_subset_reuses_requests_and_finishes_through_complete_adapter() {
     );
     assert_eq!(
         unsafe { (*a.as_ptr()).last_prepare_frame },
-        &submit_frame as *const DrStackFrameV2 as usize
+        &submit_frame as *const DrStackFrameV3 as usize
     );
     assert_eq!(
         unsafe { (*c.as_ptr()).last_prepare_frame },
-        &begin_frame as *const DrStackFrameV2 as usize
+        &begin_frame as *const DrStackFrameV3 as usize
     );
     assert_eq!(unsafe { (*a.as_ptr()).last_prepare_caller }, pointer_a + 1);
     assert_eq!(unsafe { (*c.as_ptr()).last_prepare_caller }, pointer_c);
@@ -981,7 +969,7 @@ fn cancellation_and_drop_drain_each_native_packet_before_exactly_one_finish() {
         );
         assert_eq!(
             unsafe { (*context.as_ptr()).last.frame },
-            &current_frame as *const DrStackFrameV2 as usize
+            &current_frame as *const DrStackFrameV3 as usize
         );
         assert!(!unsafe { (*context.as_ptr()).invalid });
     }
@@ -1040,7 +1028,7 @@ struct ErrorPayload {
     progress: i64,
 }
 
-unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let payload = Box::from_raw(object.cast::<ErrorPayload>());
         payload.drops.fetch_add(1, Ordering::Relaxed);

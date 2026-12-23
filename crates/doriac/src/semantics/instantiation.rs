@@ -375,7 +375,7 @@ pub(super) fn expand_nominal_instantiations(
             }
             dependencies.push(template.instance.substitute(&bindings, checker));
         }
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         for ty in stored
             .into_iter()
             .chain(instance.arguments().iter().copied())

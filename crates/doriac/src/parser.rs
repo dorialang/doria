@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use crate::ast::*;
 use crate::diagnostics::{
@@ -132,7 +132,7 @@ impl Parser {
             token_trial: None,
             trial_followers: std::cell::RefCell::new(Vec::new()),
             call_candidates: Vec::new(),
-            call_readings: HashMap::new(),
+            call_readings: HashMap::default(),
         }
     }
 

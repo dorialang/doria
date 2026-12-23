@@ -603,7 +603,7 @@ pub(super) fn validate_fill(
             _ => None,
         })
         .ok_or_else(|| malformed_mir("collection construction has no clone call"))?;
-    let mut region = HashSet::from([plan.body, plan.append, duplication.call, core.success]);
+    let mut region = HashSet::from_iter([plan.body, plan.append, duplication.call, core.success]);
     region.extend(duplication.absent);
     for block in &function.blocks {
         for target in block.terminator.targets() {
@@ -709,7 +709,7 @@ pub(super) fn validate_fill(
 /// Finish moves the completed allocation into a distinct ordinary owner; all
 /// other escapes and observations of the partial output are rejected.
 pub(super) fn validate_constructions(function: &mir::Function) -> Result<(), BackendError> {
-    let mut plans = HashMap::new();
+    let mut plans = HashMap::default();
     for block in &function.blocks {
         for statement in &block.statements {
             if let mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::CollectionBuild(plan)) =
@@ -723,8 +723,8 @@ pub(super) fn validate_constructions(function: &mir::Function) -> Result<(), Bac
             }
         }
     }
-    let mut finished = HashSet::new();
-    let mut allocated = HashSet::new();
+    let mut finished = HashSet::default();
+    let mut allocated = HashSet::default();
     for block in &function.blocks {
         for (position, statement) in block.statements.iter().enumerate() {
             let accesses = collect_statement_class_local_accesses(statement);

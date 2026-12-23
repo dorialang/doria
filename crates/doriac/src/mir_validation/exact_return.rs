@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn validate(program: &mir::Program) -> Result<(), BackendError> {
     let mut proofs = Proofs {
         program,
-        results: HashMap::new(),
+        results: HashMap::default(),
     };
     for table in &program.interface_vtables {
         let mir::ImplementingType::Class(class) = table.implementing_type else {
@@ -47,7 +47,7 @@ impl Proofs<'_> {
             return Ok(true);
         }
         let mut entries = vec![None; function.blocks.len()];
-        entries[function.entry_block.0] = Some(HashSet::new());
+        entries[function.entry_block.0] = Some(HashSet::default());
         let mut pending = VecDeque::from([function.entry_block]);
         while let Some(id) = pending.pop_front() {
             let block = block_in(function, id)?;

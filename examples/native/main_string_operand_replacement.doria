@@ -1,0 +1,144 @@
+class Pool
+{
+    static writable string $kept = "";
+
+    // Each replacement leaves the storage of the old text free for the text
+    // made after it, which has the same length.
+    static function replace(int $value): string
+    {
+        Pool::kept = "";
+        return text($value);
+    }
+}
+
+class Report implements Error
+{
+    function __construct(string $message) {}
+}
+
+class Titled implements Displayable
+{
+    writable string $raw = "";
+
+    writable string $title {
+        get => Pool::replace(3);
+        set (string $next) {
+            $this->raw = $next . Pool::replace(4);
+        }
+    }
+
+    function toString(): string
+    {
+        return Pool::replace(5);
+    }
+}
+
+class Ending
+{
+    function __destruct()
+    {
+        Pool::kept = "";
+    }
+}
+
+function text(int $value): string
+{
+    return "text number {$value}";
+}
+
+function endThenMake(int $value): string
+{
+    {
+        let $ending = new Ending();
+    }
+    return text($value);
+}
+
+function replaceThenFail(int $value): string throws Report
+{
+    let $made = Pool::replace($value);
+    throw new Report($made);
+}
+
+function replaceThenReturn(int $value): string throws Report
+{
+    if ($value < 0) {
+        throw new Report("negative");
+    }
+    return Pool::replace($value);
+}
+
+function start(): void
+{
+    Pool::kept = text(1);
+}
+
+function show(string $name, bool $same, string $joined): void
+{
+    echo "{$name}: {$same} {$joined}\n";
+}
+
+function main(): void
+{
+    let writable $titled = new Titled();
+
+    start();
+    let $static = Pool::kept == Pool::replace(2);
+    start();
+    show("static", $static, Pool::kept . "|" . Pool::replace(2) . "|" . Pool::kept);
+
+    start();
+    let $getter = Pool::kept == $titled->title;
+    start();
+    show("getter", $getter, Pool::kept . "|" . $titled->title . "|" . Pool::kept);
+
+    start();
+    $titled->title = Pool::kept;
+    show("setter", $titled->raw == text(1), $titled->raw . "|" . Pool::kept);
+
+    start();
+    let $display = Pool::kept == "{$titled}";
+    start();
+    show("toString", $display, "{Pool::kept}|{$titled}|{Pool::kept}");
+
+    start();
+    let $destructor = Pool::kept == endThenMake(7);
+    start();
+    show("destructor", $destructor, Pool::kept . "|" . endThenMake(7) . "|" . Pool::kept);
+
+    start();
+    try {
+        let $never = Pool::kept == replaceThenFail(8);
+        echo "not reached {$never}\n";
+    } catch (Report $report) {
+        show("error", Pool::kept == "", $report->message);
+    }
+    start();
+    try {
+        echo Pool::kept . "|" . replaceThenReturn(-1) . "|" . Pool::kept . "\n";
+    } catch (Report $report) {
+        echo $report->message . "|" . Pool::kept . "\n";
+    }
+    try {
+        let $same = Pool::kept == replaceThenReturn(9);
+        start();
+        show("may fail", $same, Pool::kept . "|" . replaceThenReturn(9) . "|" . Pool::kept);
+    } catch (Report $report) {
+        echo $report->message . "\n";
+    }
+
+    start();
+    let $replace = function (int $value): string {
+        return Pool::replace($value);
+    };
+    let $closure = Pool::kept == $replace(2);
+    start();
+    show("closure", $closure, Pool::kept . "|" . $replace(2) . "|" . Pool::kept);
+
+    start();
+    echo sprintf("%s|%s|%s|%s", Pool::kept, $titled->title, $titled, Pool::kept) . "\n";
+    start();
+    echo String::replace(Pool::kept, "text", $titled->title) . "|" . Pool::kept . "\n";
+    start();
+    echo String::contains(Pool::kept, endThenMake(1)) . "|" . Pool::kept . "\n";
+}

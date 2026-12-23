@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
 use crate::builtins::{is_reserved_intrinsic_name, Builtin};
@@ -299,7 +300,7 @@ pub fn call_readings(
     environment: Option<&NameResolutionEnvironment>,
 ) -> HashMap<Span, CallReading> {
     if program.call_candidates.is_empty() {
-        return HashMap::new();
+        return HashMap::default();
     }
     let mut resolver = Resolver::new(program, context);
     resolver.environment = environment;
@@ -688,6 +689,7 @@ struct DeclarationRecord {
 
 struct Resolver<'a> {
     authored: &'a Program,
+    name_positions: crate::source::SpanIndex<&'a QualifiedNameRef>,
     context: &'a CompilationContext,
     namespace: Option<String>,
     declarations: BTreeMap<String, DeclarationRecord>,
@@ -704,18 +706,24 @@ impl<'a> Resolver<'a> {
     fn new(authored: &'a Program, context: &'a CompilationContext) -> Self {
         Self {
             authored,
+            name_positions: crate::source::SpanIndex::new(
+                authored
+                    .qualified_names
+                    .iter()
+                    .map(|name| (name.span, name)),
+            ),
             context,
             namespace: authored
                 .namespace
                 .as_ref()
                 .map(|value| value.name.canonical()),
             declarations: BTreeMap::new(),
-            imports: HashMap::new(),
+            imports: HashMap::default(),
             diagnostics: Vec::new(),
             references: Vec::new(),
             type_parameter_scopes: Vec::new(),
             unresolved: Vec::new(),
-            external_causes: HashSet::new(),
+            external_causes: HashSet::default(),
             environment: None,
         }
     }
@@ -957,7 +965,7 @@ impl<'a> Resolver<'a> {
                 )
             })
             .collect::<HashMap<_, _>>();
-        let mut imported_targets = HashMap::<String, Span>::new();
+        let mut imported_targets = HashMap::<String, Span>::default();
         for declaration in &self.authored.imports {
             for entry in &declaration.entries {
                 let target = if let Some(prefix) = &declaration.prefix {
@@ -1375,12 +1383,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn occurrence_span(&self, source_name: &str, within: Span) -> Span {
-        self.authored
-            .qualified_names
-            .iter()
-            .filter(|name| name.canonical() == source_name && within.contains(name.span))
-            .min_by_key(|name| name.span.start)
-            .map_or(within, |name| name.span)
+        self.name_positions
+            .within(within)
+            .find(|(_, name)| name.canonical() == source_name)
+            .map_or(within, |(span, _)| *span)
     }
 
     fn normalize_program(&mut self, program: &mut Program) {

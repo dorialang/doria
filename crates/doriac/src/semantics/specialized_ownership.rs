@@ -18,44 +18,123 @@ pub(crate) struct Facts {
 pub(crate) type FactsByInstance = HashMap<Instance, Arc<Facts>>;
 
 impl SemanticInfo {
-    pub(crate) fn with_callable_ownership(
-        &self,
+    pub(crate) fn callable_views(&self) -> CallableViews<'_> {
+        CallableViews {
+            program: self,
+            view: None,
+            applied: Vec::new(),
+        }
+    }
+}
+
+/// The checked program as one concrete callable sees it: its own bindings,
+/// closures and retained sources, and every other declaration's facts as the
+/// program has them.
+pub(crate) struct CallableViews<'a> {
+    program: &'a SemanticInfo,
+    /// One copy for the whole program, made at the first callable that has
+    /// facts of its own. Selecting another callable restores what this one
+    /// replaced.
+    view: Option<Box<SemanticInfo>>,
+    applied: Vec<Applied>,
+}
+
+struct Applied {
+    declaration: Span,
+    facts: Option<Arc<Facts>>,
+}
+
+impl CallableViews<'_> {
+    pub(crate) fn select(
+        &mut self,
         declaration: Span,
         substitutions: &HashMap<String, ResolvedType>,
-    ) -> Cow<'_, Self> {
+    ) -> &SemanticInfo {
         let instance = Instance::new(declaration, substitutions);
-        let facts = self.specialized_ownership.get(&instance);
-        let returned = self.specialized_return_borrows.get(&instance);
+        let facts = self.program.specialized_ownership.get(&instance);
+        let returned = self.program.specialized_return_borrows.get(&instance);
         if facts.is_none() && returned.is_none() {
-            return Cow::Borrowed(self);
+            return self.program;
         }
-        let mut info = self.clone();
-        if let Some(returned) = returned {
-            match returned {
-                Some(borrow) => {
-                    info.return_borrows.insert(declaration, *borrow);
-                }
-                None => {
-                    info.return_borrows.remove(&declaration);
+        let program = self.program;
+        let view = self.view.get_or_insert_with(|| Box::new(program.clone()));
+        for applied in self.applied.drain(..) {
+            applied.restore(program, view);
+        }
+        match returned {
+            Some(Some(borrow)) => {
+                view.return_borrows.insert(declaration, *borrow);
+            }
+            Some(None) => {
+                view.return_borrows.remove(&declaration);
+            }
+            None => {}
+        }
+        if let Some(facts) = facts {
+            for (id, ownership) in &facts.bindings {
+                if let Some(binding) = view.binding_resolution.declarations_by_id.get_mut(id) {
+                    binding.ownership = *ownership;
                 }
             }
+            view.closure_ownership.extend(facts.closures.clone());
+            view.retained_callables
+                .extend(facts.retained_callables.clone());
+            view.writable_borrow_sources
+                .retain(|span| !declaration.contains(*span));
+            view.writable_borrow_sources
+                .extend(&facts.writable_borrow_sources);
         }
-        let Some(facts) = facts else {
-            return Cow::Owned(info);
-        };
-        for (id, ownership) in &facts.bindings {
-            if let Some(binding) = info.binding_resolution.declarations_by_id.get_mut(id) {
-                binding.ownership = *ownership;
-            }
+        self.applied.push(Applied {
+            declaration,
+            facts: facts.cloned(),
+        });
+        view
+    }
+}
+
+impl Applied {
+    fn restore(self, program: &SemanticInfo, view: &mut SemanticInfo) {
+        fn entry<K: Copy + Eq + std::hash::Hash, V: Clone>(
+            view: &mut HashMap<K, V>,
+            program: &HashMap<K, V>,
+            key: K,
+        ) {
+            match program.get(&key) {
+                Some(value) => view.insert(key, value.clone()),
+                None => view.remove(&key),
+            };
         }
-        info.closure_ownership.extend(facts.closures.clone());
-        info.retained_callables
-            .extend(facts.retained_callables.clone());
-        info.writable_borrow_sources
-            .retain(|span| !declaration.contains(*span));
-        info.writable_borrow_sources
-            .extend(&facts.writable_borrow_sources);
-        Cow::Owned(info)
+        entry(
+            &mut view.return_borrows,
+            &program.return_borrows,
+            self.declaration,
+        );
+        let Some(facts) = self.facts else { return };
+        for id in facts.bindings.keys() {
+            entry(
+                &mut view.binding_resolution.declarations_by_id,
+                &program.binding_resolution.declarations_by_id,
+                *id,
+            );
+        }
+        for id in facts.closures.keys() {
+            entry(&mut view.closure_ownership, &program.closure_ownership, *id);
+        }
+        for span in facts.retained_callables.keys() {
+            entry(
+                &mut view.retained_callables,
+                &program.retained_callables,
+                *span,
+            );
+        }
+        view.writable_borrow_sources
+            .retain(|span| !self.declaration.contains(*span));
+        view.writable_borrow_sources.extend(
+            program
+                .writable_borrow_sources
+                .iter()
+                .filter(|span| self.declaration.contains(**span)),
+        );
     }
 }
 
@@ -76,14 +155,52 @@ fn is_opaque_runtime_class(ty: &ResolvedType) -> bool {
         })
 }
 
+/// The entries of a whole-program map that belong to one declaration, held
+/// while that declaration's entries are those of a concrete instance. The
+/// program's own entries come back before the next instance, so an instance
+/// costs its own size.
+struct InstanceFacts<K, V> {
+    positions: crate::source::SpanIndex<K>,
+    replaced: Vec<(K, V)>,
+}
+
+impl<K: Copy + Eq + std::hash::Hash, V: Clone> InstanceFacts<K, V> {
+    fn new(entries: &HashMap<K, V>, position: impl Fn(&K, &V) -> Option<Span>) -> Self {
+        Self {
+            positions: crate::source::SpanIndex::new(
+                entries
+                    .iter()
+                    .filter_map(|(key, value)| Some((position(key, value)?, *key))),
+            ),
+            replaced: Vec::new(),
+        }
+    }
+
+    fn select(
+        &mut self,
+        entries: &mut HashMap<K, V>,
+        declaration: Span,
+        mut specialize: impl FnMut(&mut V),
+    ) {
+        entries.extend(self.replaced.drain(..));
+        for (_, key) in self.positions.within(declaration) {
+            if let Some(value) = entries.get_mut(key) {
+                self.replaced.push((*key, value.clone()));
+                specialize(value);
+            }
+        }
+    }
+}
+
 pub(super) fn analyze(
     program: &Program,
     body_program: CallableBodyProgram<'_>,
     context: &OwnershipAnalysisContext<'_>,
     instances: &[SemanticCallableInstance],
     types: &TypeRegistry,
+    checked: Option<ownership::CheckedTables>,
 ) -> (FactsByInstance, ownership::OwnershipAnalysis) {
-    let mut functions = HashMap::new();
+    let mut functions = HashMap::default();
     for item in &program.items {
         match item {
             Item::Function(function) => {
@@ -112,8 +229,33 @@ pub(super) fn analyze(
             _ => {}
         }
     }
-    let mut facts = HashMap::new();
+    let mut facts = HashMap::default();
     let mut result = ownership::OwnershipAnalysis::default();
+    if instances.is_empty() {
+        return (facts, result);
+    }
+    let mut resolved_types = context.resolved_types.clone();
+    let mut resolved_types_facts = InstanceFacts::new(&resolved_types, |span, _| Some(*span));
+    let mut conversion_types = context.interface_conversion_types.clone();
+    let mut conversion_types_facts = InstanceFacts::new(&conversion_types, |span, _| Some(*span));
+    let mut calls = context.callable_value_calls.clone();
+    let mut calls_facts = InstanceFacts::new(&calls, |span, _| Some(*span));
+    let mut targets = context.call_targets.clone();
+    let mut targets_facts = InstanceFacts::new(&targets, |span, _| Some(*span));
+    let mut accessors = context.property_accessor_calls.clone();
+    let mut accessors_facts = InstanceFacts::new(&accessors, |span, _| Some(*span));
+    let mut algorithms = context.list_algorithm_calls.clone();
+    let mut algorithms_facts = InstanceFacts::new(&algorithms, |span, _| Some(*span));
+    let mut generic_calls = context.generic_call_specializations.clone();
+    let mut generic_calls_facts = InstanceFacts::new(&generic_calls, |span, _| Some(*span));
+    let mut closures = context.closures.clone();
+    let mut closure_facts = InstanceFacts::new(&closures, |id, _| Some(closure_span(*id)));
+    let mut bindings = context.binding_resolution.clone();
+    let mut binding_facts =
+        InstanceFacts::new(&bindings.declarations_by_id, |_, binding| binding.span);
+    let mut return_borrows = context.return_borrows.clone();
+    let mut previous_declaration = None;
+    let mut instance_checker = ownership::InstanceChecker::new(program, context, checked);
     for instance in instances {
         let substitutions = instance
             .bindings
@@ -149,24 +291,21 @@ pub(super) fn analyze(
         };
 
         let substitute = |ty: &ResolvedType| body.substitute(ty);
-        let mut resolved_types = context.resolved_types.clone();
-        let mut conversion_types = context.interface_conversion_types.clone();
-        for map in [&mut resolved_types, &mut conversion_types] {
-            for (span, ty) in map {
-                if declaration.contains(*span) {
-                    *ty = substitute(ty);
-                }
+        resolved_types_facts.select(&mut resolved_types, declaration, |ty| *ty = substitute(ty));
+        conversion_types_facts.select(&mut conversion_types, declaration, |ty| {
+            *ty = substitute(ty)
+        });
+        binding_facts.select(&mut bindings.declarations_by_id, declaration, |binding| {
+            if let Some(ty) = &mut binding.source_type {
+                *ty = substitute(ty);
             }
+        });
+        if let Some(previous) = previous_declaration.replace(declaration) {
+            match context.return_borrows.get(&previous) {
+                Some(borrow) => return_borrows.insert(previous, *borrow),
+                None => return_borrows.remove(&previous),
+            };
         }
-        let mut bindings = context.binding_resolution.clone();
-        for binding in bindings.declarations_by_id.values_mut() {
-            if binding.span.is_some_and(|span| declaration.contains(span)) {
-                if let Some(ty) = &mut binding.source_type {
-                    *ty = substitute(ty);
-                }
-            }
-        }
-        let mut return_borrows = context.return_borrows.clone();
         if let Some(borrow) = super::specialized_return_borrow(
             context.specialized_return_borrows,
             instance.declaration,
@@ -188,11 +327,7 @@ pub(super) fn analyze(
                 }
             }
         }
-        let mut closures = context.closures.clone();
-        for closure in closures
-            .values_mut()
-            .filter(|closure| declaration.contains(closure_span(closure.closure_id)))
-        {
+        closure_facts.select(&mut closures, declaration, |closure| {
             closure.function_type = substitute(&closure.function_type);
             closure.execution_function_type = substitute(&closure.execution_function_type);
             closure.inferred_return_type = substitute(&closure.inferred_return_type);
@@ -209,37 +344,27 @@ pub(super) fn analyze(
                     *effect = substitute(effect);
                 }
             }
-        }
-        let mut calls = context.callable_value_calls.clone();
-        for (span, call) in &mut calls {
-            if declaration.contains(*span) {
-                call.function_type = substitute(&call.function_type);
-                call.return_type = substitute(&call.return_type);
-                for effects in [
-                    &mut call.checked_effects,
-                    &mut call.required_checked_effects,
-                    &mut call.ambient_checked_effects,
-                    &mut call.test_assertion_checked_effects,
-                ] {
-                    for effect in effects {
-                        *effect = substitute(effect);
-                    }
+        });
+        calls_facts.select(&mut calls, declaration, |call| {
+            call.function_type = substitute(&call.function_type);
+            call.return_type = substitute(&call.return_type);
+            for effects in [
+                &mut call.checked_effects,
+                &mut call.required_checked_effects,
+                &mut call.ambient_checked_effects,
+                &mut call.test_assertion_checked_effects,
+            ] {
+                for effect in effects {
+                    *effect = substitute(effect);
                 }
             }
-        }
-        let mut targets = context.call_targets.clone();
-        for (span, target) in &mut targets {
-            if declaration.contains(*span) {
-                if let Some(specialized) = target.specialize(substitute) {
-                    *target = specialized;
-                }
+        });
+        targets_facts.select(&mut targets, declaration, |target| {
+            if let Some(specialized) = target.specialize(substitute) {
+                *target = specialized;
             }
-        }
-        let mut accessors = context.property_accessor_calls.clone();
-        for (span, calls) in &mut accessors {
-            if !declaration.contains(*span) {
-                continue;
-            }
+        });
+        accessors_facts.select(&mut accessors, declaration, |calls| {
             for accessor in calls.getter.iter_mut().chain(calls.setter.iter_mut()) {
                 accessor.declaring_type = substitute(&accessor.declaring_type);
                 accessor.return_type = substitute(&accessor.return_type);
@@ -260,12 +385,8 @@ pub(super) fn analyze(
                     *effect = substitute(effect);
                 }
             }
-        }
-        let mut algorithms = context.list_algorithm_calls.clone();
-        for (span, call) in &mut algorithms {
-            if !declaration.contains(*span) {
-                continue;
-            }
+        });
+        algorithms_facts.select(&mut algorithms, declaration, |call| {
             for ty in [
                 &mut call.receiver_type,
                 &mut call.element_type,
@@ -287,25 +408,15 @@ pub(super) fn analyze(
                     *effect = substitute(effect);
                 }
             }
-        }
-        let mut generic_calls = context.generic_call_specializations.clone();
-        for (span, call) in &mut generic_calls {
-            if declaration.contains(*span) {
-                for GenericArgument::Type(ty) in &mut call.arguments {
-                    *ty = substitute(ty);
-                }
+        });
+        generic_calls_facts.select(&mut generic_calls, declaration, |call| {
+            for GenericArgument::Type(ty) in &mut call.arguments {
+                *ty = substitute(ty);
             }
-        }
+        });
         // Authored identities are shared by different composing receivers. Each
         // body owns its local summaries; only callee summaries cross instances.
-        let retained = context
-            .retained_callable_seed
-            .iter()
-            .filter(|(span, _)| !declaration.contains(**span))
-            .map(|(span, summary)| (*span, summary.clone()))
-            .collect();
-        let analysis = ownership::check_callable_with_inferred_move_returns(
-            program,
+        let analysis = instance_checker.check(
             &OwnershipAnalysisContext {
                 resolved_types: &resolved_types,
                 interface_conversion_types: &conversion_types,
@@ -317,7 +428,6 @@ pub(super) fn analyze(
                 property_accessor_calls: &accessors,
                 list_algorithm_calls: &algorithms,
                 generic_call_specializations: &generic_calls,
-                retained_callable_seed: &retained,
                 ..*context
             },
             declaration,
@@ -380,14 +490,14 @@ pub(super) fn composed_retained_summaries(
         })
         .collect::<Vec<_>>();
     instances.sort_by_key(|instance| instance.declaration);
-    let (facts, _) = analyze(program, body_program, context, &instances, types);
+    let (facts, _) = analyze(program, body_program, context, &instances, types, None);
     instances
         .into_iter()
         .filter_map(|instance| {
             let declaration =
                 context.composition.callable_templates[&instance.declaration].declaration;
             facts
-                .get(&Instance::new(instance.declaration, &HashMap::new()))
+                .get(&Instance::new(instance.declaration, &HashMap::default()))
                 .and_then(|facts| facts.retained_callables.get(&declaration))
                 .cloned()
                 .map(|summary| (instance.declaration, summary))

@@ -1,6 +1,6 @@
 //! PHP consumes compiler-measured excerpts, not host Unicode or terminal rules.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use super::{emit_php_string_literal, hex_bytes, php_source_location};
 use crate::backend::BackendError;

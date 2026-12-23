@@ -19,7 +19,7 @@
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
-use crate::{panic_catalogued, DrStackFrameV2};
+use crate::{panic_catalogued, DrStackFrameV3};
 
 const FOREIGN_THREAD: &[u8] = b"P1706";
 
@@ -33,7 +33,7 @@ static FOREIGN_CALL: &[u8] = b"[foreign call]";
 /// through its import slot `__imp_dr_v1_foreign_call_frame`.
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-pub static dr_v1_foreign_call_frame: AtomicPtr<DrStackFrameV2> = AtomicPtr::new(ptr::null_mut());
+pub static dr_v1_foreign_call_frame: AtomicPtr<DrStackFrameV3> = AtomicPtr::new(ptr::null_mut());
 
 /// The identity of the thread running Doria code, 0 until it is recorded.
 static DORIA_THREAD: AtomicUsize = AtomicUsize::new(0);
@@ -84,9 +84,9 @@ pub extern "C" fn dr_v1_record_doria_thread() {
 /// function.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_enter_c_function(
-    marker: *mut DrStackFrameV2,
-    entry: *const DrStackFrameV2,
-) -> *const DrStackFrameV2 {
+    marker: *mut DrStackFrameV3,
+    entry: *const DrStackFrameV3,
+) -> *const DrStackFrameV3 {
     let thread = DORIA_THREAD.load(Ordering::Relaxed);
     if thread == 0 || thread != current_thread() {
         panic_catalogued(entry, FOREIGN_THREAD);
@@ -95,8 +95,7 @@ pub unsafe extern "C" fn dr_v1_enter_c_function(
     if caller.is_null() {
         return ptr::null();
     }
-    marker.write(DrStackFrameV2 {
-        parent: caller,
+    static CALLABLE: crate::DrCallableV1 = crate::DrCallableV1 {
         function_name: FOREIGN_CALL.as_ptr(),
         function_name_length: FOREIGN_CALL.len(),
         source_path: ptr::null(),
@@ -105,8 +104,12 @@ pub unsafe extern "C" fn dr_v1_enter_c_function(
         source_text_length: 0,
         function_span_start: 0,
         function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
+    };
+    marker.write(DrStackFrameV3 {
+        parent: caller,
+        callable: &raw const CALLABLE,
+        active_start: 0,
+        active_end: 0,
     });
     marker
 }
@@ -124,9 +127,9 @@ pub unsafe extern "C" fn dr_v1_enter_c_function(
 /// and `caller` is null or a valid frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_enter_region(
-    entry: *const DrStackFrameV2,
-    caller: *const DrStackFrameV2,
-) -> *const DrStackFrameV2 {
+    entry: *const DrStackFrameV3,
+    caller: *const DrStackFrameV3,
+) -> *const DrStackFrameV3 {
     let thread = DORIA_THREAD.load(Ordering::Relaxed);
     if thread == 0 || thread != current_thread() {
         panic_catalogued(entry, FOREIGN_THREAD);
@@ -150,9 +153,9 @@ pub unsafe extern "C" fn dr_v1_enter_region(
 /// `caller` is null or a valid frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_enter_binding(
-    entry: *const DrStackFrameV2,
-    caller: *const DrStackFrameV2,
-) -> *const DrStackFrameV2 {
+    entry: *const DrStackFrameV3,
+    caller: *const DrStackFrameV3,
+) -> *const DrStackFrameV3 {
     let thread = DORIA_THREAD.load(Ordering::Relaxed);
     if thread == 0 || thread != current_thread() {
         panic_catalogued(entry, FOREIGN_THREAD);

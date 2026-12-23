@@ -98,7 +98,7 @@ impl<T: Copy> ObservationState<T> {
         &mut self,
         group: &mut TransferGroup<'_, '_, D, C, O>,
         budget: &mut B,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
     ) -> Poll<Observation<O>>
     where
         D: GroupDriver<O, Timeout = T>,
@@ -147,7 +147,7 @@ impl<
     /// No driver home, temporary buffer, frame or output address survives yield.
     pub(crate) unsafe fn poll(
         &mut self,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
     ) -> Poll<Observation<T>> {
         self.state.poll(self.group, &mut self.budget, frame)
     }

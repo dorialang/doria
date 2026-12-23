@@ -7,7 +7,8 @@
 //! validation derives it again and requires the same result, so the plan
 //! has one owner.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::Not;
 
 use super::local_access::{statement_touches, terminator_touches, HostReach, LocalAccess};
@@ -225,7 +226,7 @@ pub fn plan(program: &Program) -> Result<Companion, CompanionPlanError> {
 /// it through its entry, so the foreign call runs in the companion.
 fn plan_bindings(program: &Program, companion: &mut Companion) -> Result<(), String> {
     let modes = |_: FunctionId, _: usize| None;
-    let mut reached = HashSet::new();
+    let mut reached = HashSet::default();
     // The region's own blocks, whose host operations the entry replaced
     // with host calls, name every function the region reaches.
     for region in &companion.regions {
@@ -1207,7 +1208,7 @@ pub fn library(program: &Program) -> CompanionLibrary {
         .map(|callback| callback.forwarder.id)
         .collect();
     let modes = |_: FunctionId, _: usize| None;
-    let mut emitted = HashSet::new();
+    let mut emitted = HashSet::default();
     for region in &program.companion.regions {
         emitted.insert(region.entry.id);
         let mut reach = |reach: HostReach| {

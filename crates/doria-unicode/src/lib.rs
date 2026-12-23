@@ -13,14 +13,17 @@ use icu_locale_core::LanguageIdentifier;
 use icu_properties::{
     props::{
         DefaultIgnorableCodePoint, EastAsianWidth, Emoji, EmojiPresentation, GeneralCategory,
-        GraphemeClusterBreak, WhiteSpace,
+        WhiteSpace,
     },
     CodePointMapData, CodePointSetData,
 };
 use icu_segmenter::GraphemeClusterSegmenter;
 use writeable::Writeable;
 
+mod search;
 pub mod tables;
+
+use search::{aligned_matches, has_aligned_match, is_grapheme_boundary};
 
 pub const UNICODE_VERSION: &str = "17.0.0";
 
@@ -66,9 +69,9 @@ pub enum PadSide {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Match {
-    pub grapheme_index: usize,
-    pub byte_range: Range<usize>,
+struct Match {
+    grapheme_index: usize,
+    byte_range: Range<usize>,
 }
 
 pub const fn checked_add(left: usize, right: usize) -> Result<usize, StringError> {
@@ -90,6 +93,12 @@ pub fn grapheme_boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
 }
 
 pub fn grapheme_count(text: &str) -> usize {
+    if text.is_ascii() {
+        // CR LF is the only cluster of two ASCII characters.
+        let bytes = text.as_bytes();
+        let joined = iter::zip(bytes, bytes.iter().skip(1));
+        return bytes.len() - joined.filter(|pair| *pair == (&b'\r', &b'\n')).count();
+    }
     grapheme_boundaries(text).count().saturating_sub(1)
 }
 
@@ -203,219 +212,51 @@ pub fn trim_range(text: &str, mode: TrimMode) -> Range<usize> {
     start.min(end)..end
 }
 
-pub fn boundary_matches<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = Match> + 'a {
-    let mut starts = grapheme_boundaries(text);
-    let mut ends = grapheme_boundaries(text).peekable();
-    let mut grapheme_index = 0usize;
-    iter::from_fn(move || loop {
-        let start = starts.next()?;
-        let index = grapheme_index;
-        grapheme_index = grapheme_index.saturating_add(1);
-        let end = start.checked_add(needle.len())?;
-        if end > text.len() || !text[start..].starts_with(needle) {
-            continue;
-        }
-        while ends.peek().is_some_and(|boundary| *boundary < end) {
-            ends.next();
-        }
-        if ends.peek().copied() == Some(end) {
-            return Some(Match {
-                grapheme_index: index,
-                byte_range: start..end,
-            });
-        }
+/// The non-overlapping matches from left to right, by their byte range.
+fn separate_matches<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut matches = aligned_matches(text, needle);
+    iter::from_fn(move || {
+        let start = matches.next()?;
+        let end = start + needle.len();
+        matches.skip_to(end);
+        Some(start..end)
     })
 }
 
+/// The position of a match counted in clusters. A match begins at a boundary,
+/// so the text before it holds the same clusters as in the whole text.
+fn grapheme_index(text: &str, start: Option<usize>) -> Option<usize> {
+    start.map(|start| grapheme_count(&text[..start]))
+}
+
 pub fn first_index_of(text: &str, needle: &str) -> Option<usize> {
-    boundary_matches(text, needle)
-        .next()
-        .map(|found| found.grapheme_index)
+    grapheme_index(text, aligned_matches(text, needle).next())
 }
 
 pub fn last_index_of(text: &str, needle: &str) -> Option<usize> {
-    boundary_matches(text, needle)
-        .last()
-        .map(|found| found.grapheme_index)
-}
-
-/// True when every character boundary in `text` is also a grapheme-cluster
-/// boundary, so a plain byte search already satisfies decision 0103's
-/// alignment contract and no segmentation is needed.
-///
-/// ASCII has exactly one multi-character cluster, `CR LF`. Rule that out and no
-/// ASCII character can join with its neighbour, so a byte match can neither
-/// begin nor end inside a cluster.
-fn every_char_is_its_own_grapheme(text: &str) -> bool {
-    text.is_ascii() && !text.as_bytes().windows(2).any(|pair| pair == b"\r\n")
-}
-
-/// Whether `offset` can be settled without segmenting, and if so the answer.
-///
-/// Every UAX #29 rule that joins two characters into one cluster requires at
-/// least one side to be CR, LF, Control, Extend, ZWJ, SpacingMark, Prepend, a
-/// Regional Indicator, or a Hangul jamo. When the characters on both sides are
-/// `Other`, no joining rule can apply and GB999 breaks, so the offset is a
-/// boundary. Any other pairing is inconclusive here — it may or may not break —
-/// and the caller has to segment.
-///
-/// This is what keeps a search over ordinary prose off the segmenter entirely:
-/// Latin, Greek, Cyrillic, and CJK characters are all `Other`.
-fn boundary_without_segmenting(text: &str, offset: usize) -> Option<bool> {
-    if offset == 0 || offset == text.len() {
-        return Some(true);
-    }
-    let before = text[..offset].chars().next_back()?;
-    let at = text[offset..].chars().next()?;
-    let breaks = CodePointMapData::<GraphemeClusterBreak>::new();
-    (breaks.get(before) == GraphemeClusterBreak::Other
-        && breaks.get(at) == GraphemeClusterBreak::Other)
-        .then_some(true)
-}
-
-/// Whether `offset`, already known to be a character boundary, also falls on a
-/// grapheme-cluster boundary. Stops as soon as the boundaries pass it.
-fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
-    if let Some(answer) = boundary_without_segmenting(text, offset) {
-        return answer;
-    }
-    if offset == 0 || offset == text.len() {
-        return true;
-    }
-    for boundary in grapheme_boundaries(text) {
-        if boundary >= offset {
-            return boundary == offset;
-        }
-    }
-    false
-}
-
-/// Whether any byte-level occurrence of `needle` begins and ends on a
-/// grapheme-cluster boundary.
-///
-/// Candidates come from byte search rather than from walking every boundary and
-/// testing `starts_with` at each, which is what made the predicates cost a full
-/// segmentation whether or not the needle was present. Two boundary cursors are
-/// kept because a candidate's start and end are checked independently, and both
-/// advance monotonically since a fixed-length needle's start and end both
-/// increase with each successive candidate.
-///
-/// Candidates are advanced by one character rather than past the whole match,
-/// so overlapping occurrences are still considered: an occurrence that is not
-/// aligned must not hide a later overlapping one that is.
-fn has_aligned_occurrence(text: &str, needle: &str) -> bool {
-    // No byte occurrence means no aligned occurrence, and answering that costs
-    // a fraction of locating one: `str::contains` measures around 5 ns against
-    // 73 ns for `str::find` on the same input, because it never has to report
-    // where the match is.
-    if !text.contains(needle) {
-        return false;
-    }
-
-    // First pass: settle every candidate locally if the surrounding characters
-    // allow it. A text with no occurrences never reaches the segmenter at all,
-    // and neither does one whose matches sit between ordinary characters.
-    let mut needs_segmenting = false;
-    let mut from = 0usize;
-    while let Some(offset) = text[from..].find(needle) {
-        let start = from + offset;
-        let end = start + needle.len();
-        match (
-            boundary_without_segmenting(text, start),
-            boundary_without_segmenting(text, end),
-        ) {
-            (Some(true), Some(true)) => return true,
-            _ => needs_segmenting = true,
-        }
-        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
-        if from >= text.len() {
-            break;
-        }
-    }
-    if !needs_segmenting {
-        return false;
-    }
-
-    // A candidate sat next to something that can join a cluster, so the answer
-    // needs real boundaries. Two cursors because a candidate's start and end
-    // are checked independently, and both advance monotonically since a
-    // fixed-length needle's start and end rise together.
-    let mut starts = grapheme_boundaries(text).peekable();
-    let mut ends = grapheme_boundaries(text).peekable();
-    let mut from = 0usize;
-    while let Some(offset) = text[from..].find(needle) {
-        let start = from + offset;
-        let end = start + needle.len();
-        while starts.peek().is_some_and(|boundary| *boundary < start) {
-            starts.next();
-        }
-        if starts.peek().copied() == Some(start) {
-            while ends.peek().is_some_and(|boundary| *boundary < end) {
-                ends.next();
-            }
-            if ends.peek().copied() == Some(end) {
-                return true;
-            }
-        }
-        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
-        if from >= text.len() {
-            break;
-        }
-    }
-    false
+    grapheme_index(text, aligned_matches(text, needle).last())
 }
 
 pub fn contains(text: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if every_char_is_its_own_grapheme(text) {
-        return text.contains(needle);
-    }
-    has_aligned_occurrence(text, needle)
+    needle.is_empty() || has_aligned_match(text, needle)
 }
 
 pub fn starts_with(text: &str, prefix: &str) -> bool {
-    if prefix.is_empty() {
-        return true;
-    }
-    if !text.starts_with(prefix) {
-        return false;
-    }
-    // The start is offset zero, always a boundary; only the end can split a
-    // cluster.
-    every_char_is_its_own_grapheme(text) || is_grapheme_boundary(text, prefix.len())
+    text.starts_with(prefix) && is_grapheme_boundary(text, prefix.len())
 }
 
 pub fn ends_with(text: &str, suffix: &str) -> bool {
-    if suffix.is_empty() {
-        return true;
-    }
-    if !text.ends_with(suffix) {
-        return false;
-    }
-    // The end is the string length, always a boundary; only the start can
-    // split a cluster.
-    every_char_is_its_own_grapheme(text) || is_grapheme_boundary(text, text.len() - suffix.len())
+    text.ends_with(suffix) && is_grapheme_boundary(text, text.len() - suffix.len())
 }
 
 pub fn count_occurrences(text: &str, needle: &str) -> Result<usize, StringError> {
     if needle.is_empty() {
         return checked_add(grapheme_count(text), 1);
     }
-    let mut count = 0usize;
-    let mut cursor = 0usize;
-    for found in boundary_matches(text, needle) {
-        if found.byte_range.start < cursor {
-            continue;
-        }
-        count = checked_add(count, 1)?;
-        cursor = found.byte_range.end;
-    }
-    Ok(count)
+    Ok(separate_matches(text, needle).count())
 }
 
-pub fn ignore_case_matches(text: &str, needle: &str) -> Result<Vec<Match>, StringError> {
+fn ignore_case_matches(text: &str, needle: &str) -> Result<Vec<Match>, StringError> {
     let folded_text = FoldedText::new(text)?;
     let folded_needle = folded_string(needle)?;
     let mut matches = Vec::new();
@@ -444,29 +285,69 @@ pub fn ignore_case_matches(text: &str, needle: &str) -> Result<Vec<Match>, Strin
     Ok(matches)
 }
 
+/// The operands in lower case when both are ASCII. Each byte then folds to one
+/// byte, so positions in the result are positions in the text.
+fn lower_ascii(text: &str, needle: &str) -> Result<Option<(String, String)>, StringError> {
+    if !text.is_ascii() || !needle.is_ascii() {
+        return Ok(None);
+    }
+    let lower = |text: &str| {
+        let mut lower = String::new();
+        lower
+            .try_reserve_exact(text.len())
+            .map_err(|_| StringError::ResultTooLarge)?;
+        lower.push_str(text);
+        lower.make_ascii_lowercase();
+        Ok(lower)
+    };
+    Ok(Some((lower(text)?, lower(needle)?)))
+}
+
 pub fn first_index_of_ignore_case(text: &str, needle: &str) -> Result<Option<usize>, StringError> {
+    if let Some((text, needle)) = lower_ascii(text, needle)? {
+        return Ok(first_index_of(&text, &needle));
+    }
     Ok(ignore_case_matches(text, needle)?
         .first()
         .map(|found| found.grapheme_index))
 }
 
 pub fn last_index_of_ignore_case(text: &str, needle: &str) -> Result<Option<usize>, StringError> {
+    if let Some((text, needle)) = lower_ascii(text, needle)? {
+        return Ok(last_index_of(&text, &needle));
+    }
     Ok(ignore_case_matches(text, needle)?
         .last()
         .map(|found| found.grapheme_index))
 }
 
 pub fn contains_ignore_case(text: &str, needle: &str) -> Result<bool, StringError> {
-    Ok(first_index_of_ignore_case(text, needle)?.is_some())
+    if let Some((text, needle)) = lower_ascii(text, needle)? {
+        return Ok(contains(&text, &needle));
+    }
+    Ok(!ignore_case_matches(text, needle)?.is_empty())
 }
 
 pub fn starts_with_ignore_case(text: &str, prefix: &str) -> Result<bool, StringError> {
+    if text.is_ascii() && prefix.is_ascii() {
+        let start = text.get(..prefix.len());
+        return Ok(
+            start.is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                && is_grapheme_boundary(text, prefix.len()),
+        );
+    }
     Ok(ignore_case_matches(text, prefix)?
         .first()
         .is_some_and(|found| found.byte_range.start == 0))
 }
 
 pub fn ends_with_ignore_case(text: &str, suffix: &str) -> Result<bool, StringError> {
+    if text.is_ascii() && suffix.is_ascii() {
+        let start = text.len().checked_sub(suffix.len());
+        return Ok(start.is_some_and(|start| {
+            text[start..].eq_ignore_ascii_case(suffix) && is_grapheme_boundary(text, start)
+        }));
+    }
     Ok(ignore_case_matches(text, suffix)?
         .iter()
         .any(|found| found.byte_range.end == text.len()))
@@ -488,12 +369,9 @@ pub fn split_fields<'a>(text: &'a str, separator: &'a str, mut field: impl FnMut
     }
 
     let mut cursor = 0usize;
-    for found in boundary_matches(text, separator) {
-        if found.byte_range.start < cursor {
-            continue;
-        }
-        field(&text[cursor..found.byte_range.start]);
-        cursor = found.byte_range.end;
+    for found in separate_matches(text, separator) {
+        field(&text[cursor..found.start]);
+        cursor = found.end;
     }
     field(&text[cursor..]);
 }
@@ -662,16 +540,11 @@ pub fn replacement_output_length(
     replacement: &str,
 ) -> Result<usize, StringError> {
     let mut length = text.len();
-    let mut cursor = 0usize;
-    for found in boundary_matches(text, search) {
-        if found.byte_range.start < cursor {
-            continue;
-        }
+    for _ in separate_matches(text, search) {
         length = length
             .checked_sub(search.len())
             .and_then(|length| length.checked_add(replacement.len()))
             .ok_or(StringError::ResultTooLarge)?;
-        cursor = found.byte_range.end;
     }
     Ok(length)
 }
@@ -684,13 +557,10 @@ pub fn write_replacement(
 ) -> Result<usize, StringError> {
     let mut writer = ByteWriter::new(output);
     let mut cursor = 0usize;
-    for found in boundary_matches(text, search) {
-        if found.byte_range.start < cursor {
-            continue;
-        }
-        writer.write(&text.as_bytes()[cursor..found.byte_range.start])?;
+    for found in separate_matches(text, search) {
+        writer.write(&text.as_bytes()[cursor..found.start])?;
         writer.write(replacement.as_bytes())?;
-        cursor = found.byte_range.end;
+        cursor = found.end;
     }
     writer.write(&text.as_bytes()[cursor..])?;
     Ok(writer.written)
@@ -1090,28 +960,162 @@ mod tests {
         assert_eq!(&text[range], "a👍🏾");
     }
 
-    /// The predicates take a byte-search path that skips segmentation; this
-    /// pins them to the boundary walk they replaced, on the inputs where
-    /// grapheme alignment actually changes the answer.
-    ///
-    /// `reference_*` are the previous implementations, kept here verbatim so a
-    /// future change to either side has to justify a divergence.
-    fn reference_contains(text: &str, needle: &str) -> bool {
-        first_index_of(text, needle).is_some()
+    /// Every boundary of the text is tried, which defines the search operations.
+    /// The bytes are searched in practice, and must give the same matches.
+    fn boundary_matches(text: &str, needle: &str) -> Vec<Match> {
+        let boundaries = grapheme_boundaries(text).collect::<Vec<_>>();
+        let mut matches = Vec::new();
+        for (grapheme_index, start) in boundaries.iter().enumerate() {
+            let end = start + needle.len();
+            if text[*start..].starts_with(needle) && boundaries.contains(&end) {
+                matches.push(Match {
+                    grapheme_index,
+                    byte_range: *start..end,
+                });
+            }
+        }
+        matches
     }
 
-    fn reference_starts_with(text: &str, prefix: &str) -> bool {
-        boundary_matches(text, prefix)
-            .next()
-            .is_some_and(|found| found.byte_range.start == 0)
+    fn assert_search_matches_boundary_walk(text: &str, needle: &str) {
+        let matches = boundary_matches(text, needle);
+        let context = alloc::format!("{text:?} {needle:?}");
+        let index = |found: Option<&Match>| found.map(|found| found.grapheme_index);
+        assert_eq!(
+            first_index_of(text, needle),
+            index(matches.first()),
+            "{context}"
+        );
+        assert_eq!(
+            last_index_of(text, needle),
+            index(matches.last()),
+            "{context}"
+        );
+        assert_eq!(contains(text, needle), !matches.is_empty(), "{context}");
+        let first = matches.first().map(|found| found.byte_range.start);
+        assert_eq!(starts_with(text, needle), first == Some(0), "{context}");
+        let last = matches
+            .iter()
+            .any(|found| found.byte_range.end == text.len());
+        assert_eq!(ends_with(text, needle), last, "{context}");
+
+        let mut end = 0;
+        let mut separate = matches.clone();
+        separate.retain(|found| {
+            let kept = found.byte_range.start >= end;
+            end = if kept { found.byte_range.end } else { end };
+            kept
+        });
+        assert_eq!(
+            count_occurrences(text, needle),
+            Ok(separate.len()),
+            "{context}"
+        );
+        let mut replaced = String::new();
+        let mut fields = Vec::new();
+        let mut end = 0;
+        for found in &separate {
+            fields.push(&text[end..found.byte_range.start]);
+            replaced += &text[end..found.byte_range.start];
+            replaced += "é";
+            end = found.byte_range.end;
+        }
+        fields.push(&text[end..]);
+        replaced += &text[end..];
+        let length = replacement_output_length(text, needle, "é").unwrap();
+        let mut output = vec![0; length];
+        assert_eq!(
+            write_replacement(text, needle, "é", &mut output),
+            Ok(length)
+        );
+        assert_eq!(output, replaced.as_bytes(), "{context}");
+        if !needle.is_empty() {
+            let mut split = Vec::new();
+            split_fields(text, needle, |field| split.push(field));
+            assert_eq!(split, fields, "{context}");
+        }
+
+        let folded = ignore_case_matches(text, needle).unwrap();
+        let first = first_index_of_ignore_case(text, needle);
+        assert_eq!(first, Ok(index(folded.first())), "{context}");
+        let last = last_index_of_ignore_case(text, needle);
+        assert_eq!(last, Ok(index(folded.last())), "{context}");
+        assert_eq!(
+            contains_ignore_case(text, needle),
+            Ok(!folded.is_empty()),
+            "{context}"
+        );
+        let start = folded
+            .first()
+            .is_some_and(|found| found.byte_range.start == 0);
+        assert_eq!(
+            starts_with_ignore_case(text, needle),
+            Ok(start),
+            "{context}"
+        );
+        let end = folded
+            .iter()
+            .any(|found| found.byte_range.end == text.len());
+        assert_eq!(ends_with_ignore_case(text, needle), Ok(end), "{context}");
     }
 
-    fn reference_ends_with(text: &str, suffix: &str) -> bool {
-        boundary_matches(text, suffix).any(|found| found.byte_range.end == text.len())
+    /// Texts of a few characters that join and overlap, around every length at
+    /// which the search changes its step.
+    #[test]
+    fn search_matches_the_boundary_walk_on_generated_text() {
+        let alphabets: [&[&str]; 7] = [
+            &["a", "b"],
+            &["a", "A", "\r", "\n", "k"],
+            &["e", "\u{301}", "é", "E", "\u{200D}"],
+            &["π", "λ", "Σ", "ς", "a"],
+            &["\u{1F1E6}", "\u{1F1E7}", "a"],
+            &["\u{1F468}", "\u{200D}", "\u{1F469}", "\u{1F3FE}", "x"],
+            &[
+                "\u{1100}", "\u{1161}", "\u{11A8}", "\u{915}", "\u{94D}", "\u{600}", "\u{212A}",
+            ],
+        ];
+        let mut state = 0x5eed_u64;
+        let mut random = |limit: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % limit
+        };
+        for alphabet in alphabets {
+            for length in (0..90).chain(0..90) {
+                let characters = (0..length)
+                    .map(|_| alphabet[random(alphabet.len())])
+                    .collect::<Vec<_>>();
+                let text = characters.concat();
+                for _ in 0..6 {
+                    let start = random(length + 1);
+                    let end = (start + random(6)).min(length);
+                    assert_search_matches_boundary_walk(&text, &characters[start..end].concat());
+                }
+                let absent = characters[..length / 2].concat() + "z";
+                assert_search_matches_boundary_walk(&text, &absent);
+            }
+        }
+    }
+
+    /// Text that repeats part of the needle uses up the allowance for whole
+    /// comparisons, and the search still finds the match after it.
+    #[test]
+    fn search_stays_correct_after_many_near_matches() {
+        for (part, needle) in [
+            ("a", "aaaaaaaaaaaaaaaabaaaaaaaaaaaaaaa"),
+            ("é", "ééééééééaéééééééé"),
+        ] {
+            let text = part.repeat(2_000);
+            assert!(!contains(&text, needle));
+            let found = text.clone() + needle + &text;
+            assert_eq!(first_index_of(&found, needle), Some(2_000));
+            assert_eq!(count_occurrences(&found, needle), Ok(1));
+        }
     }
 
     #[test]
-    fn search_predicates_match_the_boundary_walk_they_replaced() {
+    fn search_matches_the_boundary_walk() {
         // Each text pairs plain content with a construct where a byte match can
         // land inside a grapheme cluster: combining marks, CR LF, Hangul jamo,
         // an emoji ZWJ sequence, regional indicators, and a skin-tone modifier.
@@ -1157,45 +1161,14 @@ mod tests {
 
         for text in texts {
             for needle in needles {
-                assert_eq!(
-                    contains(text, needle),
-                    reference_contains(text, needle),
-                    "contains({text:?}, {needle:?})"
-                );
-                assert_eq!(
-                    starts_with(text, needle),
-                    reference_starts_with(text, needle),
-                    "starts_with({text:?}, {needle:?})"
-                );
-                assert_eq!(
-                    ends_with(text, needle),
-                    reference_ends_with(text, needle),
-                    "ends_with({text:?}, {needle:?})"
-                );
+                assert_search_matches_boundary_walk(text, needle);
             }
         }
     }
 
-    /// An unaligned occurrence must not end the search: a later aligned one
-    /// still counts.
-    ///
-    /// This does not pin the *advance strategy*. Advancing by one character
-    /// rather than past the whole match is equivalent to the boundary walk by
-    /// construction, because every aligned occurrence is a byte occurrence and
-    /// advancing by a character enumerates all of them; skipping to the end
-    /// drops the overlapping ones. A randomised differential over 300,000
-    /// text/needle pairs drawn from combining marks, CR LF, ZWJ, and emoji
-    /// modifiers found no input where the two strategies disagree, so the
-    /// choice rests on that argument rather than on a failing case.
     #[test]
     fn an_unaligned_occurrence_does_not_end_the_search() {
-        let text = "e\u{301}e";
-        let needle = "e";
-        assert!(
-            contains(text, needle),
-            "the trailing bare e is an aligned match"
-        );
-        assert_eq!(contains(text, needle), reference_contains(text, needle));
+        assert_eq!(first_index_of("e\u{301}e", "e"), Some(1));
     }
 
     /// Decision 0103: a match beginning or ending inside a grapheme is not a

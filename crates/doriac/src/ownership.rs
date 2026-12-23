@@ -4,7 +4,7 @@
 //! semantic/type checking and records errors in source vocabulary before MIR
 //! lowering or either native backend can observe an invalid ownership graph.
 
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Argument, AssignOp, BinaryOp, ClassMember, Expr, Item, Stmt};
 use crate::builtins::Builtin;
@@ -20,11 +20,16 @@ use crate::types::{
 };
 
 pub mod cleanup;
+mod instances;
 pub(crate) mod owned_storage;
 mod pending;
 mod property_hooks;
 mod retained;
+mod scope;
+mod summaries;
 pub(crate) mod writeback;
+
+pub(crate) use instances::InstanceChecker;
 pub(crate) use retained::SourceTypes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,7 +771,7 @@ pub(crate) fn returned_retained_provenance(
             unresolved |= matches!(lookup, ReturnBorrowLookup::Unresolved);
             lookup
         };
-        let borrow = expr_return_borrow(expr, function, &mut resolve, &HashSet::new());
+        let borrow = expr_return_borrow(expr, function, &mut resolve, &HashSet::default());
         if borrow.is_none() && unresolved {
             ReturnBorrowLookup::Unresolved
         } else {
@@ -858,7 +863,7 @@ pub(crate) fn returned_retained_provenance(
                         closures,
                         binding_resolution,
                         sources,
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                     ) else {
                         continue;
                     };
@@ -982,7 +987,7 @@ pub(crate) fn returned_retained_provenance(
         }
     }
 
-    let mut sources = HashMap::new();
+    let mut sources = HashMap::default();
     let body = function.body.as_block()?;
     collect_sources(body, binding_resolution, &mut sources);
     let sources = ClosureSources {
@@ -1341,7 +1346,7 @@ struct CollectionInfo {
 
 #[derive(Debug, Clone, Default)]
 struct Scopes(
-    Vec<HashMap<String, Option<Binding>>>,
+    Vec<scope::Scope>,
     cleanup::State,
     Vec<pending::Loan>,
     Vec<owned_storage::Selection>,
@@ -1350,7 +1355,7 @@ struct Scopes(
 impl Scopes {
     fn new() -> Self {
         Self(
-            vec![HashMap::new()],
+            vec![scope::Scope::default()],
             cleanup::State::default(),
             Vec::new(),
             Vec::new(),
@@ -1358,7 +1363,7 @@ impl Scopes {
     }
 
     fn push(&mut self) {
-        self.0.push(HashMap::new());
+        self.0.push(scope::Scope::default());
     }
 
     fn pop(&mut self) {
@@ -1399,13 +1404,13 @@ impl Scopes {
         self.0
             .last_mut()
             .expect("ownership scope")
-            .insert(name, Some(binding));
+            .insert(name, binding);
     }
 
     fn get(&self, name: &str) -> Option<&Binding> {
         for scope in self.0.iter().rev() {
             if let Some(binding) = scope.get(name) {
-                return binding.as_ref();
+                return binding;
             }
         }
         None
@@ -1413,8 +1418,8 @@ impl Scopes {
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Binding> {
         for scope in self.0.iter_mut().rev() {
-            if let Some(binding) = scope.get_mut(name) {
-                return binding.as_mut();
+            if scope.contains(name) {
+                return scope.get_mut(name);
             }
         }
         None
@@ -1424,8 +1429,7 @@ impl Scopes {
         self.0
             .iter()
             .rev()
-            .flat_map(|scope| scope.values())
-            .flatten()
+            .flat_map(|scope| scope.bindings())
             .find(|binding| binding.id == id)
     }
 
@@ -1435,7 +1439,7 @@ impl Scopes {
         through: &[OwnershipSlotId],
         mode: UseMode,
     ) -> Option<&str> {
-        let mut ancestors = HashSet::new();
+        let mut ancestors = HashSet::default();
         let mut parents = through.to_vec();
         while let Some(id) = parents.pop() {
             if ancestors.insert(id) {
@@ -1446,65 +1450,52 @@ impl Scopes {
         }
         self.0.iter().rev().find_map(|scope| {
             scope.iter().find_map(|(name, binding)| {
-                binding
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        !ancestors.contains(&binding.id)
-                            && (matches!(mode, UseMode::Write | UseMode::Give)
-                                || (binding.borrowed_place && binding.writable))
-                            && binding.borrow_root.as_ref().is_some_and(|source| {
-                                source
-                                    .places()
-                                    .iter()
-                                    .any(|borrowed| borrowed.overlaps(root))
-                            })
-                    })
-                    .then_some(name.as_str())
+                (!ancestors.contains(&binding.id)
+                    && (matches!(mode, UseMode::Write | UseMode::Give)
+                        || (binding.borrowed_place && binding.writable))
+                    && binding.borrow_root.as_ref().is_some_and(|source| {
+                        source
+                            .places()
+                            .iter()
+                            .any(|borrowed| borrowed.overlaps(root))
+                    }))
+                .then_some(name)
             })
         })
     }
 
     fn get_by_canonical(&self, id: BindingId) -> Option<(&str, &Binding)> {
         self.0.iter().rev().find_map(|scope| {
-            scope.iter().find_map(|(name, binding)| {
-                binding
-                    .as_ref()
-                    .filter(|binding| binding.canonical_id == Some(id))
-                    .map(|binding| (name.as_str(), binding))
-            })
+            scope
+                .iter()
+                .find(|(_, binding)| binding.canonical_id == Some(id))
         })
     }
 
     fn get_mut_by_canonical(&mut self, id: BindingId) -> Option<&mut Binding> {
-        self.0.iter_mut().rev().find_map(|scope| {
-            scope.values_mut().find_map(|binding| {
-                binding
-                    .as_mut()
-                    .filter(|binding| binding.canonical_id == Some(id))
-            })
-        })
+        self.0
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.find_mut(|_, binding| binding.canonical_id == Some(id)))
     }
 
     fn active_retained_loans(&self) -> impl Iterator<Item = (RetainedValueKind, &RetainedLoan)> {
         self.0.iter().flat_map(|scope| {
-            scope
-                .values()
-                .filter_map(Option::as_ref)
-                .flat_map(|binding| {
-                    let available = matches!(
-                        binding.state,
-                        State::Owned
-                            | State::Borrowed
-                            | State::BorrowedOrOwned
-                            | State::MaybeGiven { .. }
-                    );
-                    binding
-                        .retained_value
-                        .as_ref()
-                        .filter(move |_| available)
-                        .into_iter()
-                        .flat_map(|value| value.leases.iter().map(|loan| (value.kind, loan)))
-                })
+            scope.bindings().flat_map(|binding| {
+                let available = matches!(
+                    binding.state,
+                    State::Owned
+                        | State::Borrowed
+                        | State::BorrowedOrOwned
+                        | State::MaybeGiven { .. }
+                );
+                binding
+                    .retained_value
+                    .as_ref()
+                    .filter(move |_| available)
+                    .into_iter()
+                    .flat_map(|value| value.leases.iter().map(|loan| (value.kind, loan)))
+            })
         })
     }
 
@@ -1537,8 +1528,8 @@ impl Scopes {
             // So does a view of the source, and a loop over it until it ends.
             loop {
                 let before = required.len();
-                let mut viewed = HashSet::new();
-                for binding in self.0.iter().flat_map(|scope| scope.values()).flatten() {
+                let mut viewed = HashSet::default();
+                for binding in self.0.iter().flat_map(|scope| scope.bindings()) {
                     if matches!(binding.state, State::Given { .. }) {
                         continue;
                     }
@@ -1566,13 +1557,12 @@ impl Scopes {
                     }
                 }
                 if !viewed.is_empty() {
-                    for (name, binding) in self.0.iter().flatten() {
-                        if let Some(binding) = binding {
-                            if let Some(id) = binding.canonical_id.filter(|_| {
-                                viewed.contains(&binding_identity_key(binding.id, name))
-                            }) {
-                                required.insert(id);
-                            }
+                    for (name, binding) in self.0.iter().flat_map(|scope| scope.iter()) {
+                        if let Some(id) = binding
+                            .canonical_id
+                            .filter(|_| viewed.contains(&binding_identity_key(binding.id, name)))
+                        {
+                            required.insert(id);
                         }
                     }
                 }
@@ -1586,29 +1576,28 @@ impl Scopes {
         } else {
             0
         };
+        // Invocation-only capture loans and regions end at last use.
+        // Owned captured carriers may still observe their sources
+        // during ordinary cleanup, so preserve those dependencies.
         for scope in &mut self.0[start..] {
-            for (name, binding) in scope {
-                let Some(binding) = binding else {
-                    continue;
-                };
-                // Invocation-only capture loans and regions end at last use.
-                // Owned captured carriers may still observe their sources
-                // during ordinary cleanup, so preserve those dependencies.
-                if binding.retained_value.is_some()
-                    && required.as_ref().map_or_else(
-                        || !statements_use_variable(remaining, name),
-                        |required| {
-                            binding
-                                .canonical_id
-                                .is_some_and(|id| !required.contains(&id))
-                        },
-                    )
-                {
+            scope.update(
+                |name, binding| {
+                    binding.retained_value.is_some()
+                        && required.as_ref().map_or_else(
+                            || !statements_use_variable(remaining, name),
+                            |required| {
+                                binding
+                                    .canonical_id
+                                    .is_some_and(|id| !required.contains(&id))
+                            },
+                        )
+                },
+                |binding| {
                     if let Some(value) = &mut binding.retained_value {
                         value.retain_cleanup_loans();
                     }
-                }
-            }
+                },
+            );
         }
     }
 
@@ -1619,13 +1608,12 @@ impl Scopes {
             0
         };
         for scope in &mut self.0[start..] {
-            for (name, binding) in scope {
-                if let Some(binding) = binding {
-                    if binding.borrow_root.is_some() && !statements_use_variable(remaining, name) {
-                        binding.borrow_root = None;
-                    }
-                }
-            }
+            scope.update(
+                |name, binding| {
+                    binding.borrow_root.is_some() && !statements_use_variable(remaining, name)
+                },
+                |binding| binding.borrow_root = None,
+            );
         }
     }
 
@@ -1639,35 +1627,16 @@ impl Scopes {
             .filter(|selection| right.3.contains(selection))
             .cloned()
             .collect();
-        for (index, scope) in self.0.iter_mut().enumerate() {
-            for (name, binding) in scope {
-                let Some(binding) = binding else {
-                    continue;
-                };
-                let Some(left_state) = left
-                    .0
-                    .get(index)
-                    .and_then(|scope| scope.get(name))
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                let Some(right_state) = right
-                    .0
-                    .get(index)
-                    .and_then(|scope| scope.get(name))
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                binding.state = join_state(&left_state.state, &right_state.state);
-                binding.writeback_homes = left_state.writeback_homes.clone();
-                writeback::append(&mut binding.writeback_homes, &right_state.writeback_homes);
+        for (scope, (left, right)) in self.0.iter_mut().zip(left.0.iter().zip(&right.0)) {
+            scope.join(left, right, |binding, left, right| {
+                binding.state = join_state(&left.state, &right.state);
+                binding.writeback_homes = left.writeback_homes.clone();
+                writeback::append(&mut binding.writeback_homes, &right.writeback_homes);
                 binding.retained_value = join_retained_value(
-                    left_state.retained_value.as_ref(),
-                    right_state.retained_value.as_ref(),
+                    left.retained_value.as_ref(),
+                    right.retained_value.as_ref(),
                 );
-            }
+            });
         }
     }
 }
@@ -1677,15 +1646,12 @@ impl Scopes {
     fn stores_beyond(&self, known: &[Self]) -> bool {
         self.0.iter().enumerate().any(|(index, scope)| {
             scope.iter().any(|(name, binding)| {
-                let Some(value) = binding
-                    .as_ref()
-                    .and_then(|binding| binding.retained_value.as_ref())
-                else {
+                let Some(value) = binding.retained_value.as_ref() else {
                     return false;
                 };
                 let known = known
                     .iter()
-                    .filter_map(|state| state.0.get(index)?.get(name)?.as_ref())
+                    .filter_map(|state| state.0.get(index)?.get(name)?)
                     .filter_map(|binding| binding.retained_value.as_ref())
                     .collect::<Vec<_>>();
                 value.holds_beyond(&known)
@@ -1809,30 +1775,30 @@ fn join_state(left: &State, right: &State) -> State {
 
 pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
     let flow_facts = crate::narrowing::analyze_program(program);
-    let inferred_move_returns = HashSet::new();
-    let return_borrows = HashMap::new();
-    let resolved_types = HashMap::new();
+    let inferred_move_returns = HashSet::default();
+    let return_borrows = HashMap::default();
+    let resolved_types = HashMap::default();
     let move_enum_names = MoveEnums::default();
-    let given_preludes = HashMap::new();
-    let checked_effect_sites = HashMap::new();
-    let catch_error_types = HashMap::new();
-    let catch_coverage = HashMap::new();
+    let given_preludes = HashMap::default();
+    let checked_effect_sites = crate::checked_effects::EffectSiteMap::default();
+    let catch_error_types = HashMap::default();
+    let catch_coverage = HashMap::default();
     let binding_resolution = BindingResolution::default();
-    let closures = HashMap::new();
-    let callable_value_calls = HashMap::new();
-    let assertion_callable_invocations = HashMap::new();
-    let list_algorithm_calls = HashMap::new();
-    let call_targets = HashMap::new();
-    let property_accessor_calls = HashMap::new();
-    let property_writes = HashMap::new();
+    let closures = HashMap::default();
+    let callable_value_calls = HashMap::default();
+    let assertion_callable_invocations = HashMap::default();
+    let list_algorithm_calls = HashMap::default();
+    let call_targets = HashMap::default();
+    let property_accessor_calls = HashMap::default();
+    let property_writes = HashMap::default();
     check_program_with_inferred_move_returns(
         program,
         &OwnershipAnalysisContext {
             inferred_move_returns: &inferred_move_returns,
             return_borrows: &return_borrows,
-            specialized_return_borrows: &HashMap::new(),
+            specialized_return_borrows: &HashMap::default(),
             resolved_types: &resolved_types,
-            interface_conversion_types: &HashMap::new(),
+            interface_conversion_types: &HashMap::default(),
             flow_facts: &flow_facts,
             move_enum_names: &move_enum_names,
             given_preludes: &given_preludes,
@@ -1842,24 +1808,25 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
             binding_resolution: &binding_resolution,
             closures: &closures,
             callable_value_calls: &callable_value_calls,
-            callback_capture_targets: &HashMap::new(),
-            callback_value_targets: &HashMap::new(),
+            callback_capture_targets: &HashMap::default(),
+            callback_value_targets: &HashMap::default(),
             assertion_callable_invocations: &assertion_callable_invocations,
             list_algorithm_calls: &list_algorithm_calls,
             call_targets: &call_targets,
             property_accessor_calls: &property_accessor_calls,
             property_writes: &property_writes,
-            matches: &HashMap::new(),
+            matches: &HashMap::default(),
             enum_semantics: &[],
-            enum_case_constructions: &HashMap::new(),
+            enum_case_constructions: &HashMap::default(),
             contracts: &crate::semantics::contracts::ContractFacts::default(),
             classes: &[],
-            generic_call_specializations: &HashMap::new(),
+            generic_call_specializations: &HashMap::default(),
             composition: &crate::trait_composition::CompositionPlan::default(),
             source_types: &SourceTypes::default(),
-            retained_callable_seed: &HashMap::new(),
+            retained_callable_seed: &HashMap::default(),
         },
     )
+    .0
     .diagnostics
 }
 
@@ -1949,11 +1916,15 @@ fn program_callables(
     callables
 }
 
+/// The declaration tables of a checked program, for checking its instances.
+pub(crate) struct CheckedTables(Tables);
+
 pub(crate) fn check_program_with_inferred_move_returns(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
-) -> OwnershipAnalysis {
-    let mut analysis = check_selected_program(program, context, BodySelection::Executable);
+) -> (OwnershipAnalysis, CheckedTables) {
+    let (mut analysis, tables) =
+        check_selected_program(program, context, BodySelection::Executable);
     if program
         .items
         .iter()
@@ -1962,16 +1933,16 @@ pub(crate) fn check_program_with_inferred_move_returns(
         // Source-only traits contribute diagnostics, never executable cleanup
         // or closure facts for an uninstantiated body.
         let traits = check_selected_program(program, context, BodySelection::Traits);
-        analysis.diagnostics.extend(traits.diagnostics);
+        analysis.diagnostics.extend(traits.0.diagnostics);
     }
-    analysis
+    (analysis, tables)
 }
 
 pub(crate) fn check_authored_program_with_inferred_move_returns(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
 ) -> OwnershipAnalysis {
-    check_selected_program(program, context, BodySelection::Authored)
+    check_selected_program(program, context, BodySelection::Authored).0
 }
 
 pub(crate) fn check_callable_with_inferred_move_returns(
@@ -1979,49 +1950,190 @@ pub(crate) fn check_callable_with_inferred_move_returns(
     context: &OwnershipAnalysisContext<'_>,
     declaration: Span,
 ) -> OwnershipAnalysis {
-    check_selected_program(program, context, BodySelection::Callable(declaration))
+    check_selected_program(program, context, BodySelection::Callable(declaration)).0
 }
 
 fn check_selected_program(
     program: &ast::Program,
     context: &OwnershipAnalysisContext<'_>,
     selection: BodySelection,
-) -> OwnershipAnalysis {
+) -> (OwnershipAnalysis, CheckedTables) {
     let declaration = match selection {
         BodySelection::Callable(declaration) => Some(declaration),
         _ => None,
     };
+    let mut checker = Checker::new(context, build_tables(program, context));
+    checker.infer_retained_callables(program);
+    let mut top_level_scopes = Scopes::new();
+    let mut top_level_falls_through = true;
+    for item in &program.items {
+        if matches!(selection, BodySelection::Traits) && !matches!(item, Item::Trait(_)) {
+            continue;
+        }
+        if matches!(selection, BodySelection::Executable) && matches!(item, Item::Trait(_)) {
+            continue;
+        }
+        if declaration.is_some_and(|selected| match item {
+            Item::Function(function) => function.span != selected,
+            // Composed methods retain authored source identities. Select them
+            // from the class members below, not from the class's source range.
+            Item::Class(_) | Item::Trait(_) => false,
+            _ => true,
+        }) {
+            continue;
+        }
+        match item {
+            Item::Function(function) => checker.publish_function(function, None),
+            Item::Class(_) | Item::Trait(_) => {
+                let class = member_owner(item).unwrap();
+                for member in class.members {
+                    match member {
+                        ClassMember::Property(property) if declaration.is_none() => {
+                            if let Some(initializer) = &property.initializer {
+                                let cleanup_context = checker.cleanup_begin_callable(property.span);
+                                let previous_receiver =
+                                    checker.receiver_class.replace(class.name.clone());
+                                let mut scopes = Scopes::new();
+                                let retained_value =
+                                    checker.prepare_retained_value(initializer, &mut scopes);
+                                let function_storage_valid =
+                                    retained_value.as_ref().is_none_or(|value| {
+                                        if property.is_static {
+                                            checker.reject_deferred_function_storage(
+                                                value,
+                                                initializer.span(),
+                                                "static property storage",
+                                                "Static Function-Value Storage Is Not Yet Available",
+                                            )
+                                        } else if matches!(
+                                            ungroup_expr(initializer),
+                                            Expr::Closure(closure)
+                                                if closure.captures.as_ref().is_some_and(|clause| !clause.captures.is_empty())
+                                        ) {
+                                            let diagnostic = Diagnostic::new(
+                                                "E0658",
+                                                "instance property initializer cannot capture values",
+                                                initializer.span(),
+                                            )
+                                            .with_title(
+                                                "Capturing Property Initializer Is Not Allowed",
+                                            )
+                                            .with_help(
+                                                "use a no-capture closure initializer or move a fully owned closure into the property during construction",
+                                            );
+                                            checker.diagnostics.push(
+                                                checker.with_function_value_cause(
+                                                    diagnostic,
+                                                    value,
+                                                ),
+                                            );
+                                            false
+                                        } else {
+                                            checker.validate_owned_function_storage(
+                                                value,
+                                                initializer.span(),
+                                                "an instance property",
+                                            )
+                                        }
+                                    });
+                                if type_ref_is_move_type_with_nominals(
+                                    &property.ty,
+                                    &checker.classes,
+                                    &checker.move_nominal_names,
+                                    Some(class.name.as_str()),
+                                ) || type_ref_has_ownership_parameter(
+                                    &property.ty,
+                                    class.type_params,
+                                ) {
+                                    checker.reject_borrowed_result(
+                                        initializer,
+                                        &scopes,
+                                        "borrowed result cannot initialize an owning property",
+                                        "initialize the property with an independently owned value",
+                                    );
+                                }
+                                checker.use_expr(
+                                    initializer,
+                                    &mut scopes,
+                                    if function_storage_valid {
+                                        UseMode::Give
+                                    } else {
+                                        UseMode::Read
+                                    },
+                                );
+                                // Stored initialization transfers only its result;
+                                // argument and receiver temporaries still expire here.
+                                checker.cleanup_take_expr(initializer, &mut scopes);
+                                let mut flow = Flow::fallthrough();
+                                checker.cleanup_end_callable(
+                                    cleanup_context,
+                                    &mut scopes,
+                                    &mut flow,
+                                    property.span,
+                                );
+                                checker.receiver_class = previous_receiver;
+                            }
+                        }
+                        ClassMember::Constant(_)
+                        | ClassMember::Uses(_)
+                        | ClassMember::Property(_)
+                        | ClassMember::Method(_) => {}
+                    }
+                    for callable in crate::property_hooks::member_callables(member, class.context) {
+                        if declaration.is_none_or(|selected| callable.span == selected) {
+                            checker.publish_function(&callable, Some(class.name.as_str()));
+                        }
+                    }
+                }
+            }
+            Item::Enum(_)
+            | Item::Interface(_)
+            | Item::Constant(_)
+            | Item::ExternBlock(_)
+            | Item::ForeignAggregate(_) => {}
+            Item::Statement(statement) => {
+                if top_level_falls_through {
+                    top_level_falls_through = checker
+                        .check_statement(statement, &mut top_level_scopes, false)
+                        .falls_through;
+                }
+            }
+        }
+    }
+    let (analysis, tables) = checker.into_analysis();
+    (analysis, CheckedTables(tables))
+}
+
+/// The declarations a body analysis looks up. They describe the program, so
+/// one set serves every body.
+struct Tables {
+    classes: HashSet<String>,
+    receiver_type_params: HashMap<String, Vec<ast::TypeParamDecl>>,
+    signatures: HashMap<String, Signature>,
+    constructors: HashMap<String, Signature>,
+    methods: HashMap<(String, String), Signature>,
+    enum_cases: HashMap<(String, String), Signature>,
+    properties: HashMap<(String, String), PropertyInfo>,
+    static_properties: HashMap<(String, String), bool>,
+    inferred_move_returns: HashSet<Span>,
+    return_borrows: HashMap<Span, Option<ReturnBorrow>>,
+    move_enum_names: MoveEnums,
+    move_nominal_names: HashSet<String>,
+    retained: retained::Analysis,
+    writeback: writeback::Analysis,
+}
+
+fn build_tables(program: &ast::Program, context: &OwnershipAnalysisContext<'_>) -> Tables {
     let OwnershipAnalysisContext {
         inferred_move_returns,
         return_borrows,
-        specialized_return_borrows,
-        resolved_types,
-        interface_conversion_types,
-        flow_facts,
         move_enum_names,
-        given_preludes,
-        checked_effect_sites,
-        catch_error_types,
-        catch_coverage,
-        binding_resolution,
-        closures,
-        callable_value_calls,
-        callback_capture_targets,
-        callback_value_targets,
-        assertion_callable_invocations,
-        list_algorithm_calls,
-        call_targets,
-        property_accessor_calls,
-        property_writes,
-        matches,
-        enum_semantics,
-        enum_case_constructions,
         contracts,
         classes: class_semantics,
-        generic_call_specializations,
         composition,
         source_types,
         retained_callable_seed,
+        ..
     } = *context;
     let classes = program
         .items
@@ -2048,12 +2160,12 @@ fn check_selected_program(
         .filter_map(member_owner)
         .map(|owner| (owner.name.clone(), owner.type_params.to_vec()))
         .collect::<HashMap<_, _>>();
-    let mut signatures = HashMap::new();
-    let mut constructors = HashMap::new();
-    let mut methods = HashMap::new();
-    let mut enum_cases = HashMap::new();
-    let mut properties = HashMap::new();
-    let mut static_properties = HashMap::new();
+    let mut signatures = HashMap::default();
+    let mut constructors = HashMap::default();
+    let mut methods = HashMap::default();
+    let mut enum_cases = HashMap::default();
+    let mut properties = HashMap::default();
+    let mut static_properties = HashMap::default();
 
     let mut retained_analysis =
         retained::Analysis::new(class_semantics, contracts, move_enum_names, source_types);
@@ -2093,7 +2205,7 @@ fn check_selected_program(
                 } else {
                     &[]
                 };
-                let mut counts = HashMap::new();
+                let mut counts = HashMap::default();
                 for member in class.members.iter().chain(imported) {
                     *counts
                         .entry(crate::trait_composition::member_name(member))
@@ -2261,7 +2373,7 @@ fn check_selected_program(
     }
     retained_analysis.add_template_fields(&properties);
 
-    let mut checker = Checker {
+    Tables {
         classes,
         receiver_type_params,
         signatures,
@@ -2272,207 +2384,10 @@ fn check_selected_program(
         static_properties,
         inferred_move_returns: inferred_move_returns.clone(),
         return_borrows: return_borrows.clone(),
-        specialized_return_borrows,
-        resolved_types,
-        interface_conversion_types,
-        given_preludes,
-        checked_effect_sites,
-        catch_error_types,
-        catch_coverage,
-        exception_scopes: Vec::new(),
         move_enum_names: move_enum_names.clone(),
         move_nominal_names,
-        receiver_class: None,
-        receiver_writable: false,
-        current_type_params: Vec::new(),
-        current_return_borrow: None,
-        active_assignment_writes: HashSet::new(),
-        active_assignment_targets: HashSet::new(),
-        storing_index: None,
-        active_borrows: Vec::new(),
-        unsafe_pins: Vec::new(),
-        when_result_modes: Vec::new(),
-        conditional_borrow_sources: HashMap::new(),
-        flow_facts,
-        binding_resolution,
-        closures,
-        callable_value_calls,
-        callback_capture_targets,
-        callback_value_targets,
-        assertion_callable_invocations,
-        list_algorithm_calls,
-        call_targets,
-        property_accessor_calls,
-        property_writes,
-        matches,
-        enum_semantics,
-        enum_case_constructions,
         retained: retained_analysis,
-        composition,
         writeback: writeback::Analysis::new(program, class_semantics, composition),
-        generic_call_specializations,
-        next_binding_id: 0,
-        diagnostics: Vec::new(),
-        closure_ownership: HashMap::new(),
-        binding_ownership: HashMap::new(),
-        writable_borrow_sources: HashSet::new(),
-        closure_values: HashMap::new(),
-        analyzed_closures: HashSet::new(),
-        prepared_closure_evaluations: HashSet::new(),
-        cleanup_owner: None,
-        cleanup_analysis: cleanup::Analysis::default(),
-        cleanup_yield_regions: Vec::new(),
-    };
-    checker.infer_retained_callables(program);
-    let mut top_level_scopes = Scopes::new();
-    let mut top_level_falls_through = true;
-    for item in &program.items {
-        if matches!(selection, BodySelection::Traits) && !matches!(item, Item::Trait(_)) {
-            continue;
-        }
-        if matches!(selection, BodySelection::Executable) && matches!(item, Item::Trait(_)) {
-            continue;
-        }
-        if declaration.is_some_and(|selected| match item {
-            Item::Function(function) => function.span != selected,
-            // Composed methods retain authored source identities. Select them
-            // from the class members below, not from the class's source range.
-            Item::Class(_) | Item::Trait(_) => false,
-            _ => true,
-        }) {
-            continue;
-        }
-        match item {
-            Item::Function(function) => checker.check_function(function, None),
-            Item::Class(_) | Item::Trait(_) => {
-                let class = member_owner(item).unwrap();
-                for member in class.members {
-                    match member {
-                        ClassMember::Property(property) if declaration.is_none() => {
-                            if let Some(initializer) = &property.initializer {
-                                let cleanup_context = checker.cleanup_begin_callable(property.span);
-                                let previous_receiver =
-                                    checker.receiver_class.replace(class.name.clone());
-                                let mut scopes = Scopes::new();
-                                let retained_value =
-                                    checker.prepare_retained_value(initializer, &mut scopes);
-                                let function_storage_valid =
-                                    retained_value.as_ref().is_none_or(|value| {
-                                        if property.is_static {
-                                            checker.reject_deferred_function_storage(
-                                                value,
-                                                initializer.span(),
-                                                "static property storage",
-                                                "Static Function-Value Storage Is Not Yet Available",
-                                            )
-                                        } else if matches!(
-                                            ungroup_expr(initializer),
-                                            Expr::Closure(closure)
-                                                if closure.captures.as_ref().is_some_and(|clause| !clause.captures.is_empty())
-                                        ) {
-                                            let diagnostic = Diagnostic::new(
-                                                "E0658",
-                                                "instance property initializer cannot capture values",
-                                                initializer.span(),
-                                            )
-                                            .with_title(
-                                                "Capturing Property Initializer Is Not Allowed",
-                                            )
-                                            .with_help(
-                                                "use a no-capture closure initializer or move a fully owned closure into the property during construction",
-                                            );
-                                            checker.diagnostics.push(
-                                                checker.with_function_value_cause(
-                                                    diagnostic,
-                                                    value,
-                                                ),
-                                            );
-                                            false
-                                        } else {
-                                            checker.validate_owned_function_storage(
-                                                value,
-                                                initializer.span(),
-                                                "an instance property",
-                                            )
-                                        }
-                                    });
-                                if type_ref_is_move_type_with_nominals(
-                                    &property.ty,
-                                    &checker.classes,
-                                    &checker.move_nominal_names,
-                                    Some(class.name.as_str()),
-                                ) || type_ref_has_ownership_parameter(
-                                    &property.ty,
-                                    class.type_params,
-                                ) {
-                                    checker.reject_borrowed_result(
-                                        initializer,
-                                        &scopes,
-                                        "borrowed result cannot initialize an owning property",
-                                        "initialize the property with an independently owned value",
-                                    );
-                                }
-                                checker.use_expr(
-                                    initializer,
-                                    &mut scopes,
-                                    if function_storage_valid {
-                                        UseMode::Give
-                                    } else {
-                                        UseMode::Read
-                                    },
-                                );
-                                // Stored initialization transfers only its result;
-                                // argument and receiver temporaries still expire here.
-                                checker.cleanup_take_expr(initializer, &mut scopes);
-                                let mut flow = Flow::fallthrough();
-                                checker.cleanup_end_callable(
-                                    cleanup_context,
-                                    &mut scopes,
-                                    &mut flow,
-                                    property.span,
-                                );
-                                checker.receiver_class = previous_receiver;
-                            }
-                        }
-                        ClassMember::Constant(_)
-                        | ClassMember::Uses(_)
-                        | ClassMember::Property(_)
-                        | ClassMember::Method(_) => {}
-                    }
-                    for callable in crate::property_hooks::member_callables(member, class.context) {
-                        if declaration.is_none_or(|selected| callable.span == selected) {
-                            checker.check_function(&callable, Some(class.name.as_str()));
-                        }
-                    }
-                }
-            }
-            Item::Enum(_)
-            | Item::Interface(_)
-            | Item::Constant(_)
-            | Item::ExternBlock(_)
-            | Item::ForeignAggregate(_) => {}
-            Item::Statement(statement) => {
-                if top_level_falls_through {
-                    top_level_falls_through = checker
-                        .check_statement(statement, &mut top_level_scopes, false)
-                        .falls_through;
-                }
-            }
-        }
-    }
-    OwnershipAnalysis {
-        diagnostics: checker.diagnostics,
-        closures: checker.closure_ownership,
-        binding_ownership: checker.binding_ownership,
-        writable_borrow_sources: checker.writable_borrow_sources,
-        return_borrows: checker
-            .return_borrows
-            .into_iter()
-            .filter_map(|(span, borrow)| borrow.map(|borrow| (span, borrow)))
-            .collect(),
-        retained_callables: checker.retained.callables,
-        cleanup: checker.cleanup_analysis,
-        writeback_constraints: checker.writeback.constraints,
     }
 }
 
@@ -2704,7 +2619,7 @@ fn infer_return_borrows_with_bindings(
     graph: &crate::control_flow::ControlFlowGraph,
 ) -> ReturnBorrowInference {
     use crate::control_flow::NodeAction;
-    let mut entry = HashMap::new();
+    let mut entry = HashMap::default();
     for index in borrowed_parameters {
         let parameter = &function.params[index];
         if let Some(id) = bindings.declaration_by_span.get(&parameter.span) {
@@ -3094,7 +3009,7 @@ pub(crate) fn function_return_borrow_with_calls(
         function.body.as_block()?,
         function,
         &mut resolve_source,
-        &HashSet::new(),
+        &HashSet::default(),
         &mut borrow,
     )
     .is_some()
@@ -3794,6 +3709,114 @@ struct Checker<'a> {
     cleanup_yield_regions: Vec<(Span, usize)>,
 }
 
+impl<'a> Checker<'a> {
+    fn new(context: &OwnershipAnalysisContext<'a>, tables: Tables) -> Self {
+        Self {
+            classes: tables.classes,
+            receiver_type_params: tables.receiver_type_params,
+            signatures: tables.signatures,
+            constructors: tables.constructors,
+            methods: tables.methods,
+            enum_cases: tables.enum_cases,
+            properties: tables.properties,
+            static_properties: tables.static_properties,
+            inferred_move_returns: tables.inferred_move_returns,
+            return_borrows: tables.return_borrows,
+            move_enum_names: tables.move_enum_names,
+            move_nominal_names: tables.move_nominal_names,
+            retained: tables.retained,
+            writeback: tables.writeback,
+            specialized_return_borrows: context.specialized_return_borrows,
+            resolved_types: context.resolved_types,
+            interface_conversion_types: context.interface_conversion_types,
+            given_preludes: context.given_preludes,
+            checked_effect_sites: context.checked_effect_sites,
+            catch_error_types: context.catch_error_types,
+            catch_coverage: context.catch_coverage,
+            flow_facts: context.flow_facts,
+            binding_resolution: context.binding_resolution,
+            closures: context.closures,
+            callable_value_calls: context.callable_value_calls,
+            callback_capture_targets: context.callback_capture_targets,
+            callback_value_targets: context.callback_value_targets,
+            assertion_callable_invocations: context.assertion_callable_invocations,
+            list_algorithm_calls: context.list_algorithm_calls,
+            call_targets: context.call_targets,
+            property_accessor_calls: context.property_accessor_calls,
+            property_writes: context.property_writes,
+            matches: context.matches,
+            enum_semantics: context.enum_semantics,
+            enum_case_constructions: context.enum_case_constructions,
+            composition: context.composition,
+            generic_call_specializations: context.generic_call_specializations,
+            exception_scopes: Vec::new(),
+            receiver_class: None,
+            receiver_writable: false,
+            current_type_params: Vec::new(),
+            current_return_borrow: None,
+            active_assignment_writes: HashSet::default(),
+            active_assignment_targets: HashSet::default(),
+            storing_index: None,
+            active_borrows: Vec::new(),
+            unsafe_pins: Vec::new(),
+            when_result_modes: Vec::new(),
+            conditional_borrow_sources: HashMap::default(),
+            next_binding_id: 0,
+            diagnostics: Vec::new(),
+            closure_ownership: HashMap::default(),
+            binding_ownership: HashMap::default(),
+            writable_borrow_sources: HashSet::default(),
+            closure_values: HashMap::default(),
+            analyzed_closures: HashSet::default(),
+            prepared_closure_evaluations: HashSet::default(),
+            cleanup_owner: None,
+            cleanup_analysis: cleanup::Analysis::default(),
+            cleanup_yield_regions: Vec::new(),
+        }
+    }
+
+    fn into_tables(self) -> Tables {
+        Tables {
+            classes: self.classes,
+            receiver_type_params: self.receiver_type_params,
+            signatures: self.signatures,
+            constructors: self.constructors,
+            methods: self.methods,
+            enum_cases: self.enum_cases,
+            properties: self.properties,
+            static_properties: self.static_properties,
+            inferred_move_returns: self.inferred_move_returns,
+            return_borrows: self.return_borrows,
+            move_enum_names: self.move_enum_names,
+            move_nominal_names: self.move_nominal_names,
+            retained: self.retained,
+            writeback: self.writeback,
+        }
+    }
+
+    /// The program's analysis, and the tables its settled summaries live in.
+    fn into_analysis(mut self) -> (OwnershipAnalysis, Tables) {
+        self.retained.expression_values.clear();
+        self.retained.failed_storage_calls.clear();
+        self.retained.findings.clear();
+        let analysis = OwnershipAnalysis {
+            diagnostics: std::mem::take(&mut self.diagnostics),
+            closures: std::mem::take(&mut self.closure_ownership),
+            binding_ownership: std::mem::take(&mut self.binding_ownership),
+            writable_borrow_sources: std::mem::take(&mut self.writable_borrow_sources),
+            return_borrows: self
+                .return_borrows
+                .iter()
+                .filter_map(|(span, borrow)| borrow.map(|borrow| (*span, borrow)))
+                .collect(),
+            retained_callables: self.retained.callables.values(),
+            cleanup: std::mem::take(&mut self.cleanup_analysis),
+            writeback_constraints: std::mem::take(&mut self.writeback.constraints),
+        };
+        (analysis, self.into_tables())
+    }
+}
+
 impl Checker<'_> {
     fn next_binding_id(&mut self) -> OwnershipSlotId {
         let id = OwnershipSlotId(self.next_binding_id);
@@ -3928,11 +3951,11 @@ impl Checker<'_> {
             let values = transferred.cloned().unwrap_or_else(|| {
                 self.cleanup_owner
                     .map(|owner| {
-                        HashSet::from([self.cleanup_analysis.acquire(
+                        HashSet::from_iter([self.cleanup_analysis.acquire(
                             owner,
                             cleanup::Source::Expression(span),
                             effect.clone(),
-                            HashSet::new(),
+                            HashSet::default(),
                         )])
                     })
                     .unwrap_or_default()
@@ -4243,7 +4266,7 @@ impl Checker<'_> {
             self.checked_effect_sites,
             self.catch_error_types,
             self.catch_coverage,
-            &HashSet::new(),
+            &HashSet::default(),
         );
         let parameters = return_borrow_parameters(function.params.iter().map(|parameter| {
             let symbolic =
@@ -5561,7 +5584,7 @@ impl Checker<'_> {
                         continue;
                     }
                     let mut caught_states = Vec::new();
-                    let mut caught_values = HashSet::new();
+                    let mut caught_values = HashSet::default();
                     let mut remaining = Vec::new();
                     for exit in unmatched_exits {
                         let coverage = crate::checked_effects::catch_coverage(
@@ -6423,7 +6446,7 @@ impl Checker<'_> {
             self.closure_values.remove(&closure_id);
             return;
         }
-        let mut cleanup_contents = HashSet::new();
+        let mut cleanup_contents = HashSet::default();
         for source in move_sources {
             cleanup_contents.extend(scopes.1.take(&cleanup::Slot::Binding(source)));
             if let Some(binding) = scopes.get_mut_by_canonical(source) {
@@ -6441,7 +6464,7 @@ impl Checker<'_> {
             );
             scopes.1.put(
                 cleanup::Slot::Temporary(closure.span),
-                HashSet::from([value]),
+                HashSet::from_iter([value]),
                 scopes.lexical_depth(),
             );
         }
@@ -7295,7 +7318,7 @@ impl Checker<'_> {
         {
             return;
         }
-        let mut contents = HashSet::new();
+        let mut contents = HashSet::default();
         match expr {
             Expr::Array { elements, .. } => {
                 for element in elements {
@@ -7336,7 +7359,7 @@ impl Checker<'_> {
                             owner,
                             element,
                             element_type,
-                            HashSet::new(),
+                            HashSet::default(),
                         ));
                     } else {
                         self.cleanup_analysis
@@ -7366,7 +7389,7 @@ impl Checker<'_> {
         );
         scopes
             .1
-            .put(target, HashSet::from([value]), scopes.lexical_depth());
+            .put(target, HashSet::from_iter([value]), scopes.lexical_depth());
     }
 
     fn use_binding(&mut self, name: &str, span: Span, scopes: &mut Scopes, mode: UseMode) {
@@ -8405,7 +8428,7 @@ impl Checker<'_> {
             let mut selected = remaining.clone();
             let scrutinee_slot = cleanup::Slot::Temporary(scrutinee.span());
             let original_scrutinee = selected.1.values(&scrutinee_slot);
-            let mut payloads = HashMap::new();
+            let mut payloads = HashMap::default();
             if arm_info.is_some_and(|info| {
                 matches!(info.pattern, crate::semantics::ResolvedMatchPattern::Null)
             }) {
@@ -8428,13 +8451,13 @@ impl Checker<'_> {
                 ) {
                     let cases = match &arm_info.pattern {
                         crate::semantics::ResolvedMatchPattern::EnumCase { case_id, .. } => {
-                            HashSet::from([*case_id])
+                            HashSet::from_iter([*case_id])
                         }
                         crate::semantics::ResolvedMatchPattern::Default => remaining_cases.clone(),
-                        crate::semantics::ResolvedMatchPattern::Null => HashSet::new(),
+                        crate::semantics::ResolvedMatchPattern::Null => HashSet::default(),
                         _ => remaining_cases.clone(),
                     };
-                    let mut residual = HashSet::new();
+                    let mut residual = HashSet::default();
                     for case in definition.cases.iter().filter(|case| {
                         cases.contains(&crate::enums::EnumCaseSource {
                             declaration: definition.source_type.id,
@@ -8457,7 +8480,7 @@ impl Checker<'_> {
                                     field,
                                 },
                                 payload.ty.clone(),
-                                HashSet::new(),
+                                HashSet::default(),
                             );
                             residual.insert(value);
                             payloads.insert((source_case, field), value);
@@ -8576,7 +8599,7 @@ impl Checker<'_> {
                                     ty.clone(),
                                     contents,
                                 );
-                                transferred = Some(HashSet::from([value]));
+                                transferred = Some(HashSet::from_iter([value]));
                             }
                         }
                         _ => {}
@@ -9255,7 +9278,7 @@ impl Checker<'_> {
                 if let (Some(case), Some(field)) = (enum_case, param_index) {
                     let result = enum_result.get_or_insert_with(|| {
                         let mut value = retained::iterator_value(Vec::new());
-                        value.enum_payloads = Some(HashMap::new());
+                        value.enum_payloads = Some(HashMap::default());
                         value
                     });
                     result
@@ -11097,10 +11120,12 @@ impl Checker<'_> {
                     },
                 ));
                 let contents = match &plan.result_type {
-                    ResolvedType::List(element) => {
-                        self.cleanup_acquire_value(element_source, *element.clone(), HashSet::new())
-                    }
-                    _ => HashSet::new(),
+                    ResolvedType::List(element) => self.cleanup_acquire_value(
+                        element_source,
+                        *element.clone(),
+                        HashSet::default(),
+                    ),
+                    _ => HashSet::default(),
                 };
                 self.cleanup_acquire_value(
                     cleanup::Source::Expression(span),
@@ -11215,7 +11240,7 @@ impl Checker<'_> {
                             key,
                         },
                         ty,
-                        HashSet::new(),
+                        HashSet::default(),
                     );
                     self.cleanup_release(span, values, cleanup::Cause::Replacement);
                 }
@@ -11236,7 +11261,7 @@ impl Checker<'_> {
                         key: false,
                     },
                     ty,
-                    HashSet::new(),
+                    HashSet::default(),
                 );
                 scopes.1.put(
                     cleanup::Slot::Temporary(span),
@@ -11991,7 +12016,7 @@ pub(crate) fn type_ref_is_move_type(
     classes: &HashSet<String>,
     receiver_class: Option<&str>,
 ) -> bool {
-    type_ref_is_move_type_with_nominals(ty, classes, &HashSet::new(), receiver_class)
+    type_ref_is_move_type_with_nominals(ty, classes, &HashSet::default(), receiver_class)
 }
 
 fn type_ref_is_move_type_with_nominals(

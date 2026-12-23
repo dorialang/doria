@@ -1,9 +1,25 @@
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use crate::source::Span;
 use crate::types::ResolvedType;
 
-pub type EffectSiteMap = HashMap<Span, Vec<ResolvedType>>;
+/// Ordered by source position, so a statement's effects are one range.
+pub type EffectSiteMap = std::collections::BTreeMap<Span, Vec<ResolvedType>>;
+
+pub(crate) fn effect_sites_within(
+    sites: &EffectSiteMap,
+    outer: Span,
+) -> impl Iterator<Item = (&Span, &Vec<ResolvedType>)> {
+    let first = Span {
+        end: outer.start,
+        expansion: Default::default(),
+        ..outer
+    };
+    sites
+        .range(first..)
+        .take_while(move |(span, _)| span.source == outer.source && span.start <= outer.end)
+        .filter(move |(span, _)| outer.contains(**span))
+}
 pub type CatchTypeMap = HashMap<Span, ResolvedType>;
 
 /// Checked nominal coverage of a protected effect by a particular catch.

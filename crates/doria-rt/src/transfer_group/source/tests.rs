@@ -377,13 +377,13 @@ fn failed_route_staging_and_capacity_leave_original_binding_and_source_intact() 
 struct Getter {
     source: *const c_void,
     expected_home: *const DrInterfaceCarrierV1,
-    expected_frame: *const DrStackFrameV2,
+    expected_frame: *const DrStackFrameV3,
     calls: usize,
     error: Option<OwnedIoError>,
 }
 
 unsafe extern "C" fn resolve(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     receiver: *const DrInterfaceCarrierV1,
     source: *mut *const c_void,
     context: *mut DrAdapterContextV1,
@@ -407,7 +407,7 @@ unsafe extern "C" fn resolve(
     })
 }
 
-unsafe extern "C" fn drop_error(_: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(_: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         let counter = Box::from_raw(object.cast::<Rc<Cell<usize>>>());
         counter.set(counter.get() + 1);
@@ -459,7 +459,7 @@ fn native_resolution_uses_original_receiver_home_fresh_getter_and_original_error
         assert_eq!((*getter.as_ptr()).calls, 0);
         // All-zero frames are valid ABI records. Resolution must forward each
         // call's current home, not save the frame from the first getter.
-        let frames: [DrStackFrameV2; 2] = core::mem::zeroed();
+        let frames: [DrStackFrameV3; 2] = core::mem::zeroed();
         (*getter.as_ptr()).expected_frame = ptr::from_ref(&frames[0]);
         let ((a, b), allocations) = crate::probe_runtime_allocations(|| {
             let a = binding.resolve(ptr::from_ref(&frames[0]), None).unwrap();

@@ -650,13 +650,10 @@ impl Checker<'_> {
                         .any(|other| other.root_key == loan.root_key)
                 })
         };
-        for (name, binding) in scopes.0.iter().flatten() {
-            let Some(binding) = binding
-                .as_ref()
-                .filter(|binding| binding.is_iterated() && is_region_binding(binding))
-            else {
+        for (name, binding) in scopes.0.iter().flat_map(|scope| scope.iter()) {
+            if !binding.is_iterated() || !is_region_binding(binding) {
                 continue;
-            };
+            }
             if places
                 .iter()
                 .any(|place| is_place_owner(name, binding, place))
@@ -724,8 +721,8 @@ impl Checker<'_> {
         if !parameters.contains(&(Some(id), false)) {
             return None;
         }
-        scopes.0.iter().rev().flatten().find_map(|(name, binding)| {
-            let binding = binding.as_ref()?;
+        let mut bindings = scopes.0.iter().rev().flat_map(|scope| scope.iter());
+        bindings.find_map(|(name, binding)| {
             (binding.canonical_id == Some(id)).then(|| BorrowPlace {
                 owner: binding_identity_key(binding.id, name),
                 ..loan.root_key.clone()
@@ -953,7 +950,7 @@ impl Checker<'_> {
                 identity: caller.identity(identity),
                 sources: sources.clone(),
             };
-            let info = self.retained.callables.entry(declaration).or_default();
+            let info = self.retained.callables.update(declaration);
             append_stores(&mut info.stored_sources, [store.clone()]);
             append_stores(&mut info.exceptional_stored_sources, [store]);
         }
@@ -1092,7 +1089,7 @@ impl Checker<'_> {
             return;
         };
         let stores = self.stored_sources(scopes);
-        let info = self.retained.callables.entry(declaration).or_default();
+        let info = self.retained.callables.update(declaration);
         append_stores(&mut info.exceptional_stored_sources, stores);
     }
 
@@ -1275,7 +1272,7 @@ impl Checker<'_> {
         for scopes in &failures {
             append_stores(&mut exceptional, self.stored_sources(scopes));
         }
-        let info = self.retained.callables.entry(declaration).or_default();
+        let info = self.retained.callables.update(declaration);
         info.removals = removals;
         info.exceptional_removals = definite_removals(failures.iter());
         append_stores(&mut info.stored_sources, normal);
@@ -1284,7 +1281,7 @@ impl Checker<'_> {
 
     fn stored_sources(&mut self, scopes: &Scopes) -> Vec<Store> {
         let mut stores = Vec::new();
-        for binding in scopes.0.iter().flat_map(|scope| scope.values()).flatten() {
+        for binding in scopes.0.iter().flat_map(|scope| scope.bindings()) {
             if !matches!(binding.state, State::Borrowed | State::BorrowedOrOwned) {
                 continue;
             }
@@ -1822,22 +1819,18 @@ fn is_region_binding(binding: &Binding) -> bool {
 }
 
 fn storage_binding<'a>(scopes: &'a mut Scopes, place: &BorrowPlace) -> Option<&'a mut Binding> {
-    scopes.0.iter_mut().rev().find_map(|scope| {
-        scope.iter_mut().find_map(|(name, binding)| {
-            binding
-                .as_mut()
-                .filter(|binding| is_place_owner(name, binding, place))
-        })
-    })
+    scopes
+        .0
+        .iter_mut()
+        .rev()
+        .find_map(|scope| scope.find_mut(|name, binding| is_place_owner(name, binding, place)))
 }
 
 fn place_binding<'a>(scopes: &'a Scopes, place: &BorrowPlace) -> Option<&'a Binding> {
     scopes.0.iter().rev().find_map(|scope| {
-        scope.iter().find_map(|(name, binding)| {
-            binding
-                .as_ref()
-                .filter(|binding| is_place_owner(name, binding, place))
-        })
+        scope
+            .iter()
+            .find_map(|(name, binding)| is_place_owner(name, binding, place).then_some(binding))
     })
 }
 
@@ -1877,12 +1870,12 @@ mod tests {
         let right_key = (case(1), 0);
         let sibling_key = (case(0), 1);
         let mut left = retained::iterator_value(vec![loan(1), loan(2)]);
-        left.enum_payloads = Some(HashMap::from([
+        left.enum_payloads = Some(HashMap::from_iter([
             (left_key, retained::iterator_value(vec![loan(1)])),
             (sibling_key, retained::iterator_value(vec![loan(2)])),
         ]));
         let mut right = retained::iterator_value(vec![loan(3), loan(4)]);
-        right.enum_payloads = Some(HashMap::from([
+        right.enum_payloads = Some(HashMap::from_iter([
             (left_key, retained::iterator_value(vec![loan(3)])),
             (right_key, retained::iterator_value(vec![loan(4)])),
         ]));
@@ -1930,11 +1923,11 @@ mod tests {
         let loans = vec![last_use, loan(2)];
         let mut value = retained::iterator_value(loans.clone());
         let mut nested = retained::iterator_value(loans.clone());
-        nested.enum_payloads = Some(HashMap::from([(
+        nested.enum_payloads = Some(HashMap::from_iter([(
             (case, 0),
             retained::iterator_value(loans),
         )]));
-        value.enum_payloads = Some(HashMap::from([((case, 0), nested)]));
+        value.enum_payloads = Some(HashMap::from_iter([((case, 0), nested)]));
         value.retain_cleanup_loans();
 
         let outer = value.project_enum_payload(case, 0, None).unwrap();

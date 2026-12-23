@@ -1,0 +1,86 @@
+class Note
+{
+    static writable string $latest = "at first";
+    static writable ?string $previous = null;
+
+    function __construct(writable string $text) {}
+
+    static function replaceLatest(string $text): string
+    {
+        Note::previous = Note::latest . "?";
+        Note::latest = $text . "!";
+        return "at";
+    }
+
+    static function replaceThenMark(string $text): string
+    {
+        Note::latest = "";
+        return $text . "!";
+    }
+
+    static function countReplaced(string $text): int
+    {
+        Note::latest = $text . Note::latest;
+        return 3;
+    }
+}
+
+function label(int $value): string
+{
+    return "label {$value}";
+}
+
+function main(): void
+{
+    // Each line reads a static that a later operand of the same operation
+    // replaces. The operation uses the text from before.
+    echo String::contains(Note::latest, Note::replaceLatest(label(1))) . "\n";
+    echo String::startsWith(Note::latest, Note::replaceLatest(label(2))) . "\n";
+    echo String::replace(Note::latest, "label", Note::replaceLatest(label(3))) . "\n";
+    echo String::slice(Note::latest, Note::countReplaced(label(4))) . "\n";
+    echo String::repeat(Note::latest, Note::countReplaced(label(5))) . "\n";
+    echo String::padStart(Note::latest, 40, Note::replaceLatest(label(6))) . "\n";
+    echo (Note::latest == Note::replaceLatest(label(7))) . "\n";
+    echo (Note::latest < Note::replaceLatest(label(8))) . "\n";
+    echo Note::latest . Note::replaceLatest(label(9)) . Note::latest . "\n";
+    echo Note::latest . "[" . Note::replaceLatest(label(10)) . "]" . Note::latest . "\n";
+    echo "{Note::latest} {Note::replaceLatest(label(11))} {Note::latest}\n";
+    echo sprintf("%s %s %s", Note::latest, Note::replaceLatest(label(12)), Note::latest) . "\n";
+    echo (Note::previous ?? "none") . " " . (Note::previous == Note::latest) . "\n";
+
+    // Both operands have one length, so the second can take the storage of the
+    // first if that was released too early.
+    Note::latest = label(20) . "!";
+    echo (Note::latest == Note::replaceThenMark(label(21))) . "\n";
+
+    // One string in several operands, and assigned from itself.
+    let writable $text = label(13);
+    $text = $text . $text;
+    $text = String::replace($text, $text, $text) . $text;
+    $text = String::trim($text);
+    echo String::contains($text, $text) . " " . ($text == $text) . " " . $text . "\n";
+    let writable $note = new Note($text);
+    $note->text = $note->text . " " . $note->text;
+    echo String::indexOf($note->text, $text) ?? 0;
+    echo " " . String::countOccurrences($note->text, "label") . "\n";
+
+    // Text written in the program can be stored, returned and replaced.
+    writable List<string> $lines = [];
+    for (let writable $index = 0; $index < 3; $index++) {
+        let writable $line = "line";
+        if ($index == 1) {
+            $line = $line . " {$index}";
+        }
+        $lines->add($line);
+        $line = "";
+        $lines->add($line);
+    }
+    echo String::join(",", $lines) . "\n";
+    echo sprintf("%s", $text) . sprintf("plain") . sprintf("%s-%5s|%d", "a", "b", 3) . sprintf("") . "\n";
+    echo (Int::parse("12") ?? 0) . " " . (Int::parse($text) ?? 0) . "\n";
+
+    ?string $maybe = label(14);
+    if ($maybe != null) {
+        echo String::startsWith($maybe, "label") . " " . ($maybe == "label 14") . " " . $maybe . "\n";
+    }
+}

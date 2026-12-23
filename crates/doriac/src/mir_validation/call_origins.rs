@@ -50,7 +50,7 @@ mod scheduling_tests {
             .projected(Projection::Element(None))
             .projected(Projection::Element(None));
         let mut values = LocalValues::new(1);
-        values[0].owners = HashSet::from([root.clone(), nested.clone()]);
+        values[0].owners = HashSet::from_iter([root.clone(), nested.clone()]);
         let shared = values.clone();
 
         // An ordinary join of a value with itself changes nothing.
@@ -58,7 +58,7 @@ mod scheduling_tests {
         // Across a back edge the longer owner widens against the shorter one,
         // exactly as it does when the two copies do not share the value.
         let mut expected = Value {
-            owners: HashSet::from([root, nested]),
+            owners: HashSet::from_iter([root, nested]),
             ..Value::default()
         };
         let incoming = expected.clone();
@@ -114,20 +114,20 @@ mod scheduling_tests {
             ] {
                 let mut flow = Flow {
                     values: vec![Value::owner(source)].into(),
-                    fields: HashMap::new(),
-                    selected: HashSet::new(),
-                    writes: HashMap::new(),
+                    fields: HashMap::default().into(),
+                    selected: HashSet::default().into(),
+                    writes: HashMap::default().into(),
                 };
                 let mut result = proof.aggregate_value(0, site, &mut flow, &value).unwrap();
                 let owner = Owner::new(Root::Temporary(0, site));
                 assert!(result.owners.contains(&owner));
                 let projection = Projection::Payload(case, 0);
                 let field = flow.field(&owner.projected(projection.clone())).unwrap();
-                assert_eq!(field.owners, HashSet::from([Owner::new(source)]));
+                assert_eq!(field.owners, HashSet::from_iter([Owner::new(source)]));
                 let destination = Owner::new(Root::Local(0, Some(mir::LocalId(1))));
                 flow.rehome(&mut result, destination.clone());
                 let field = flow.field(&destination.projected(projection)).unwrap();
-                assert_eq!(field.owners, HashSet::from([Owner::new(source)]));
+                assert_eq!(field.owners, HashSet::from_iter([Owner::new(source)]));
                 let selection = Selection {
                     request: Root::Request(program.selected_entry.unwrap(), mir::LocalId(2)),
                     storage: field.owners.into_iter().next().unwrap(),
@@ -138,7 +138,7 @@ mod scheduling_tests {
         }
     }
 
-    fn solve(program: &mir::Program, exhaustive: bool) -> (Proof<'_>, usize) {
+    pub(super) fn solve(program: &mir::Program, exhaustive: bool) -> (Proof<'_>, usize) {
         let function = program.selected_entry.unwrap();
         assert!(program.functions[function.0].params.is_empty());
         let mut proof = Proof::new(program, Purpose::Writeback).unwrap();
@@ -305,9 +305,9 @@ function main(): void {
         };
         let flow = Flow {
             values: LocalValues::new(0),
-            fields: HashMap::new(),
-            selected: HashSet::new(),
-            writes: HashMap::new(),
+            fields: HashMap::default().into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
         };
         // The creator executes the callback across a component boundary, and
         // the callback re-entering itself folds into the definition proof.
@@ -391,7 +391,7 @@ mod join_tests {
         let facts = [
             Value::owner(owner.root),
             Value {
-                closures: HashSet::from([Closure {
+                closures: HashSet::from_iter([Closure {
                     creator: 0,
                     descriptor: mir::ClosureDescriptorId(0),
                     home: owner,
@@ -399,15 +399,15 @@ mod join_tests {
                 ..Value::default()
             },
             Value {
-                homes: HashSet::from([None]),
+                homes: HashSet::from_iter([None]),
                 ..Value::default()
             },
             Value {
-                types: HashSet::from([None]),
+                types: HashSet::from_iter([None]),
                 ..Value::default()
             },
             Value {
-                boxed_homes: HashSet::from([None]),
+                boxed_homes: HashSet::from_iter([None]),
                 ..Value::default()
             },
             Value {
@@ -433,13 +433,13 @@ mod join_tests {
     #[test]
     fn storage_joins_report_new_slots_even_before_their_value_is_known() {
         let owner = Owner::new(Root::Local(0, Some(mir::LocalId(0))));
-        let incoming = HashMap::from([(owner.clone(), Value::default())]);
+        let incoming = HashMap::from_iter([(owner.clone(), Value::default())]);
         for join in [join_fields, join_writes] {
-            let mut fields = HashMap::new();
+            let mut fields = HashMap::default();
             assert!(join(&mut fields, &incoming));
             assert!(!join(&mut fields, &incoming));
             assert_eq!(fields, incoming);
-            let known = HashMap::from([(owner.clone(), Value::owner(owner.root))]);
+            let known = HashMap::from_iter([(owner.clone(), Value::owner(owner.root))]);
             assert!(join(&mut fields, &known));
             assert!(!join(&mut fields, &known));
             assert_eq!(fields, known);
@@ -460,22 +460,22 @@ mod join_tests {
         let temporary = Owner::new(Root::Local(0, Some(mir::LocalId(1))));
         let home = root.project(callback);
         let stored = Value {
-            owners: HashSet::from([home.clone()]),
-            closures: HashSet::from([Closure {
+            owners: HashSet::from_iter([home.clone()]),
+            closures: HashSet::from_iter([Closure {
                 creator: 0,
                 descriptor: mir::ClosureDescriptorId(0),
                 home: home.clone(),
             }]),
-            homes: HashSet::from([None]),
-            types: HashSet::from([None]),
+            homes: HashSet::from_iter([None]),
+            types: HashSet::from_iter([None]),
             unknown_callable: true,
             ..Value::default()
         };
         let mut flow = Flow {
             values: vec![Value::owner(root.root)].into(),
-            fields: HashMap::from([(home, stored.clone())]),
-            selected: HashSet::new(),
-            writes: HashMap::new(),
+            fields: HashMap::from_iter([(home, stored.clone())]).into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
         };
         let wrap = |flow: &mut Flow| {
             let mut incoming = flow.clone();
@@ -521,16 +521,16 @@ mod join_tests {
         let child_summary = object.owners.iter().find(|owner| owner.opaque).unwrap();
         assert!(!flow.field(child_summary).unwrap().unknown_callable);
         flow.values.push(Value {
-            owners: HashSet::from([descendant.project(callback)]),
+            owners: HashSet::from_iter([descendant.project(callback)]),
             ..Value::default()
         });
         flow.values.push(Value {
-            owners: HashSet::from([descendant]),
+            owners: HashSet::from_iter([descendant]),
             ..Value::default()
         });
         flow.write(
             &Value {
-                owners: HashSet::from([summarized.clone()]),
+                owners: HashSet::from_iter([summarized.clone()]),
                 ..Value::default()
             },
             &Value {
@@ -541,7 +541,7 @@ mod join_tests {
         assert!(flow.values[1].unknown_contents);
         assert!(!flow.values[2].unknown_contents);
         let mut mixed = Value {
-            owners: HashSet::from([summarized.clone()]),
+            owners: HashSet::from_iter([summarized.clone()]),
             ..Value::default()
         }
         .mixed_payload();
@@ -578,7 +578,7 @@ mod join_tests {
                 path.opaque = opaque;
                 path.member = opaque.then_some(Projection::Key);
                 let mut value = Value {
-                    owners: HashSet::from([path.clone()]),
+                    owners: HashSet::from_iter([path.clone()]),
                     ..Value::default()
                 };
                 let mut grown = path;
@@ -587,7 +587,7 @@ mod join_tests {
                     let step = Projection::Element(None);
                     grown.fields.insert(position, step);
                     let incoming = Value {
-                        owners: HashSet::from([grown.clone()]),
+                        owners: HashSet::from_iter([grown.clone()]),
                         ..Value::default()
                     };
                     let changed = value.join_on_cycle(&incoming, true);
@@ -694,6 +694,309 @@ function main(): void {
         let output = crate::mir_interpreter::interpret(&program).unwrap();
         assert_eq!(output.exit_status, 0);
         assert_eq!(output.stdout, b"424242424242424242424242");
+    }
+}
+
+/// Guards behind the checks that reject malformed MIR first, and on the names
+/// one analysis gives another's storage.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    const KEEP: &str = r#"
+class Counter { writable int $value = 7; }
+function defer(writable Counter $owner): function writable(): void {
+    return function(): void with (writable $owner) { $owner->value++; };
+}
+function same(Counter $owner): Counter { return $owner; }
+function main(): void {
+    let writable $owner = new Counter();
+    echo same($owner)->value;
+    let writable $pending = defer($owner);
+    $pending();
+}
+"#;
+
+    fn program(source: &str) -> mir::Program {
+        crate::lower_source_to_mir("guard.doria", source).unwrap()
+    }
+
+    /// The proof of a whole program, before its final checks.
+    fn solved(program: &mir::Program) -> Proof<'_> {
+        scheduling_tests::solve(program, false).0
+    }
+
+    fn flow() -> Flow {
+        Flow {
+            values: LocalValues::new(0),
+            fields: HashMap::default().into(),
+            selected: HashSet::default().into(),
+            writes: HashMap::default().into(),
+        }
+    }
+
+    const SITE: Site = Site {
+        block: mir::BlockId(0),
+        statement: usize::MAX,
+        call: 0,
+    };
+
+    #[track_caller]
+    fn rejects<T>(answer: Result<T, BackendError>, message: &str) {
+        let Err(error) = answer else {
+            panic!("expected `{message}`");
+        };
+        assert!(error.message.contains(message), "{}", error.message);
+    }
+
+    #[test]
+    fn unbalanced_access_markers_are_rejected() {
+        let program = program("function main(): void {}");
+        let mut proof = solved(&program);
+        for marker in [
+            ClassLocalAccess::BeginConditional,
+            ClassLocalAccess::EndConditional,
+        ] {
+            let mut accesses = ClassLocalAccesses::default();
+            accesses.accesses.push(marker);
+            rejects(
+                proof.calls_in(0, SITE, &mut flow(), &accesses, false),
+                "conditional access markers are unbalanced",
+            );
+        }
+    }
+
+    #[test]
+    fn an_operand_and_a_receiver_need_an_evaluation_position() {
+        rejects(
+            value_site(
+                SITE,
+                &ClassLocalAccesses::default(),
+                &mir::Rvalue::NullableString(mir::NullableStringExpression::Null),
+            ),
+            "pending operand has no canonical evaluation position",
+        );
+        let program = program(KEEP);
+        let callee = program.selected_entry.unwrap();
+        let mut proof = solved(&program);
+        let argument = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match statement {
+                mir::Statement::AssignLocal { value, .. } if value_call_count(value) > 0 => {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let receiver = mir::NullableClassExpression::Null(crate::class_layout::ClassId(0));
+        let mut accesses = ClassLocalAccesses::default();
+        accesses.accesses.push(ClassLocalAccess::Call(
+            CallTarget::Direct {
+                function: callee,
+                parameter_offset: 1,
+            },
+            std::slice::from_ref(argument),
+        ));
+        accesses.method_receivers.push((0, callee, &receiver));
+        // The argument's own call comes first, and nothing recorded it.
+        rejects(
+            proof.calls_in(0, SITE, &mut flow(), &accesses, false),
+            "pending receiver call order is inconsistent",
+        );
+    }
+
+    #[test]
+    fn a_call_passes_no_more_than_its_callee_takes() {
+        let program = program("function next(): void {} function main(): void { next(); }");
+        let main = program.selected_entry.unwrap();
+        let next = program
+            .functions
+            .iter()
+            .find(|function| function.name == "next")
+            .unwrap()
+            .id;
+        let mut proof = solved(&program);
+        for callee in [main, next] {
+            rejects(
+                proof.context(0, SITE, callee, None, &[Value::default()], &flow()),
+                "pending proof call argument does not match its callee",
+            );
+        }
+        let closure = Closure {
+            creator: OWN,
+            descriptor: mir::ClosureDescriptorId(0),
+            home: Owner::new(Root::Group),
+        };
+        rejects(
+            proof.context(0, SITE, next, Some(closure), &[], &flow()),
+            "pending callback has no environment input",
+        );
+    }
+
+    #[test]
+    fn a_callback_needs_the_captures_its_environment_holds() {
+        let mut program = program(KEEP);
+        let (index, descriptor) = program
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(index, function)| Some((index, function.closure.as_ref()?.descriptor)))
+            .unwrap();
+        let closure = Closure {
+            creator: OWN,
+            descriptor,
+            home: Owner::new(Root::Group),
+        };
+        let bind = |program: &mir::Program| {
+            solved_context(program)
+                .bind_captures(
+                    0,
+                    mir::FunctionId(index),
+                    &closure,
+                    OWN,
+                    false,
+                    &mut HashMap::default(),
+                    &mut HashMap::default(),
+                )
+                .map(|_| ())
+        };
+        bind(&program).unwrap();
+        let metadata = program.functions[index].closure.as_mut().unwrap();
+        for (field, _) in &mut metadata.capture_locals {
+            field.0 += 100;
+        }
+        rejects(bind(&program), "pending capture field is missing");
+        program.functions[index].closure = None;
+        rejects(
+            bind(&program),
+            "pending callback lacks validated capture metadata",
+        );
+    }
+
+    /// A proof that has only started: nothing in `program` was read yet.
+    fn solved_context(program: &mir::Program) -> Proof<'_> {
+        let mut proof = Proof::new(program, Purpose::Writeback).unwrap();
+        proof.contexts.push(Context::new(
+            program.selected_entry.unwrap(),
+            None,
+            Kind::Root,
+            OWN,
+            0,
+            Vec::new(),
+        ));
+        proof
+    }
+
+    #[test]
+    fn a_call_reads_only_a_summary_whose_names_it_can_resolve() {
+        let program = program(KEEP);
+        let mut proof = solved(&program);
+        let mut outside = 0;
+        for record in 0..proof.records.len() {
+            if proof.records[record].summary.is_none() {
+                continue;
+            }
+            proof.instantiated(record).unwrap();
+            // Forget which caller storage the summary's entry names.
+            proof.records[record].sigma.clear();
+            proof.records[record].sigma_roots.clear();
+            proof.records[record].rebased.clear();
+            proof.records[record].exit = None;
+            if let Err(error) = proof.instantiated(record) {
+                assert!(error
+                    .message
+                    .contains("call summary names storage outside its entry"));
+                outside += 1;
+            }
+        }
+        assert!(outside > 0);
+        let environments = proof
+            .definitions
+            .iter()
+            .map(|((_, descriptor), definition)| (definition.closure.creator, *descriptor))
+            .chain(proof.contexts.iter().flat_map(|context| {
+                context
+                    .fields
+                    .values()
+                    .chain(&context.inputs)
+                    .chain([&context.returned])
+                    .flat_map(|value| &value.closures)
+                    .map(|closure| (closure.creator, closure.descriptor))
+            }))
+            .chain(
+                (0..proof.scopes.entries.len()).map(|scope| (scope, mir::ClosureDescriptorId(0))),
+            )
+            .collect::<Vec<_>>();
+        let errors = environments
+            .into_iter()
+            .filter_map(|(creator, descriptor)| proof.environment(0, creator, descriptor).err())
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("callback environment names storage outside its call")),
+            "{errors:?}"
+        );
+        proof.records[0].summary = None;
+        rejects(proof.instantiated(0), "call record has no summary");
+    }
+
+    #[test]
+    fn only_a_collection_has_elements_and_only_a_keyed_one_has_keys() {
+        let program = program(
+            r#"
+function main(): void {
+    writable List<int> $list = [1];
+    writable int $value = 7;
+    $value++;
+    $list->add($value);
+    echo $list->count;
+}
+"#,
+        );
+        let proof = solved(&program);
+        let function = &program.functions[program.selected_entry.unwrap().0];
+        let mut flow = flow();
+        flow.values = LocalValues::new(function.locals.len());
+        let mut lists = 0;
+        for local in &function.locals {
+            if matches!(local.ty, mir::Type::Collection(_)) {
+                lists += 1;
+                proof.collection_value(0, &flow, local.id).unwrap();
+                rejects(
+                    proof.collection_projection(0, &flow, local.id, Projection::Key),
+                    "collection has no key storage",
+                );
+            } else {
+                rejects(
+                    proof.collection_value(0, &flow, local.id),
+                    "indexed storage has no collection type",
+                );
+            }
+        }
+        assert!(lists > 0 && lists < function.locals.len());
+    }
+
+    #[test]
+    fn a_transfer_plan_needs_the_preparation_entries_of_its_streams() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/native/main_write_transfer_plan.doria"
+        ))
+        .unwrap();
+        let mut program = program(&source);
+        assert!(!preparation_entries(&program).unwrap().is_empty());
+        for table in &mut program.interface_vtables {
+            table.methods.clear();
+        }
+        rejects(
+            preparation_entries(&program),
+            "pending preparation vtable entry is missing",
+        );
     }
 }
 
@@ -940,11 +1243,11 @@ struct Value {
 impl Value {
     fn owner(root: Root) -> Self {
         Self {
-            owners: HashSet::from([Owner::new(root)]),
-            closures: HashSet::new(),
-            homes: HashSet::new(),
-            types: HashSet::new(),
-            boxed_homes: HashSet::new(),
+            owners: HashSet::from_iter([Owner::new(root)]),
+            closures: HashSet::default(),
+            homes: HashSet::default(),
+            types: HashSet::default(),
+            boxed_homes: HashSet::default(),
             unknown_callable: false,
             unknown_contents: false,
         }
@@ -1021,7 +1324,7 @@ impl Value {
     }
 
     fn rehome(&mut self, owner: Owner) {
-        self.owners = HashSet::from([owner.clone()]);
+        self.owners = HashSet::from_iter([owner.clone()]);
         self.closures = self
             .closures
             .iter()
@@ -1155,14 +1458,57 @@ impl std::ops::IndexMut<usize> for LocalValues {
     }
 }
 
+/// State that copies of a flow share until one of them changes it.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Shared<T>(std::rc::Rc<T>);
+
+impl<T> Shared<T> {
+    fn same(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(std::rc::Rc::new(value))
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+/// Joins two flows' storage. Without a back edge, joining storage with itself
+/// changes nothing.
+fn join_shared_storage(
+    destination: &mut Shared<HashMap<Owner, Value>>,
+    incoming: &Shared<HashMap<Owner, Value>>,
+    cyclic: bool,
+) -> bool {
+    if incoming.is_empty() || !cyclic && destination.same(incoming) {
+        return false;
+    }
+    join_storage(destination, incoming, cyclic)
+}
+
 // Function-local loan safety is checked before this call-context proof;
 // retain only the interprocedural origin facts here.
 #[derive(Clone, PartialEq, Eq)]
 struct Flow {
     values: LocalValues,
-    fields: HashMap<Owner, Value>,
-    selected: HashSet<Selection>,
-    writes: HashMap<Owner, Value>,
+    fields: Shared<HashMap<Owner, Value>>,
+    selected: Shared<HashSet<Selection>>,
+    writes: Shared<HashMap<Owner, Value>>,
 }
 
 impl Flow {
@@ -1178,16 +1524,19 @@ impl Flow {
 
     fn join(&mut self, incoming: Self, cyclic: bool) -> bool {
         let mut changed = self.values.join(&incoming.values, cyclic);
-        changed |= join_storage(&mut self.fields, &incoming.fields, cyclic);
-        changed |= join_storage(&mut self.writes, &incoming.writes, cyclic);
+        changed |= join_shared_storage(&mut self.fields, &incoming.fields, cyclic);
+        changed |= join_shared_storage(&mut self.writes, &incoming.writes, cyclic);
+        if incoming.selected.is_empty() || self.selected.same(&incoming.selected) {
+            return changed;
+        }
         let before = self.selected.len();
-        self.selected.extend(incoming.selected);
+        self.selected.extend(incoming.selected.iter().cloned());
         changed | (self.selected.len() != before)
     }
 
     fn field(&self, selected: &Owner) -> Option<Value> {
         let mut value = None::<Value>;
-        for (field, stored) in &self.fields {
+        for (field, stored) in self.fields.iter() {
             if field.storage_overlaps(selected) {
                 value.get_or_insert_with(Value::default).join(stored);
             }
@@ -1205,7 +1554,7 @@ impl Flow {
         destination: Owner,
     ) -> bool {
         let sources = value.owners.clone();
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         for (owner, field) in existing.iter() {
             for source in &sources {
                 if owner.root == source.root && owner.fields.starts_with(&source.fields) {
@@ -1381,7 +1730,7 @@ impl Scopes {
     fn new() -> Self {
         let mut scopes = Self {
             entries: Vec::new(),
-            ids: HashMap::new(),
+            ids: HashMap::default(),
         };
         scopes.intern(Scope::Own);
         scopes
@@ -1463,15 +1812,15 @@ impl Context {
             root,
             dirty: true,
             inputs,
-            captures: HashMap::new(),
-            fields: HashMap::new(),
-            selected: HashSet::new(),
+            captures: HashMap::default(),
+            fields: HashMap::default(),
+            selected: HashSet::default(),
             entry: None,
             returned: Value::default(),
             normal_return: false,
-            outgoing: HashSet::new(),
-            outgoing_fields: HashMap::new(),
-            outgoing_values: HashMap::new(),
+            outgoing: HashSet::default(),
+            outgoing_fields: HashMap::default(),
+            outgoing_values: HashMap::default(),
             version: 0,
         }
     }
@@ -1568,9 +1917,12 @@ struct Canonical {
 
 /// Renames the scopes and storage roots of proof facts between namings.
 trait Rename {
-    fn scope(&mut self, scope: usize) -> Option<usize>;
+    /// Why a name has no counterpart; `Infallible` where every name has one.
+    type Missing;
 
-    fn root(&mut self, root: Root) -> Option<Root> {
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing>;
+
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
         rename_root_scope(root, self)
     }
 }
@@ -1598,8 +1950,8 @@ fn root_scope(root: Root) -> Option<usize> {
     }
 }
 
-fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Option<Root> {
-    Some(match root {
+fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Result<Root, R::Missing> {
+    Ok(match root {
         Root::Local(scope, local) => Root::Local(rename.scope(scope)?, local),
         Root::Temporary(scope, site) => Root::Temporary(rename.scope(scope)?, site),
         Root::Construction(scope, site, span) => {
@@ -1619,12 +1971,14 @@ fn rename_root_scope<R: Rename + ?Sized>(root: Root, rename: &mut R) -> Option<R
 struct Erase;
 
 impl Rename for Erase {
-    fn scope(&mut self, _: usize) -> Option<usize> {
-        Some(usize::MAX)
+    type Missing = std::convert::Infallible;
+
+    fn scope(&mut self, _: usize) -> Result<usize, Self::Missing> {
+        Ok(usize::MAX)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        Some(if root_is_scoped(root) {
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        Ok(if root_is_scoped(root) {
             Root::Unknown
         } else {
             root
@@ -1638,14 +1992,19 @@ struct Canonicalize<'p, 'a, 's> {
 }
 
 impl Rename for Canonicalize<'_, '_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.canonical_scope(self.state, scope)
+    type Missing = std::convert::Infallible;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        Ok(self.proof.canonical_scope(self.state, scope))
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        self.proof.canonical_root(self.state, root)
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        Ok(self.proof.canonical_root(self.state, root))
     }
 }
+
+/// Storage or a scope that the other naming cannot name.
+struct Unnamed;
 
 struct Rebase<'p, 'a> {
     proof: &'p mut Proof<'a>,
@@ -1653,16 +2012,19 @@ struct Rebase<'p, 'a> {
 }
 
 impl Rename for Rebase<'_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.rebase_scope(self.record, scope)
+    type Missing = Unnamed;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        self.proof.rebase_scope(self.record, scope).ok_or(Unnamed)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
         match root {
             Root::Foreign(index) => self.proof.records[self.record]
                 .sigma_roots
                 .get(index)
-                .copied(),
+                .copied()
+                .ok_or(Unnamed),
             _ => rename_root_scope(root, self),
         }
     }
@@ -1674,32 +2036,37 @@ struct Unrebase<'p, 'a> {
 }
 
 impl Rename for Unrebase<'_, '_> {
-    fn scope(&mut self, scope: usize) -> Option<usize> {
-        self.proof.unrebase_scope(self.record, scope)
+    type Missing = Unnamed;
+
+    fn scope(&mut self, scope: usize) -> Result<usize, Self::Missing> {
+        self.proof.unrebase_scope(self.record, scope).ok_or(Unnamed)
     }
 
-    fn root(&mut self, root: Root) -> Option<Root> {
-        self.proof.unrebase_root(self.record, root)
+    fn root(&mut self, root: Root) -> Result<Root, Self::Missing> {
+        self.proof.unrebase_root(self.record, root).ok_or(Unnamed)
     }
 }
 
-fn map_owner(owner: &Owner, rename: &mut dyn Rename) -> Option<Owner> {
-    Some(Owner {
+fn map_owner<R: Rename + ?Sized>(owner: &Owner, rename: &mut R) -> Result<Owner, R::Missing> {
+    Ok(Owner {
         root: rename.root(owner.root)?,
         ..owner.clone()
     })
 }
 
-fn map_closure(closure: &Closure, rename: &mut dyn Rename) -> Option<Closure> {
-    Some(Closure {
+fn map_closure<R: Rename + ?Sized>(
+    closure: &Closure,
+    rename: &mut R,
+) -> Result<Closure, R::Missing> {
+    Ok(Closure {
         creator: rename.scope(closure.creator)?,
         descriptor: closure.descriptor,
         home: map_owner(&closure.home, rename)?,
     })
 }
 
-fn map_step(step: &Step, rename: &mut dyn Rename) -> Option<Step> {
-    Some(match step {
+fn map_step<R: Rename + ?Sized>(step: &Step, rename: &mut R) -> Result<Step, R::Missing> {
+    Ok(match step {
         Step::Call(site, function, closure) => Step::Call(
             *site,
             *function,
@@ -1713,27 +2080,27 @@ fn map_step(step: &Step, rename: &mut dyn Rename) -> Option<Step> {
 }
 
 // Built directly: a join would summarize owners that the source kept apart.
-fn map_value(value: &Value, rename: &mut dyn Rename) -> Option<Value> {
-    Some(Value {
+fn map_value<R: Rename + ?Sized>(value: &Value, rename: &mut R) -> Result<Value, R::Missing> {
+    Ok(Value {
         owners: value
             .owners
             .iter()
             .map(|owner| map_owner(owner, rename))
-            .collect::<Option<_>>()?,
+            .collect::<Result<_, _>>()?,
         closures: value
             .closures
             .iter()
             .map(|closure| map_closure(closure, rename))
-            .collect::<Option<_>>()?,
+            .collect::<Result<_, _>>()?,
         ..value.clone()
     })
 }
 
-fn map_storage(
+fn map_storage<R: Rename + ?Sized>(
     storage: &HashMap<Owner, Value>,
-    rename: &mut dyn Rename,
-) -> Option<HashMap<Owner, Value>> {
-    let mut mapped = HashMap::with_capacity(storage.len());
+    rename: &mut R,
+) -> Result<HashMap<Owner, Value>, R::Missing> {
+    let mut mapped = HashMap::with_capacity_and_hasher(storage.len(), Default::default());
     for (owner, value) in storage {
         let value = map_value(value, rename)?;
         match mapped.entry(map_owner(owner, rename)?) {
@@ -1745,11 +2112,14 @@ fn map_storage(
             }
         }
     }
-    Some(mapped)
+    Ok(mapped)
 }
 
-fn map_selection(selection: &Selection, rename: &mut dyn Rename) -> Option<Selection> {
-    Some(Selection {
+fn map_selection<R: Rename + ?Sized>(
+    selection: &Selection,
+    rename: &mut R,
+) -> Result<Selection, R::Missing> {
+    Ok(Selection {
         request: rename.root(selection.request)?,
         storage: map_owner(&selection.storage, rename)?,
         writable: selection.writable,
@@ -1776,7 +2146,7 @@ fn apply_exit(
     for (owner, value) in values {
         flow.write(
             &Value {
-                owners: HashSet::from([owner.clone()]),
+                owners: HashSet::from_iter([owner.clone()]),
                 ..Value::default()
             },
             value,
@@ -1799,12 +2169,12 @@ fn unordered(hashes: impl Iterator<Item = u64>) -> u64 {
 
 // Naming orders only equal shapes, which costs sharing, never precision.
 fn owner_shape(owner: &Owner) -> (u64, u64) {
-    let erased = map_owner(owner, &mut Erase).unwrap_or_else(|| owner.clone());
+    let Ok(erased) = map_owner(owner, &mut Erase);
     (hash_one(&erased), hash_one(owner))
 }
 
 fn closure_shape(closure: &Closure) -> (u64, u64) {
-    let erased = map_closure(closure, &mut Erase).unwrap_or_else(|| closure.clone());
+    let Ok(erased) = map_closure(closure, &mut Erase);
     (hash_one(&erased), hash_one(closure))
 }
 
@@ -1879,7 +2249,7 @@ pub(super) fn validate_calls(program: &mir::Program) -> Result<CallbackOrigins, 
 
 fn preparation_entries(program: &mir::Program) -> Result<HashSet<mir::FunctionId>, BackendError> {
     use crate::compiler_known_stream::StreamOperation;
-    let mut entries = HashSet::new();
+    let mut entries = HashSet::default();
     for table in &program.interface_vtables {
         let interface = interface_in(program, table.interface)?;
         for (operation, reading) in [
@@ -1944,18 +2314,18 @@ impl<'a> Proof<'a> {
             program,
             purpose,
             contexts: Vec::new(),
-            calls: HashMap::new(),
-            environments: HashMap::new(),
-            definitions: HashMap::new(),
-            callback_origins: HashMap::new(),
+            calls: HashMap::default(),
+            environments: HashMap::default(),
+            definitions: HashMap::default(),
+            callback_origins: HashMap::default(),
             changed: true,
             scopes: Scopes::new(),
             components: writeback::components(program)?,
             records: Vec::new(),
-            summaries: HashMap::new(),
-            dependents: HashMap::new(),
-            environment_readers: HashMap::new(),
-            record_readers: HashMap::new(),
+            summaries: HashMap::default(),
+            dependents: HashMap::default(),
+            environment_readers: HashMap::default(),
+            record_readers: HashMap::default(),
         })
     }
 }
@@ -2026,7 +2396,7 @@ impl Proof<'_> {
                     .map(|closure| (*caller, closure.creator, closure.descriptor))
             })
             .collect::<Vec<_>>();
-        let mut invoked = HashSet::new();
+        let mut invoked = HashSet::default();
         for (caller, creator, descriptor) in bound {
             let root = self.contexts[caller].root;
             for creator in self.creators(root, creator, live)? {
@@ -2095,8 +2465,8 @@ impl Proof<'_> {
                     .map(|(index, local)| {
                         if index == 0 {
                             Value {
-                                owners: HashSet::from([closure.home.clone()]),
-                                closures: HashSet::from([closure.clone()]),
+                                owners: HashSet::from_iter([closure.home.clone()]),
+                                closures: HashSet::from_iter([closure.clone()]),
                                 ..Value::default()
                             }
                         } else {
@@ -2149,9 +2519,9 @@ impl Proof<'_> {
         let mut pending = borrowed_views::NodeWorklist::new(function)?;
         let mut initial = Flow {
             values: LocalValues::new(function.locals.len()),
-            fields: self.contexts[context].fields.clone(),
-            selected: self.contexts[context].selected.clone(),
-            writes: HashMap::new(),
+            fields: self.contexts[context].fields.clone().into(),
+            selected: self.contexts[context].selected.clone().into(),
+            writes: Shared::default(),
         };
         for (parameter, value) in function.params.iter().zip(&self.contexts[context].inputs) {
             let mut value = value.clone();
@@ -2161,27 +2531,27 @@ impl Proof<'_> {
             {
                 initial.rehome(&mut value, Owner::new(Root::Local(own, Some(*parameter))));
                 if self.purpose == Purpose::Writeback {
-                    value.homes = HashSet::from([Some(function.locals[parameter.0].ty)]);
+                    value.homes = HashSet::from_iter([Some(function.locals[parameter.0].ty)]);
                 }
             }
             if self.purpose == Purpose::Writeback
                 && !function.locals[parameter.0].ty.has_move_ownership()
                 && !function.is_writable_borrowed_place(*parameter)
             {
-                value.homes = HashSet::from([Some(function.locals[parameter.0].ty)]);
+                value.homes = HashSet::from_iter([Some(function.locals[parameter.0].ty)]);
             }
             initial.values[parameter.0] = value;
         }
         for (local, value) in &self.contexts[context].captures {
             initial.values[local.0] = value.clone();
         }
-        let mut entries = HashMap::<borrowed_views::Node, Flow>::new();
+        let mut entries = HashMap::<borrowed_views::Node, Flow>::default();
         entries.insert((function.entry_block, Vec::new()), initial);
         let mut returned = Value::default();
         let mut normal_return = false;
-        let mut outgoing = HashSet::<Selection>::new();
-        let mut fields = HashMap::<Owner, Value>::new();
-        let mut writes = HashMap::new();
+        let mut outgoing = HashSet::<Selection>::default();
+        let mut fields = HashMap::<Owner, Value>::default();
+        let mut writes = HashMap::default();
         while let Some(node) = pending.pop() {
             let id = node.0;
             let block = block_in(function, id)?;
@@ -2523,7 +2893,7 @@ impl Proof<'_> {
         fields: &mut HashMap<Owner, Value>,
         writes: &mut HashMap<Owner, Value>,
     ) -> Result<(), BackendError> {
-        let mut by_root = HashMap::<Root, Vec<Owner>>::new();
+        let mut by_root = HashMap::<Root, Vec<Owner>>::default();
         for owner in fields.keys().chain(writes.keys()) {
             by_root.entry(owner.root).or_default().push(owner.clone());
         }
@@ -2541,8 +2911,8 @@ impl Proof<'_> {
             roots.extend(entry.fields.keys().map(|owner| owner.root));
             closures.extend(entry.closure.clone());
         }
-        let mut reached = HashSet::new();
-        let mut environments = HashSet::new();
+        let mut reached = HashSet::default();
+        let mut environments = HashSet::default();
         loop {
             if let Some(value) = values.pop() {
                 roots.extend(value.owners.iter().map(|owner| owner.root));
@@ -2685,8 +3055,8 @@ impl Proof<'_> {
                         self.invalidate(
                             flow,
                             &Value {
-                                owners: HashSet::from([selected.clone()]),
-                                closures: HashSet::new(),
+                                owners: HashSet::from_iter([selected.clone()]),
+                                closures: HashSet::default(),
                                 ..Value::default()
                             },
                             true,
@@ -3120,8 +3490,8 @@ impl Proof<'_> {
         if let Some(closure) = closure {
             changed |= self.contexts[id].inputs[0].join_on_cycle(
                 &Value {
-                    owners: HashSet::from([closure.home.clone()]),
-                    closures: HashSet::from([closure.clone()]),
+                    owners: HashSet::from_iter([closure.home.clone()]),
+                    closures: HashSet::from_iter([closure.clone()]),
                     ..Value::default()
                 },
                 recursive.is_some(),
@@ -3157,13 +3527,13 @@ impl Proof<'_> {
                 closure: closure.clone(),
                 frame,
                 inputs: vec![Value::default(); parameters],
-                captures: HashMap::new(),
-                fields: HashMap::new(),
-                selected: HashSet::new(),
+                captures: HashMap::default(),
+                fields: HashMap::default(),
+                selected: HashSet::default(),
                 summary: None,
                 sigma: Vec::new(),
                 sigma_roots: Vec::new(),
-                rebased: HashMap::new(),
+                rebased: HashMap::default(),
                 exit: None,
             });
             self.calls.insert(key, Call::Record(id));
@@ -3188,8 +3558,8 @@ impl Proof<'_> {
                 .first_mut()
                 .ok_or_else(|| malformed_mir("pending callback has no environment input"))?
                 .join(&Value {
-                    owners: HashSet::from([closure.home.clone()]),
-                    closures: HashSet::from([closure.clone()]),
+                    owners: HashSet::from_iter([closure.home.clone()]),
+                    closures: HashSet::from_iter([closure.clone()]),
                     ..Value::default()
                 });
             let mut fields = std::mem::take(&mut record.fields);
@@ -3282,16 +3652,16 @@ impl Proof<'_> {
         let selected = self.records[id].selected.clone();
         let mut state = Canonical {
             frame: self.records[id].frame,
-            assigned: HashMap::new(),
+            assigned: HashMap::default(),
             foreign: Vec::new(),
-            roots: HashMap::new(),
+            roots: HashMap::default(),
             foreign_roots: Vec::new(),
-            reached: HashSet::new(),
+            reached: HashSet::default(),
             frontier: std::collections::VecDeque::new(),
-            closures: HashSet::new(),
+            closures: HashSet::default(),
             pending: std::collections::VecDeque::new(),
         };
-        let mut by_root = HashMap::<Root, Vec<Owner>>::new();
+        let mut by_root = HashMap::<Root, Vec<Owner>>::default();
         for owner in fields.keys() {
             by_root.entry(owner.root).or_default().push(owner.clone());
         }
@@ -3299,12 +3669,12 @@ impl Proof<'_> {
             owners.sort_unstable_by_key(owner_shape);
         }
         for input in &inputs {
-            self.discover(&mut state, input)?;
+            self.discover(&mut state, input);
         }
         let mut locals = captures.keys().copied().collect::<Vec<_>>();
         locals.sort_unstable();
         for local in &locals {
-            self.discover(&mut state, &captures[local])?;
+            self.discover(&mut state, &captures[local]);
         }
         // Statics and other global roots are visible to every callee.
         let mut globals = by_root
@@ -3323,60 +3693,54 @@ impl Proof<'_> {
             if let Some(closure) = state.pending.pop_front() {
                 let values = self.environment(caller, closure.creator, closure.descriptor)?;
                 for value in &values {
-                    self.discover(&mut state, value)?;
+                    self.discover(&mut state, value);
                 }
                 environments.push((closure, values));
             } else if let Some(root) = state.frontier.pop_front() {
                 for owner in by_root.get(&root).into_iter().flatten() {
-                    self.discover(&mut state, &fields[owner])?;
+                    self.discover(&mut state, &fields[owner]);
                 }
             } else {
                 break;
             }
         }
-        let failure = || malformed_mir("call entry names storage outside its caller");
         let mut entry = Entry {
             function,
             closure: None,
             inputs: Vec::new(),
-            captures: HashMap::new(),
-            fields: HashMap::new(),
-            selected: HashSet::new(),
-            environments: HashMap::new(),
+            captures: HashMap::default(),
+            fields: HashMap::default(),
+            selected: HashSet::default(),
+            environments: HashMap::default(),
         };
-        entry.closure = match &closure {
-            Some(closure) => Some(
-                map_closure(
-                    closure,
-                    &mut Canonicalize {
-                        proof: self,
-                        state: &mut state,
-                    },
-                )
-                .ok_or_else(failure)?,
-            ),
-            None => None,
-        };
+        if let Some(closure) = &closure {
+            let Ok(closure) = map_closure(
+                closure,
+                &mut Canonicalize {
+                    proof: self,
+                    state: &mut state,
+                },
+            );
+            entry.closure = Some(closure);
+        }
         for input in &inputs {
-            let value = map_value(
+            let Ok(value) = map_value(
                 input,
                 &mut Canonicalize {
                     proof: self,
                     state: &mut state,
                 },
-            )
-            .ok_or_else(failure)?;
+            );
             entry.inputs.push(value);
         }
         for local in locals {
-            let value = map_value(
+            let Ok(value) = map_value(
                 &captures[&local],
                 &mut Canonicalize {
                     proof: self,
                     state: &mut state,
                 },
-            )
-            .ok_or_else(failure)?;
+            );
             entry.captures.insert(local, value);
         }
         for (owner, value) in &fields {
@@ -3387,27 +3751,24 @@ impl Proof<'_> {
                 proof: self,
                 state: &mut state,
             };
-            let owner = map_owner(owner, &mut rename).ok_or_else(failure)?;
-            let value = map_value(value, &mut rename).ok_or_else(failure)?;
+            let Ok(owner) = map_owner(owner, &mut rename);
+            let Ok(value) = map_value(value, &mut rename);
             entry.fields.insert(owner, value);
         }
         for selection in &selected {
             if state.reached.contains(&selection.storage.root) {
-                let selection = map_selection(
+                let Ok(selection) = map_selection(
                     selection,
                     &mut Canonicalize {
                         proof: self,
                         state: &mut state,
                     },
-                )
-                .ok_or_else(failure)?;
+                );
                 entry.selected.insert(selection);
             }
         }
         for (closure, values) in environments {
-            let creator = self
-                .canonical_scope(&mut state, closure.creator)
-                .ok_or_else(failure)?;
+            let creator = self.canonical_scope(&mut state, closure.creator);
             // A summary resolves environments created inside its own frame.
             if !matches!(self.scopes.get(creator), Scope::Foreign(_)) {
                 continue;
@@ -3418,9 +3779,11 @@ impl Proof<'_> {
             };
             let values = values
                 .iter()
-                .map(|value| map_value(value, &mut rename))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(failure)?;
+                .map(|value| {
+                    let Ok(value) = map_value(value, &mut rename);
+                    value
+                })
+                .collect();
             entry
                 .environments
                 .insert((creator, closure.descriptor), values);
@@ -3428,75 +3791,74 @@ impl Proof<'_> {
         Ok((entry, state.foreign, state.foreign_roots))
     }
 
-    fn discover(&mut self, state: &mut Canonical, value: &Value) -> Result<(), BackendError> {
+    fn discover(&mut self, state: &mut Canonical, value: &Value) {
         let mut owners = value.owners.iter().collect::<Vec<_>>();
         owners.sort_unstable_by_key(|owner| owner_shape(owner));
         for owner in owners {
-            self.reach(state, owner.root)?;
+            self.reach(state, owner.root);
         }
         let mut closures = value.closures.iter().collect::<Vec<_>>();
         closures.sort_unstable_by_key(|closure| closure_shape(closure));
         for closure in closures {
-            self.reach(state, closure.home.root)?;
-            self.canonical_scope(state, closure.creator)
-                .ok_or_else(|| malformed_mir("callback creator has no caller scope"))?;
+            self.reach(state, closure.home.root);
+            self.canonical_scope(state, closure.creator);
             if state.closures.insert((closure.creator, closure.descriptor)) {
                 state.pending.push_back(closure.clone());
             }
         }
-        Ok(())
     }
 
-    fn reach(&mut self, state: &mut Canonical, root: Root) -> Result<(), BackendError> {
-        self.canonical_root(state, root)
-            .ok_or_else(|| malformed_mir("call entry storage has no caller scope"))?;
+    fn reach(&mut self, state: &mut Canonical, root: Root) {
+        self.canonical_root(state, root);
         if state.reached.insert(root) {
             state.frontier.push_back(root);
         }
-        Ok(())
     }
 
-    fn canonical_root(&mut self, state: &mut Canonical, root: Root) -> Option<Root> {
+    fn canonical_root(&mut self, state: &mut Canonical, root: Root) -> Root {
         if !root_is_scoped(root) {
-            return Some(root);
+            return root;
         }
         if let Some(mapped) = state.roots.get(&root) {
-            return Some(*mapped);
+            return *mapped;
         }
         let mapped = match root_scope(root) {
-            Some(scope) if self.scopes.under(scope, state.frame) => rename_root_scope(
-                root,
-                &mut Canonicalize {
-                    proof: self,
-                    state: &mut *state,
-                },
-            )?,
+            Some(scope) if self.scopes.under(scope, state.frame) => {
+                let Ok(renamed) = rename_root_scope(
+                    root,
+                    &mut Canonicalize {
+                        proof: self,
+                        state: &mut *state,
+                    },
+                );
+                renamed
+            }
             _ => {
                 state.foreign_roots.push(root);
                 Root::Foreign(state.foreign_roots.len() - 1)
             }
         };
         state.roots.insert(root, mapped);
-        Some(mapped)
+        mapped
     }
 
-    fn canonical_scope(&mut self, state: &mut Canonical, scope: usize) -> Option<usize> {
+    fn canonical_scope(&mut self, state: &mut Canonical, scope: usize) -> usize {
         if let Some(mapped) = state.assigned.get(&scope) {
-            return Some(*mapped);
+            return *mapped;
         }
         let mapped = if scope == state.frame {
             OWN
         } else {
             match self.scopes.get(scope).clone() {
                 Scope::Within(parent, step) if self.scopes.under(parent, state.frame) => {
-                    let parent = self.canonical_scope(state, parent)?;
-                    let step = map_step(
+                    let parent = self.canonical_scope(state, parent);
+                    let Ok(step) = map_step(
                         &step,
                         &mut Canonicalize {
                             proof: self,
                             state: &mut *state,
                         },
-                    )?;
+                    );
                     self.scopes.intern(Scope::Within(parent, step))
                 }
                 _ => {
@@ -3506,7 +3868,7 @@ impl Proof<'_> {
             }
         };
         state.assigned.insert(scope, mapped);
-        Some(mapped)
+        mapped
     }
 
     /// Maps a summary scope into the naming of one record's caller. Storage
@@ -3527,7 +3889,8 @@ impl Proof<'_> {
                         proof: self,
                         record,
                     },
-                )?;
+                )
+                .ok()?;
                 self.scopes.intern(Scope::Within(parent, step))
             }
         };
@@ -3550,7 +3913,8 @@ impl Proof<'_> {
                         proof: self,
                         record,
                     },
-                )?;
+                )
+                .ok()?;
                 Some(self.scopes.intern(Scope::Within(parent, step)))
             }
             _ => self.records[record]
@@ -3573,7 +3937,8 @@ impl Proof<'_> {
                     proof: self,
                     record,
                 },
-            );
+            )
+            .ok();
         }
         self.records[record]
             .sigma_roots
@@ -3603,17 +3968,17 @@ impl Proof<'_> {
         };
         let exit = map_value(&returned, &mut rename)
             .and_then(|returned| {
-                Some(Exit {
+                Ok(Exit {
                     returned,
                     outgoing: outgoing
                         .iter()
                         .map(|selection| map_selection(selection, &mut rename))
-                        .collect::<Option<_>>()?,
+                        .collect::<Result<_, _>>()?,
                     outgoing_fields: map_storage(&fields, &mut rename)?,
                     outgoing_values: map_storage(&values, &mut rename)?,
                 })
             })
-            .ok_or_else(|| malformed_mir("call summary names storage outside its entry"))?;
+            .map_err(|Unnamed| malformed_mir("call summary names storage outside its entry"))?;
         let exit = std::rc::Rc::new(exit);
         self.records[record].exit = Some((version, exit.clone()));
         Ok(exit)
@@ -3644,6 +4009,7 @@ impl Proof<'_> {
                         record: *record,
                     },
                 )
+                .ok()
             });
         }
         Ok(match step {
@@ -3709,8 +4075,8 @@ impl Proof<'_> {
             values = values
                 .iter()
                 .map(|value| map_value(value, &mut rename))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|Unnamed| {
                     malformed_mir("callback environment names storage outside its call")
                 })?;
         }
@@ -3802,7 +4168,7 @@ impl Proof<'_> {
                         },
                     );
                     if self.purpose == Purpose::Writeback {
-                        value.homes = HashSet::from([Some(field.ty)]);
+                        value.homes = HashSet::from_iter([Some(field.ty)]);
                     }
                 }
                 changed |= captures
@@ -3922,7 +4288,7 @@ impl Proof<'_> {
                     for (parameter, input) in signature.parameters.iter().zip(&inputs) {
                         if parameter.mode == mir::FunctionParameterMode::Writable {
                             let mut replacement = Value {
-                                types: HashSet::from([Some(parameter.ty)]),
+                                types: HashSet::from_iter([Some(parameter.ty)]),
                                 ..Value::default()
                             };
                             replacement.mark_unknown_callable(parameter.ty);
@@ -4237,7 +4603,7 @@ impl Proof<'_> {
             if self.purpose == Purpose::Writeback {
                 let definition = property_in(self.program, property.class, property)?;
                 if definition.borrowed_source.is_none() {
-                    result.homes = HashSet::from([Some(definition.ty)]);
+                    result.homes = HashSet::from_iter([Some(definition.ty)]);
                 } else if result.homes.is_empty() {
                     result.homes.insert(None);
                 }
@@ -4390,13 +4756,13 @@ impl Proof<'_> {
                     &mir::Rvalue::Function((**value).clone()),
                 )?;
                 result.boxed_homes =
-                    HashSet::from([Some(mir::Type::Function(value.function_type()))]);
+                    HashSet::from_iter([Some(mir::Type::Function(value.function_type()))]);
                 Ok(result)
             }
             mir::Rvalue::Mixed(mir::MixedExpression::BoxClass { value, .. }) => {
                 let mut result =
                     self.value(context, site, flow, &mir::Rvalue::Class(value.clone()))?;
-                result.boxed_homes = HashSet::from([Some(mir::Type::Class(value.class()))]);
+                result.boxed_homes = HashSet::from_iter([Some(mir::Type::Class(value.class()))]);
                 Ok(result)
             }
             mir::Rvalue::Mixed(mir::MixedExpression::BoxInterface { value, .. }) => {
@@ -4406,7 +4772,8 @@ impl Proof<'_> {
                     flow,
                     &mir::Rvalue::Interface((**value).clone()),
                 )?;
-                result.boxed_homes = HashSet::from([Some(mir::Type::Interface(value.interface))]);
+                result.boxed_homes =
+                    HashSet::from_iter([Some(mir::Type::Interface(value.interface))]);
                 Ok(result)
             }
             mir::Rvalue::Mixed(mir::MixedExpression::BoxPayloadEnum { value }) => {
@@ -4416,7 +4783,7 @@ impl Proof<'_> {
                     flow,
                     &mir::Rvalue::PayloadEnum((**value).clone()),
                 )?;
-                result.boxed_homes = HashSet::from([Some(mir::Type::PayloadEnum(value.ty()))]);
+                result.boxed_homes = HashSet::from_iter([Some(mir::Type::PayloadEnum(value.ty()))]);
                 Ok(result)
             }
             mir::Rvalue::NullableFunction(mir::NullableFunctionExpression::Present(value)) => {
@@ -4470,7 +4837,7 @@ impl Proof<'_> {
                         .entry((context, *descriptor))
                         .or_insert_with(|| CallableDefinition {
                             closure: closure.clone(),
-                            fields: HashMap::new(),
+                            fields: HashMap::default(),
                             context: None,
                         });
                     changed |= join_fields(&mut definition.fields, &flow.fields);
@@ -4479,8 +4846,8 @@ impl Proof<'_> {
                     self.refresh_environment(context, *descriptor)?;
                 }
                 Ok(Value {
-                    owners: HashSet::from([home.clone()]),
-                    closures: HashSet::from([closure]),
+                    owners: HashSet::from_iter([home.clone()]),
+                    closures: HashSet::from_iter([closure]),
                     ..Value::default()
                 })
             }
@@ -4757,7 +5124,7 @@ impl Proof<'_> {
             }
             value.owners.insert(selected);
         }
-        value.homes = HashSet::from([Some(stored)]);
+        value.homes = HashSet::from_iter([Some(stored)]);
         if value.types.is_empty() {
             value.types.insert(Some(stored));
         }
@@ -4783,12 +5150,12 @@ impl Proof<'_> {
             }
             // New control blocks and access registrations have their own slot.
             O::New { .. } | O::Runtime { .. } => Ok(Value {
-                homes: HashSet::from([Some(expression.ty())]),
-                types: HashSet::from([Some(expression.ty())]),
+                homes: HashSet::from_iter([Some(expression.ty())]),
+                types: HashSet::from_iter([Some(expression.ty())]),
                 ..Value::owner(Root::Temporary(self.contexts[context].scope, site))
             }),
             O::Null => Ok(Value {
-                types: HashSet::from([None]),
+                types: HashSet::from_iter([None]),
                 ..Value::default()
             }),
             O::Property { .. } => {

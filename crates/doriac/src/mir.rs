@@ -8,6 +8,7 @@ pub mod companion;
 pub mod escape;
 pub mod local_access;
 pub(crate) mod return_adaptation;
+mod string_operand;
 pub mod structure;
 pub(crate) mod value_factory;
 
@@ -332,13 +333,13 @@ impl Program {
     }
 
     pub(crate) fn carries_retained_sources(&self, ty: Type) -> bool {
-        self.carries_retained_sources_inner(ty, &mut std::collections::HashSet::new())
+        self.carries_retained_sources_inner(ty, &mut crate::collections::HashSet::default())
     }
 
     fn carries_retained_sources_inner(
         &self,
         ty: Type,
-        visited: &mut std::collections::HashSet<Type>,
+        visited: &mut crate::collections::HashSet<Type>,
     ) -> bool {
         if !visited.insert(ty) {
             return false;
@@ -1613,6 +1614,9 @@ pub struct VirtualMethodFamily {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct VirtualMethodSlot {
+    /// The name every implementation has, which for a property's getter or
+    /// setter is `property_hooks::accessor_name`.
+    pub name: String,
     pub family: VirtualMethodFamily,
     /// The selected declaration's contract survives inactive body admission.
     pub receiver_mode: ReceiverMode,

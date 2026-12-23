@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Block, ElseBranch, Expr, ForIncrement, ForInitializer, ForStmt, Stmt};
 use crate::checked_effects::{CatchCoverage, CatchCoverageMap, CatchTypeMap, EffectSiteMap};
@@ -90,9 +90,9 @@ impl ControlFlowGraph {
             }],
             entry,
             fallthrough_exit: entry,
-            value_yields: HashMap::new(),
-            value_results: HashMap::new(),
-            match_bindings: HashMap::new(),
+            value_yields: HashMap::default(),
+            value_results: HashMap::default(),
+            match_bindings: HashMap::default(),
         }
     }
 
@@ -180,7 +180,7 @@ struct Builder<'a> {
     graph: ControlFlowGraph,
     loops: Vec<LoopContext>,
     finalizers: Vec<Block>,
-    given_preludes: GivenSemanticInfoMap,
+    given_preludes: &'a GivenSemanticInfoMap,
     checked_effect_sites: &'a EffectSiteMap,
     catch_error_types: &'a CatchTypeMap,
     catch_coverage: &'a CatchCoverageMap,
@@ -191,7 +191,7 @@ struct Builder<'a> {
 }
 
 pub fn build_function_cfg(body: &Block, function_span: Span) -> ControlFlowGraph {
-    build_function_cfg_with_given(body, function_span, &GivenSemanticInfoMap::new())
+    build_function_cfg_with_given(body, function_span, &GivenSemanticInfoMap::default())
 }
 
 pub fn build_function_cfg_with_given(
@@ -199,16 +199,16 @@ pub fn build_function_cfg_with_given(
     function_span: Span,
     given_preludes: &GivenSemanticInfoMap,
 ) -> ControlFlowGraph {
-    let checked_effect_sites = EffectSiteMap::new();
-    let catch_error_types = CatchTypeMap::new();
-    let terminal_expression_spans = HashSet::new();
+    let checked_effect_sites = EffectSiteMap::default();
+    let catch_error_types = CatchTypeMap::default();
+    let terminal_expression_spans = HashSet::default();
     build_function_cfg_with_checked_effects(
         body,
         function_span,
         given_preludes,
         &checked_effect_sites,
         &catch_error_types,
-        &CatchCoverageMap::new(),
+        &CatchCoverageMap::default(),
         &terminal_expression_spans,
     )
 }
@@ -219,15 +219,15 @@ pub fn build_function_cfg_with_given_and_terminals(
     given_preludes: &GivenSemanticInfoMap,
     terminal_expression_spans: &HashSet<Span>,
 ) -> ControlFlowGraph {
-    let checked_effect_sites = EffectSiteMap::new();
-    let catch_error_types = CatchTypeMap::new();
+    let checked_effect_sites = EffectSiteMap::default();
+    let catch_error_types = CatchTypeMap::default();
     build_function_cfg_with_checked_effects(
         body,
         function_span,
         given_preludes,
         &checked_effect_sites,
         &catch_error_types,
-        &CatchCoverageMap::new(),
+        &CatchCoverageMap::default(),
         terminal_expression_spans,
     )
 }
@@ -247,7 +247,7 @@ pub(crate) fn build_function_cfg_with_checked_effects(
         graph,
         loops: Vec::new(),
         finalizers: Vec::new(),
-        given_preludes: given_preludes.clone(),
+        given_preludes,
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
@@ -373,10 +373,11 @@ impl Builder<'_> {
                     NodeAction::Statement(Stmt::Throw(statement.clone())),
                     &incoming,
                 );
-                let has_checked_effect = self
-                    .checked_effect_sites
-                    .iter()
-                    .any(|(span, effects)| statement.span.contains(*span) && !effects.is_empty());
+                let has_checked_effect = crate::checked_effects::effect_sites_within(
+                    self.checked_effect_sites,
+                    statement.span,
+                )
+                .any(|(_, effects)| !effects.is_empty());
                 if has_checked_effect {
                     self.connect_checked_effects_except(
                         statement.span,
@@ -1182,13 +1183,11 @@ impl Builder<'_> {
         completed_action: Option<NodeId>,
         exclusions: &[Span],
     ) {
-        let sites = self
-            .checked_effect_sites
-            .iter()
-            .filter(|(span, _)| action_span.contains(**span))
-            .filter(|(span, _)| !exclusions.iter().any(|excluded| excluded.contains(**span)))
-            .map(|(span, effects)| (*span, effects.clone()))
-            .collect::<Vec<_>>();
+        let sites =
+            crate::checked_effects::effect_sites_within(self.checked_effect_sites, action_span)
+                .filter(|(span, _)| !exclusions.iter().any(|excluded| excluded.contains(**span)))
+                .map(|(span, effects)| (*span, effects.clone()))
+                .collect::<Vec<_>>();
         for (site_span, effects) in sites {
             let completed = completed_action.filter(|_| site_span == action_span);
             let sources = completed

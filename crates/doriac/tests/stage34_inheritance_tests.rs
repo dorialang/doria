@@ -896,3 +896,84 @@ function main(): void { Root<List<int>> $root = new Leaf(); }
         matches!(leaf.ancestors.last(), Some(parent) if parent.name == "Root" && matches!(parent.arguments.as_slice(), [ResolvedType::List(_)]))
     );
 }
+
+/// Looking up a type's parents reports nothing, so each declaration's own
+/// check must report a parent it cannot accept.
+#[test]
+fn every_rejected_parent_is_reported_once() {
+    const TYPES: &str = "interface Shape { function area(): int; }
+class Item { function __construct(int $value) {} }
+function main(): void {}
+";
+    let cases = [
+        (
+            "E0401",
+            "class A extends Missing {}",
+        ),
+        (
+            "E0401",
+            "open class Base<T> { function __construct(take T $held) {} } class A extends Base<Missing> {}",
+        ),
+        (
+            "E0535",
+            "open class Base<T implements Shape> { function __construct(take T $held) {} } class A extends Base<Item> {}",
+        ),
+        (
+            "E0535",
+            "open class Base<T implements Shape> { function __construct(take T $held) {} } class A<U> extends Base<U> {}",
+        ),
+        (
+            "E0402",
+            "open class Base<T> { function __construct(take T $held) {} } class A extends Base<Item, Item> {}",
+        ),
+        (
+            "E0723",
+            "class A extends Shape {}",
+        ),
+        (
+            "E0750",
+            "interface A extends Missing {}",
+        ),
+        (
+            "E0401",
+            "interface Base<T> { function get(): T; } interface A extends Base<Missing> {}",
+        ),
+        (
+            "E0535",
+            "interface Base<T implements Shape> { function get(): T; } interface A extends Base<Item> {}",
+        ),
+        (
+            "E0750",
+            "interface A extends Item {}",
+        ),
+        (
+            "E0750",
+            "class A implements Missing {}",
+        ),
+        (
+            "E0401",
+            "interface Base<T> { function size(): int; } class A implements Base<Missing> { function size(): int { return 1; } }",
+        ),
+        (
+            "E0535",
+            "interface Base<T implements Shape> { function size(): int; } class A implements Base<Item> { function size(): int { return 1; } }",
+        ),
+        (
+            "E0402",
+            "interface Base<T> { function size(): int; } class A implements Base { function size(): int { return 1; } }",
+        ),
+        (
+            "E0750",
+            "class A implements Item {}",
+        ),
+    ];
+    for (code, source) in cases {
+        let (_, analysis) =
+            doriac::analyze_source_for_ide("parents.doria", format!("{TYPES}{source}")).unwrap();
+        let reported = doriac::diagnostics::prepare_diagnostics(&analysis.diagnostics)
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>();
+        assert_eq!(reported, [code], "{source}");
+    }
+}

@@ -113,9 +113,10 @@ unsafe impl core::alloc::GlobalAlloc for RuntimeAllocator {
 #[global_allocator]
 static RUNTIME_ALLOCATOR: RuntimeAllocator = RuntimeAllocator;
 
+/// What a diagnostic frame says about its function. One static record serves
+/// every call.
 #[repr(C)]
-pub struct DrStackFrameV2 {
-    pub parent: *const DrStackFrameV2,
+pub struct DrCallableV1 {
     pub function_name: *const u8,
     pub function_name_length: usize,
     pub source_path: *const u8,
@@ -124,8 +125,72 @@ pub struct DrStackFrameV2 {
     pub source_text_length: usize,
     pub function_span_start: usize,
     pub function_span_end: usize,
-    pub active_span_start: usize,
-    pub active_span_end: usize,
+}
+
+// SAFETY: the record is never written, and its pointers name static data.
+unsafe impl Sync for DrCallableV1 {}
+
+#[repr(C)]
+pub struct DrStackFrameV3 {
+    pub parent: *const DrStackFrameV3,
+    pub callable: *const DrCallableV1,
+    /// The active span, relative to the start of the function's span. A
+    /// function's code therefore does not change when the function moves.
+    pub active_start: u32,
+    pub active_end: u32,
+}
+
+impl DrStackFrameV3 {
+    /// # Safety
+    ///
+    /// `self.callable` points to a valid record.
+    unsafe fn callable(&self) -> &DrCallableV1 {
+        &*self.callable
+    }
+
+    /// # Safety
+    ///
+    /// `self.callable` points to a valid record.
+    pub unsafe fn active_span_start(&self) -> usize {
+        self.active_offset(self.active_start)
+    }
+
+    /// # Safety
+    ///
+    /// `self.callable` points to a valid record.
+    pub unsafe fn active_span_end(&self) -> usize {
+        self.active_offset(self.active_end)
+    }
+
+    unsafe fn active_offset(&self, relative: u32) -> usize {
+        (self.callable().function_span_start as u32).wrapping_add(relative) as usize
+    }
+
+    /// A frame without a caller. Its record lives until the test process ends.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        name: &[u8],
+        path: &[u8],
+        source: &[u8],
+        function: core::ops::Range<usize>,
+        active: core::ops::Range<usize>,
+    ) -> Self {
+        Self {
+            parent: ptr::null(),
+            active_start: (active.start as u32).wrapping_sub(function.start as u32),
+            active_end: (active.end as u32).wrapping_sub(function.start as u32),
+            callable: std::boxed::Box::leak(std::boxed::Box::new(DrCallableV1 {
+                function_name: name.as_ptr(),
+                function_name_length: name.len(),
+                source_path: path.as_ptr(),
+                source_path_length: path.len(),
+                source_text: source.as_ptr(),
+                source_text_length: source.len(),
+                function_span_start: function.start,
+                function_span_end: function.end,
+            })),
+        }
+    }
 }
 
 #[repr(C)]
@@ -144,21 +209,27 @@ const RUNTIME_FACT_STATIC_STRING: usize = 4;
 
 /// Opaque shared-ownership control block.
 ///
-/// The class payload remains a separately allocated, headerless native class
-/// value. Weak references keep this block alive after the payload is destroyed.
+/// The class payload is a headerless native class value. It is either an
+/// allocation of its own, which `payload` names, or it was constructed for this
+/// block and follows it at `DR_SHARED_PAYLOAD_OFFSET`, which a null `payload`
+/// records. Weak references keep this block, and a payload stored in it, alive
+/// after the payload is destroyed.
 #[repr(C)]
 pub struct DrSharedControlV1 {
     strong_references: usize,
     weak_references: usize,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    /// Absent once the payload has been destroyed.
+    drop_payload: Option<unsafe extern "C" fn(*const DrStackFrameV3, *mut u8)>,
 }
 
 /// Opaque writable shared-ownership control block.
 ///
 /// Unlike the readonly family, every writable-family handle and access object
-/// observes the access state stored in this single per-allocation block.
+/// observes the access state stored in this single per-allocation block. Its
+/// payload is stored as the readonly family's is, at
+/// `DR_WRITABLE_SHARED_PAYLOAD_OFFSET`.
 #[repr(C)]
 pub struct DrWritableSharedControlV1 {
     strong_references: usize,
@@ -167,7 +238,67 @@ pub struct DrWritableSharedControlV1 {
     writable_access_active: bool,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    /// Absent once the payload has been destroyed.
+    drop_payload: Option<unsafe extern "C" fn(*const DrStackFrameV3, *mut u8)>,
+}
+
+pub const DR_SHARED_STRONG_OFFSET: usize = mem::offset_of!(DrSharedControlV1, strong_references);
+pub const DR_SHARED_WEAK_OFFSET: usize = mem::offset_of!(DrSharedControlV1, weak_references);
+pub const DR_SHARED_POINTER_OFFSET: usize = mem::offset_of!(DrSharedControlV1, payload);
+pub const DR_SHARED_DESCRIPTOR_OFFSET: usize =
+    mem::offset_of!(DrSharedControlV1, payload_descriptor);
+pub const DR_SHARED_DROP_OFFSET: usize = mem::offset_of!(DrSharedControlV1, drop_payload);
+pub const DR_SHARED_SIZE: usize = mem::size_of::<DrSharedControlV1>();
+/// Where a payload constructed for its readonly control block begins.
+pub const DR_SHARED_PAYLOAD_OFFSET: usize =
+    DR_SHARED_SIZE.next_multiple_of(NATURAL_ALLOCATION_ALIGNMENT);
+pub const DR_WRITABLE_SHARED_STRONG_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, strong_references);
+pub const DR_WRITABLE_SHARED_WEAK_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, weak_references);
+pub const DR_WRITABLE_SHARED_READONLY_ACCESSES_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, readonly_accesses);
+pub const DR_WRITABLE_SHARED_WRITABLE_ACCESS_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, writable_access_active);
+pub const DR_WRITABLE_SHARED_POINTER_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, payload);
+pub const DR_WRITABLE_SHARED_DESCRIPTOR_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, payload_descriptor);
+pub const DR_WRITABLE_SHARED_DROP_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, drop_payload);
+pub const DR_WRITABLE_SHARED_SIZE: usize = mem::size_of::<DrWritableSharedControlV1>();
+/// Where a payload constructed for its writable control block begins.
+pub const DR_WRITABLE_SHARED_PAYLOAD_OFFSET: usize =
+    DR_WRITABLE_SHARED_SIZE.next_multiple_of(NATURAL_ALLOCATION_ALIGNMENT);
+
+impl DrSharedControlV1 {
+    /// # Safety
+    ///
+    /// `control` must point to a live control block.
+    unsafe fn payload(control: *const Self) -> *mut u8 {
+        stored_payload(control.cast(), (*control).payload, DR_SHARED_PAYLOAD_OFFSET)
+    }
+}
+
+impl DrWritableSharedControlV1 {
+    /// # Safety
+    ///
+    /// `control` must point to a live control block.
+    unsafe fn payload(control: *const Self) -> *mut u8 {
+        stored_payload(
+            control.cast(),
+            (*control).payload,
+            DR_WRITABLE_SHARED_PAYLOAD_OFFSET,
+        )
+    }
+}
+
+unsafe fn stored_payload(control: *const u8, payload: *mut u8, offset: usize) -> *mut u8 {
+    if payload.is_null() {
+        control.add(offset).cast_mut()
+    } else {
+        payload
+    }
 }
 
 /// Opaque outside doria-rt. Bytes immediately follow this header.
@@ -186,10 +317,12 @@ pub use byte_region::{
 pub use bytes::DrBytesV1;
 pub use collection::{
     DrCollectionV1, DR_COLLECTION_AGGREGATE_OFFSET, DR_COLLECTION_ALIGN,
-    DR_COLLECTION_CAPACITY_OFFSET, DR_COLLECTION_FIXED_OFFSET, DR_COLLECTION_HEAD_OFFSET,
-    DR_COLLECTION_INDEX_OFFSET, DR_COLLECTION_KEYED_OFFSET, DR_COLLECTION_KEYS_OFFSET,
-    DR_COLLECTION_KIND_OFFSET, DR_COLLECTION_LENGTH_OFFSET, DR_COLLECTION_SIZE,
-    DR_COLLECTION_VALUES_OFFSET, DR_COLLECTION_VALUE_ALIGNMENT_OFFSET,
+    DR_COLLECTION_CAPACITY_OFFSET, DR_COLLECTION_FIXED_OFFSET, DR_COLLECTION_HASH_FACTOR,
+    DR_COLLECTION_HASH_SHIFT, DR_COLLECTION_HEAD_OFFSET, DR_COLLECTION_INDEX_KEYED_OFFSET,
+    DR_COLLECTION_INDEX_KIND_OFFSET, DR_COLLECTION_INDEX_OFFSET, DR_COLLECTION_INDEX_SLOTS_OFFSET,
+    DR_COLLECTION_KEYED_OFFSET, DR_COLLECTION_KEYS_OFFSET, DR_COLLECTION_KIND_OFFSET,
+    DR_COLLECTION_LENGTH_OFFSET, DR_COLLECTION_SIZE, DR_COLLECTION_VALUES_OFFSET,
+    DR_COLLECTION_VALUE_ALIGNMENT_OFFSET, DR_COLLECTION_VALUE_NULLABLE_OFFSET,
     DR_COLLECTION_VALUE_SIZE_OFFSET, DR_COLLECTION_VALUE_STRIDE_OFFSET,
     DR_COLLECTION_VALUE_WIDTH_OFFSET,
 };
@@ -227,7 +360,7 @@ pub unsafe extern "C" fn dr_v1_bytes_copy(source: *const u8, length: usize) -> *
 /// must be released exactly once with `dr_v1_bytes_free`.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_bytes_allocate(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     length: i64,
 ) -> *mut DrBytesV1 {
     if length < 0 {
@@ -274,7 +407,7 @@ pub unsafe extern "C" fn dr_v1_bytes_data(value: *const DrBytesV1) -> *const u8 
 /// `value` must point to a live byte buffer and `current_frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_bytes_get(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     value: *const DrBytesV1,
     index: usize,
 ) -> u8 {
@@ -286,7 +419,7 @@ pub unsafe extern "C" fn dr_v2_bytes_get(
 /// `value` must be a uniquely borrowed live byte buffer and `current_frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_bytes_set(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     value: *mut DrBytesV1,
     index: usize,
     byte: u8,
@@ -382,7 +515,7 @@ pub unsafe extern "C" fn dr_v2_collection_new(
 /// The size, alignment, kind, and key shape must come from validated MIR.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_new_aggregate(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     length: usize,
     keyed: u8,
     fixed: u8,
@@ -449,7 +582,7 @@ pub unsafe extern "C" fn dr_v2_collection_from_copy(
 /// exactly once with `dr_v1_collection_free`.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_fill_word(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     value: u64,
     count: i64,
     fixed: u8,
@@ -481,7 +614,7 @@ pub unsafe extern "C" fn dr_v2_collection_fill_word(
 /// Boolean flags are canonical, and `current_frame` is null or a live frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v6_collection_fill_value(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     value: *const u8,
     count: i64,
     fixed: u8,
@@ -519,7 +652,7 @@ pub unsafe extern "C" fn dr_v6_collection_fill_value(
 /// and generated code must not append beyond the reserved fixed capacity.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v6_collection_construction_capacity(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     count: i64,
     fixed: u8,
     value_width: u8,
@@ -562,6 +695,21 @@ pub unsafe extern "C" fn dr_v5_collection_initialize_key(
     collection::initialize_key(collection, key);
 }
 
+/// Finds a string among the keys or the values of an insertion-ordered
+/// collection, and returns `u64::MAX` when it is not there.
+///
+/// # Safety
+/// `collection` must be live and hold strings where `keyed` says to look, and
+/// `string` must be a live doria-rt string.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v7_collection_string_position(
+    collection: *mut DrCollectionV1,
+    string: u64,
+    keyed: u8,
+) -> u64 {
+    collection::string_position(collection, string as *const DrStringV1, keyed != 0) as u64
+}
+
 /// Allocates a sequence containing `count` retained references to `value`.
 ///
 /// # Safety
@@ -571,7 +719,7 @@ pub unsafe extern "C" fn dr_v5_collection_initialize_key(
 /// byte. Every retained slot is released when the collection is dropped.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_fill_string(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     value: *mut DrStringV1,
     count: i64,
     fixed: u8,
@@ -620,7 +768,7 @@ pub unsafe extern "C" fn dr_v2_collection_reset_after_cleanup(collection: *mut D
 /// `dr_v3_collection_finish_detached_cleanup`.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v3_collection_detach_for_cleanup(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     detached: *mut DrCollectionV1,
 ) {
@@ -662,7 +810,7 @@ pub unsafe extern "C" fn dr_v1_collection_length(collection: *const DrCollection
 /// null or point to a live Doria stack frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_aggregate_value_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index_or_key: u64,
     positional: u8,
@@ -688,7 +836,7 @@ pub unsafe extern "C" fn dr_v4_collection_aggregate_value_at(
 /// must be null or a live Doria stack frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_collection_borrow_slot(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     key: u64,
     key_kind: u8,
@@ -742,7 +890,7 @@ pub unsafe extern "C" fn dr_v4_collection_aggregate_push_front_slot(
 /// initialize the complete slot before any operation can observe it.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_aggregate_insert_slot(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> *mut u8 {
@@ -758,7 +906,7 @@ pub unsafe extern "C" fn dr_v4_collection_aggregate_insert_slot(
 /// collection's declared value size. `current_frame` must be null or live.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_aggregate_remove_at_into(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     destination: *mut u8,
@@ -912,7 +1060,7 @@ pub unsafe extern "C" fn dr_v2_collection_push_front_nullable(
 /// `value` must use its element representation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_insert_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -928,7 +1076,7 @@ pub unsafe extern "C" fn dr_v2_collection_insert_at(
 /// `collection` must be a uniquely borrowed live growable collection.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_insert_at_nullable(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: u8,
@@ -943,7 +1091,7 @@ pub unsafe extern "C" fn dr_v2_collection_insert_at_nullable(
 /// `collection` must be a uniquely borrowed live growable collection.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_remove_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -968,7 +1116,7 @@ pub unsafe extern "C" fn dr_v1_collection_pop(
 /// `collection` must point to a live collection allocation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_value_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -981,7 +1129,7 @@ pub unsafe extern "C" fn dr_v2_collection_value_at(
 /// `collection` must point to a live keyed collection allocation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_key_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -995,7 +1143,7 @@ pub unsafe extern "C" fn dr_v2_collection_key_at(
 /// use its element representation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_set_at(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -1010,7 +1158,7 @@ pub unsafe extern "C" fn dr_v2_collection_set_at(
 /// All pointers must be valid for the documented operation.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_collection_set_at_nullable(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: u8,
@@ -1367,15 +1515,15 @@ pub unsafe extern "C" fn dr_v1_collection_set_algebra(
 const STRING_HEADER_SIZE: usize = mem::size_of::<DrStringV1>();
 const IMMORTAL_STRING_REFERENCES: usize = usize::MAX;
 
-pub type DrMainIntV2 = unsafe extern "C" fn(*const DrStackFrameV2) -> i64;
-pub type DrMainVoidV2 = unsafe extern "C" fn(*const DrStackFrameV2);
+pub type DrMainIntV2 = unsafe extern "C" fn(*const DrStackFrameV3) -> i64;
+pub type DrMainVoidV2 = unsafe extern "C" fn(*const DrStackFrameV3);
 
 /// Entry forms that take the program arguments (decision 0099). The list is
 /// owned by the glue and borrowed by `main`, so the callee never releases it.
 pub type DrMainIntArgsV2 =
-    unsafe extern "C" fn(*const DrStackFrameV2, *const usize, *mut DrCollectionV1) -> i64;
+    unsafe extern "C" fn(*const DrStackFrameV3, *const usize, *mut DrCollectionV1) -> i64;
 pub type DrMainVoidArgsV2 =
-    unsafe extern "C" fn(*const DrStackFrameV2, *const usize, *mut DrCollectionV1);
+    unsafe extern "C" fn(*const DrStackFrameV3, *const usize, *mut DrCollectionV1);
 
 #[repr(C)]
 pub struct DrInterfaceCarrierV1 {
@@ -1388,7 +1536,7 @@ struct DrInterfaceVtableV1 {
     type_name: *const u8,
     type_name_length: usize,
     message_offset: usize,
-    drop: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    drop: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
     class_size: usize,
     origin_offset: usize,
     assertion_offsets: usize,
@@ -1436,18 +1584,18 @@ struct DrErrorOriginV1 {
 }
 
 pub type DrMainCheckedIntV3 =
-    unsafe extern "C" fn(*const DrStackFrameV2, *mut i64, *mut DrInterfaceCarrierV1) -> u8;
+    unsafe extern "C" fn(*const DrStackFrameV3, *mut i64, *mut DrInterfaceCarrierV1) -> u8;
 pub type DrMainCheckedVoidV3 =
-    unsafe extern "C" fn(*const DrStackFrameV2, *mut DrInterfaceCarrierV1) -> u8;
+    unsafe extern "C" fn(*const DrStackFrameV3, *mut DrInterfaceCarrierV1) -> u8;
 pub type DrMainCheckedIntArgsV3 = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *mut i64,
     *mut DrInterfaceCarrierV1,
     *const usize,
     *mut DrCollectionV1,
 ) -> u8;
 pub type DrMainCheckedVoidArgsV3 = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *mut DrInterfaceCarrierV1,
     *const usize,
     *mut DrCollectionV1,
@@ -1477,7 +1625,7 @@ pub unsafe extern "C" fn dr_v1_validate_entry_args(argc: i32, argv: *const *cons
 /// pointer must be released exactly once with `dr_v1_class_free`.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_class_allocate(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     byte_length: usize,
     byte_alignment: usize,
 ) -> *mut u8 {
@@ -1524,7 +1672,7 @@ pub unsafe extern "C" fn dr_v1_class_free(payload: *mut u8) {
 /// must be a nonzero power of two.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_closure_environment_allocate(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     byte_length: usize,
     byte_alignment: usize,
 ) -> *mut u8 {
@@ -1568,6 +1716,37 @@ pub unsafe extern "C" fn dr_v1_closure_environment_free(environment: *mut u8) {
     deallocate(allocation);
 }
 
+/// Allocates a shared control block of either family for generated code, which
+/// initializes it.
+///
+/// # Safety
+///
+/// `current_frame` must be null or a valid generated frame chain. The returned
+/// address must be released exactly once, by `dr_v1_shared_free` or by the
+/// runtime release of the last reference to an initialized block.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_shared_allocate(
+    current_frame: *const DrStackFrameV3,
+    byte_length: usize,
+) -> *mut u8 {
+    let control = allocate(byte_length);
+    if control.is_null() {
+        panic_catalogued(current_frame, b"P1502");
+    }
+    control
+}
+
+/// Frees a shared control block without inspecting it.
+///
+/// # Safety
+///
+/// `control` must be a live block that no handle refers to, and must not be
+/// used afterward.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_shared_free(control: *mut u8) {
+    deallocate(control);
+}
+
 /// Creates the first strong reference for an already-constructed class payload.
 ///
 /// # Safety
@@ -1577,9 +1756,9 @@ pub unsafe extern "C" fn dr_v1_closure_environment_free(environment: *mut u8) {
 /// control block.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_shared_create(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     payload: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrSharedControlV1 {
     dr_v3_shared_create(current_frame, payload, ptr::null_mut(), drop_payload)
 }
@@ -1594,21 +1773,19 @@ pub unsafe extern "C" fn dr_v2_shared_create(
 /// the lifetime of the process.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v3_shared_create(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrSharedControlV1 {
-    let control = allocate(mem::size_of::<DrSharedControlV1>()).cast::<DrSharedControlV1>();
-    if control.is_null() {
-        panic_catalogued(current_frame, b"P1502");
-    }
+    let control = dr_v1_shared_allocate(current_frame, mem::size_of::<DrSharedControlV1>())
+        .cast::<DrSharedControlV1>();
     control.write(DrSharedControlV1 {
         strong_references: 1,
         weak_references: 0,
         payload,
         payload_descriptor,
-        drop_payload,
+        drop_payload: Some(drop_payload),
     });
     control
 }
@@ -1620,7 +1797,7 @@ pub unsafe extern "C" fn dr_v3_shared_create(
 /// `control` must point to a live control block with a live payload.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_shared_retain(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrSharedControlV1,
 ) -> *mut DrSharedControlV1 {
     let Some(next) = (*control).strong_references.checked_add(1) else {
@@ -1638,7 +1815,7 @@ pub unsafe extern "C" fn dr_v2_shared_retain(
 /// must not be used afterward.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_shared_release(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrSharedControlV1,
 ) {
     if control.is_null() {
@@ -1649,11 +1826,12 @@ pub unsafe extern "C" fn dr_v2_shared_release(
     if (*control).strong_references != 0 {
         return;
     }
-    // Destroying the payload can release the last weak reference. The payload
+    // Destroying the payload can release the last weak reference. The drop
     // stays recorded until then, which keeps the control block alive.
-    ((*control).drop_payload)(current_frame, (*control).payload);
-    (*control).payload = ptr::null_mut();
-    (*control).payload_descriptor = ptr::null_mut();
+    if let Some(drop_payload) = (*control).drop_payload {
+        drop_payload(current_frame, DrSharedControlV1::payload(control));
+    }
+    (*control).drop_payload = None;
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1666,7 +1844,7 @@ pub unsafe extern "C" fn dr_v2_shared_release(
 /// `control` must point to a live control block with a strong reference.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_shared_create_weak(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrSharedControlV1,
 ) -> *mut DrSharedControlV1 {
     let Some(next) = (*control).weak_references.checked_add(1) else {
@@ -1687,9 +1865,9 @@ pub unsafe extern "C" fn dr_v1_shared_release_weak(control: *mut DrSharedControl
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    // A payload still recorded has an owner, or its release is under way and
+    // A drop still recorded has an owner, or its release is under way and
     // frees the control block.
-    if (*control).weak_references == 0 && (*control).payload.is_null() {
+    if (*control).weak_references == 0 && (*control).drop_payload.is_none() {
         deallocate(control.cast());
     }
 }
@@ -1701,7 +1879,7 @@ pub unsafe extern "C" fn dr_v1_shared_release_weak(control: *mut DrSharedControl
 /// `control` must hold a live weak reference.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_shared_acquire(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrSharedControlV1,
 ) -> *mut DrSharedControlV1 {
     if (*control).strong_references == 0 {
@@ -1719,8 +1897,8 @@ pub unsafe extern "C" fn dr_v2_shared_acquire(
 pub unsafe extern "C" fn dr_v1_shared_payload(control: *const DrSharedControlV1) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).strong_references != 0);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrSharedControlV1::payload(control)
 }
 
 /// Returns the optional dynamic-class descriptor stored with a shared payload.
@@ -1744,9 +1922,9 @@ pub unsafe extern "C" fn dr_v3_shared_payload_descriptor(
 /// `payload` must be uniquely owned and live, and `drop_payload` must match it.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_create(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     payload: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrWritableSharedControlV1 {
     dr_v3_writable_shared_create(current_frame, payload, ptr::null_mut(), drop_payload)
 }
@@ -1761,16 +1939,13 @@ pub unsafe extern "C" fn dr_v2_writable_shared_create(
 /// static for the lifetime of the process.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v3_writable_shared_create(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV2, *mut u8),
+    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrWritableSharedControlV1 {
-    let control =
-        allocate(mem::size_of::<DrWritableSharedControlV1>()).cast::<DrWritableSharedControlV1>();
-    if control.is_null() {
-        panic_catalogued(current_frame, b"P1502");
-    }
+    let control = dr_v1_shared_allocate(current_frame, mem::size_of::<DrWritableSharedControlV1>())
+        .cast::<DrWritableSharedControlV1>();
     control.write(DrWritableSharedControlV1 {
         strong_references: 1,
         weak_references: 0,
@@ -1778,7 +1953,7 @@ pub unsafe extern "C" fn dr_v3_writable_shared_create(
         writable_access_active: false,
         payload,
         payload_descriptor,
-        drop_payload,
+        drop_payload: Some(drop_payload),
     });
     control
 }
@@ -1790,7 +1965,7 @@ pub unsafe extern "C" fn dr_v3_writable_shared_create(
 /// `control` must point to a live writable control block with a live payload.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_retain(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) -> *mut DrWritableSharedControlV1 {
     let Some(next) = (*control).strong_references.checked_add(1) else {
@@ -1807,7 +1982,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_retain(
 /// `control` must be null or hold a live strong reference.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_release(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) {
     if control.is_null() {
@@ -1820,11 +1995,12 @@ pub unsafe extern "C" fn dr_v2_writable_shared_release(
     }
     debug_assert_eq!((*control).readonly_accesses, 0);
     debug_assert!(!(*control).writable_access_active);
-    // Destroying the payload can release the last weak reference. The payload
+    // Destroying the payload can release the last weak reference. The drop
     // stays recorded until then, which keeps the control block alive.
-    ((*control).drop_payload)(current_frame, (*control).payload);
-    (*control).payload = ptr::null_mut();
-    (*control).payload_descriptor = ptr::null_mut();
+    if let Some(drop_payload) = (*control).drop_payload {
+        drop_payload(current_frame, DrWritableSharedControlV1::payload(control));
+    }
+    (*control).drop_payload = None;
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1837,7 +2013,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_release(
 /// `control` must point to a live writable control block with a strong owner.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_create_weak(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) -> *mut DrWritableSharedControlV1 {
     let Some(next) = (*control).weak_references.checked_add(1) else {
@@ -1859,9 +2035,9 @@ pub unsafe extern "C" fn dr_v1_writable_shared_release_weak(
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    // A payload still recorded has an owner, or its release is under way and
+    // A drop still recorded has an owner, or its release is under way and
     // frees the control block.
-    if (*control).weak_references == 0 && (*control).payload.is_null() {
+    if (*control).weak_references == 0 && (*control).drop_payload.is_none() {
         deallocate(control.cast());
     }
 }
@@ -1873,7 +2049,7 @@ pub unsafe extern "C" fn dr_v1_writable_shared_release_weak(
 /// `control` must hold a live writable-family weak reference.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_acquire(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) -> *mut DrWritableSharedControlV1 {
     if (*control).strong_references == 0 {
@@ -1889,7 +2065,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_acquire(
 /// `control` must point to a live writable control block.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_acquire_readonly_access(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) -> *mut DrWritableSharedControlV1 {
     if (*control).writable_access_active {
@@ -1916,7 +2092,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_acquire_readonly_access(
 /// `control` must point to a live writable control block.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_acquire_writable_access(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) -> *mut DrWritableSharedControlV1 {
     if (*control).readonly_accesses != 0 {
@@ -1946,7 +2122,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_acquire_writable_access(
 /// `control` must hold a live readonly access registration.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_release_readonly_access(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) {
     debug_assert!(!control.is_null());
@@ -1962,7 +2138,7 @@ pub unsafe extern "C" fn dr_v2_writable_shared_release_readonly_access(
 /// `control` must hold the active writable access registration.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_writable_shared_release_writable_access(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     control: *mut DrWritableSharedControlV1,
 ) {
     debug_assert!(!control.is_null());
@@ -1982,8 +2158,8 @@ pub unsafe extern "C" fn dr_v1_writable_shared_readonly_payload(
 ) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).readonly_accesses != 0);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrWritableSharedControlV1::payload(control)
 }
 
 /// Returns the payload behind a live writable access object.
@@ -1997,8 +2173,8 @@ pub unsafe extern "C" fn dr_v1_writable_shared_writable_payload(
 ) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).writable_access_active);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrWritableSharedControlV1::payload(control)
 }
 
 /// Returns the optional dynamic-class descriptor stored with a writable shared
@@ -2083,8 +2259,7 @@ unsafe fn process_status(
     }
 
     static MAIN: &[u8] = b"main";
-    let frame = DrStackFrameV2 {
-        parent: ptr::null(),
+    let callable = DrCallableV1 {
         function_name: MAIN.as_ptr(),
         function_name_length: MAIN.len(),
         source_path,
@@ -2093,8 +2268,12 @@ unsafe fn process_status(
         source_text_length,
         function_span_start: source_span_start,
         function_span_end: source_span_end,
-        active_span_start: source_span_start,
-        active_span_end: source_span_end,
+    };
+    let frame = DrStackFrameV3 {
+        parent: ptr::null(),
+        callable: &raw const callable,
+        active_start: 0,
+        active_end: (source_span_end - source_span_start) as u32,
     };
     panic_signed_fact(
         &frame,
@@ -2407,8 +2586,7 @@ unsafe fn render_runtime_assertion(
 ) {
     write_panic_fragment(b"Error[R1001]: Assertion Failed");
     if !origin.is_null() {
-        let frame = DrStackFrameV2 {
-            parent: ptr::null(),
+        let callable = DrCallableV1 {
             function_name: (*origin).function_name,
             function_name_length: (*origin).function_name_length,
             source_path: (*origin).source_path,
@@ -2417,8 +2595,12 @@ unsafe fn render_runtime_assertion(
             source_text_length: (*origin).source_text_length,
             function_span_start: (*origin).span_start,
             function_span_end: (*origin).span_end,
-            active_span_start: (*origin).span_start,
-            active_span_end: (*origin).span_end,
+        };
+        let frame = DrStackFrameV3 {
+            parent: ptr::null(),
+            callable: &raw const callable,
+            active_start: 0,
+            active_end: ((*origin).span_end - (*origin).span_start) as u32,
         };
         render_runtime_where(&raw const frame, b"Assertion Failed Here");
     }
@@ -2450,8 +2632,7 @@ unsafe fn render_runtime_error(
     write_panic_fragment(b"Error[R1000]: Unhandled ");
     write_panic_bytes(descriptor.type_name, descriptor.type_name_length);
     if !origin.is_null() {
-        let frame = DrStackFrameV2 {
-            parent: ptr::null(),
+        let callable = DrCallableV1 {
             function_name: (*origin).function_name,
             function_name_length: (*origin).function_name_length,
             source_path: (*origin).source_path,
@@ -2460,8 +2641,12 @@ unsafe fn render_runtime_error(
             source_text_length: (*origin).source_text_length,
             function_span_start: (*origin).span_start,
             function_span_end: (*origin).span_end,
-            active_span_start: (*origin).span_start,
-            active_span_end: (*origin).span_end,
+        };
+        let frame = DrStackFrameV3 {
+            parent: ptr::null(),
+            callable: &raw const callable,
+            active_start: 0,
+            active_end: ((*origin).span_end - (*origin).span_start) as u32,
         };
         let Some(entry) = doria_diagnostic_catalogue::runtime_entry("R1000") else {
             emergency_runtime_panic();
@@ -2511,10 +2696,10 @@ pub extern "C" fn dr_v1_exit_process(status: i32) -> ! {
 /// # Safety
 ///
 /// `bytes` must be readable for `byte_length` bytes. `current_frame` must be null or point to a
-/// valid `DrStackFrameV2` chain whose frame and function-name storage remains live for the call.
+/// valid `DrStackFrameV3` chain whose frame and function-name storage remains live for the call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_write_stdout(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     bytes: *const u8,
     byte_length: usize,
 ) {
@@ -2547,7 +2732,7 @@ pub unsafe extern "C" fn dr_v1_write_stderr(bytes: *const u8, byte_length: usize
 /// `current_frame` must be null or a valid generated frame chain.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_read_stdin_bytes(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
 ) -> *mut DrBytesV1 {
     let (loan, buffered) = line_io::take_buffered_input()
         .unwrap_or_else(|_| panic_catalogued(current_frame, b"P1403"));
@@ -2600,7 +2785,7 @@ pub unsafe extern "C" fn dr_v2_read_stdin_bytes(
 /// # Safety
 /// `current_frame` must be null or a valid frame chain for panic reporting.
 #[no_mangle]
-pub unsafe extern "C" fn dr_v2_flush_stdout(current_frame: *const DrStackFrameV2) {
+pub unsafe extern "C" fn dr_v2_flush_stdout(current_frame: *const DrStackFrameV3) {
     match device_io::flush(StandardStream::Stdout) {
         WriteOutcome::Success => return,
         // A closed downstream pipe is the permanent clean status-0 exit, exactly as
@@ -2616,7 +2801,7 @@ pub unsafe extern "C" fn dr_v2_flush_stdout(current_frame: *const DrStackFrameV2
 /// # Safety
 /// `current_frame` must be null or a valid frame chain for panic reporting.
 #[no_mangle]
-pub unsafe extern "C" fn dr_v2_flush_stderr(current_frame: *const DrStackFrameV2) {
+pub unsafe extern "C" fn dr_v2_flush_stderr(current_frame: *const DrStackFrameV3) {
     match device_io::flush(StandardStream::Stderr) {
         WriteOutcome::Success => return,
         // A closed downstream pipe is the permanent clean status-0 exit, exactly as
@@ -2635,7 +2820,7 @@ pub unsafe extern "C" fn dr_v2_flush_stderr(current_frame: *const DrStackFrameV2
 /// `current_frame` must be null or a valid frame chain for panic reporting.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_read_stdin_line(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
 ) -> *mut DrStringV1 {
     match line_io::read_line() {
         Ok(line) => match line.bytes {
@@ -2666,10 +2851,10 @@ pub unsafe extern "C" fn dr_v2_read_stdin_line(
 ///
 /// # Safety
 /// `prompt` must be null (treated as empty) or a valid `DrStringV1`. `current_frame`
-/// must be null or a valid `DrStackFrameV2` chain for panic reporting.
+/// must be null or a valid `DrStackFrameV3` chain for panic reporting.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_read_stdin_line_prompted(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     prompt: *const DrStringV1,
 ) -> *mut DrStringV1 {
     // 1. Write the prompt exactly. A zero-length write is skipped, but the flush
@@ -2704,7 +2889,7 @@ pub unsafe extern "C" fn dr_v2_read_stdin_line_prompted(
 /// `path` must point to a live runtime string and `current_frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_read_file_bytes(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     path: *const DrStringV1,
 ) -> *mut DrBytesV1 {
     let path = core::slice::from_raw_parts(string_bytes(path), (*path).byte_length);
@@ -2719,12 +2904,12 @@ pub unsafe extern "C" fn dr_v2_read_file_bytes(
     }
 }
 
-unsafe fn panic_catalogued(current_frame: *const DrStackFrameV2, code: &'static [u8]) -> ! {
+unsafe fn panic_catalogued(current_frame: *const DrStackFrameV3, code: &'static [u8]) -> ! {
     dr_v2_panic_code(current_frame, code.as_ptr(), code.len(), ptr::null(), 0)
 }
 
 unsafe fn panic_signed_fact(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: &'static [u8],
     name: &'static [u8],
     value: i64,
@@ -2740,7 +2925,7 @@ unsafe fn panic_signed_fact(
 }
 
 unsafe fn panic_shared_access_conflict(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     reason: &'static str,
 ) -> ! {
     let fact = DrRuntimeFactV2 {
@@ -2766,11 +2951,11 @@ unsafe fn panic_shared_access_conflict(
 /// # Safety
 ///
 /// `message` must be readable for `message_length` bytes. `current_frame` must be null or point to
-/// a finite, valid `DrStackFrameV2` chain whose frames and function-name byte ranges remain live
+/// a finite, valid `DrStackFrameV3` chain whose frames and function-name byte ranges remain live
 /// until process termination.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_panic(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     message: *const u8,
     message_length: usize,
 ) -> ! {
@@ -2790,7 +2975,7 @@ pub unsafe extern "C" fn dr_v2_panic(
 /// until process termination.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_panic_code(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: *const u8,
     code_length: usize,
     message: *const u8,
@@ -2815,7 +3000,7 @@ pub unsafe extern "C" fn dr_v2_panic_code(
 /// remain readable until process termination.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_panic_signed_fact(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: *const u8,
     code_length: usize,
     fact_name: *const u8,
@@ -2841,7 +3026,7 @@ pub unsafe extern "C" fn dr_v2_panic_signed_fact(
 /// until process termination.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_panic_index_out_of_bounds(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: *const u8,
     code_length: usize,
     index: i64,
@@ -2883,7 +3068,7 @@ pub unsafe extern "C" fn dr_v2_panic_index_out_of_bounds(
 /// `current_frame` must be null or identify a valid bounded V2 frame chain,
 /// and `value` must identify a live runtime string until process termination.
 pub unsafe extern "C" fn dr_v2_panic_string_padding_empty(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     pad_start: u8,
     value: *const DrStringV1,
     current_grapheme_length: usize,
@@ -2952,7 +3137,7 @@ pub unsafe extern "C" fn dr_v2_panic_string_padding_empty(
 /// `facts` must contain `fact_count` valid records whose names remain live.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_panic_code_with_facts(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: *const u8,
     code_length: usize,
     message: *const u8,
@@ -3046,15 +3231,21 @@ pub unsafe extern "C" fn dr_v2_panic_code_with_facts(
         let mut frame = current_frame;
         while !frame.is_null() {
             write_panic_fragment(b"\n");
-            write_panic_bytes((*frame).function_name, (*frame).function_name_length);
-            if (*frame).source_path_length != 0 {
+            write_panic_bytes(
+                (*frame).callable().function_name,
+                (*frame).callable().function_name_length,
+            );
+            if (*frame).callable().source_path_length != 0 {
                 write_panic_fragment(b" \xc2\xb7 ");
-                write_panic_bytes((*frame).source_path, (*frame).source_path_length);
+                write_panic_bytes(
+                    (*frame).callable().source_path,
+                    (*frame).callable().source_path_length,
+                );
                 write_panic_fragment(b":");
                 write_usize(source_line(
-                    (*frame).source_text,
-                    (*frame).source_text_length,
-                    (*frame).active_span_start,
+                    (*frame).callable().source_text,
+                    (*frame).callable().source_text_length,
+                    (*frame).active_span_start(),
                 ));
             }
             frame = (*frame).parent;
@@ -3355,7 +3546,7 @@ unsafe fn write_runtime_assertion_record(
 }
 
 unsafe fn write_runtime_outcome_record(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     code: &[u8],
     message: *const u8,
     message_length: usize,
@@ -3377,9 +3568,9 @@ unsafe fn write_runtime_outcome_record(
     if current_frame.is_null()
         || code.len() > MAX_CODE
         || message_length > MAX_MESSAGE
-        || (*current_frame).source_path_length > MAX_PATH
-        || (*current_frame).source_text_length > MAX_SOURCE
-        || (*current_frame).function_name_length > MAX_FUNCTION
+        || (*current_frame).callable().source_path_length > MAX_PATH
+        || (*current_frame).callable().source_text_length > MAX_SOURCE
+        || (*current_frame).callable().function_name_length > MAX_FUNCTION
         || fact_count > MAX_FACTS
     {
         return false;
@@ -3388,8 +3579,8 @@ unsafe fn write_runtime_outcome_record(
     let mut frame = current_frame;
     while !frame.is_null() {
         if frame_count == MAX_FRAMES
-            || (*frame).function_name_length > MAX_FUNCTION
-            || (*frame).source_path_length > MAX_PATH
+            || (*frame).callable().function_name_length > MAX_FUNCTION
+            || (*frame).callable().source_path_length > MAX_PATH
         {
             return false;
         }
@@ -3413,23 +3604,26 @@ unsafe fn write_runtime_outcome_record(
     put_u32(&mut header[12..16], message_length as u32);
     put_u32(
         &mut header[16..20],
-        (*current_frame).source_path_length as u32,
+        (*current_frame).callable().source_path_length as u32,
     );
     put_u32(
         &mut header[20..24],
-        (*current_frame).source_text_length as u32,
+        (*current_frame).callable().source_text_length as u32,
     );
     put_u16(
         &mut header[24..26],
-        (*current_frame).function_name_length as u16,
+        (*current_frame).callable().function_name_length as u16,
     );
     put_u16(&mut header[26..28], frame_count as u16);
     put_u16(&mut header[28..30], fact_count as u16);
     put_u64(
         &mut header[30..38],
-        (*current_frame).active_span_start as u64,
+        (*current_frame).active_span_start() as u64,
     );
-    put_u64(&mut header[38..46], (*current_frame).active_span_end as u64);
+    put_u64(
+        &mut header[38..46],
+        (*current_frame).active_span_end() as u64,
+    );
 
     let Some(mut record) = PrivateRecordWriter::begin(channel_path, &header) else {
         return false;
@@ -3438,16 +3632,16 @@ unsafe fn write_runtime_outcome_record(
         || (message_length != 0
             && !record.append(core::slice::from_raw_parts(message, message_length)))
         || !record.append(core::slice::from_raw_parts(
-            (*current_frame).source_path,
-            (*current_frame).source_path_length,
+            (*current_frame).callable().source_path,
+            (*current_frame).callable().source_path_length,
         ))
         || !record.append(core::slice::from_raw_parts(
-            (*current_frame).source_text,
-            (*current_frame).source_text_length,
+            (*current_frame).callable().source_text,
+            (*current_frame).callable().source_text_length,
         ))
         || !record.append(core::slice::from_raw_parts(
-            (*current_frame).function_name,
-            (*current_frame).function_name_length,
+            (*current_frame).callable().function_name,
+            (*current_frame).callable().function_name_length,
         ))
     {
         return false;
@@ -3476,18 +3670,27 @@ unsafe fn write_runtime_outcome_record(
     frame = current_frame;
     while !frame.is_null() {
         let mut frame_header = [0_u8; 22];
-        put_u16(&mut frame_header[..2], (*frame).function_name_length as u16);
-        put_u32(&mut frame_header[2..6], (*frame).source_path_length as u32);
-        put_u64(&mut frame_header[6..14], (*frame).active_span_start as u64);
-        put_u64(&mut frame_header[14..22], (*frame).active_span_end as u64);
+        put_u16(
+            &mut frame_header[..2],
+            (*frame).callable().function_name_length as u16,
+        );
+        put_u32(
+            &mut frame_header[2..6],
+            (*frame).callable().source_path_length as u32,
+        );
+        put_u64(
+            &mut frame_header[6..14],
+            (*frame).active_span_start() as u64,
+        );
+        put_u64(&mut frame_header[14..22], (*frame).active_span_end() as u64);
         if !record.append(&frame_header)
             || !record.append(core::slice::from_raw_parts(
-                (*frame).function_name,
-                (*frame).function_name_length,
+                (*frame).callable().function_name,
+                (*frame).callable().function_name_length,
             ))
             || !record.append(core::slice::from_raw_parts(
-                (*frame).source_path,
-                (*frame).source_path_length,
+                (*frame).callable().source_path,
+                (*frame).callable().source_path_length,
             ))
         {
             return false;
@@ -3564,28 +3767,37 @@ unsafe fn runtime_assertion_channel_path(buffer: &mut [u8]) -> Option<&[u8]> {
     Some(&buffer[..length])
 }
 
-unsafe fn render_runtime_where(frame: *const DrStackFrameV2, primary_label: &[u8]) {
+unsafe fn render_runtime_where(frame: *const DrStackFrameV3, primary_label: &[u8]) {
     let line = source_line(
-        (*frame).source_text,
-        (*frame).source_text_length,
-        (*frame).active_span_start,
+        (*frame).callable().source_text,
+        (*frame).callable().source_text_length,
+        (*frame).active_span_start(),
     );
     write_panic_fragment(b"\n\nWhere\n");
-    write_panic_bytes((*frame).source_path, (*frame).source_path_length);
+    write_panic_bytes(
+        (*frame).callable().source_path,
+        (*frame).callable().source_path_length,
+    );
     write_panic_fragment(b" \xc2\xb7 line ");
     write_usize(line);
     write_panic_fragment(b" \xc2\xb7 ");
-    write_panic_bytes((*frame).function_name, (*frame).function_name_length);
+    write_panic_bytes(
+        (*frame).callable().function_name,
+        (*frame).callable().function_name_length,
+    );
 
-    if (*frame).source_text_length == 0 {
+    if (*frame).callable().source_text_length == 0 {
         return;
     }
-    let source = core::slice::from_raw_parts((*frame).source_text, (*frame).source_text_length);
-    let gutter = excerpt_gutter(source, (*frame).active_span_end);
+    let source = core::slice::from_raw_parts(
+        (*frame).callable().source_text,
+        (*frame).callable().source_text_length,
+    );
+    let gutter = excerpt_gutter(source, (*frame).active_span_end());
     excerpt_lines(
         source,
-        (*frame).active_span_start,
-        (*frame).active_span_end,
+        (*frame).active_span_start(),
+        (*frame).active_span_end(),
         |line_number, marker_offset, marker_width, visible| {
             let digits = decimal_digits(line_number);
             if line_number == line {
@@ -3778,7 +3990,7 @@ pub(crate) unsafe fn allocate_string(byte_length: usize) -> *mut DrStringV1 {
 }
 
 pub(crate) unsafe fn allocate_string_with_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     byte_length: usize,
 ) -> *mut DrStringV1 {
     let total = STRING_HEADER_SIZE
@@ -3805,8 +4017,35 @@ pub(crate) unsafe fn string_equal(left: *const DrStringV1, right: *const DrStrin
     if left.is_null() || right.is_null() || (*left).byte_length != (*right).byte_length {
         return false;
     }
-    core::slice::from_raw_parts(string_bytes(left), (*left).byte_length)
-        == core::slice::from_raw_parts(string_bytes(right), (*right).byte_length)
+    bytes_equal(string_bytes(left), string_bytes(right), (*left).byte_length)
+}
+
+/// Compares `length` bytes. Short texts, which most keys are, take two loads
+/// from each side.
+///
+/// # Safety
+/// Both pointers must be valid for reads of `length` bytes.
+unsafe fn bytes_equal(left: *const u8, right: *const u8, length: usize) -> bool {
+    unsafe fn ends_equal<T: Copy + PartialEq>(
+        left: *const u8,
+        right: *const u8,
+        length: usize,
+    ) -> bool {
+        let last = length - mem::size_of::<T>();
+        left.cast::<T>().read_unaligned() == right.cast::<T>().read_unaligned()
+            && left.add(last).cast::<T>().read_unaligned()
+                == right.add(last).cast::<T>().read_unaligned()
+    }
+    match length {
+        0 => true,
+        1 => *left == *right,
+        2..=3 => ends_equal::<u16>(left, right, length),
+        4..=7 => ends_equal::<u32>(left, right, length),
+        8..=16 => ends_equal::<u64>(left, right, length),
+        _ => {
+            core::slice::from_raw_parts(left, length) == core::slice::from_raw_parts(right, length)
+        }
+    }
 }
 
 /// Retains one owned reference.
@@ -3962,7 +4201,7 @@ pub unsafe extern "C" fn dr_v1_string_hash(string: *const DrStringV1) -> u64 {
 /// # Safety
 /// `string` must identify a live doria-rt string and `current_frame` must be null or a valid frame chain.
 pub unsafe extern "C" fn dr_v2_write_string_stdout(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     string: *const DrStringV1,
 ) {
     dr_v2_write_stdout(current_frame, string_bytes(string), (*string).byte_length)
@@ -3974,7 +4213,7 @@ pub unsafe extern "C" fn dr_v2_write_string_stdout(
 /// `string` must identify a live runtime string and `current_frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_write_string_stderr(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     string: *const DrStringV1,
 ) {
     match write_standard_stream(
@@ -4557,6 +4796,16 @@ unsafe fn allocate(byte_length: usize) -> *mut u8 {
     }
     malloc(byte_length).cast::<u8>()
 }
+/// Resizes a block, keeping its bytes up to the smaller size. A null block is
+/// a new allocation. On failure the result is null and the block is unchanged.
+#[cfg(unix)]
+unsafe fn reallocate(memory: *mut u8, byte_length: usize) -> *mut u8 {
+    #[cfg(test)]
+    if record_runtime_allocation() {
+        return ptr::null_mut();
+    }
+    realloc(memory.cast::<c_void>(), byte_length).cast::<u8>()
+}
 #[cfg(unix)]
 unsafe fn deallocate(memory: *mut u8) {
     free(memory.cast::<c_void>());
@@ -4570,6 +4819,19 @@ unsafe fn allocate(byte_length: usize) -> *mut u8 {
     }
     HeapAlloc(GetProcessHeap(), 0, byte_length).cast::<u8>()
 }
+/// Resizes a block, keeping its bytes up to the smaller size. A null block is
+/// a new allocation. On failure the result is null and the block is unchanged.
+#[cfg(windows)]
+unsafe fn reallocate(memory: *mut u8, byte_length: usize) -> *mut u8 {
+    if memory.is_null() {
+        return allocate(byte_length);
+    }
+    #[cfg(test)]
+    if record_runtime_allocation() {
+        return ptr::null_mut();
+    }
+    HeapReAlloc(GetProcessHeap(), 0, memory.cast::<c_void>(), byte_length).cast::<u8>()
+}
 #[cfg(windows)]
 unsafe fn deallocate(memory: *mut u8) {
     let _ = HeapFree(GetProcessHeap(), 0, memory.cast::<c_void>());
@@ -4580,6 +4842,10 @@ unsafe fn allocate(_byte_length: usize) -> *mut u8 {
     #[cfg(test)]
     let _ = record_runtime_allocation();
     ptr::null_mut()
+}
+#[cfg(not(any(unix, windows)))]
+unsafe fn reallocate(_memory: *mut u8, byte_length: usize) -> *mut u8 {
+    allocate(byte_length)
 }
 #[cfg(not(any(unix, windows)))]
 unsafe fn deallocate(_memory: *mut u8) {}
@@ -4637,6 +4903,7 @@ extern "C" {
     fn getenv(name: *const u8) -> *const u8;
     fn _exit(status: i32) -> !;
     fn malloc(byte_length: usize) -> *mut c_void;
+    fn realloc(memory: *mut c_void, byte_length: usize) -> *mut c_void;
     fn free(memory: *mut c_void);
 }
 
@@ -4851,7 +5118,8 @@ pub unsafe extern "C" fn memset(destination: *mut c_void, value: i32, count: usi
 
 #[cfg(windows)]
 use win32::{
-    ExitProcess, GetCurrentProcess, GetProcessHeap, HeapAlloc, HeapFree, TerminateProcess,
+    ExitProcess, GetCurrentProcess, GetProcessHeap, HeapAlloc, HeapFree, HeapReAlloc,
+    TerminateProcess,
 };
 
 #[cfg(all(not(test), panic = "abort"))]
@@ -4872,20 +5140,20 @@ mod tests {
 
     #[test]
     fn argument_free_successful_entry_uses_no_runtime_allocations() {
-        unsafe extern "C" fn main_void(_frame: *const DrStackFrameV2) {
+        unsafe extern "C" fn main_void(_frame: *const DrStackFrameV3) {
             crate::test_callback::guard(|| {})
         }
-        unsafe extern "C" fn main_int(_frame: *const DrStackFrameV2) -> i64 {
+        unsafe extern "C" fn main_int(_frame: *const DrStackFrameV3) -> i64 {
             crate::test_callback::guard(|| 7)
         }
         unsafe extern "C" fn checked_void(
-            _frame: *const DrStackFrameV2,
+            _frame: *const DrStackFrameV3,
             _error: *mut DrInterfaceCarrierV1,
         ) -> u8 {
             crate::test_callback::guard(|| 0)
         }
         unsafe extern "C" fn checked_int(
-            _frame: *const DrStackFrameV2,
+            _frame: *const DrStackFrameV3,
             value: *mut i64,
             _error: *mut DrInterfaceCarrierV1,
         ) -> u8 {
@@ -4925,7 +5193,7 @@ mod tests {
             present: usize,
             value: i64,
         }
-        unsafe extern "C" fn unused_drop(_frame: *const DrStackFrameV2, _object: *mut u8) {
+        unsafe extern "C" fn unused_drop(_frame: *const DrStackFrameV3, _object: *mut u8) {
             crate::test_callback::guard(|| {})
         }
         let mut value = Progress {
@@ -5022,7 +5290,7 @@ mod tests {
     }
 
     unsafe extern "C" fn drop_test_shared_payload(
-        _current_frame: *const DrStackFrameV2,
+        _current_frame: *const DrStackFrameV3,
         payload: *mut u8,
     ) {
         crate::test_callback::guard(|| {
@@ -5036,15 +5304,31 @@ mod tests {
     }
 
     #[test]
-    fn stack_frame_v2_layout_is_source_aware() {
+    fn stack_frame_layout_matches_generated_code() {
         assert_eq!(
-            core::mem::size_of::<DrStackFrameV2>(),
-            11 * core::mem::size_of::<usize>()
+            core::mem::size_of::<DrStackFrameV3>(),
+            2 * core::mem::size_of::<usize>() + 8
         );
         assert_eq!(
-            core::mem::align_of::<DrStackFrameV2>(),
+            core::mem::size_of::<DrCallableV1>(),
+            8 * core::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            core::mem::align_of::<DrStackFrameV3>(),
             core::mem::align_of::<usize>()
         );
+    }
+
+    #[test]
+    fn a_frame_reports_its_active_span_in_the_source() {
+        // An active span can lie before the function's own, as a trait
+        // member's does in a class declared later.
+        for (function, active) in [(10..90, 20..25), (0..5, 0..5), (50..60, 3..9)] {
+            let frame = DrStackFrameV3::for_test(b"f", b"p", b"", function, active.clone());
+            // SAFETY: the test frame's record is live.
+            let found = unsafe { frame.active_span_start()..frame.active_span_end() };
+            assert_eq!(found, active);
+        }
     }
 
     #[test]
@@ -5123,7 +5407,7 @@ mod tests {
             dr_v2_shared_release(ptr::null(), control);
             assert_eq!(shared_payload_drops(), 1);
             assert_eq!((*control).strong_references, 0);
-            assert!((*control).payload.is_null());
+            assert!((*control).drop_payload.is_none());
             assert!(dr_v2_shared_acquire(ptr::null(), control).is_null());
 
             dr_v1_shared_release_weak(control);
@@ -5150,7 +5434,7 @@ mod tests {
 
     #[test]
     fn a_payload_can_release_the_last_weak_reference_to_itself() {
-        unsafe extern "C" fn drop_readonly(_: *const DrStackFrameV2, payload: *mut u8) {
+        unsafe extern "C" fn drop_readonly(_: *const DrStackFrameV3, payload: *mut u8) {
             crate::test_callback::guard(|| {
                 release_own_weak_reference(
                     payload,
@@ -5159,7 +5443,7 @@ mod tests {
                 )
             })
         }
-        unsafe extern "C" fn drop_writable(_: *const DrStackFrameV2, payload: *mut u8) {
+        unsafe extern "C" fn drop_writable(_: *const DrStackFrameV3, payload: *mut u8) {
             crate::test_callback::guard(|| {
                 release_own_weak_reference(
                     payload,
@@ -5321,7 +5605,7 @@ mod tests {
 
             assert_eq!(shared_payload_drops(), 1);
             assert_eq!((*control).strong_references, 0);
-            assert!((*control).payload.is_null());
+            assert!((*control).drop_payload.is_none());
             assert!(dr_v2_writable_shared_acquire(ptr::null(), control).is_null());
 
             dr_v1_writable_shared_release_weak(control);

@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::{
     bytes, collection, foreign_string, panic_catalogued, DrBytesV1, DrRuntimeFactV2,
-    DrStackFrameV2, DrStringV1,
+    DrStackFrameV3, DrStringV1,
 };
 
 const ALLOCATION_FAILED: &[u8] = b"P1302";
@@ -36,7 +36,7 @@ pub struct DrRegionHostV1 {
     /// `dr_v2_panic_code_with_facts`, after their validation.
     pub panic: unsafe extern "C" fn(
         *mut DrRegionHostV1,
-        *const DrStackFrameV2,
+        *const DrStackFrameV3,
         *const u8,
         usize,
         *const u8,
@@ -79,7 +79,7 @@ pub extern "C" fn dr_v1_region_host() -> *mut DrRegionHostV1 {
 /// thread, so the runtime reports such a panic itself, as native output
 /// does.
 pub(crate) unsafe fn report_to_host(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     code: &[u8],
     message: *const u8,
     message_length: usize,
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn dr_v1_region_slot_store_bytes(
 /// caller owns.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_region_slot_load_bytes(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     slot: *mut DrRegionSlotV1,
     previous: *mut DrBytesV1,
 ) -> *mut DrBytesV1 {
@@ -228,7 +228,7 @@ pub unsafe extern "C" fn dr_v1_region_slot_store_array(
 /// layout.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_region_slot_load_array(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     slot: *mut DrRegionSlotV1,
     target: *mut collection::DrCollectionV1,
 ) {
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn dr_v1_region_slot_store_foreign_string(
 /// `slot` is readable; `previous` is null or a buffer the caller owns.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_region_slot_load_foreign_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     slot: *const DrRegionSlotV1,
     unit_bytes: usize,
     previous: *mut u8,

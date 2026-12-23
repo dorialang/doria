@@ -15,6 +15,11 @@ use doriac::diagnostics::{
 };
 use doriac::source::{SourceFile, SourceId, Span};
 
+mod allocator;
+
+#[global_allocator]
+static ALLOCATOR: allocator::CompilerAllocator = allocator::CompilerAllocator;
+
 #[cfg(test)]
 #[path = "../tests/common/execution_directory.rs"]
 mod execution_directory;

@@ -30,6 +30,7 @@ pub mod codegen_llvm;
 pub mod codegen_native;
 pub mod codegen_php;
 pub mod collection_diagnostics;
+pub mod collections;
 pub mod compilation_graph;
 pub mod compiler_known;
 pub mod compiler_known_concurrency;
@@ -70,6 +71,7 @@ pub mod native_closure_abi;
 pub mod native_companion;
 pub mod native_link;
 pub mod native_loader;
+mod parallel;
 /// Starts freshly linked programs with the policy every Doria tool shares.
 pub use doria_process_launch as native_process;
 mod native_shared;
@@ -84,6 +86,7 @@ pub mod runtime_artifact;
 #[path = "runtime_digest.rs"]
 mod runtime_digest;
 pub mod semantics;
+mod shared_map;
 pub mod source;
 pub mod source_map;
 pub mod source_provider;
@@ -113,7 +116,7 @@ struct PreparedSource {
     context: CompilationContext,
     global_symbols: GlobalSymbolFacts,
     source_semantic_contexts:
-        std::collections::HashMap<source::SourceId, testing::SourceSemanticContext>,
+        crate::collections::HashMap<source::SourceId, testing::SourceSemanticContext>,
     test_semantics: testing::TestSemanticFacts,
     /// Warnings from name resolution and test elaboration, reported beside
     /// the program's checking warnings.
@@ -212,15 +215,16 @@ pub fn analyze_source_for_ide_with_source_context(
     // elaboration are reported with the semantic findings.
     let resolution_succeeded = !diagnostics::has_errors(&resolution.diagnostics);
     let mut analysis = if resolution_succeeded {
-        let mut source_texts = std::collections::HashMap::from([(source.id, source.text.as_str())]);
-        let mut contexts = std::collections::HashMap::from([(source.id, context.clone())]);
+        let mut source_texts =
+            crate::collections::HashMap::from_iter([(source.id, source.text.as_str())]);
+        let mut contexts = crate::collections::HashMap::from_iter([(source.id, context.clone())]);
         compiler_known::add_semantic_sources(context.edition, &mut source_texts, &mut contexts);
         semantics::analyze_program_for_ide_with_graph_and_test_context(
             &resolution.resolved.program,
             &source_texts,
             context.clone(),
             contexts,
-            std::collections::HashMap::from([(source.id, source_context)]),
+            crate::collections::HashMap::from_iter([(source.id, source_context)]),
             resolution.resolved.facts.clone(),
             elaboration.facts,
         )
@@ -809,8 +813,10 @@ pub(crate) fn analyze_prepared_source(
     prepared: &PreparedSource,
     source: &SourceFile,
 ) -> DiagnosticResult<semantics::SemanticInfo> {
-    let mut source_texts = std::collections::HashMap::from([(source.id, source.text.as_str())]);
-    let mut contexts = std::collections::HashMap::from([(source.id, prepared.context.clone())]);
+    let mut source_texts =
+        crate::collections::HashMap::from_iter([(source.id, source.text.as_str())]);
+    let mut contexts =
+        crate::collections::HashMap::from_iter([(source.id, prepared.context.clone())]);
     compiler_known::add_semantic_sources(
         prepared.context.edition,
         &mut source_texts,
@@ -872,7 +878,10 @@ pub(crate) fn prepare_parsed_source(
         resolved: elaboration.program,
         context,
         global_symbols: resolved.facts,
-        source_semantic_contexts: std::collections::HashMap::from([(source.id, source_context)]),
+        source_semantic_contexts: crate::collections::HashMap::from_iter([(
+            source.id,
+            source_context,
+        )]),
         test_semantics: elaboration.facts,
         warnings,
     })
@@ -886,7 +895,7 @@ pub(crate) fn prepare_parsed_source(
 /// applies name resolution's choice.
 pub fn parse_source_file(source: &SourceFile) -> DiagnosticResult<Program> {
     let (parsed, candidates) =
-        parse_source_file_with_call_readings(source, std::collections::HashMap::new())?;
+        parse_source_file_with_call_readings(source, crate::collections::HashMap::default())?;
     match parsed {
         Ok(program) => Ok(program),
         Err(diagnostics) if candidates.is_empty() => Err(diagnostics),
@@ -905,7 +914,7 @@ pub fn parse_source_file(source: &SourceFile) -> DiagnosticResult<Program> {
 #[allow(clippy::type_complexity)]
 fn parse_source_file_with_call_readings(
     source: &SourceFile,
-    readings: std::collections::HashMap<source::Span, ast::CallReading>,
+    readings: crate::collections::HashMap<source::Span, ast::CallReading>,
 ) -> DiagnosticResult<(DiagnosticResult<Program>, Vec<ast::CallCandidate>)> {
     let (tokens, comments) = lexer::Lexer::new(source).lex_with_comments();
     Ok(parser::Parser::new(tokens?)

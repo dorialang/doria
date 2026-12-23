@@ -7,7 +7,7 @@ use super::{
     Buffer, BufferList, Control, FixedSlice, GroupDriver, RequestSlots, SetupFailure,
     TerminalOutcome, TransferGroup,
 };
-use crate::{platform_io::Failure, DrStackFrameV2};
+use crate::{platform_io::Failure, DrStackFrameV3};
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -113,7 +113,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
     /// No caller frame/output address survives a Pending return.
     pub(crate) unsafe fn poll(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
     ) -> Poll<Result<(), SetupFailure<T>>> {
         let phase = &mut self.phase;
         self.group
@@ -261,7 +261,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
     /// not be used for adapters requiring ordinary host handoffs.
     pub(crate) unsafe fn finish(
         mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
     ) -> Result<TransferGroup<'s, 'b, D, C, T>, SetupFailure<T>> {
         let failure = match self.poll(frame) {
             Poll::Ready(Ok(())) => {
@@ -279,7 +279,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
 
     /// # Safety
     /// Frame is null or current for this cleanup call only.
-    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const DrStackFrameV2) {
+    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const DrStackFrameV3) {
         if self.poll_cleanup(frame).is_pending() {
             crate::runtime_invariant_panic();
         }
@@ -289,7 +289,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
     /// # Safety
     /// Frame is current only for this cleanup poll. The hosted owner retains
     /// this whole guard and drives every requested completion before dropping.
-    pub(crate) unsafe fn poll_cleanup(&mut self, frame: *const DrStackFrameV2) -> Poll<()> {
+    pub(crate) unsafe fn poll_cleanup(&mut self, frame: *const DrStackFrameV3) -> Poll<()> {
         self.group.with_call_frame(frame, |group| {
             group.poll_stop_all(super::Stop::Cancellation)
         })

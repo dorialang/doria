@@ -1,6 +1,7 @@
 //! Backend-independent structural and type validation for native MIR.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use crate::backend::BackendError;
 use crate::class_layout::{append_hidden_pointer, compute_class_layout, ClassId, FieldType};
@@ -8,6 +9,7 @@ use crate::mir;
 use crate::numeric::{FloatType, IntegerType};
 use crate::Span;
 
+mod borrowed_strings;
 mod borrowed_views;
 mod byte_regions;
 mod call_origins;
@@ -37,12 +39,19 @@ pub use optimization::{
 };
 
 pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
+    validate_structure(program)?;
+    validate_proofs(program)
+}
+
+/// Every table, body and type is well formed, which code generation relies on.
+pub(crate) fn validate_structure(program: &mir::Program) -> Result<(), BackendError> {
+    validate_value_layouts(program)?;
     validate_graph_metadata(program)?;
     validate_error_metadata(program)?;
     validate_interface_metadata(program)?;
     validate_closure_metadata(program)?;
     validate_c_entries(program)?;
-    validate_companion(program)?;
+    validate_unsafe_regions(program)?;
     for (index, definition) in program.enums.iter().enumerate() {
         if definition.id != crate::enums::EnumId(index) {
             return Err(malformed_mir(format!(
@@ -192,7 +201,12 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
             )));
         }
     }
-    let mut class_specializations = HashSet::new();
+    // Other class rules follow parents and compare fields by position.
+    for class in &program.classes {
+        validate_class_ancestry(program, class)?;
+    }
+    validate_lifecycle_tables(program)?;
+    let mut class_specializations = HashSet::default();
     for (index, class) in program.classes.iter().enumerate() {
         if !class_specializations.insert((
             &class.declaration_name,
@@ -248,7 +262,7 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
         validate_entry(program, entry)?;
     }
 
-    for (index, function) in program.functions.iter().enumerate() {
+    crate::parallel::check_all(&program.functions, |index, function| {
         if function.id != mir::FunctionId(index) {
             return Err(malformed_mir(format!(
                 "function table slot {index} contains function{}",
@@ -261,16 +275,56 @@ pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
             .map_err(|mut error| {
                 error.message = format!("{} (in function `{}`)", error.message, function.name);
                 error
-            })?;
+            })
+    })?;
+    validate_companion(program)
+}
+
+/// The borrow, origin and lifetime proofs of a structurally valid program.
+/// They decide only whether the program is accepted.
+pub(crate) fn validate_proofs(program: &mir::Program) -> Result<(), BackendError> {
+    std::thread::scope(|scope| {
+        let remaining = crate::parallel::spawn(scope, || {
+            retained::validate_pending_selections(program)?;
+            exact_return::validate(program)?;
+            pending_calls::validate(program)?;
+            closure_storage::validate(program)
+        });
+        let borrows = call_origins::validate_calls(program).and_then(|callback_origins| {
+            crate::parallel::check_all(&program.functions, |_, function| {
+                borrowed_views::validate(program, function, &callback_origins)
+            })
+        });
+        let remaining = remaining.join().expect("MIR validation worker panicked");
+        borrows.and(remaining)
+    })
+}
+
+/// The size and alignment of every enum and foreign aggregate give a value and
+/// a nullable value. The checks of every other table read them.
+fn validate_value_layouts(program: &mir::Program) -> Result<(), BackendError> {
+    for definition in &program.enums {
+        if crate::enums::nullable_inline_layout(definition.layout.shape()).is_err() {
+            return Err(malformed_mir(format!(
+                "enum#{} layout cannot hold a value",
+                definition.id.0
+            )));
+        }
     }
-    let callback_origins = call_origins::validate_calls(program)?;
-    for function in &program.functions {
-        borrowed_views::validate(program, function, &callback_origins)?;
+    for (index, definition) in program.foreign_aggregates.iter().enumerate() {
+        if definition.id.0 != index {
+            return Err(malformed_mir(format!(
+                "foreign aggregate table slot {index} contains aggregate#{}",
+                definition.id.0
+            )));
+        }
+        if definition.checked_ty().is_none() {
+            return Err(malformed_mir(format!(
+                "foreign aggregate `{}` layout cannot hold a value",
+                definition.name
+            )));
+        }
     }
-    retained::validate_pending_selections(program)?;
-    exact_return::validate(program)?;
-    pending_calls::validate(program)?;
-    closure_storage::validate(program)?;
     Ok(())
 }
 
@@ -336,9 +390,9 @@ fn validate_entry(program: &mir::Program, entry: &mir::Function) -> Result<(), B
 }
 
 fn validate_graph_metadata(program: &mir::Program) -> Result<(), BackendError> {
-    let mut source_ids = HashSet::new();
-    let mut source_identities = HashSet::new();
-    let mut packages = HashSet::new();
+    let mut source_ids = HashSet::default();
+    let mut source_identities = HashSet::default();
+    let mut packages = HashSet::default();
     for package in &program.packages {
         if !packages.insert(package.identity.clone()) {
             return Err(malformed_mir(format!(
@@ -485,8 +539,8 @@ fn validate_global_graph_facts(program: &mir::Program) -> Result<(), BackendErro
         .iter()
         .map(|package| (package.identity.clone(), package))
         .collect::<HashMap<_, _>>();
-    let mut declarations = HashMap::new();
-    let mut qualified_names = HashSet::new();
+    let mut declarations = HashMap::default();
+    let mut qualified_names = HashSet::default();
     for declaration in &program.global_symbols.declarations {
         let source = sources.get(&declaration.source_identity).ok_or_else(|| {
             malformed_mir(format!(
@@ -673,9 +727,9 @@ fn validate_closure_metadata(program: &mir::Program) -> Result<(), BackendError>
             )));
         }
         let field_count = layout.fields.len();
-        let mut logical = HashSet::new();
-        let mut physical = HashSet::new();
-        let mut environment_bindings = HashSet::new();
+        let mut logical = HashSet::default();
+        let mut physical = HashSet::default();
+        let mut environment_bindings = HashSet::default();
         for (field_index, field) in layout.fields.iter().enumerate() {
             if field.id != mir::ClosureEnvironmentFieldId(field_index)
                 || field.logical_index >= field_count
@@ -708,7 +762,7 @@ fn validate_closure_metadata(program: &mir::Program) -> Result<(), BackendError>
         }
     }
 
-    let mut closure_instances = HashSet::new();
+    let mut closure_instances = HashSet::default();
     for (index, descriptor) in program.closure_descriptors.iter().enumerate() {
         if descriptor.id != mir::ClosureDescriptorId(index) {
             return Err(malformed_mir(format!(
@@ -812,7 +866,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
                 "interface specialization table has an invalid identity",
             ));
         }
-        let mut ancestors = HashSet::new();
+        let mut ancestors = HashSet::default();
         for ancestor in &interface.ancestors {
             if *ancestor == interface.id || !ancestors.insert(*ancestor) {
                 return Err(malformed_mir("interface ancestry is cyclic or duplicated"));
@@ -839,7 +893,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
                 "interface declaration origins are duplicated",
             ));
         }
-        let mut methods = HashSet::new();
+        let mut methods = HashSet::default();
         for method in &interface.methods {
             if method.requirement_origins.is_empty() {
                 return Err(malformed_mir(
@@ -897,7 +951,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
             }
         }
     }
-    let mut implementations = HashSet::new();
+    let mut implementations = HashSet::default();
     for (index, table) in program.interface_vtables.iter().enumerate() {
         if table.id != mir::InterfaceVtableId(index)
             || !implementations.insert((table.implementing_type, table.interface))
@@ -1009,7 +1063,7 @@ fn validate_checked_effects(
     program: &mir::Program,
     effects: &[mir::CheckedEffect],
 ) -> Result<(), BackendError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for effect in effects {
         if !seen.insert(*effect) {
             return Err(malformed_mir("checked effect set contains a duplicate"));
@@ -1241,7 +1295,7 @@ fn validate_error_metadata(program: &mir::Program) -> Result<(), BackendError> {
 /// Each constant is declared once by its class or at top level, with a
 /// valid type and a value of that type.
 fn validate_constants(program: &mir::Program) -> Result<(), BackendError> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     for (index, constant) in program.constants.iter().enumerate() {
         if constant.id != mir::ConstantId(index) {
             return Err(malformed_mir(format!(
@@ -1523,25 +1577,10 @@ fn validate_class(
         .transpose()?;
     let parent_properties = parent.map_or(&[][..], |class| class.properties.as_slice());
     for (property_index, property) in class.properties.iter().enumerate() {
-        if parent_properties
-            .get(property_index)
-            .is_some_and(|parent| parent.borrowed_source != property.borrowed_source)
-        {
-            return Err(malformed_mir(
-                "inherited property changes its retained source access",
-            ));
-        }
         if property.borrowed_source.is_some() && (!property.promoted || property.writable) {
             return Err(malformed_mir(
                 "retained source must be a readonly promoted property",
             ));
-        }
-        if property.borrowed_source.is_some()
-            && parent_properties
-                .get(property_index)
-                .is_some_and(|inherited| inherited.ty != property.ty)
-        {
-            return Err(malformed_mir("inherited retained field changes its type"));
         }
         // Only a constructed class has a constructor to map its retained
         // sources (Decision 0148 section 17).
@@ -1575,13 +1614,6 @@ fn validate_class(
         validate_type(program, property.ty)?;
         reject_stored_request(program, property.ty)?;
     }
-    if parent_properties
-        .iter()
-        .skip(class.properties.len())
-        .any(|property| property.borrowed_source.is_some())
-    {
-        return Err(malformed_mir("class omits an inherited retained source"));
-    }
 
     let pointer_size = std::mem::size_of::<usize>() as u32;
     let mut expected_layout = compute_class_layout(
@@ -1596,23 +1628,6 @@ fn validate_class(
         }),
         pointer_size,
     );
-    if let Some(parent) = parent {
-        for (index, property) in parent_properties.iter().enumerate() {
-            if property.borrowed_source.is_some()
-                && parent
-                    .layout
-                    .properties
-                    .get(index)
-                    .map(|field| field.offset)
-                    != expected_layout
-                        .properties
-                        .get(index)
-                        .map(|field| field.offset)
-            {
-                return Err(malformed_mir("inherited retained field changes its offset"));
-            }
-        }
-    }
     let expected_origin_offset = class
         .error_descriptor
         .map(|_| append_hidden_pointer(&mut expected_layout, pointer_size));
@@ -1659,7 +1674,7 @@ fn validate_class(
     if let Some(destructor) = class.destructor {
         validate_lifecycle(program, class.id, destructor, "destructor", true)?;
     }
-    let mut virtual_families = HashSet::new();
+    let mut virtual_families = HashSet::default();
     for (slot, entry) in class.virtual_methods.iter().enumerate() {
         if !virtual_families.insert(&entry.family)
             || !class_is_subtype(program, class.id, entry.family.owner)
@@ -1699,7 +1714,7 @@ fn validate_class(
         }
         if let Some(parent) = class.parent {
             if let Some(inherited) = class_in(program, parent)?.virtual_methods.get(slot) {
-                if inherited.family != entry.family {
+                if inherited.family != entry.family || inherited.name != entry.name {
                     return Err(malformed_mir(
                         "virtual slot changes its inherited canonical identity",
                     ));
@@ -1735,6 +1750,7 @@ fn validate_class(
         if target.receiver_mode.is_none()
             || target.virtual_slot != Some(slot as u32)
             || method.virtual_family.as_ref() != Some(&entry.family)
+            || method.name != entry.name
             || !class_is_subtype(program, class.id, method.class)
         {
             return Err(malformed_mir(
@@ -1803,6 +1819,95 @@ fn validate_class(
     Ok(())
 }
 
+/// Construction and destruction read the class table, so a lifecycle method
+/// missing from it would never run.
+fn validate_lifecycle_tables(program: &mir::Program) -> Result<(), BackendError> {
+    for function in &program.functions {
+        let Some(method) = &function.method else {
+            continue;
+        };
+        let class = class_in(program, method.class)?;
+        let declared = match method.name.as_str() {
+            "__construct" => class.constructor,
+            "__destruct" => class.destructor,
+            _ => continue,
+        };
+        if declared != Some(function.id) {
+            return Err(malformed_mir(format!(
+                "class#{} does not run its {}",
+                class.id.0, function.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// An object is used as each of its ancestors, so it must begin with the
+/// parent's fields. A property override stores into the field it inherits, so
+/// a class that adds the setter may change a field its parent only reads.
+/// Every parent has one ancestor fewer than its child, so following parents
+/// ends.
+fn validate_class_ancestry(program: &mir::Program, class: &mir::Class) -> Result<(), BackendError> {
+    let Some(parent) = class.parent else {
+        if !class.ancestors.is_empty() || class.properties.iter().any(|field| field.inherited) {
+            return Err(malformed_mir("class without a parent inherits"));
+        }
+        return Ok(());
+    };
+    let parent = class_in(program, parent)?;
+    if !parent.is_open {
+        return Err(malformed_mir("class derives from a closed class"));
+    }
+    if !class
+        .ancestors
+        .iter()
+        .eq(std::iter::once(&parent.id).chain(&parent.ancestors))
+    {
+        return Err(malformed_mir(
+            "class ancestors are not its parent and the parent's ancestors",
+        ));
+    }
+    if parent.error_descriptor.is_some() && class.error_descriptor.is_none() {
+        return Err(malformed_mir("class drops its parent's Error conformance"));
+    }
+    if class.properties.len() < parent.properties.len() {
+        return Err(malformed_mir("class omits an inherited field"));
+    }
+    for (inherited, declared) in parent.properties.iter().zip(&class.properties) {
+        let expected = mir::Property {
+            id: crate::class_layout::PropertyId {
+                class: class.id,
+                ..inherited.id
+            },
+            inherited: true,
+            writable: inherited.writable || class_adds_setter(class, parent, &inherited.name),
+            ..inherited.clone()
+        };
+        if *declared != expected {
+            return Err(malformed_mir("class changes an inherited field"));
+        }
+    }
+    if class.properties[parent.properties.len()..]
+        .iter()
+        .any(|property| property.inherited)
+    {
+        return Err(malformed_mir("class adds an inherited field"));
+    }
+    Ok(())
+}
+
+/// Whether `class` is the first of its line with a setter for `property`. Such
+/// a setter has a dispatch slot after the parent's, even where nothing calls
+/// it.
+fn class_adds_setter(class: &mir::Class, parent: &mir::Class, property: &str) -> bool {
+    let setter = crate::property_hooks::accessor_name(property, crate::ast::PropertyHookKind::Set);
+    class
+        .virtual_methods
+        .iter()
+        .skip(parent.virtual_methods.len())
+        .any(|slot| slot.family.owner == class.id && slot.name == setter)
+}
+
 fn validate_lifecycle(
     program: &mir::Program,
     class: ClassId,
@@ -1811,6 +1916,21 @@ fn validate_lifecycle(
     receiver_only: bool,
 ) -> Result<(), BackendError> {
     let function = function_in(program, function)?;
+    let name = if receiver_only {
+        "__destruct"
+    } else {
+        "__construct"
+    };
+    if !function
+        .method
+        .as_ref()
+        .is_some_and(|method| method.class == class && method.name == name)
+    {
+        return Err(malformed_mir(format!(
+            "class#{} {kind} {} is not its {name}",
+            class.0, function.name
+        )));
+    }
     if function.return_type != mir::ReturnType::Void {
         return Err(malformed_mir(format!(
             "class#{} {kind} {} does not return void",
@@ -2500,7 +2620,7 @@ fn validate_constructor_phase_cleanup(
         Phase::Own
     };
     let mut pending = VecDeque::from([(function.entry_block, initial)]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some((block_id, mut phase)) = pending.pop_front() {
         if !visited.insert((block_id, phase)) {
             continue;
@@ -2962,7 +3082,7 @@ fn validate_statement(
                     "payload binding arity does not match its case",
                 ));
             }
-            let mut unique_targets = HashSet::new();
+            let mut unique_targets = HashSet::default();
             for (target, field) in targets.iter().zip(&case_definition.payload) {
                 let target = local_in(function, *target)?;
                 let copy_payload_owned =
@@ -3011,7 +3131,7 @@ fn validate_statement(
             if arms.is_empty() {
                 return Err(malformed_mir("match result plan has no arm blocks"));
             }
-            let mut unique = HashSet::new();
+            let mut unique = HashSet::default();
             for arm in arms {
                 block_in(function, arm.binding)?;
                 if arm.binding == *merge || !unique.insert(arm.binding) {
@@ -3558,7 +3678,7 @@ fn validate_statement(
                     "grouped local assignment must contain at least two targets",
                 ));
             }
-            let mut unique = HashSet::with_capacity(targets.len());
+            let mut unique = HashSet::with_capacity_and_hasher(targets.len(), Default::default());
             let first = local_in(function, targets[0])?;
             if first.synthetic {
                 return Err(malformed_mir(
@@ -4514,7 +4634,7 @@ fn validate_statement(
                         "when result plan must include a head branch and mandatory else",
                     ));
                 }
-                let mut unique = HashSet::new();
+                let mut unique = HashSet::default();
                 for branch in &plan.branches {
                     block_in(function, *branch)?;
                     if *branch == plan.merge || !unique.insert(*branch) {
@@ -4728,7 +4848,12 @@ fn validate_terminator(
                         ));
                     }
                     if !absent {
-                        let actual = infer_rvalue_return_borrow(program, function, expression)?;
+                        let actual = infer_rvalue_return_borrow(
+                            program,
+                            function,
+                            &mut BorrowTrace::default(),
+                            expression,
+                        )?;
                         if !return_borrow_is_compatible(actual, expected)
                             || (expected.is_none() && expression.borrows_move_value())
                         {
@@ -4755,7 +4880,12 @@ fn validate_terminator(
                 if let (mir::Type::Class(_), mir::Rvalue::Class(class)) = (return_type, expression)
                 {
                     let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_expression_return_borrow(program, function, class)?;
+                    let actual = infer_expression_return_borrow(
+                        program,
+                        function,
+                        &mut BorrowTrace::default(),
+                        class,
+                    )?;
                     if !return_borrow_is_compatible(actual, expected) {
                         return Err(malformed_mir(format!(
                             "return from {} has inconsistent class ownership",
@@ -4772,7 +4902,12 @@ fn validate_terminator(
                     (return_type, expression)
                 {
                     let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_nullable_expression_return_borrow(program, function, class)?;
+                    let actual = infer_nullable_expression_return_borrow(
+                        program,
+                        function,
+                        &mut BorrowTrace::default(),
+                        class,
+                    )?;
                     if !absent && !return_borrow_is_compatible(actual, expected) {
                         return Err(malformed_mir(format!(
                             "return from {} has inconsistent nullable class ownership",
@@ -4789,8 +4924,12 @@ fn validate_terminator(
                     (return_type, expression)
                 {
                     let expected = infer_function_return_borrow(program, function)?;
-                    let actual =
-                        infer_collection_expression_return_borrow(program, function, collection)?;
+                    let actual = infer_collection_expression_return_borrow(
+                        program,
+                        function,
+                        &mut BorrowTrace::default(),
+                        collection,
+                    )?;
                     if !return_borrow_is_compatible(actual, expected) {
                         return Err(malformed_mir(format!(
                             "return from {} has inconsistent collection ownership",
@@ -4807,7 +4946,12 @@ fn validate_terminator(
                     (return_type, expression)
                 {
                     let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_mixed_expression_return_borrow(program, function, mixed)?;
+                    let actual = infer_mixed_expression_return_borrow(
+                        program,
+                        function,
+                        &mut BorrowTrace::default(),
+                        mixed,
+                    )?;
                     if !return_borrow_is_compatible(actual, expected) {
                         return Err(malformed_mir(format!(
                             "return from {} has inconsistent mixed ownership",
@@ -5316,7 +5460,7 @@ fn validate_terminator(
                     "Error dispatch does not own an Error carrier",
                 ));
             }
-            let mut descriptors = HashSet::new();
+            let mut descriptors = HashSet::default();
             for (descriptor, target) in cases {
                 error_descriptor_in(program, *descriptor)?;
                 block_in(function, *target)?;
@@ -5916,7 +6060,7 @@ fn validate_owned_file_local(
             })
             .expect("one close operation exists");
         let mut pending = analysis_terminator_targets(&closed.terminator, true);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(id) = pending.pop() {
             if !visited.insert(id) {
                 continue;
@@ -6123,8 +6267,8 @@ fn validate_indirect_arguments(
         program,
         "indirect call",
         &accesses,
-        &HashMap::new(),
-        &mut HashSet::new(),
+        &HashMap::default(),
+        &mut HashSet::default(),
     )?;
     match (definition.return_type, call.result) {
         (mir::ReturnType::Void, None) => {}
@@ -6690,14 +6834,8 @@ fn validate_enum_operand(
     }
 }
 
-/// Each C entry (Decision 0148 sections 12 and 13) is a distinct Doria
-/// function with its own diagnostic frame, no checked effects, and a C form
-/// for every parameter and its result, which its entry receives and returns
-/// under the target's C convention.
-/// Every unsafe region's blocks, edges and values are well formed, and the
-/// companion plan is the one `mir::companion::plan` derives from them
-/// (Decision 0148 sections 22 and 23).
-fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
+/// Every unsafe region's blocks, edges and values are well formed.
+fn validate_unsafe_regions(program: &mir::Program) -> Result<(), BackendError> {
     for function in &program.functions {
         let blocks = function.blocks.len();
         let locals = function.locals.len();
@@ -6754,6 +6892,13 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
             }
         }
     }
+    Ok(())
+}
+
+/// The companion plan is the one `mir::companion::plan` derives from the
+/// unsafe regions (Decision 0148 sections 22 and 23). Deriving it reads the
+/// functions, so they are validated first.
+fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
     let derived = mir::companion::plan(program).map_err(|error| malformed_mir(error.details))?;
     if derived != program.companion {
         return Err(malformed_mir(
@@ -6858,8 +7003,12 @@ fn require_companion_pointer(
     )))
 }
 
+/// Each C entry (Decision 0148 sections 12 and 13) is a distinct Doria
+/// function with its own diagnostic frame, no checked effects, and a C form
+/// for every parameter and its result, which its entry receives and returns
+/// under the target's C convention.
 fn validate_c_entries(program: &mir::Program) -> Result<(), BackendError> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::collections::HashSet::default();
     for id in &program.c_entries {
         let function = function_in(program, *id)?;
         if !seen.insert(*id) {
@@ -7229,8 +7378,8 @@ fn validate_rvalue(
         program,
         "rvalue",
         &accesses,
-        &HashMap::new(),
-        &mut HashSet::new(),
+        &HashMap::default(),
+        &mut HashSet::default(),
     )?;
     Ok(())
 }
@@ -11013,6 +11162,7 @@ fn infer_function_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
+    let trace = &mut BorrowTrace::default();
     let mut inferred: Option<Option<mir::ReturnBorrow>> = None;
     let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
     for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
@@ -11023,7 +11173,7 @@ fn infer_function_return_borrow(
         }
         let candidate = match &block.terminator {
             mir::Terminator::Return(mir::Rvalue::Interface(expression)) => Some(
-                infer_interface_return_borrow(program, function, &expression.value)?,
+                infer_interface_return_borrow(program, function, trace, &expression.value)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullableInterface(expression)) => {
                 if matches!(expression.value, mir::NullableInterfaceValue::Null) {
@@ -11032,62 +11182,67 @@ fn infer_function_return_borrow(
                     Some(infer_nullable_interface_return_borrow(
                         program,
                         function,
+                        trace,
                         &expression.value,
                     )?)
                 }
             }
             mir::Terminator::Return(mir::Rvalue::Class(expression)) => Some(
-                infer_expression_return_borrow(program, function, expression)?,
+                infer_expression_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullableClass(
                 mir::NullableClassExpression::Null(_),
             )) => None,
             mir::Terminator::Return(mir::Rvalue::NullableClass(expression)) => Some(
-                infer_nullable_expression_return_borrow(program, function, expression)?,
+                infer_nullable_expression_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::Collection(expression)) => Some(
-                infer_collection_expression_return_borrow(program, function, expression)?,
+                infer_collection_expression_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullableCollection(
                 mir::NullableCollectionExpression::Null(_),
             )) => None,
             mir::Terminator::Return(mir::Rvalue::NullableCollection(expression)) => Some(
-                infer_nullable_collection_return_borrow(program, function, expression)?,
+                infer_nullable_collection_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::PayloadEnum(expression)) => Some(
-                infer_payload_enum_return_borrow(program, function, expression)?,
+                infer_payload_enum_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullablePayloadEnum(
                 mir::NullablePayloadEnumExpression::Null(_),
             )) => None,
             mir::Terminator::Return(mir::Rvalue::NullablePayloadEnum(expression)) => Some(
-                infer_nullable_payload_enum_return_borrow(program, function, expression)?,
+                infer_nullable_payload_enum_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::Mixed(expression)) => Some(
-                infer_mixed_expression_return_borrow(program, function, expression)?,
+                infer_mixed_expression_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullableMixed(
                 mir::NullableMixedExpression::Null,
             )) => None,
-            mir::Terminator::Return(mir::Rvalue::NullableMixed(expression)) => Some(
-                infer_nullable_mixed_expression_return_borrow(program, function, expression)?,
-            ),
+            mir::Terminator::Return(mir::Rvalue::NullableMixed(expression)) => {
+                Some(infer_nullable_mixed_expression_return_borrow(
+                    program, function, trace, expression,
+                )?)
+            }
             mir::Terminator::Return(mir::Rvalue::Function(expression)) => Some(
-                infer_function_expression_return_borrow(program, function, expression)?,
+                infer_function_expression_return_borrow(program, function, trace, expression)?,
             ),
             mir::Terminator::Return(mir::Rvalue::NullableFunction(
                 mir::NullableFunctionExpression::Null { .. },
             )) => None,
-            mir::Terminator::Return(mir::Rvalue::NullableFunction(expression)) => Some(
-                infer_nullable_function_expression_return_borrow(program, function, expression)?,
-            ),
+            mir::Terminator::Return(mir::Rvalue::NullableFunction(expression)) => {
+                Some(infer_nullable_function_expression_return_borrow(
+                    program, function, trace, expression,
+                )?)
+            }
             mir::Terminator::Return(value)
                 if crate::native_shared::Expression::from_rvalue(value).is_some() =>
             {
                 if value.is_null_value() {
                     None
                 } else {
-                    Some(infer_rvalue_return_borrow(program, function, value)?)
+                    Some(infer_rvalue_return_borrow(program, function, trace, value)?)
                 }
             }
             _ => continue,
@@ -11123,9 +11278,15 @@ fn infer_function_return_borrow(
     Ok(inferred.flatten())
 }
 
+/// The locals whose borrow source is being traced. A local whose value comes
+/// from itself, through any kind of value, has no source.
+#[derive(Default)]
+struct BorrowTrace(HashSet<mir::LocalId>);
+
 fn infer_function_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::FunctionExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
@@ -11140,7 +11301,7 @@ fn infer_function_expression_return_borrow(
                         mir::Type::Function(_) | mir::Type::NullableFunction(_)
                     ) {
                         if let Some(mut candidate) =
-                            infer_rvalue_return_borrow(program, function, value)?
+                            infer_rvalue_return_borrow(program, function, trace, value)?
                         {
                             candidate.kind = mir::ReturnBorrowKind::Retained;
                             merge_function_value_borrow(
@@ -11156,7 +11317,7 @@ fn infer_function_expression_return_borrow(
                     continue;
                 };
                 let candidate =
-                    infer_local_return_borrow(program, function, *local)?.map(|borrow| {
+                    infer_local_return_borrow(program, function, trace, *local)?.map(|borrow| {
                         mir::ReturnBorrow {
                             kind: mir::ReturnBorrowKind::Retained,
                             lifetime: mir::RetainedLifetime::LastUse,
@@ -11173,29 +11334,29 @@ fn infer_function_expression_return_borrow(
             Ok(inferred.flatten())
         }
         mir::FunctionExpression::Local { local, .. } => {
-            infer_function_local_return_borrow(program, function, *local)
+            infer_function_local_return_borrow(program, function, trace, *local)
         }
         mir::FunctionExpression::Call {
             function: callee,
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::FunctionExpression::AssumePresent { value, .. } => {
-            infer_nullable_function_expression_return_borrow(program, function, value)
+            infer_nullable_function_expression_return_borrow(program, function, trace, value)
         }
         mir::FunctionExpression::Property { object, .. } => {
-            infer_local_return_borrow(program, function, *object)
+            infer_local_return_borrow(program, function, trace, *object)
         }
         mir::FunctionExpression::CollectionIndex { remove: true, .. } => Ok(None),
         mir::FunctionExpression::CollectionIndex { collection, .. } => {
-            infer_local_return_borrow(program, function, *collection)
+            infer_local_return_borrow(program, function, trace, *collection)
         }
         mir::FunctionExpression::MixedPayload {
             mixed,
             transfer: false,
             ..
-        } => infer_local_return_borrow(program, function, *mixed),
+        } => infer_local_return_borrow(program, function, trace, *mixed),
         mir::FunctionExpression::MixedPayload { transfer: true, .. } => Ok(None),
         mir::FunctionExpression::Call {
             return_borrow: None,
@@ -11207,24 +11368,25 @@ fn infer_function_expression_return_borrow(
 fn infer_nullable_function_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::NullableFunctionExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
         mir::NullableFunctionExpression::Null { .. } => Ok(None),
         mir::NullableFunctionExpression::Present(value) => {
-            infer_function_expression_return_borrow(program, function, value)
+            infer_function_expression_return_borrow(program, function, trace, value)
         }
         mir::NullableFunctionExpression::Local { local, .. } => {
-            infer_function_local_return_borrow(program, function, *local)
+            infer_function_local_return_borrow(program, function, trace, *local)
         }
         mir::NullableFunctionExpression::Call {
             function: callee,
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::NullableFunctionExpression::Property { object, .. } => {
-            infer_local_return_borrow(program, function, *object)
+            infer_local_return_borrow(program, function, trace, *object)
         }
         mir::NullableFunctionExpression::DictionaryGet { access, .. }
             if access.removes_element() =>
@@ -11234,7 +11396,7 @@ fn infer_nullable_function_expression_return_borrow(
         mir::NullableFunctionExpression::CollectionIndex { remove: true, .. } => Ok(None),
         mir::NullableFunctionExpression::DictionaryGet { collection, .. }
         | mir::NullableFunctionExpression::CollectionIndex { collection, .. } => {
-            infer_local_return_borrow(program, function, *collection)
+            infer_local_return_borrow(program, function, trace, *collection)
         }
         mir::NullableFunctionExpression::Call {
             return_borrow: None,
@@ -11246,67 +11408,24 @@ fn infer_nullable_function_expression_return_borrow(
 fn infer_function_local_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     local: mir::LocalId,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
-    fn visit(
-        program: &mir::Program,
-        function: &mir::Function,
-        local: mir::LocalId,
-        visiting: &mut HashSet<mir::LocalId>,
-    ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
-        if let Some(borrow) = borrow_from_parameter(function, local) {
-            return Ok(Some(borrow));
-        }
-        if !visiting.insert(local) {
-            return Err(malformed_mir(format!(
-                "function-value local{} has a recursive assignment",
-                local.0
-            )));
-        }
-        let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
-        let mut inferred = None;
-        for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
-            for statement in &block.statements {
-                if let Some(candidate) =
-                    infer_payload_binding_return_borrow(program, function, statement, local)?
-                {
-                    merge_function_value_borrow(
-                        &mut inferred,
-                        candidate,
-                        &format!("function-value local{}", local.0),
-                    )?;
-                }
-                let mir::Statement::AssignLocal { target, value } = statement else {
-                    continue;
-                };
-                if *target != local {
-                    continue;
-                }
-                let candidate = match value {
-                    mir::Rvalue::Function(mir::FunctionExpression::Local {
-                        local: source, ..
-                    }) => visit(program, function, *source, visiting)?,
-                    mir::Rvalue::Function(expression) => {
-                        infer_function_expression_return_borrow(program, function, expression)?
-                    }
-                    mir::Rvalue::NullableFunction(mir::NullableFunctionExpression::Null {
-                        ..
-                    }) => continue,
-                    mir::Rvalue::NullableFunction(expression) => {
-                        infer_nullable_function_expression_return_borrow(
-                            program, function, expression,
-                        )?
-                    }
-                    _ => continue,
-                };
-                merge_function_value_borrow(
-                    &mut inferred,
-                    candidate,
-                    &format!("function-value local{}", local.0),
-                )?;
-            }
+    if let Some(borrow) = borrow_from_parameter(function, local) {
+        return Ok(Some(borrow));
+    }
+    if !trace.0.insert(local) {
+        return Err(malformed_mir(format!(
+            "function-value local{} has a recursive assignment",
+            local.0
+        )));
+    }
+    let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
+    let mut inferred = None;
+    for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
+        for statement in &block.statements {
             if let Some(candidate) =
-                infer_terminator_result_borrow(program, function, &block.terminator, local)?
+                infer_payload_binding_return_borrow(program, function, trace, statement, local)?
             {
                 merge_function_value_borrow(
                     &mut inferred,
@@ -11314,12 +11433,47 @@ fn infer_function_local_return_borrow(
                     &format!("function-value local{}", local.0),
                 )?;
             }
+            let mir::Statement::AssignLocal { target, value } = statement else {
+                continue;
+            };
+            if *target != local {
+                continue;
+            }
+            let candidate = match value {
+                mir::Rvalue::Function(mir::FunctionExpression::Local { local: source, .. }) => {
+                    infer_function_local_return_borrow(program, function, trace, *source)?
+                }
+                mir::Rvalue::Function(expression) => {
+                    infer_function_expression_return_borrow(program, function, trace, expression)?
+                }
+                mir::Rvalue::NullableFunction(mir::NullableFunctionExpression::Null { .. }) => {
+                    continue
+                }
+                mir::Rvalue::NullableFunction(expression) => {
+                    infer_nullable_function_expression_return_borrow(
+                        program, function, trace, expression,
+                    )?
+                }
+                _ => continue,
+            };
+            merge_function_value_borrow(
+                &mut inferred,
+                candidate,
+                &format!("function-value local{}", local.0),
+            )?;
         }
-        visiting.remove(&local);
-        Ok(inferred.flatten())
+        if let Some(candidate) =
+            infer_terminator_result_borrow(program, function, trace, &block.terminator, local)?
+        {
+            merge_function_value_borrow(
+                &mut inferred,
+                candidate,
+                &format!("function-value local{}", local.0),
+            )?;
+        }
     }
-
-    visit(program, function, local, &mut HashSet::new())
+    trace.0.remove(&local);
+    Ok(inferred.flatten())
 }
 
 fn merge_function_value_borrow(
@@ -11357,15 +11511,16 @@ fn merge_function_value_borrow(
 fn infer_nullable_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::NullableClassExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
         mir::NullableClassExpression::Upcast { value, .. } => {
-            infer_nullable_expression_return_borrow(program, function, value)
+            infer_nullable_expression_return_borrow(program, function, trace, value)
         }
         mir::NullableClassExpression::Null(_) => Ok(None),
         mir::NullableClassExpression::Class(expression) => {
-            infer_expression_return_borrow(program, function, expression)
+            infer_expression_return_borrow(program, function, trace, expression)
         }
         mir::NullableClassExpression::SharedPayload { .. } => Err(malformed_mir(
             "returning a borrow through a nullable shared-reference payload is not supported",
@@ -11376,10 +11531,10 @@ fn infer_nullable_expression_return_borrow(
             ..
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::NullableClassExpression::Property { object, .. } => Ok(infer_local_return_borrow(
-            program, function, *object,
+            program, function, trace, *object,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -11390,14 +11545,14 @@ fn infer_nullable_expression_return_borrow(
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::NullableClassExpression::NullSafeProperty { object, .. } => Ok(
-            infer_nullable_expression_return_borrow(program, function, object)?.map(|borrow| {
-                mir::ReturnBorrow {
+            infer_nullable_expression_return_borrow(program, function, trace, object)?.map(
+                |borrow| mir::ReturnBorrow {
                     writable: false,
                     ..borrow
-                }
-            }),
+                },
+            ),
         ),
         mir::NullableClassExpression::NullSafeCall {
             object,
@@ -11408,20 +11563,21 @@ fn infer_nullable_expression_return_borrow(
         } => {
             let source = match return_borrow.source {
                 mir::BorrowSource::Receiver => {
-                    return infer_nullable_expression_return_borrow(program, function, object).map(
-                        |borrow| {
-                            borrow.map(|borrow| mir::ReturnBorrow {
-                                kind: return_borrow.kind,
-                                lifetime: return_borrow.lifetime.join(borrow.lifetime),
-                                writable: return_borrow.kind.compose_writable(
-                                    borrow.kind,
-                                    borrow.writable,
-                                    return_borrow.writable,
-                                ),
-                                ..borrow
-                            })
-                        },
-                    );
+                    return infer_nullable_expression_return_borrow(
+                        program, function, trace, object,
+                    )
+                    .map(|borrow| {
+                        borrow.map(|borrow| mir::ReturnBorrow {
+                            kind: return_borrow.kind,
+                            lifetime: return_borrow.lifetime.join(borrow.lifetime),
+                            writable: return_borrow.kind.compose_writable(
+                                borrow.kind,
+                                borrow.writable,
+                                return_borrow.writable,
+                            ),
+                            ..borrow
+                        })
+                    });
                 }
                 mir::BorrowSource::Parameter(index) => args.get(index),
             };
@@ -11430,7 +11586,7 @@ fn infer_nullable_expression_return_borrow(
                     "null-safe borrowed call has no source argument",
                 ));
             };
-            infer_call_source_return_borrow(program, function, source, *return_borrow)
+            infer_call_source_return_borrow(program, function, trace, source, *return_borrow)
         }
         mir::NullableClassExpression::Local { transfer: true, .. }
         | mir::NullableClassExpression::Call {
@@ -11442,8 +11598,10 @@ fn infer_nullable_expression_return_borrow(
             ..
         } => Ok(None),
         mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            let left_borrow = infer_nullable_expression_return_borrow(program, function, left)?;
-            let right_borrow = infer_nullable_expression_return_borrow(program, function, right)?;
+            let left_borrow =
+                infer_nullable_expression_return_borrow(program, function, trace, left)?;
+            let right_borrow =
+                infer_nullable_expression_return_borrow(program, function, trace, right)?;
             match (left_borrow, right_borrow) {
                 (left, right) if left == right => Ok(left),
                 (None, right) if matches!(**left, mir::NullableClassExpression::Null(_)) => {
@@ -11461,7 +11619,7 @@ fn infer_nullable_expression_return_borrow(
             Ok(None)
         }
         mir::NullableClassExpression::DictionaryGet { collection, .. } => Ok(
-            infer_local_return_borrow(program, function, *collection)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -11474,6 +11632,7 @@ fn infer_nullable_expression_return_borrow(
 fn infer_borrowed_rvalue_source(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     callee: mir::FunctionId,
     args: &[mir::Rvalue],
     return_borrow: mir::ReturnBorrow,
@@ -11491,12 +11650,13 @@ fn infer_borrowed_rvalue_source(
             callee_definition.name
         ))
     })?;
-    infer_call_source_return_borrow(program, function, source, return_borrow)
+    infer_call_source_return_borrow(program, function, trace, source, return_borrow)
 }
 
 fn infer_call_source_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     source: &mir::Rvalue,
     return_borrow: mir::ReturnBorrow,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
@@ -11509,18 +11669,18 @@ fn infer_call_source_return_borrow(
         let roots = function
             .locals
             .iter()
-            .map(|local| HashSet::from([retained::Place::local(local.id)]))
+            .map(|local| HashSet::from_iter([retained::Place::local(local.id)]))
             .collect::<Vec<_>>();
         for place in retained::source_roots(program, source, &roots)? {
             merge_function_value_borrow(
                 &mut inferred,
-                infer_local_return_borrow(program, function, place.local)?,
+                infer_local_return_borrow(program, function, trace, place.local)?,
                 "retained call source",
             )?;
         }
         inferred.flatten()
     } else {
-        infer_rvalue_return_borrow(program, function, source)?
+        infer_rvalue_return_borrow(program, function, trace, source)?
     };
     Ok(inferred.map(|borrow| mir::ReturnBorrow {
         kind: return_borrow.kind,
@@ -11537,10 +11697,11 @@ fn infer_call_source_return_borrow(
 fn infer_rvalue_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     source: &mir::Rvalue,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     if let Some(shared) = crate::native_shared::Expression::from_rvalue(source) {
-        return infer_shared_return_borrow(program, function, shared);
+        return infer_shared_return_borrow(program, function, trace, shared);
     }
     if matches!(
         source.ty(),
@@ -11548,59 +11709,61 @@ fn infer_rvalue_return_borrow(
             | mir::Type::NullableScalar(mir::ScalarType::Inline(_))
     ) {
         if let Some(local) = source.direct_place_local() {
-            return infer_local_return_borrow(program, function, local);
+            return infer_local_return_borrow(program, function, trace, local);
         }
         return match source {
             mir::Rvalue::Value(mir::ValueExpression::Inline(
                 mir::InlineValueExpression::InterfaceReceiver { receiver, .. },
-            )) => infer_local_return_borrow(program, function, *receiver),
+            )) => infer_local_return_borrow(program, function, trace, *receiver),
             mir::Rvalue::Value(mir::ValueExpression::Inline(mir::InlineValueExpression::Use {
                 operand: mir::Operand::Property { object, .. },
                 ..
             }))
             | mir::Rvalue::NullableScalar(mir::NullableScalarExpression::Property {
                 object, ..
-            }) => infer_local_return_borrow(program, function, *object),
+            }) => infer_local_return_borrow(program, function, trace, *object),
             _ => Ok(None),
         };
     }
     match source {
         mir::Rvalue::Region(_) | mir::Rvalue::NullableRegion(_) => {
-            byte_regions::inferred_borrow(program, function, source)
+            byte_regions::inferred_borrow(program, function, trace, source)
         }
         mir::Rvalue::Interface(source) => {
-            infer_interface_return_borrow(program, function, &source.value)
+            infer_interface_return_borrow(program, function, trace, &source.value)
         }
         mir::Rvalue::NullableInterface(source) => {
-            infer_nullable_interface_return_borrow(program, function, &source.value)
+            infer_nullable_interface_return_borrow(program, function, trace, &source.value)
         }
-        mir::Rvalue::Class(source) => infer_expression_return_borrow(program, function, source),
+        mir::Rvalue::Class(source) => {
+            infer_expression_return_borrow(program, function, trace, source)
+        }
         mir::Rvalue::NullableClass(source) => {
-            infer_nullable_expression_return_borrow(program, function, source)
+            infer_nullable_expression_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::Collection(source) => {
-            infer_collection_expression_return_borrow(program, function, source)
+            infer_collection_expression_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::NullableCollection(source) => {
-            infer_nullable_collection_return_borrow(program, function, source)
+            infer_nullable_collection_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::PayloadEnum(source) => {
-            infer_payload_enum_return_borrow(program, function, source)
+            infer_payload_enum_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::NullablePayloadEnum(source) => {
-            infer_nullable_payload_enum_return_borrow(program, function, source)
+            infer_nullable_payload_enum_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::Mixed(source) => {
-            infer_mixed_expression_return_borrow(program, function, source)
+            infer_mixed_expression_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::NullableMixed(source) => {
-            infer_nullable_mixed_expression_return_borrow(program, function, source)
+            infer_nullable_mixed_expression_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::Function(source) => {
-            infer_function_expression_return_borrow(program, function, source)
+            infer_function_expression_return_borrow(program, function, trace, source)
         }
         mir::Rvalue::NullableFunction(source) => {
-            infer_nullable_function_expression_return_borrow(program, function, source)
+            infer_nullable_function_expression_return_borrow(program, function, trace, source)
         }
         _ => Err(malformed_mir("borrowed call source is not a move value")),
     }
@@ -11631,6 +11794,7 @@ fn validate_shared_return_ownership(
 fn infer_shared_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     value: crate::native_shared::Expression<'_>,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     use crate::native_shared::Operation;
@@ -11638,7 +11802,9 @@ fn infer_shared_return_borrow(
         return Ok(None);
     }
     match value.operation() {
-        Operation::Local { local, .. } => infer_local_return_borrow(program, function, local),
+        Operation::Local { local, .. } => {
+            infer_local_return_borrow(program, function, trace, local)
+        }
         Operation::Property { object: local, .. }
         | Operation::Index {
             collection: local, ..
@@ -11646,18 +11812,20 @@ fn infer_shared_return_borrow(
         | Operation::Get {
             collection: local, ..
         } => Ok(
-            infer_local_return_borrow(program, function, local)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, local)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             }),
         ),
-        Operation::Present(value) => infer_shared_return_borrow(program, function, value),
+        Operation::Present(value) => infer_shared_return_borrow(program, function, trace, value),
         Operation::Call {
             function: callee,
             args,
             return_borrow: Some(borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, callee, args, borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, callee, args, borrow),
         Operation::New { .. }
         | Operation::Null
         | Operation::Runtime { .. }
@@ -11671,6 +11839,7 @@ fn infer_shared_return_borrow(
 fn infer_interface_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     value: &mir::InterfaceValue,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     if !value.is_borrowed() {
@@ -11678,33 +11847,35 @@ fn infer_interface_return_borrow(
     }
     match value {
         mir::InterfaceValue::FromValue { value, .. } => {
-            infer_rvalue_return_borrow(program, function, value)
+            infer_rvalue_return_borrow(program, function, trace, value)
         }
         mir::InterfaceValue::NewCollectionIterator { .. } => Ok(None),
         mir::InterfaceValue::SharedPayload { local } => {
-            infer_local_return_borrow(program, function, *local)
+            infer_local_return_borrow(program, function, trace, *local)
         }
         mir::InterfaceValue::Upcast { source, .. } => {
-            infer_interface_return_borrow(program, function, &source.value)
+            infer_interface_return_borrow(program, function, trace, &source.value)
         }
         mir::InterfaceValue::NarrowedLocal { local, .. }
         | mir::InterfaceValue::Local { local, .. }
         | mir::InterfaceValue::NullableLocalAssumeNonNull { local, .. } => {
-            infer_local_return_borrow(program, function, *local)
+            infer_local_return_borrow(program, function, trace, *local)
         }
         mir::InterfaceValue::FromClass { object, .. } => {
-            infer_expression_return_borrow(program, function, object)
+            infer_expression_return_borrow(program, function, trace, object)
         }
         mir::InterfaceValue::FromNullableClass { object, .. } => {
-            infer_nullable_expression_return_borrow(program, function, object)
+            infer_nullable_expression_return_borrow(program, function, trace, object)
         }
         mir::InterfaceValue::Property { object: local, .. }
         | mir::InterfaceValue::CollectionIndex {
             collection: local, ..
         } => Ok(
-            infer_local_return_borrow(program, function, *local)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *local)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             }),
         ),
         mir::InterfaceValue::Call {
@@ -11713,7 +11884,9 @@ fn infer_interface_return_borrow(
             return_borrow,
             ..
         } => match return_borrow {
-            Some(borrow) => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+            Some(borrow) => {
+                infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow)
+            }
             None => Ok(None),
         },
     }
@@ -11722,6 +11895,7 @@ fn infer_interface_return_borrow(
 fn infer_nullable_interface_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     value: &mir::NullableInterfaceValue,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     if !value.is_borrowed() {
@@ -11729,16 +11903,16 @@ fn infer_nullable_interface_return_borrow(
     }
     match value {
         mir::NullableInterfaceValue::SharedPayload { local } => {
-            infer_local_return_borrow(program, function, *local)
+            infer_local_return_borrow(program, function, trace, *local)
         }
         mir::NullableInterfaceValue::Upcast { source, .. } => {
-            infer_nullable_interface_return_borrow(program, function, &source.value)
+            infer_nullable_interface_return_borrow(program, function, trace, &source.value)
         }
         mir::NullableInterfaceValue::Present(value) => {
-            infer_interface_return_borrow(program, function, value)
+            infer_interface_return_borrow(program, function, trace, value)
         }
         mir::NullableInterfaceValue::Local { local, .. } => {
-            infer_local_return_borrow(program, function, *local)
+            infer_local_return_borrow(program, function, trace, *local)
         }
         mir::NullableInterfaceValue::Property { object: local, .. }
         | mir::NullableInterfaceValue::DictionaryGet {
@@ -11747,9 +11921,11 @@ fn infer_nullable_interface_return_borrow(
         | mir::NullableInterfaceValue::CollectionIndex {
             collection: local, ..
         } => Ok(
-            infer_local_return_borrow(program, function, *local)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *local)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             }),
         ),
         mir::NullableInterfaceValue::Call {
@@ -11758,7 +11934,9 @@ fn infer_nullable_interface_return_borrow(
             return_borrow,
             ..
         } => match return_borrow {
-            Some(borrow) => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+            Some(borrow) => {
+                infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow)
+            }
             None => Ok(None),
         },
         mir::NullableInterfaceValue::Null => Ok(None),
@@ -11768,20 +11946,25 @@ fn infer_nullable_interface_return_borrow(
 fn infer_payload_enum_place_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     place: &mir::PayloadEnumPlace,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     use mir::PayloadEnumPlace as P;
     match place {
         P::Local(local)
         | P::NullableLocalAssumeNonNull(local)
-        | P::MixedPayload { mixed: local } => infer_local_return_borrow(program, function, *local),
+        | P::MixedPayload { mixed: local } => {
+            infer_local_return_borrow(program, function, trace, *local)
+        }
         P::Property { object: local, .. }
         | P::CollectionIndex {
             collection: local, ..
         } => Ok(
-            infer_local_return_borrow(program, function, *local)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *local)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             }),
         ),
         P::Static(_) => Ok(None),
@@ -11791,6 +11974,7 @@ fn infer_payload_enum_place_return_borrow(
 fn infer_payload_enum_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::PayloadEnumExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     use mir::PayloadEnumExpression as E;
@@ -11799,24 +11983,25 @@ fn infer_payload_enum_return_borrow(
             place,
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
-        } => infer_payload_enum_place_return_borrow(program, function, place),
+        } => infer_payload_enum_place_return_borrow(program, function, trace, place),
         E::Call {
             function: callee,
             args,
             return_borrow: Some(borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
         E::Coalesce {
             left,
             right,
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
         } => {
-            let right_borrow = infer_payload_enum_return_borrow(program, function, right)?;
+            let right_borrow = infer_payload_enum_return_borrow(program, function, trace, right)?;
             if matches!(**left, mir::NullablePayloadEnumExpression::Null(_)) {
                 return Ok(right_borrow);
             }
-            let left_borrow = infer_nullable_payload_enum_return_borrow(program, function, left)?;
+            let left_borrow =
+                infer_nullable_payload_enum_return_borrow(program, function, trace, left)?;
             if left_borrow != right_borrow {
                 return Err(malformed_mir(
                     "payload enum coalesce has incompatible return borrows",
@@ -11831,28 +12016,29 @@ fn infer_payload_enum_return_borrow(
 fn infer_nullable_payload_enum_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::NullablePayloadEnumExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     use mir::NullablePayloadEnumExpression as E;
     match expression {
-        E::Value(value) => infer_payload_enum_return_borrow(program, function, value),
+        E::Value(value) => infer_payload_enum_return_borrow(program, function, trace, value),
         E::Use {
             place,
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
-        } => infer_payload_enum_place_return_borrow(program, function, place),
+        } => infer_payload_enum_place_return_borrow(program, function, trace, place),
         E::Call {
             function: callee,
             args,
             return_borrow: Some(borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
         E::CollectionGet {
             collection,
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *collection)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -11865,8 +12051,10 @@ fn infer_nullable_payload_enum_return_borrow(
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
         } => {
-            let left_borrow = infer_nullable_payload_enum_return_borrow(program, function, left)?;
-            let right_borrow = infer_nullable_payload_enum_return_borrow(program, function, right)?;
+            let left_borrow =
+                infer_nullable_payload_enum_return_borrow(program, function, trace, left)?;
+            let right_borrow =
+                infer_nullable_payload_enum_return_borrow(program, function, trace, right)?;
             match (left_borrow, right_borrow) {
                 (left, right) if left == right => Ok(left),
                 (None, right) if matches!(**left, E::Null(_)) => Ok(right),
@@ -11887,6 +12075,7 @@ fn infer_nullable_payload_enum_return_borrow(
 fn infer_collection_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::CollectionExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
@@ -11904,10 +12093,10 @@ fn infer_collection_expression_return_borrow(
             ..
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::CollectionExpression::Property { object, .. } => Ok(infer_local_return_borrow(
-            program, function, *object,
+            program, function, trace, *object,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -11916,7 +12105,7 @@ fn infer_collection_expression_return_borrow(
         mir::CollectionExpression::SharedAccessPayload {
             access, writable, ..
         } => Ok(
-            infer_local_return_borrow(program, function, *access)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *access)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: borrow.writable && *writable,
                     ..borrow
@@ -11928,7 +12117,7 @@ fn infer_collection_expression_return_borrow(
             transfer: false,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *source)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *source)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -11940,7 +12129,7 @@ fn infer_collection_expression_return_borrow(
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::CollectionExpression::Local { transfer: true, .. }
         | mir::CollectionExpression::Literal { .. }
         | mir::CollectionExpression::Fill { .. }
@@ -11965,6 +12154,7 @@ fn infer_collection_expression_return_borrow(
 fn infer_nullable_collection_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::NullableCollectionExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     use mir::NullableCollectionExpression as E;
@@ -11972,7 +12162,7 @@ fn infer_nullable_collection_return_borrow(
         E::CollectionGet { access, .. } if access.removes_element() => Ok(None),
         E::TryForeignString { .. } => Ok(None),
         E::CollectionGet { source, .. } => Ok(infer_local_return_borrow(
-            program, function, *source,
+            program, function, trace, *source,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -11985,23 +12175,27 @@ fn infer_nullable_collection_return_borrow(
             return_borrow: None,
             ..
         } => Ok(None),
-        E::Collection(value) => infer_collection_expression_return_borrow(program, function, value),
+        E::Collection(value) => {
+            infer_collection_expression_return_borrow(program, function, trace, value)
+        }
         E::Local {
             local,
             transfer: false,
             ..
-        } => infer_local_return_borrow(program, function, *local),
-        E::Property { object, .. } => Ok(infer_local_return_borrow(program, function, *object)?
-            .map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
-            })),
+        } => infer_local_return_borrow(program, function, trace, *local),
+        E::Property { object, .. } => Ok(infer_local_return_borrow(
+            program, function, trace, *object,
+        )?
+        .map(|borrow| mir::ReturnBorrow {
+            writable: false,
+            ..borrow
+        })),
         E::Index {
             source,
             transfer: false,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *source)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *source)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -12013,10 +12207,12 @@ fn infer_nullable_collection_return_borrow(
             args,
             return_borrow: Some(borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
         E::Coalesce { left, right, .. } => {
-            let left_borrow = infer_nullable_collection_return_borrow(program, function, left)?;
-            let right_borrow = infer_nullable_collection_return_borrow(program, function, right)?;
+            let left_borrow =
+                infer_nullable_collection_return_borrow(program, function, trace, left)?;
+            let right_borrow =
+                infer_nullable_collection_return_borrow(program, function, trace, right)?;
             match (left_borrow, right_borrow) {
                 (left, right) if left == right => Ok(left),
                 (None, right) if matches!(**left, E::Null(_)) => Ok(right),
@@ -12032,6 +12228,7 @@ fn infer_nullable_collection_return_borrow(
 fn infer_mixed_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::MixedExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
@@ -12040,10 +12237,10 @@ fn infer_mixed_expression_return_borrow(
             transfer: false,
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::MixedExpression::Property { object, .. } => Ok(infer_local_return_borrow(
-            program, function, *object,
+            program, function, trace, *object,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -12054,7 +12251,7 @@ fn infer_mixed_expression_return_borrow(
             transfer: false,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *collection)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -12066,7 +12263,7 @@ fn infer_mixed_expression_return_borrow(
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::MixedExpression::Null
         | mir::MixedExpression::Local { transfer: true, .. }
         | mir::MixedExpression::Call {
@@ -12087,6 +12284,7 @@ fn infer_mixed_expression_return_borrow(
 fn infer_nullable_mixed_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::NullableMixedExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
@@ -12094,7 +12292,7 @@ fn infer_nullable_mixed_expression_return_borrow(
             Ok(None)
         }
         mir::NullableMixedExpression::CollectionGet { collection, .. } => Ok(
-            infer_local_return_borrow(program, function, *collection)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -12103,7 +12301,7 @@ fn infer_nullable_mixed_expression_return_borrow(
         ),
         mir::NullableMixedExpression::Null => Ok(None),
         mir::NullableMixedExpression::Mixed(value) => {
-            infer_mixed_expression_return_borrow(program, function, value)
+            infer_mixed_expression_return_borrow(program, function, trace, value)
         }
         mir::NullableMixedExpression::BoxNullablePayloadEnum(_) => Ok(None),
         mir::NullableMixedExpression::Local {
@@ -12111,10 +12309,10 @@ fn infer_nullable_mixed_expression_return_borrow(
             transfer: false,
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::NullableMixedExpression::Property { object, .. } => Ok(infer_local_return_borrow(
-            program, function, *object,
+            program, function, trace, *object,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -12125,7 +12323,7 @@ fn infer_nullable_mixed_expression_return_borrow(
             transfer: false,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *collection)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: false,
                     ..borrow
@@ -12137,12 +12335,12 @@ fn infer_nullable_mixed_expression_return_borrow(
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::NullableMixedExpression::Coalesce { left, right, .. } => {
             let left_borrow =
-                infer_nullable_mixed_expression_return_borrow(program, function, left)?;
+                infer_nullable_mixed_expression_return_borrow(program, function, trace, left)?;
             let right_borrow =
-                infer_nullable_mixed_expression_return_borrow(program, function, right)?;
+                infer_nullable_mixed_expression_return_borrow(program, function, trace, right)?;
             if left_borrow == right_borrow {
                 Ok(left_borrow)
             } else {
@@ -12187,6 +12385,7 @@ fn return_borrow_is_compatible(
 fn infer_expression_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     expression: &mir::ClassExpression,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match expression {
@@ -12195,13 +12394,15 @@ fn infer_expression_return_borrow(
             transfer: false,
             ..
         } => Ok(
-            infer_local_return_borrow(program, function, *mixed)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *mixed)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             }),
         ),
         mir::ClassExpression::Upcast { value, .. } => {
-            infer_expression_return_borrow(program, function, value)
+            infer_expression_return_borrow(program, function, trace, value)
         }
         mir::ClassExpression::InterfacePayload {
             local, transfer, ..
@@ -12209,7 +12410,7 @@ fn infer_expression_return_borrow(
             if *transfer {
                 Ok(None)
             } else {
-                infer_local_return_borrow(program, function, *local)
+                infer_local_return_borrow(program, function, trace, *local)
             }
         }
         mir::ClassExpression::InterfaceReceiver {
@@ -12225,7 +12426,7 @@ fn infer_expression_return_borrow(
             ..
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::ClassExpression::NullableLocalAssumeNonNull {
             local,
@@ -12233,7 +12434,7 @@ fn infer_expression_return_borrow(
             ..
         } => match borrow_from_parameter(function, *local) {
             Some(borrow) => Ok(Some(borrow)),
-            None => infer_synthetic_local_return_borrow(program, function, *local),
+            None => infer_synthetic_local_return_borrow(program, function, trace, *local),
         },
         mir::ClassExpression::FileReadinessSource { file: object, .. }
         | mir::ClassExpression::StandardReadinessSource {
@@ -12241,7 +12442,7 @@ fn infer_expression_return_borrow(
             ..
         }
         | mir::ClassExpression::Property { object, .. } => Ok(infer_local_return_borrow(
-            program, function, *object,
+            program, function, trace, *object,
         )?
         .map(|borrow| mir::ReturnBorrow {
             writable: false,
@@ -12250,7 +12451,7 @@ fn infer_expression_return_borrow(
         mir::ClassExpression::SharedAccessPayload {
             access, writable, ..
         } => Ok(
-            infer_local_return_borrow(program, function, *access)?.map(|borrow| {
+            infer_local_return_borrow(program, function, trace, *access)?.map(|borrow| {
                 mir::ReturnBorrow {
                     writable: borrow.writable && *writable,
                     ..borrow
@@ -12258,21 +12459,22 @@ fn infer_expression_return_borrow(
             }),
         ),
         mir::ClassExpression::CollectionIndex { transfer: true, .. } => Ok(None),
-        mir::ClassExpression::CollectionIndex { collection, .. } => Ok(infer_local_return_borrow(
-            program,
-            function,
-            *collection,
-        )?
-        .map(|borrow| mir::ReturnBorrow {
-            writable: false,
-            ..borrow
-        })),
+        mir::ClassExpression::CollectionIndex { collection, .. } => {
+            Ok(
+                infer_local_return_borrow(program, function, trace, *collection)?.map(|borrow| {
+                    mir::ReturnBorrow {
+                        writable: false,
+                        ..borrow
+                    }
+                }),
+            )
+        }
         mir::ClassExpression::Call {
             function: callee,
             args,
             return_borrow: Some(return_borrow),
             ..
-        } => infer_borrowed_rvalue_source(program, function, *callee, args, *return_borrow),
+        } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
         mir::ClassExpression::Local { transfer: true, .. }
         | mir::ClassExpression::NullableLocalAssumeNonNull { transfer: true, .. }
         | mir::ClassExpression::Call {
@@ -12289,11 +12491,18 @@ fn infer_expression_return_borrow(
 fn infer_synthetic_local_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     local: mir::LocalId,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     let definition = local_in(function, local)?;
     if definition.owned {
         return Ok(None);
+    }
+    if !trace.0.insert(local) {
+        return Err(malformed_mir(format!(
+            "borrowed local{} has a recursive assignment",
+            local.0
+        )));
     }
 
     let (reachable, _) = reachable_blocks_and_predecessors(function, true)?;
@@ -12301,7 +12510,7 @@ fn infer_synthetic_local_return_borrow(
     for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
         for statement in &block.statements {
             if let Some(borrow) =
-                infer_payload_binding_return_borrow(program, function, statement, local)?
+                infer_payload_binding_return_borrow(program, function, trace, statement, local)?
             {
                 merge_synthetic_local_borrow(&mut inferred, borrow, local)?;
             }
@@ -12321,7 +12530,10 @@ fn infer_synthetic_local_return_borrow(
                             "borrowed shared local has a recursive assignment",
                         ));
                     }
-                    (infer_rvalue_return_borrow(program, function, value)?, false)
+                    (
+                        infer_rvalue_return_borrow(program, function, trace, value)?,
+                        false,
+                    )
                 }
                 value if value.is_null_value() => continue,
                 mir::Rvalue::Interface(_)
@@ -12337,18 +12549,23 @@ fn infer_synthetic_local_return_borrow(
                             local.0
                         )));
                     }
-                    (infer_rvalue_return_borrow(program, function, value)?, false)
+                    (
+                        infer_rvalue_return_borrow(program, function, trace, value)?,
+                        false,
+                    )
                 }
                 mir::Rvalue::Class(expression) => (
-                    infer_expression_return_borrow(program, function, expression)?,
+                    infer_expression_return_borrow(program, function, trace, expression)?,
                     class_expression_accesses_local(expression, local),
                 ),
                 mir::Rvalue::NullableClass(expression) => (
-                    infer_nullable_expression_return_borrow(program, function, expression)?,
+                    infer_nullable_expression_return_borrow(program, function, trace, expression)?,
                     nullable_class_expression_accesses_local(expression, local),
                 ),
                 mir::Rvalue::Collection(expression) => (
-                    infer_collection_expression_return_borrow(program, function, expression)?,
+                    infer_collection_expression_return_borrow(
+                        program, function, trace, expression,
+                    )?,
                     matches!(
                         expression,
                         mir::CollectionExpression::Local {
@@ -12371,11 +12588,12 @@ fn infer_synthetic_local_return_borrow(
             merge_synthetic_local_borrow(&mut inferred, borrow, local)?;
         }
         if let Some(borrow) =
-            infer_terminator_result_borrow(program, function, &block.terminator, local)?
+            infer_terminator_result_borrow(program, function, trace, &block.terminator, local)?
         {
             merge_synthetic_local_borrow(&mut inferred, borrow, local)?;
         }
     }
+    trace.0.remove(&local);
     match inferred {
         Some(Some(borrow)) => Ok(Some(borrow)),
         Some(None) => Err(malformed_mir(format!(
@@ -12389,6 +12607,7 @@ fn infer_synthetic_local_return_borrow(
 fn infer_payload_binding_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     statement: &mir::Statement,
     local: mir::LocalId,
 ) -> Result<Option<Option<mir::ReturnBorrow>>, BackendError> {
@@ -12410,9 +12629,11 @@ fn infer_payload_binding_return_borrow(
     let borrow = match mode {
         mir::MatchBindingMode::ConsumedArm => None,
         mir::MatchBindingMode::GuardView | mir::MatchBindingMode::BorrowedArm => {
-            infer_local_return_borrow(program, function, *source)?.map(|borrow| mir::ReturnBorrow {
-                writable: false,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *source)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: false,
+                    ..borrow
+                }
             })
         }
     };
@@ -12422,6 +12643,7 @@ fn infer_payload_binding_return_borrow(
 fn infer_terminator_result_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     terminator: &mir::Terminator,
     local: mir::LocalId,
 ) -> Result<Option<Option<mir::ReturnBorrow>>, BackendError> {
@@ -12437,9 +12659,11 @@ fn infer_terminator_result_borrow(
             result: Some(target),
             ..
         } if *target == local && stream_type.has_move_ownership() => {
-            infer_local_return_borrow(program, function, *set)?.map(|borrow| mir::ReturnBorrow {
-                writable: borrow.writable && *writable,
-                ..borrow
+            infer_local_return_borrow(program, function, trace, *set)?.map(|borrow| {
+                mir::ReturnBorrow {
+                    writable: borrow.writable && *writable,
+                    ..borrow
+                }
             })
         }
         // A pipe getter lends one of the process owner's pipe objects.
@@ -12453,7 +12677,7 @@ fn infer_terminator_result_borrow(
             result: Some(target),
             ..
         } if *target == local && operation.is_pipe() => {
-            infer_local_return_borrow(program, function, *process)?
+            infer_local_return_borrow(program, function, trace, *process)?
         }
         mir::Terminator::CheckedCall {
             function: callee,
@@ -12464,7 +12688,7 @@ fn infer_terminator_result_borrow(
             let callee = function_in(program, *callee)?;
             match function_return_borrow_contract(program, callee)? {
                 Some(borrow) => {
-                    infer_borrowed_rvalue_source(program, function, callee.id, args, borrow)?
+                    infer_borrowed_rvalue_source(program, function, trace, callee.id, args, borrow)?
                 }
                 None => None,
             }
@@ -12492,7 +12716,13 @@ fn infer_terminator_result_borrow(
                     let source = args.get(index).ok_or_else(|| {
                         malformed_mir("indirect returned borrow source is missing")
                     })?;
-                    infer_call_source_return_borrow(program, function, source, return_borrow)?
+                    infer_call_source_return_borrow(
+                        program,
+                        function,
+                        trace,
+                        source,
+                        return_borrow,
+                    )?
                 }
                 None => None,
             }
@@ -12534,11 +12764,12 @@ fn merge_synthetic_local_borrow(
 fn infer_local_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
+    trace: &mut BorrowTrace,
     local: mir::LocalId,
 ) -> Result<Option<mir::ReturnBorrow>, BackendError> {
     match borrow_from_parameter(function, local) {
         Some(borrow) => Ok(Some(borrow)),
-        None => infer_synthetic_local_return_borrow(program, function, local),
+        None => infer_synthetic_local_return_borrow(program, function, trace, local),
     }
 }
 
@@ -13957,7 +14188,7 @@ fn collect_nullable_collection_class_local_accesses<'a>(
         mir::NullableCollectionExpression::Coalesce { left, right, .. } => {
             collect_nullable_collection_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_collection_expression_presence(left, &HashSet::new())
+                nullable_collection_expression_presence(left, &HashSet::default())
                     .map(|present| !present),
                 |accesses| {
                     collect_nullable_collection_class_local_accesses(right, accesses);
@@ -14274,7 +14505,8 @@ fn collect_inline_class_local_accesses<'a>(
         mir::InlineValueExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_inline_class_local_accesses(right, accesses);
                 },
@@ -14305,7 +14537,8 @@ fn collect_enum_class_local_accesses<'a>(
         mir::EnumExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_enum_class_local_accesses(right, accesses);
                 },
@@ -14397,7 +14630,8 @@ fn collect_integer_class_local_accesses<'a>(
         mir::IntegerExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_integer_class_local_accesses(right, accesses);
                 },
@@ -14449,7 +14683,8 @@ fn collect_float_class_local_accesses<'a>(
         mir::FloatExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_float_class_local_accesses(right, accesses);
                 },
@@ -14487,7 +14722,8 @@ fn collect_string_class_local_accesses<'a>(
         mir::StringExpression::Coalesce { left, right } => {
             collect_nullable_string_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_string_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_string_class_local_accesses(right, accesses);
                 },
@@ -14578,7 +14814,7 @@ fn collect_nullable_string_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -14589,7 +14825,8 @@ fn collect_nullable_string_class_local_accesses<'a>(
         mir::NullableStringExpression::Coalesce { left, right } => {
             collect_nullable_string_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_string_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_string_class_local_accesses(right, accesses);
                 },
@@ -14716,7 +14953,8 @@ fn collect_class_expression_local_accesses<'a>(
         mir::ClassExpression::Coalesce { left, right, .. } => {
             collect_nullable_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_class_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_class_expression_local_accesses(right, accesses);
                 },
@@ -14899,7 +15137,8 @@ fn collect_bool_class_local_accesses<'a>(
         mir::BoolExpression::Coalesce { left, right } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_bool_class_local_accesses(right, accesses);
                 },
@@ -14971,7 +15210,7 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -14982,7 +15221,8 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
         mir::NullableScalarExpression::Coalesce { left, right, .. } => {
             collect_nullable_scalar_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_scalar_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_scalar_class_local_accesses(right, accesses);
                 },
@@ -15064,7 +15304,7 @@ fn collect_nullable_class_local_accesses<'a>(
         } => {
             collect_nullable_class_local_accesses(object, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -15075,7 +15315,8 @@ fn collect_nullable_class_local_accesses<'a>(
         mir::NullableClassExpression::Coalesce { left, right, .. } => {
             collect_nullable_class_local_accesses(left, accesses);
             accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::new()).map(|present| !present),
+                nullable_class_expression_presence(left, &HashSet::default())
+                    .map(|present| !present),
                 |accesses| {
                     collect_nullable_class_local_accesses(right, accesses);
                 },
@@ -15297,7 +15538,7 @@ fn collect_statement_class_local_accesses(statement: &mir::Statement) -> ClassLo
         } => {
             collect_nullable_class_local_accesses(object, &mut accesses);
             accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::new()),
+                nullable_class_expression_presence(object, &HashSet::default()),
                 |accesses| {
                     accesses.begin_call();
                     collect_rvalue_args_class_local_accesses(args, accesses);
@@ -15741,7 +15982,7 @@ fn validate_nullable_presence(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashSet::new());
+    entries[function.entry_block.0] = Some(HashSet::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -15860,7 +16101,7 @@ fn validate_mixed_tag_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashMap::new());
+    entries[function.entry_block.0] = Some(HashMap::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -15979,7 +16220,7 @@ fn validate_class_refinement_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashSet::new());
+    entries[function.entry_block.0] = Some(HashSet::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -16098,7 +16339,7 @@ fn validate_payload_case_proofs(
     function: &mir::Function,
 ) -> Result<(), BackendError> {
     let mut entries = vec![None; function.blocks.len()];
-    entries[function.entry_block.0] = Some(HashMap::new());
+    entries[function.entry_block.0] = Some(HashMap::default());
     let mut pending = VecDeque::from([function.entry_block]);
 
     while let Some(block_id) = pending.pop_front() {
@@ -18023,8 +18264,8 @@ fn validate_finalizer_plan(
             "finalizer region has an invalid body boundary",
         ));
     }
-    let mut planned_sources = HashSet::new();
-    let mut planned_continuations = HashSet::new();
+    let mut planned_sources = HashSet::default();
+    let mut planned_continuations = HashSet::default();
     for exit in &plan.exits {
         if !planned_sources.insert(exit.source) {
             return Err(malformed_mir(
@@ -18218,7 +18459,7 @@ fn validate_finalizer_replacements(
     function: &mir::Function,
     plan: &mir::FinalizerRegionPlan,
 ) -> Result<(), BackendError> {
-    let mut sources = HashSet::new();
+    let mut sources = HashSet::default();
     for replacement in &plan.replacements {
         if !sources.insert(replacement.source)
             || !plan.body_blocks.contains(&replacement.source)
@@ -18261,7 +18502,7 @@ fn validate_finalizer_replacements(
         }
 
         let mut dispatch = replacement.source;
-        let mut pending_exits = HashSet::new();
+        let mut pending_exits = HashSet::default();
         for (case_index, case) in replacement.cases.iter().enumerate() {
             if case.pending_exit >= plan.exits.len()
                 || !pending_exits.insert(case.pending_exit)
@@ -18388,7 +18629,7 @@ fn checked_success_reaches_bool_control(
     start: mir::BlockId,
 ) -> Result<bool, BackendError> {
     let mut current = start;
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while visited.insert(current) {
         match &block_in(function, current)?.terminator {
             mir::Terminator::Branch { .. } | mir::Terminator::Jump(_) => return Ok(true),
@@ -18411,7 +18652,7 @@ fn cfg_reaches(
     target: mir::BlockId,
 ) -> Result<bool, BackendError> {
     let mut pending = VecDeque::from([start]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(block) = pending.pop_front() {
         if block == target {
             return Ok(true);
@@ -18424,7 +18665,7 @@ fn cfg_reaches(
 }
 
 fn validate_match_binding_plans(function: &mir::Function) -> Result<(), BackendError> {
-    let mut expected_modes = HashMap::new();
+    let mut expected_modes = HashMap::default();
 
     for block in &function.blocks {
         for statement in &block.statements {
@@ -18505,7 +18746,7 @@ fn match_guard_reaches_binding(
     arm_boundaries: &HashSet<mir::BlockId>,
 ) -> Result<bool, BackendError> {
     let mut pending = VecDeque::from([guard]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(block_id) = pending.pop_front() {
         if block_id == binding {
             return Ok(true);
@@ -18642,7 +18883,7 @@ fn validate_result_path(
     // Blocks the activation does not dominate lie outside the conditional:
     // an arm reaching one left through `break` or `continue`, which yields
     // no result and needs none.
-    let mut outside = HashSet::new();
+    let mut outside = HashSet::default();
     let mut search = vec![function.entry_block];
     while let Some(block_id) = search.pop() {
         if block_id == activation || !outside.insert(block_id) {
@@ -18651,7 +18892,7 @@ fn validate_result_path(
         search.extend(block_in(function, block_id)?.terminator.targets());
     }
     let mut pending = VecDeque::from([(arm, 0_u8, false, FinalizerSelections::new())]);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut reached_merge = false;
     let mut reached_fatal_panic = false;
     let mut reached_checked_error = false;
@@ -19873,9 +20114,9 @@ fn validate_class_local_lifetimes_with_aliases(
     // does not merge one exit's moves into another exit's continuation.
     let finalizers = FinalizerExits::of(function);
     let mut moved_on_entry =
-        HashMap::<(mir::BlockId, FinalizerSelections), HashSet<mir::LocalId>>::new();
+        HashMap::<(mir::BlockId, FinalizerSelections), HashSet<mir::LocalId>>::default();
     let start = (function.entry_block, FinalizerSelections::new());
-    moved_on_entry.insert(start.clone(), HashSet::new());
+    moved_on_entry.insert(start.clone(), HashSet::default());
     let mut pending = VecDeque::from([start]);
     while let Some(node) = pending.pop_front() {
         let (block_id, ref incoming) = node;
@@ -20292,8 +20533,8 @@ fn validate_class_expression(
                 &[]
             };
 
-            let mut initialized = HashSet::new();
-            let mut consumed_class_arguments = HashSet::new();
+            let mut initialized = HashSet::default();
+            let mut consumed_class_arguments = HashSet::default();
             let mut construction_accesses = ClassLocalAccesses::default();
             for (position, property) in properties.iter().enumerate() {
                 if property.property.index != position {
@@ -20438,8 +20679,8 @@ fn validate_class_expression(
                 program,
                 &format!("class#{} new expression", class.0),
                 &construction_accesses,
-                &HashMap::new(),
-                &mut HashSet::new(),
+                &HashMap::default(),
+                &mut HashSet::default(),
             )?;
             if let Some(constructor) = constructor {
                 validate_call_args_for_params(
@@ -20579,7 +20820,7 @@ fn validate_constructor_body_initializer(
                     Self::Null
                 }
                 mir::Rvalue::NullableCollection(value)
-                    if nullable_collection_expression_is_present(value, &HashSet::new()) =>
+                    if nullable_collection_expression_is_present(value, &HashSet::default()) =>
                 {
                     Self::Present
                 }
@@ -22952,8 +23193,8 @@ fn validate_call_args_for_params(
             args.len()
         )));
     }
-    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::new();
-    let mut transferred_class_locals = HashSet::new();
+    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::default();
+    let mut transferred_class_locals = HashSet::default();
     let operation = format!("call to {}", callee.name);
     for (index, (argument, parameter)) in args.iter().zip(params).enumerate() {
         let parameter_definition = local_in(callee, *parameter)?;
@@ -23219,7 +23460,7 @@ fn validate_ordered_class_accesses(
     active_borrows: &HashMap<retained::Place, ClassBorrowMode>,
     transfers: &mut HashSet<mir::LocalId>,
 ) -> Result<HashMap<retained::Place, ClassBorrowMode>, BackendError> {
-    let mut property_borrows = HashMap::<retained::Place, ClassBorrowMode>::new();
+    let mut property_borrows = HashMap::<retained::Place, ClassBorrowMode>::default();
     let mut call_entry_borrows = Vec::new();
     for access in accesses.iter() {
         match access {
@@ -25398,8 +25639,8 @@ fn validate_format_expression(
     format: &mir::FormatExpression,
 ) -> Result<(), BackendError> {
     use crate::format_string::{FormatConversion, FormatPiece};
-    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::new();
-    let mut transferred_class_locals = HashSet::new();
+    let mut borrowed_class_locals: HashMap<retained::Place, ClassBorrowMode> = HashMap::default();
+    let mut transferred_class_locals = HashSet::default();
     let mut expected_index = 0_usize;
     for piece in &format.pieces {
         let FormatPiece::Argument { index, spec } = piece else {

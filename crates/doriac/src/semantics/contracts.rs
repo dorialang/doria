@@ -305,6 +305,16 @@ impl ContractMismatch {
     }
 }
 
+/// Positions of instance-selected operations, see `Checker::specialization_sites`.
+pub(super) struct SpecializationSites {
+    iterations: crate::source::SpanIndex<ResolvedType>,
+    core_operations: crate::source::SpanIndex<()>,
+    comparisons: crate::source::SpanIndex<(TypeId, TypeId)>,
+    collection_keys: crate::source::SpanIndex<super::collection_keys::SymbolicKey>,
+    pub(super) constrained_calls: crate::source::SpanIndex<()>,
+    pub(super) property_accessors: crate::source::SpanIndex<()>,
+}
+
 impl Checker<'_> {
     pub(super) fn record_constrained_receiver(&mut self, receiver: TypeId, span: Span) {
         let Some(receiver) = self.property_contract_receiver(receiver) else {
@@ -895,12 +905,10 @@ impl Checker<'_> {
 
     pub(super) fn interface_declaration(&self, name: &str) -> Option<&InterfaceDecl> {
         self.authored_interface_declaration(name).or_else(|| {
-            if self.program.items.iter().any(|item| match item {
-                Item::Class(declaration) => declaration.name == name,
-                Item::Enum(declaration) => declaration.name == name,
-                Item::Trait(declaration) => declaration.name == name,
-                _ => false,
-            }) {
+            if self
+                .items_named(name)
+                .any(|item| matches!(item, Item::Class(_) | Item::Enum(_) | Item::Trait(_)))
+            {
                 return None;
             }
             crate::compiler_known_contracts::interfaces()
@@ -909,8 +917,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn authored_interface_declaration(&self, name: &str) -> Option<&InterfaceDecl> {
-        self.program.items.iter().find_map(|item| match item {
-            Item::Interface(declaration) if declaration.name == name => Some(declaration),
+        self.items_named(name).find_map(|item| match item {
+            Item::Interface(declaration) => Some(declaration),
             _ => None,
         })
     }
@@ -945,7 +953,7 @@ impl Checker<'_> {
         match self.types.kind(ty).clone() {
             TypeKind::Class(class) => {
                 !self
-                    .class_interface_closure(&class, &mut HashSet::new())
+                    .class_interface_closure(&class, &mut HashSet::default())
                     .valid
             }
             _ => false,
@@ -958,7 +966,7 @@ impl Checker<'_> {
         }
         let interfaces = match self.types.kind(ty).clone() {
             TypeKind::Class(class) => {
-                let conformances = self.class_interface_closure(&class, &mut HashSet::new());
+                let conformances = self.class_interface_closure(&class, &mut HashSet::default());
                 if !conformances.valid {
                     return None;
                 }
@@ -1232,49 +1240,79 @@ impl Checker<'_> {
         }
     }
 
+    /// Where the checked bodies hold operations that a concrete instance
+    /// selects, so specializing one body does not visit the whole program.
+    pub(super) fn specialization_sites(&self) -> SpecializationSites {
+        use crate::source::SpanIndex;
+        SpecializationSites {
+            iterations: SpanIndex::new(
+                self.foreach_loops
+                    .iter()
+                    .filter(|(_, foreach)| {
+                        foreach.iterable_family == ForeachIterableFamily::PublicIterable
+                    })
+                    .map(|(span, foreach)| (*span, foreach.iterable_type.clone())),
+            ),
+            core_operations: SpanIndex::new(
+                self.core_operation_calls.keys().map(|span| (*span, ())),
+            ),
+            comparisons: SpanIndex::new(
+                self.pending_relational_comparisons
+                    .iter()
+                    .map(|(span, left, right)| (*span, (*left, *right))),
+            ),
+            collection_keys: self.symbolic_collection_key_sites(),
+            constrained_calls: SpanIndex::new(self.call_targets.iter().filter_map(
+                |(span, target)| {
+                    matches!(target, CallableTarget::ConstrainedMethod { .. })
+                        .then_some((*span, ()))
+                },
+            )),
+            property_accessors: SpanIndex::new(
+                self.property_accessor_calls.keys().map(|span| (*span, ())),
+            ),
+        }
+    }
+
     pub(super) fn check_specialized_core_operations(
         &mut self,
         body: &super::callable_contracts::BodyInstance,
+        sites: &SpecializationSites,
     ) {
-        for (span, foreach) in self.foreach_loops.clone() {
-            if foreach.iterable_family == ForeachIterableFamily::PublicIterable
-                && body.declaration.contains(span)
+        for (span, iterable_type) in sites.iterations.within(body.declaration) {
+            self.specialize_constrained_method(*span, body);
+            let ty = self.types.intern_resolved(&body.substitute(iterable_type));
+            if !self.type_is_symbolic(ty) {
+                self.select_public_iteration(ty, *span);
+            }
+        }
+        for (span, ()) in sites.core_operations.within(body.declaration) {
+            for call in self
+                .core_operation_calls
+                .get(span)
+                .cloned()
+                .unwrap_or_default()
             {
-                self.specialize_constrained_method(span, body);
-                let ty = self
-                    .types
-                    .intern_resolved(&body.substitute(&foreach.iterable_type));
-                if !self.type_is_symbolic(ty) {
-                    self.select_public_iteration(ty, span);
+                let template = self.types.intern_resolved(&call.receiver_type);
+                let ty = body.substitute_id(template, &mut self.types);
+                if ty != template && !self.type_is_symbolic(ty) {
+                    self.select_core_operation(ty, call.operation, *span);
                 }
             }
         }
-        for (span, calls) in self.core_operation_calls.clone() {
-            if body.declaration.contains(span) {
-                for call in calls {
-                    let template = self.types.intern_resolved(&call.receiver_type);
-                    let ty = body.substitute_id(template, &mut self.types);
-                    if ty != template && !self.type_is_symbolic(ty) {
-                        self.select_core_operation(ty, call.operation, span);
-                    }
-                }
+        for (span, (left, right)) in sites.comparisons.within(body.declaration) {
+            let left = body.substitute_id(*left, &mut self.types);
+            let right = body.substitute_id(*right, &mut self.types);
+            if !self.type_is_symbolic(left) && !self.type_is_symbolic(right) {
+                self.check_relational_operand_types(left, right, *span);
             }
         }
-        for (span, left, right) in self.pending_relational_comparisons.clone() {
-            if body.declaration.contains(span) {
-                let left = body.substitute_id(left, &mut self.types);
-                let right = body.substitute_id(right, &mut self.types);
-                if !self.type_is_symbolic(left) && !self.type_is_symbolic(right) {
-                    self.check_relational_operand_types(left, right, span);
-                }
-            }
-        }
-        self.check_specialized_collection_keys(body);
+        self.check_specialized_collection_keys(body, &sites.collection_keys);
     }
 
     pub(super) fn trait_declaration(&self, name: &str) -> Option<&crate::ast::TraitDecl> {
-        self.program.items.iter().find_map(|item| match item {
-            Item::Trait(declaration) if declaration.name == name => Some(declaration),
+        self.items_named(name).find_map(|item| match item {
+            Item::Trait(declaration) => Some(declaration),
             _ => None,
         })
     }
@@ -1384,7 +1422,7 @@ impl Checker<'_> {
                 }
             }
             let mut requirements = Vec::new();
-            let mut names = HashMap::new();
+            let mut names = HashMap::default();
             for property in &declaration.properties {
                 self.collect_property_hook_signatures(
                     property,
@@ -1439,7 +1477,7 @@ impl Checker<'_> {
                             ),
                             return_borrow: signature.return_borrow,
                             is_static: false,
-                            enclosing_type_bindings: HashMap::new(),
+                            enclosing_type_bindings: HashMap::default(),
                             type_params: Vec::new(),
                             params: signature.params.clone(),
                             return_ty: signature.return_ty,
@@ -1514,7 +1552,7 @@ impl Checker<'_> {
                         receiver_mode: Some(ReceiverMode::from_declaration(requirement)),
                         return_borrow: signature.return_borrow,
                         is_static: false,
-                        enclosing_type_bindings: HashMap::new(),
+                        enclosing_type_bindings: HashMap::default(),
                         type_params: signature.type_params,
                         params: signature.params,
                         return_ty: signature.return_ty,
@@ -1684,7 +1722,7 @@ impl Checker<'_> {
             valid: definition.valid,
             ..Default::default()
         };
-        let mut direct = HashMap::new();
+        let mut direct = HashMap::default();
         let mut inherited = Vec::<CanonicalRequirement>::new();
         for (parent, span) in &definition.parents {
             let parent = InterfaceType::new(
@@ -1751,8 +1789,8 @@ impl Checker<'_> {
                 method: self.substitute_requirement_method(method, &substitutions),
             })
             .collect::<Vec<_>>();
-        let mut member_kinds = HashMap::new();
-        let mut conflicts = HashSet::new();
+        let mut member_kinds = HashMap::default();
+        let mut conflicts = HashSet::default();
         for requirement in inherited.iter().chain(&locals) {
             if let Some(previous) = member_kinds.insert(&requirement.name, requirement) {
                 if previous.accessor.is_some() != requirement.accessor.is_some()
@@ -1781,7 +1819,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         for requirement in &inherited {
             if !names.insert((requirement.name.clone(), requirement.accessor)) {
                 continue;
@@ -2173,7 +2211,7 @@ impl Checker<'_> {
     ) -> Vec<ConformanceFacts> {
         let mut facts = Vec::new();
         let implementing_type = self.types.intern(TypeKind::Class(class.clone()));
-        let conformances = self.class_interface_closure(class, &mut HashSet::new());
+        let conformances = self.class_interface_closure(class, &mut HashSet::default());
         let composition_valid = !self.class_requires_trait_composition(&class.name)
             && self.class_composition_is_valid(&class.name);
         for (interface, origin) in conformances.entries {
@@ -2241,7 +2279,7 @@ impl Checker<'_> {
                                     method.declaration,
                                     &expected,
                                     &method.enclosing_type_bindings,
-                                    &mut HashSet::new(),
+                                    &mut HashSet::default(),
                                 )
                             {
                                 implementation.exact_dynamic_return = Some(expected);
@@ -2297,12 +2335,15 @@ impl Checker<'_> {
 
     pub(super) fn specialize_conformance_facts(&mut self, classes: &[ClassSemanticInfo]) {
         for class in classes.iter().filter(|class| !class.arguments.is_empty()) {
-            let Some(declaration) = self.program.items.iter().find_map(|item| match item {
-                Item::Class(declaration) if declaration.name == class.declaration_name => {
-                    Some(declaration.clone())
-                }
-                _ => None,
-            }) else {
+            let Some(declaration) =
+                self.items_named(&class.declaration_name)
+                    .find_map(|item| match item {
+                        Item::Class(declaration) if declaration.name == class.declaration_name => {
+                            Some(declaration.clone())
+                        }
+                        _ => None,
+                    })
+            else {
                 continue;
             };
             let instance = ClassType::new(
@@ -2465,7 +2506,7 @@ impl Checker<'_> {
     ) -> Option<MethodInfo> {
         let root = class.name.clone();
         let mut current = Some(class.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(class) = current {
             if !visited.insert(class.name.clone()) {
                 return None;
@@ -2487,7 +2528,7 @@ impl Checker<'_> {
 
     pub(super) fn class_requires_trait_composition(&self, class: &str) -> bool {
         let mut current = Some(class);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(name) = current {
             if !visited.insert(name) {
                 break;
@@ -2504,7 +2545,7 @@ impl Checker<'_> {
 
     pub(super) fn class_composition_is_valid(&self, class: &str) -> bool {
         let mut current = Some(class);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(name) = current {
             if self.composition.invalid_classes.contains(name) {
                 return false;
@@ -2621,7 +2662,7 @@ impl Checker<'_> {
                 is_open: false,
                 is_override: false,
                 virtual_root: None,
-                enclosing_type_bindings: HashMap::new(),
+                enclosing_type_bindings: HashMap::default(),
                 type_params: signature.type_params,
                 params: signature.params,
                 return_ty: signature.return_ty,
@@ -2697,7 +2738,7 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut graph = HashMap::new();
+        let mut graph = HashMap::default();
         for declaration in declarations {
             let before = self.diagnostics.len();
             self.check_adaptation_namespace(&declaration.members);
@@ -2708,7 +2749,7 @@ impl Checker<'_> {
             self.type_parameter_scopes
                 .push(type_parameter_scope(&declaration.type_params));
             let mut edges = Vec::new();
-            let mut members = HashMap::new();
+            let mut members = HashMap::default();
             for member in &declaration.members {
                 let identity = match member {
                     ClassMember::Uses(composition) => {
@@ -2800,7 +2841,7 @@ impl Checker<'_> {
                 valid: !self.errors_since(before),
             });
         }
-        let mut completed = HashSet::new();
+        let mut completed = HashSet::default();
         let mut cyclic = self
             .contracts
             .traits
@@ -2949,7 +2990,7 @@ impl Checker<'_> {
             is_open: false,
             is_override: false,
             virtual_root: None,
-            enclosing_type_bindings: HashMap::new(),
+            enclosing_type_bindings: HashMap::default(),
             type_params: signature.type_params.clone(),
             params: signature.params.clone(),
             return_ty: signature.return_ty,
@@ -3091,7 +3132,7 @@ impl Checker<'_> {
                 declaration: declaration.span,
             });
         }
-        let mut aliases = HashMap::new();
+        let mut aliases = HashMap::default();
         for adaptation in &composition.adaptations {
             let selected =
                 self.resolve_trait_specialization(&adaptation.origin, adaptation.origin_span);

@@ -18,7 +18,7 @@ impl AccessorCallPlan {
     ) -> DiagnosticResult<Self> {
         let target = call
             .target
-            .specialize(|ty| substitute_resolved_type(ty, &context.type_substitutions))
+            .specialize(|ty| substitute_resolved_type(ty, context.type_substitutions))
             .ok_or_else(|| {
                 vec![Diagnostic::new(
                     "I2401",

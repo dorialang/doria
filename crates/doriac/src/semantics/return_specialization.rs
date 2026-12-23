@@ -116,7 +116,7 @@ impl Checker<'_> {
             .specialize(&substitute)?;
         let (declaration, mut bindings) = match target {
             CallableTarget::Function { name } => {
-                (self.functions.get(&name)?.declaration, HashMap::new())
+                (self.functions.get(&name)?.declaration, HashMap::default())
             }
             CallableTarget::Method {
                 class_type,
@@ -224,7 +224,7 @@ impl Checker<'_> {
         let program = self.program;
         let backing_fields = self.property_backing_fields();
         collect_ordered_class_semantics(program, self, &backing_fields);
-        let mut functions = HashMap::new();
+        let mut functions = HashMap::default();
         for item in &self.callable_body_program().items {
             match item {
                 Item::Function(function) => {
@@ -255,7 +255,7 @@ impl Checker<'_> {
             }
         }
         let mut plans = Vec::new();
-        let mut facts = HashMap::new();
+        let mut facts = HashMap::default();
         for instance in self.callable_instances.clone() {
             let substitutions = instance
                 .bindings
@@ -277,7 +277,8 @@ impl Checker<'_> {
             let Some((function, class)) = functions.get(&body.declaration) else {
                 continue;
             };
-            let Some(graph) = self.return_borrow_graph(function) else {
+            let Some(graph) = self.return_borrow_graph(function, &self.terminal_assertion_spans())
+            else {
                 continue;
             };
             let concrete_parameters = signature

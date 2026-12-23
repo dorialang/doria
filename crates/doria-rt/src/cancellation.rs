@@ -125,7 +125,7 @@ pub extern "C" fn dr_v1_cancellation_new() -> *mut DrCancellationV1 {
 /// `current_frame` is null or live call-only diagnostic storage, never retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_cancellation_new(
-    current_frame: *const crate::DrStackFrameV2,
+    current_frame: *const crate::DrStackFrameV3,
 ) -> *mut DrCancellationV1 {
     let state = dr_v1_cancellation_new();
     if state.is_null() {
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn dr_v1_cancellation_retain(
 /// `current_frame` is null or current call-only diagnostic storage, never retained.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_cancellation_retain(
-    current_frame: *const crate::DrStackFrameV2,
+    current_frame: *const crate::DrStackFrameV3,
     state: *mut DrCancellationV1,
 ) -> *mut DrCancellationV1 {
     let retained = dr_v1_cancellation_retain(state);
@@ -383,7 +383,7 @@ pub unsafe extern "C" fn dr_v1_cancellation_request(
 /// Outputs are disjoint writable empty slots, disjoint from the state and frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_checked_cancellation_request(
-    current_frame: *const crate::DrStackFrameV2,
+    current_frame: *const crate::DrStackFrameV3,
     state: *const DrCancellationV1,
     message: *mut *mut crate::DrStringV1,
     system_code: *mut i64,
@@ -583,19 +583,13 @@ mod tests {
             .windows(expression.len())
             .position(|bytes| bytes == expression)
             .unwrap();
-        let frame = crate::DrStackFrameV2 {
-            parent: ptr::null(),
-            function_name: name.as_ptr(),
-            function_name_length: name.len(),
-            source_path: path.as_ptr(),
-            source_path_length: path.len(),
-            source_text: source.as_ptr(),
-            source_text_length: source.len(),
-            function_span_start: 0,
-            function_span_end: source.len() - 1,
-            active_span_start: start,
-            active_span_end: start + expression.len(),
-        };
+        let frame = crate::DrStackFrameV3::for_test(
+            name,
+            path,
+            source,
+            0..source.len() - 1,
+            start..start + expression.len(),
+        );
         crate::with_runtime_allocation_failure(0, || unsafe {
             dr_v2_cancellation_new(&frame);
         });
@@ -711,19 +705,13 @@ mod tests {
             .windows(expression.len())
             .position(|bytes| bytes == expression)
             .unwrap();
-        let frame = crate::DrStackFrameV2 {
-            parent: ptr::null(),
-            function_name: name.as_ptr(),
-            function_name_length: name.len(),
-            source_path: path.as_ptr(),
-            source_path_length: path.len(),
-            source_text: source.as_ptr(),
-            source_text_length: source.len(),
-            function_span_start: source.iter().position(|byte| *byte == b'\n').unwrap() + 1,
-            function_span_end: source.len() - 1,
-            active_span_start: start,
-            active_span_end: start + expression.len(),
-        };
+        let frame = crate::DrStackFrameV3::for_test(
+            name,
+            path,
+            source,
+            source.iter().position(|byte| *byte == b'\n').unwrap() + 1..source.len() - 1,
+            start..start + expression.len(),
+        );
         let source = Claim::new();
         unsafe {
             (*source.0)

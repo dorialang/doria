@@ -109,7 +109,7 @@ fn merge_payload_loans(target: &mut PayloadLoans, incoming: &PayloadLoans) {
                 let field = entry.get_mut();
                 field
                     .contents
-                    .join(&incoming.contents, &HashSet::new(), &HashSet::new());
+                    .join(&incoming.contents, &HashSet::default(), &HashSet::default());
                 if let (Some(left), Some(right)) = (&mut field.nested, &incoming.nested) {
                     merge_payload_loans(left, right);
                 } else {
@@ -192,11 +192,11 @@ impl State {
     pub(super) fn new(program: &mir::Program, function: &mir::Function) -> Self {
         Self {
             storage: stored_owners::Storage::new(program, function),
-            payload_loans: HashMap::new(),
+            payload_loans: HashMap::default(),
             roots: function
                 .locals
                 .iter()
-                .map(|local| HashSet::from([Place::local(local.id)]))
+                .map(|local| HashSet::from_iter([Place::local(local.id)]))
                 .collect(),
             loans: function
                 .locals
@@ -208,20 +208,20 @@ impl State {
                         }))
                         && retained::carries_source(program, local.ty)
                     {
-                        HashSet::from([Source::input(
+                        HashSet::from_iter([Source::input(
                             local.id,
                             byte_regions::kind(local.ty).is_some_and(mir::RegionType::is_writable),
                             local.ty.retained_lifetime(),
                         )])
                     } else {
-                        HashSet::new()
+                        HashSet::default()
                     }
                 })
                 .collect(),
-            parents: vec![HashSet::new(); function.locals.len()],
-            view_parents: vec![HashSet::new(); function.locals.len()],
+            parents: vec![HashSet::default(); function.locals.len()],
+            view_parents: vec![HashSet::default(); function.locals.len()],
             view_access: vec![None; function.locals.len()],
-            carrier_fields: HashMap::new(),
+            carrier_fields: HashMap::default(),
             ended: function
                 .locals
                 .iter()
@@ -336,7 +336,7 @@ impl State {
         let definition = &function.locals[local.0];
         self.roots[local.0] =
             if roots.is_empty() && (definition.owned || !definition.ty.has_move_ownership()) {
-                HashSet::from([Place::local(local)])
+                HashSet::from_iter([Place::local(local)])
             } else {
                 roots
             };
@@ -352,7 +352,7 @@ impl State {
 
     fn ancestors(&self, through: impl IntoIterator<Item = mir::LocalId>) -> HashSet<mir::LocalId> {
         let mut pending: Vec<_> = through.into_iter().collect();
-        let mut ancestors = HashSet::new();
+        let mut ancestors = HashSet::default();
         while let Some(local) = pending.pop() {
             if ancestors.insert(local) {
                 pending.extend(self.view_parents[local.0].iter().copied());
@@ -382,7 +382,7 @@ impl State {
             sources.extend(value.direct_place_local());
         }
         if sources.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(HashSet::default());
         }
         retained::source_roots(program, value, &self.roots)
     }
@@ -424,7 +424,7 @@ impl State {
         use mir::PayloadEnumExpression as E;
         match value {
             E::Construct { case, fields, .. } => {
-                let mut result = HashMap::new();
+                let mut result = HashMap::default();
                 for (index, field) in fields.iter().enumerate() {
                     let sources =
                         retained::value_sources(program, field, &self.roots, &self.loans)?;
@@ -466,7 +466,7 @@ impl State {
     ) -> Result<Option<PayloadLoans>, BackendError> {
         use mir::NullablePayloadEnumExpression as E;
         match value {
-            E::Null(_) => Ok(Some(HashMap::new())),
+            E::Null(_) => Ok(Some(HashMap::default())),
             E::Value(value) => self.exact_payload_expression(program, value),
             E::Use { place, .. } => Ok(self.exact_payload_place(place)),
             E::Coalesce { left, right, .. } => {
@@ -516,7 +516,7 @@ impl State {
             {
                 self.loans[local.0].clear();
                 self.storage.retain_sources(*local, |_| false);
-                self.payload_loans.insert(*local, HashMap::new());
+                self.payload_loans.insert(*local, HashMap::default());
             }
         }
     }
@@ -531,7 +531,7 @@ impl State {
         if function.is_writable_borrowed_place(local) {
             self.conflicts(local)
         } else {
-            self.conflicting_place(&Place::local(local), true, &HashSet::from([local]))
+            self.conflicting_place(&Place::local(local), true, &HashSet::from_iter([local]))
         }
     }
 
@@ -614,7 +614,7 @@ impl State {
         checking: bool,
     ) -> Result<(), BackendError> {
         let mut storage = accesses.storage_accesses.iter().peekable();
-        let mut acquired = HashMap::<Place, bool>::new();
+        let mut acquired = HashMap::<Place, bool>::default();
         let mut call_entries = Vec::new();
         let mut conditional_entries = Vec::new();
         for (position, access) in accesses.iter().map(Some).chain([None]).enumerate() {
@@ -698,7 +698,7 @@ impl State {
                     }
                     let mut borrows = Vec::<(Place, ClassBorrowMode)>::new();
                     let mut mutated = Vec::<Place>::new();
-                    let mut direct_inputs = HashSet::new();
+                    let mut direct_inputs = HashSet::default();
                     for (value, mode, retains_writable_place) in
                         borrowed_call_inputs(program, callee, args)?
                     {
@@ -902,7 +902,7 @@ impl State {
         target: CallTarget,
         args: &[mir::Rvalue],
     ) -> Result<HashMap<Place, bool>, BackendError> {
-        let mut result = HashMap::<Place, bool>::new();
+        let mut result = HashMap::<Place, bool>::default();
         match target {
             CallTarget::Direct {
                 function,
@@ -1047,7 +1047,7 @@ impl State {
             mir::Statement::AssignLocal { target, value }
                 if byte_regions::kind(value.ty()).is_some() =>
             {
-                Some((*target, HashSet::from([Place::local(*target)])))
+                Some((*target, HashSet::from_iter([Place::local(*target)])))
             }
             mir::Statement::CoreCollection {
                 collection,
@@ -1066,7 +1066,7 @@ impl State {
             } => Some((
                 *target,
                 aggregate_owner(*aggregate)
-                    .map_or_else(HashSet::new, |owner| self.roots[owner.0].clone()),
+                    .map_or_else(HashSet::default, |owner| self.roots[owner.0].clone()),
             )),
             mir::Statement::AssignLocal { target, value }
                 if !local_in(function, *target)?.owned =>
@@ -1085,7 +1085,7 @@ impl State {
                         .cloned()
                         .collect()
                 } else {
-                    HashSet::new()
+                    HashSet::default()
                 };
                 roots.insert(Place::local(*target));
                 Some((*target, roots))
@@ -1097,7 +1097,7 @@ impl State {
         {
             retained::value_sources(program, value, &self.roots, &self.loans)?
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         let assigned_payload = if let mir::Statement::AssignLocal { value, .. } = statement {
             self.exact_payload_loans(program, value)?
@@ -1109,17 +1109,17 @@ impl State {
         {
             byte_regions::value_parents(program, function, value, &self.parents)?
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         let assigned_view_parents = match statement {
             mir::Statement::AssignLocal { value, .. } => Self::value_parents(program, value)?,
-            mir::Statement::CoreCollection { collection, .. } => HashSet::from([*collection]),
+            mir::Statement::CoreCollection { collection, .. } => HashSet::from_iter([*collection]),
             mir::Statement::ForeignField {
                 aggregate,
                 access: mir::ForeignFieldAccess::Region { .. },
                 ..
             } => aggregate_owner(*aggregate).into_iter().collect(),
-            _ => HashSet::new(),
+            _ => HashSet::default(),
         };
         let assigned_storage = match statement {
             mir::Statement::AssignLocal { value, .. }
@@ -1310,9 +1310,9 @@ impl State {
                             self.conflicting_definition(function, target)?;
                         }
                         let roots = if local_in(function, target)?.owned {
-                            HashSet::from([Place::local(target)])
+                            HashSet::from_iter([Place::local(target)])
                         } else {
-                            HashSet::new()
+                            HashSet::default()
                         };
                         self.assign(function, target, roots);
                         self.loans[target.0].clear();
@@ -1324,7 +1324,7 @@ impl State {
                     if checking {
                         self.conflicting_definition(function, *target)?;
                     }
-                    self.assign(function, *target, HashSet::new());
+                    self.assign(function, *target, HashSet::default());
                     self.loans[target.0] = assigned_loans.clone();
                     self.parents[target.0] = assigned_parents.clone();
                     if let Some(value) = &assigned_storage {
@@ -1337,7 +1337,7 @@ impl State {
                 }
             }
             mir::Statement::ExtractErrorObject { target, .. } => {
-                self.assign(function, *target, HashSet::new())
+                self.assign(function, *target, HashSet::default())
             }
             mir::Statement::TakeProperty {
                 target,
@@ -1355,7 +1355,7 @@ impl State {
                         &self.loans,
                     )
                 });
-                self.assign(function, *target, HashSet::new());
+                self.assign(function, *target, HashSet::default());
                 if let Some(value) = value {
                     self.loans[target.0] = value.sources();
                     self.storage.assign(*target, &value, local.owned);
@@ -1383,7 +1383,7 @@ impl State {
                     let roots = if borrows_storage {
                         source_roots.clone()
                     } else {
-                        HashSet::new()
+                        HashSet::default()
                     };
                     self.assign(function, *target, roots);
                     let field = self.payload_loans.get(source).map_or_else(
@@ -1392,7 +1392,7 @@ impl State {
                                 if retained::carries_source(program, definition.ty) {
                                     source_loans.clone()
                                 } else {
-                                    HashSet::new()
+                                    HashSet::default()
                                 },
                             ),
                             nested: None,
@@ -1511,7 +1511,7 @@ impl State {
                 }) {
                     state.loans[local.0].clear();
                     state.storage.retain_sources(*local, |_| false);
-                    state.payload_loans.insert(*local, HashMap::new());
+                    state.payload_loans.insert(*local, HashMap::default());
                 }
             }
         }
@@ -1592,7 +1592,7 @@ impl State {
         };
         if let Some(result) = result {
             let roots = if byte_regions::kind(local_in(function, result)?.ty).is_some() {
-                HashSet::from([Place::local(result)])
+                HashSet::from_iter([Place::local(result)])
             } else if !local_in(function, result)?.owned {
                 if let Some(source) = readiness_source {
                     state.roots[source.0].clone()
@@ -1610,7 +1610,7 @@ impl State {
                         .collect()
                 }
             } else {
-                HashSet::new()
+                HashSet::default()
             };
             let loans = match terminator {
                 mir::Terminator::CheckedIo {
@@ -1713,7 +1713,7 @@ impl State {
                     &state.loans,
                     callback_origins.get(&(function.id, block)),
                 )?,
-                _ => HashSet::new(),
+                _ => HashSet::default(),
             };
             let parents = match terminator {
                 mir::Terminator::CheckedCall {
@@ -1758,13 +1758,13 @@ impl State {
                             )?
                         }
                     } else {
-                        HashSet::new()
+                        HashSet::default()
                     }
                 }
-                _ => HashSet::new(),
+                _ => HashSet::default(),
             };
             let view_parents = if let Some(source) = readiness_source {
-                HashSet::from([source])
+                HashSet::from_iter([source])
             } else {
                 borrow
                     .map(|value| Self::value_parents(program, value))
@@ -1859,7 +1859,7 @@ pub(super) struct BlockOrder {
 impl BlockOrder {
     pub(super) fn new(function: &mir::Function) -> Result<Self, BackendError> {
         let mut marks = vec![0; function.blocks.len()];
-        let mut edges = HashSet::new();
+        let mut edges = HashSet::default();
         let mut ranks = vec![usize::MAX; function.blocks.len()];
         let mut finished = 0;
         let mut stack = vec![(
@@ -2018,7 +2018,7 @@ impl LastUseLiveness {
                 .get(local.0)
                 .filter(|definition| Self::tracks(program, definition.ty))
         };
-        let mut holds = Holds::new();
+        let mut holds = Holds::default();
         let mut field_use =
             |local: mir::LocalId, field: Option<(crate::class_layout::PropertyId, FieldUse)>| {
                 let Some(definition) = definition(local) else {
@@ -2026,11 +2026,11 @@ impl LastUseLiveness {
                 };
                 let hold = match field {
                     Some((field, used)) if definition.synthetic && !definition.owned => {
-                        Hold::Fields(HashMap::from([(field, used)]))
+                        Hold::Fields(HashMap::from_iter([(field, used)]))
                     }
                     _ => Hold::Whole,
                 };
-                merge_holds(&mut holds, &HashMap::from([(local, hold)]));
+                merge_holds(&mut holds, &HashMap::from_iter([(local, hold)]));
             };
         for local in accesses
             .resource_reads
@@ -2066,7 +2066,7 @@ impl LastUseLiveness {
         block: &mir::BasicBlock,
         entries: &[Holds],
     ) -> Result<(Vec<Holds>, Holds), BackendError> {
-        let mut live = Holds::new();
+        let mut live = Holds::default();
         for target in analysis_terminator_targets(&block.terminator, true) {
             block_in(function, target)?;
             let mut incoming = entries[target.0].clone();
@@ -2121,7 +2121,7 @@ impl LastUseLiveness {
             ),
         );
         let terminator = live.clone();
-        let mut statements = vec![Holds::new(); block.statements.len()];
+        let mut statements = vec![Holds::default(); block.statements.len()];
         for (index, statement) in block.statements.iter().enumerate().rev() {
             match statement {
                 mir::Statement::AssignLocal { target, .. }
@@ -2163,7 +2163,7 @@ impl LastUseLiveness {
     }
 
     fn new(program: &mir::Program, function: &mir::Function) -> Result<Self, BackendError> {
-        let mut entries = vec![Holds::new(); function.blocks.len()];
+        let mut entries = vec![Holds::default(); function.blocks.len()];
         loop {
             let mut changed = false;
             for block in function.blocks.iter().rev() {
@@ -2197,14 +2197,14 @@ pub(super) fn validate(
     function: &mir::Function,
     callback_origins: &call_origins::CallbackOrigins,
 ) -> Result<(), BackendError> {
-    let mut returned_selectors = HashSet::new();
+    let mut returned_selectors = HashSet::default();
     let mut returned_storage = Vec::new();
     let mut normal_removals = Vec::new();
     let mut exceptional_removals = Vec::new();
     let liveness = LastUseLiveness::new(program, function)?;
     let finalizers = super::FinalizerExits::of(function);
     let mut pending = NodeWorklist::new(function)?;
-    let mut entries = HashMap::<Node, State>::new();
+    let mut entries = HashMap::<Node, State>::default();
     entries.insert(
         (function.entry_block, Vec::new()),
         State::new(program, function),
@@ -2367,7 +2367,7 @@ mod worklist_tests {
             index: 0,
         };
         let prefix = Place::local(owner).project(property);
-        let previous = HashSet::from([Source::new(
+        let previous = HashSet::from_iter([Source::new(
             prefix.clone(),
             false,
             true,
@@ -2386,14 +2386,18 @@ mod worklist_tests {
             },
             0,
         );
-        let mut payload = HashMap::from([(
+        let mut payload = HashMap::from_iter([(
             case,
             PayloadFieldLoans {
-                contents: stored_owners::Contents::unpartitioned(HashSet::from([grown.clone()])),
-                nested: Some(HashMap::from([(
+                contents: stored_owners::Contents::unpartitioned(HashSet::from_iter([
+                    grown.clone()
+                ])),
+                nested: Some(HashMap::from_iter([(
                     case,
                     PayloadFieldLoans {
-                        contents: stored_owners::Contents::unpartitioned(HashSet::from([grown])),
+                        contents: stored_owners::Contents::unpartitioned(HashSet::from_iter([
+                            grown,
+                        ])),
                         nested: None,
                     },
                 )])),
@@ -2527,7 +2531,7 @@ function main(): void { let $sum = split(Split::Both(fn() => 1, fn() => 2), fn()
             .collect();
         state.payload_loans.insert(*source, exact);
         let mut guarded = state.clone();
-        guarded.roots[a.0] = HashSet::from([Place::local(*source)]);
+        guarded.roots[a.0] = HashSet::from_iter([Place::local(*source)]);
         guarded.view_access[a.0] = Some(false);
         let error = guarded
             .statement(&program, function, binding, true, None)
@@ -2570,7 +2574,7 @@ function main(): void { classify(Retry::Complete); classifyNullable(null); }
         let cases = &program.enums[ty.id.0].cases;
         let state = State::new(&program, function);
         assert_eq!(state.loans[local.0].len(), 1);
-        let origins = call_origins::CallbackOrigins::new();
+        let origins = call_origins::CallbackOrigins::default();
         let then_block = mir::BlockId(1);
         let else_block = mir::BlockId(2);
         for (index, case) in cases.iter().enumerate() {
@@ -2783,5 +2787,248 @@ function main(): void { graph(); }"#,
             }
         }
         assert_eq!(checked_calls, 1);
+    }
+}
+
+/// Guards behind the checks that reject malformed MIR first. They keep a gap
+/// in those checks from reaching a wrong answer or a crash.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn example(name: &str) -> mir::Program {
+        let path = format!(
+            "{}/../../examples/native/{name}.doria",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let source = std::fs::read_to_string(path).unwrap();
+        crate::lower_source_to_mir("guard.doria", &source).unwrap()
+    }
+
+    /// The answers for every normal edge of an indirect call that
+    /// `damage` changed.
+    fn edge_errors(
+        program: &mir::Program,
+        origins: &call_origins::CallbackOrigins,
+        damage: impl Fn(&mut Vec<mir::Rvalue>),
+    ) -> HashSet<String> {
+        let mut errors = HashSet::default();
+        for function in &program.functions {
+            for block in &function.blocks {
+                let mut call = block.terminator.clone();
+                let (args, target) = match &mut call {
+                    mir::Terminator::IndirectCall {
+                        args,
+                        continuation: target,
+                        ..
+                    }
+                    | mir::Terminator::CheckedIndirectCall {
+                        args,
+                        success: target,
+                        ..
+                    } => (args, *target),
+                    _ => continue,
+                };
+                damage(args);
+                if let Err(error) = State::new(program, function)
+                    .edge(program, function, block.id, &call, target, origins)
+                {
+                    errors.insert(error.message);
+                }
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn an_indirect_result_needs_the_argument_it_borrows() {
+        // Calls that lend an argument, where the borrowed result is itself a
+        // callback.
+        let mut forwards = example("main_temporary_returned_borrows");
+        for index in 0..forwards.function_types.len() {
+            let signature = &mut forwards.function_types[index];
+            if let Some(borrow) = &mut signature.return_borrow {
+                borrow.kind = mir::ReturnBorrowKind::Value;
+                signature.return_type =
+                    mir::ReturnType::Value(mir::Type::Function(mir::FunctionTypeId(index)));
+            }
+        }
+        let origins = call_origins::CallbackOrigins::default();
+        for (program, message) in [
+            (
+                example("main_stage35_interface_public_iteration"),
+                "retained indirect parent argument is missing",
+            ),
+            (forwards, "returned callback storage source is missing"),
+        ] {
+            let errors = edge_errors(&program, &origins, Vec::clear);
+            assert!(
+                errors.iter().any(|error| error.contains(message)),
+                "expected `{message}`, found {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interface_call_needs_an_entry_in_every_table() {
+        let mut program = example("main_stage35_interface_inherited_generic");
+        for table in &mut program.interface_vtables {
+            table.methods.clear();
+        }
+        let origins = call_origins::CallbackOrigins::default();
+        let errors = edge_errors(&program, &origins, |_| {});
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("returned storage interface call has no method entry")),
+            "{errors:?}"
+        );
+        let mut calls = 0;
+        for function in &program.functions {
+            for block in &function.blocks {
+                let (mir::Terminator::IndirectCall {
+                    callee: mir::IndirectCallee::InterfaceMethod { .. },
+                    continuation: target,
+                    ..
+                }
+                | mir::Terminator::CheckedIndirectCall {
+                    callee: mir::IndirectCallee::InterfaceMethod { .. },
+                    success: target,
+                    ..
+                }) = &block.terminator
+                else {
+                    continue;
+                };
+                if let Err(error) = State::new(&program, function).stored_call_edge(
+                    &program,
+                    &block.terminator,
+                    *target,
+                ) {
+                    assert!(error
+                        .message
+                        .contains("ownership selector interface call has no method entry"));
+                    calls += 1;
+                }
+            }
+        }
+        assert!(calls > 0);
+    }
+
+    #[test]
+    fn unbalanced_access_markers_are_rejected() {
+        let program =
+            crate::lower_source_to_mir("guard.doria", "function main(): void {}").unwrap();
+        let function = function_in(&program, program.selected_entry.unwrap()).unwrap();
+        for (marker, message) in [
+            (
+                ClassLocalAccess::BeginConditional,
+                "conditional access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::EndConditional,
+                "conditional access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::BeginCall,
+                "call access markers are unbalanced",
+            ),
+            (
+                ClassLocalAccess::Call(
+                    CallTarget::Direct {
+                        function: function.id,
+                        parameter_offset: 0,
+                    },
+                    &[],
+                ),
+                "call access markers are unbalanced",
+            ),
+        ] {
+            let mut accesses = ClassLocalAccesses::default();
+            accesses.accesses.push(marker);
+            let error = State::new(&program, function)
+                .accesses(&program, function, &accesses, false)
+                .unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn a_returned_borrow_needs_its_source_argument() {
+        let program = example("main_temporary_returned_borrows");
+        let function = function_in(&program, program.selected_entry.unwrap()).unwrap();
+        let state = State::new(&program, function);
+        let mut checked = 0;
+        for index in 0..program.function_types.len() {
+            if program.function_types[index].return_borrow.is_none() {
+                continue;
+            }
+            let error = state
+                .temporary_call_sources(
+                    &program,
+                    &ClassLocalAccesses::default(),
+                    0,
+                    CallTarget::Indirect(mir::FunctionTypeId(index)),
+                    &[],
+                )
+                .unwrap_err();
+            assert!(error
+                .message
+                .contains("indirect returned borrow source is missing"));
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn a_collection_cannot_keep_a_loan_of_an_ended_owner() {
+        let program = crate::lower_source_to_mir(
+            "guard.doria",
+            r#"
+class Owner {}
+function keep(writable List<function(): int> $list, take function(): int $run, Owner $owner): void {
+    $list->add($run);
+}
+function main(): void {
+    writable List<function(): int> $list = [];
+    keep($list, fn() => 1, new Owner());
+}
+"#,
+        )
+        .unwrap();
+        let function = program
+            .functions
+            .iter()
+            .find(|function| function.name == "keep")
+            .unwrap();
+        let [_, run, owner] = function.params.as_slice() else {
+            panic!("expected a list, a callback and an owner");
+        };
+        let mut state = State::new(&program, function);
+        // The callback keeps a loan of an owner that has already ended.
+        state.loans[run.0] = HashSet::from_iter([Source::new(
+            Place::local(*owner),
+            false,
+            false,
+            mir::RetainedLifetime::Cleanup,
+        )]);
+        state.ended.insert(*owner);
+        let errors = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|statement| {
+                state
+                    .clone()
+                    .statement(&program, function, statement, true, None)
+                    .err()
+            })
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("collection retains an ended source owner")),
+            "{errors:?}"
+        );
     }
 }

@@ -38,8 +38,8 @@ fn with_source_checker(source: &str, inspect: impl FnOnce(&mut Checker<'_>)) {
     let source_file = crate::source::SourceFile::new(path, source);
     let prepared = crate::prepare_parsed_source(&source_file, context.clone(), program).unwrap();
     let program = prepared.resolved;
-    let mut texts = HashMap::from([(crate::source::SourceId(0), source)]);
-    let mut contexts = HashMap::new();
+    let mut texts = HashMap::from_iter([(crate::source::SourceId(0), source)]);
+    let mut contexts = HashMap::default();
     crate::compiler_known::add_semantic_sources(context.edition, &mut texts, &mut contexts);
     let mut checker = Checker::new(
         &program,
@@ -50,6 +50,7 @@ fn with_source_checker(source: &str, inspect: impl FnOnce(&mut Checker<'_>)) {
         prepared.global_symbols,
         prepared.source_semantic_contexts,
         prepared.test_semantics,
+        std::sync::Arc::new(crate::narrowing::analyze_program(&program)),
     );
     checker.predeclare_classes();
     checker.collect_enums();
@@ -101,7 +102,7 @@ fn checker_substitution_preserves_enum_arguments_through_wrappers() {
         let mut applications = Vec::new();
         for argument in [TypeKind::Bool, TypeKind::String] {
             let argument = checker.types.intern(argument);
-            let substitutions = HashMap::from([("T".to_owned(), argument)]);
+            let substitutions = HashMap::from_iter([("T".to_owned(), argument)]);
             let concrete = checker.substitute_type_id(list, &substitutions);
             assert!(!checker.type_is_symbolic(concrete));
             assert_eq!(checker.substitute_type(list, &substitutions), concrete);
@@ -188,7 +189,7 @@ fn enum_inference_preserves_argument_bindings_and_fills_contextual_gaps() {
             let pattern = checker.types.intern(TypeKind::List(pattern));
             let actual = checker.types.intern(TypeKind::Nullable(actual));
             let actual = checker.types.intern(TypeKind::List(actual));
-            let mut bindings = HashMap::new();
+            let mut bindings = HashMap::default();
             checker.infer_type_parameter_bindings(
                 "consume",
                 pattern,
@@ -199,10 +200,10 @@ fn enum_inference_preserves_argument_bindings_and_fills_contextual_gaps() {
             );
             assert_eq!(
                 bindings,
-                HashMap::from([("T".to_owned(), boolean), ("U".to_owned(), string)])
+                HashMap::from_iter([("T".to_owned(), boolean), ("U".to_owned(), string)])
             );
 
-            let mut contextual = HashMap::from([("T".to_owned(), integer)]);
+            let mut contextual = HashMap::from_iter([("T".to_owned(), integer)]);
             checker.infer_type_parameter_bindings(
                 "consume",
                 pattern,
@@ -213,7 +214,7 @@ fn enum_inference_preserves_argument_bindings_and_fills_contextual_gaps() {
             );
             assert_eq!(
                 contextual,
-                HashMap::from([("T".to_owned(), integer), ("U".to_owned(), string)])
+                HashMap::from_iter([("T".to_owned(), integer), ("U".to_owned(), string)])
             );
             assert!(checker.diagnostics.is_empty());
 
@@ -254,7 +255,7 @@ fn enum_inference_requires_the_same_nominal_declaration_and_arity() {
                     id, name, arguments,
                 )));
             for from_context in [false, true] {
-                let mut bindings = HashMap::new();
+                let mut bindings = HashMap::default();
                 checker.infer_type_parameter_bindings(
                     "consume",
                     pattern,
@@ -402,7 +403,7 @@ enum Root {
         checker
             .class_instantiations
             .insert(ClassType::new("Wrapper", vec![packet]));
-        let mut expanded = HashSet::new();
+        let mut expanded = HashSet::default();
         instantiation::expand_nominal_instantiations(checker, &mut expanded);
         checker.finalize_enum_metadata();
         assert!(checker.diagnostics.is_empty(), "{:?}", checker.diagnostics);
@@ -441,7 +442,7 @@ enum Root {
             );
         }
         let before = collect_ordered_enum_semantics(checker);
-        instantiation::expand_nominal_instantiations(checker, &mut HashSet::new());
+        instantiation::expand_nominal_instantiations(checker, &mut HashSet::default());
         checker.finalize_enum_metadata();
         assert_eq!(collect_ordered_enum_semantics(checker), before);
         for (index, definition) in before.iter().enumerate() {
@@ -456,7 +457,7 @@ fn authored_case_identity_resolves_per_concrete_instance() {
         "enum Packet<T> { case Empty; case Value(T $value); } enum Root { case Pair(Packet<bool> $first, Packet<string> $second); }",
         |checker| {
             checker.collect_classes();
-            instantiation::expand_nominal_instantiations(checker, &mut HashSet::new());
+            instantiation::expand_nominal_instantiations(checker, &mut HashSet::default());
             checker.finalize_enum_metadata();
             let source = crate::enums::EnumCaseSource {
                 declaration: checker.enums["Packet"].source_type.id,
@@ -488,14 +489,14 @@ fn enum_and_class_dependencies_share_the_expansion_guard() {
     ] {
         with_source_checker(source, |checker| {
             checker.collect_classes();
-            instantiation::expand_nominal_instantiations(checker, &mut HashSet::new());
+            instantiation::expand_nominal_instantiations(checker, &mut HashSet::default());
             assert!(checker.diagnostics.iter().any(|diagnostic| diagnostic.code == "E0539"), "{:?}", checker.diagnostics);
             assert!(checker.diagnostics.iter().all(|diagnostic| diagnostic.code == "E0539"), "{:?}", checker.diagnostics);
             let before = (checker.enum_instances.len(), checker.class_instantiations.len(), checker.diagnostics.len());
-            instantiation::expand_nominal_instantiations(checker, &mut HashSet::new());
+            instantiation::expand_nominal_instantiations(checker, &mut HashSet::default());
             assert_eq!((checker.enum_instances.len(), checker.class_instantiations.len(), checker.diagnostics.len()), before);
             for root in checker.nominal_instantiation_parents.keys() {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let mut current = Some(root);
                 while let Some(instance) = current {
                     assert!(seen.insert(instance), "cyclic ancestry: {root:?}");
@@ -516,7 +517,7 @@ fn nominal_proofs_do_not_admit_enum_instances_or_dependencies() {
         checker.current_callable = Some(Span::new(1, 2));
         checker.with_nominal_identity(|checker| {
             let ty = checker.resolve_type_ref(&reference, Span::default());
-            checker.substitute_type(ty, &HashMap::new());
+            checker.substitute_type(ty, &HashMap::default());
         });
         assert_eq!(checker.enum_instantiations, instances);
         assert_eq!(checker.nominal_instantiation_templates, templates);

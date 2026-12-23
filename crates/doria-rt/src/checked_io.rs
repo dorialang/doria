@@ -10,7 +10,7 @@ use crate::io_status::DrIoStatusV1;
 use crate::platform_io::{Failure, Reason};
 use crate::{
     allocate, allocate_string_with_frame, bytes, deallocate, exit_process, file_io, line_io,
-    panic_catalogued, string_bytes, string_bytes_mut, DrStackFrameV2, DrStringV1,
+    panic_catalogued, string_bytes, string_bytes_mut, DrStackFrameV3, DrStringV1,
 };
 
 pub const READ_LINE: u8 = 0;
@@ -114,7 +114,7 @@ impl IoTransferOutputs {
     /// Only an actual failure invokes the target-specific error constructor.
     pub(crate) unsafe fn finish(
         self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         operation: u8,
         result: u8,
         status: &DrIoStatusV1,
@@ -162,7 +162,7 @@ impl IoTransferOutputs {
 /// call. All outputs are disjoint writable empty slots, disjoint from status.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_readiness_failure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     status: *const DrIoStatusV1,
     message: *mut *mut DrStringV1,
@@ -198,7 +198,7 @@ pub unsafe extern "C" fn dr_v1_checked_readiness_failure(
 /// All outputs are disjoint writable empty slots, disjoint from status.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_plan_failure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     status: *const DrIoStatusV1,
     message: *mut *mut DrStringV1,
     path: *mut *mut DrStringV1,
@@ -225,7 +225,7 @@ pub unsafe extern "C" fn dr_v1_checked_transfer_plan_failure(
 // checks and absence bits. Never discard a supplied progress fact or fabricate
 // a path; preserve the same IoError transport used by actual device failures.
 pub(crate) unsafe fn fail_nontransfer_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     status: *const DrIoStatusV1,
@@ -256,7 +256,7 @@ pub(crate) unsafe fn fail_nontransfer_io(
 /// must be writable. `path_or_prompt` and `contents` are borrowed for this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_checked_io(
-    current_frame: *const DrStackFrameV2,
+    current_frame: *const DrStackFrameV3,
     operation: u8,
     path_or_prompt: *mut DrStringV1,
     contents: *const u8,
@@ -341,7 +341,7 @@ pub unsafe extern "C" fn dr_v4_checked_io(
 }
 
 unsafe fn read_line(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     prompt: *mut DrStringV1,
     result: *mut *mut core::ffi::c_void,
     outputs: FailureOutputs,
@@ -413,7 +413,7 @@ unsafe fn read_line(
 }
 
 unsafe fn read_file(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     path: *mut DrStringV1,
     result: *mut *mut core::ffi::c_void,
@@ -472,7 +472,7 @@ unsafe fn read_file(
 }
 
 unsafe fn read_stdin_bytes(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     result: *mut *mut core::ffi::c_void,
     outputs: FailureOutputs,
 ) -> u8 {
@@ -544,7 +544,7 @@ unsafe fn read_stdin_bytes(
 }
 
 unsafe fn write_file(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     path: *mut DrStringV1,
     contents: *const u8,
@@ -604,7 +604,7 @@ unsafe fn write_file(
 }
 
 unsafe fn write_stream(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     contents: *const u8,
     contents_length: usize,
@@ -634,7 +634,7 @@ unsafe fn write_stream(
 }
 
 unsafe fn fail_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     failure: Failure,
@@ -662,7 +662,7 @@ unsafe fn fail_io(
 /// Outputs must be writable and disjoint; path must be a live borrowed string.
 #[cfg(test)]
 pub(crate) unsafe fn fail_file_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     failure: Failure,
     path: *mut DrStringV1,
@@ -676,7 +676,7 @@ pub(crate) unsafe fn fail_file_io(
 /// # Safety
 /// Outputs must be writable and disjoint; name must be a live borrowed string.
 pub(crate) unsafe fn fail_named_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     failure: Failure,
@@ -691,7 +691,7 @@ pub(crate) unsafe fn fail_named_io(
 
 /// Standard-device failures carry their actual target, never a fabricated path.
 pub(crate) unsafe fn fail_standard_io(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     stream: StandardStream,
     failure: Failure,
@@ -706,7 +706,7 @@ pub(crate) unsafe fn fail_standard_io(
 }
 
 unsafe fn fail_io_fields(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     failure: Failure,
@@ -735,7 +735,7 @@ unsafe fn fail_io_fields(
 }
 
 unsafe fn fail_utf8(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: u8,
     path: *mut DrStringV1,
     valid: usize,
@@ -786,7 +786,7 @@ const fn metadata(
 /// All outputs are disjoint writable empty slots, disjoint from status.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_checked_transfer_group_failure(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     status: *const DrIoStatusV1,
     message: *mut *mut DrStringV1,
@@ -827,7 +827,7 @@ pub(crate) const fn target_names_string(target: u8) -> bool {
 }
 
 unsafe fn io_message(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     operation: u8,
     target: u8,
     reason: u8,
@@ -890,7 +890,7 @@ unsafe fn io_message(
 }
 
 unsafe fn utf8_message(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: u8,
     path: *const DrStringV1,
 ) -> *mut DrStringV1 {
@@ -910,7 +910,7 @@ unsafe fn utf8_message(
 }
 
 unsafe fn build_message(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     mut visit: impl FnMut(&mut dyn FnMut(&[u8])),
 ) -> *mut DrStringV1 {
     let mut length = 0_usize;

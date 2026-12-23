@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::collections::HashSet;
 use std::io::IsTerminal;
 use std::ops::{Deref, DerefMut};
 
@@ -1550,7 +1550,7 @@ fn prepare(
     diagnostics: &[Diagnostic],
     sources: Option<&crate::source_map::SourceMap>,
 ) -> Vec<Diagnostic> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut prepared = diagnostics
         .iter()
         .cloned()
@@ -1593,7 +1593,7 @@ fn prepare(
                 })
                 .flatten()
         })
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<crate::collections::HashMap<_, _>>();
     let consequences = prepared
         .iter()
         .filter(|diagnostic| diagnostic.is_consequence)

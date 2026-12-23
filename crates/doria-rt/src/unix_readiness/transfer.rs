@@ -17,7 +17,7 @@ use crate::transfer_group::{
     RequestSlots, SetupFailure, StableSlots, Stop, Submission, TerminalOutcome, TransferGroup,
     Wait, Wake,
 };
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 #[derive(Clone, Copy)]
 enum Endpoint {
@@ -850,7 +850,7 @@ impl Dispatcher<'_> {
     unsafe fn resolve_source(
         &mut self,
         request: *mut Request,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         external: Option<*const c_void>,
         selecting: bool,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
@@ -1293,7 +1293,7 @@ unsafe impl crate::transfer_group::pending::PendingNativeDriver for Dispatcher<'
         &mut self,
         _: usize,
         request: *mut Request,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         external: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         self.resolve_source(request, frame, external, false)
@@ -1303,7 +1303,7 @@ unsafe impl crate::transfer_group::pending::PendingNativeDriver for Dispatcher<'
         &mut self,
         _: usize,
         request: *mut Request,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         external: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         self.resolve_source(request, frame, external, true)
@@ -1407,7 +1407,7 @@ pub(crate) type NativeGroup<'s, 'b> = TransferGroup<'s, 'b, Dispatcher<'s>, Wait
 /// Frame is null or live for owner-allocation failure reporting during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_unix_transfer_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     keys: *const u64,
     handles: *const i32,
     count: usize,

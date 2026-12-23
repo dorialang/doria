@@ -347,13 +347,10 @@ class Derived extends Base {
 }
 "#;
     let (_, analysis) = doriac::analyze_source_for_ide("hooks.doria", source).unwrap();
-    assert!(
-        analysis.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "E0729" && diagnostic.message.contains("inherited field type")
-        }),
-        "{:?}",
-        analysis.diagnostics
-    );
+    let reports = analysis.diagnostics.iter().filter(|diagnostic| {
+        diagnostic.code == "E0729" && diagnostic.message.contains("inherited field type")
+    });
+    assert_eq!(reports.count(), 1, "{:?}", analysis.diagnostics);
 }
 
 #[test]

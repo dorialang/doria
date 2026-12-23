@@ -863,9 +863,11 @@ carrier or a closure's writable parameter home. Readonly and exclusive-alias
 facts additionally require scalar-only class payloads; readonly source access
 does not promise that string retain counts or shared interior state cannot change.
 
-Single-definition, nonescaping closed-class allocations outside CFG cycles can
-use fixed entry-frame storage. The initial promotion budget is 4 KiB per function;
-larger, repeated, escaping, or uncertain allocations retain the heap path. Checked
+Single-definition, nonescaping closed-class allocations can use fixed entry-frame
+storage. Inside a CFG cycle, every path from the construction back to itself must
+drop the object first, so one storage serves each pass. The initial promotion
+budget is 4 KiB per function; larger, escaping, or uncertain allocations, and
+repeated ones that can outlive a pass, retain the heap path. Checked
 construction remains on its established heap/failure-cleanup path. Promotion
 preserves field initialization, nested ownership, destructor order, and checked
 exit cleanup; only the promoted root allocation/free disappears. Broader escape

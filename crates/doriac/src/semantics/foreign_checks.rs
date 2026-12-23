@@ -5,7 +5,8 @@
 //! operation that needs one asks [`Checker::require_unsafe`], which marks the
 //! enclosing context used or reports E0785.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use super::*;
 use crate::attributes::{AttributeTarget, AttributeValueKind};
@@ -627,7 +628,7 @@ impl<'program> Checker<'program> {
             .values()
             .map(|function| (function.declaration, names(&function.type_params)))
             .collect();
-        let mut nominals: HashMap<String, (Span, Vec<String>, &'static str)> = HashMap::new();
+        let mut nominals: HashMap<String, (Span, Vec<String>, &'static str)> = HashMap::default();
         for (name, class) in &self.classes {
             owners.extend(
                 class
@@ -672,7 +673,7 @@ impl<'program> Checker<'program> {
                 .min_by_key(|(declaration, _)| declaration.end - declaration.start)
                 .map(|(declaration, _)| *declaration)
         };
-        let mut required: HashMap<Span, BTreeSet<String>> = HashMap::new();
+        let mut required: HashMap<Span, BTreeSet<String>> = HashMap::default();
         let mut sites = self
             .foreign
             .generic_pointee_sites
@@ -792,7 +793,7 @@ impl<'program> Checker<'program> {
     /// and Safety sections. Runs after attributes are bound.
     pub(super) fn check_foreign_declarations(&mut self) {
         let program = self.program;
-        let mut blocks = HashMap::new();
+        let mut blocks = HashMap::default();
         for item in &program.items {
             match item {
                 Item::ExternBlock(block) => {
@@ -818,7 +819,7 @@ impl<'program> Checker<'program> {
                 _ => None,
             })
             .collect::<HashMap<_, _>>();
-        let mut symbols: HashMap<String, Vec<(&FunctionDecl, bool)>> = HashMap::new();
+        let mut symbols: HashMap<String, Vec<(&FunctionDecl, bool)>> = HashMap::default();
         for item in &program.items {
             let Item::Function(function) = item else {
                 continue;
@@ -1300,7 +1301,7 @@ impl<'program> Checker<'program> {
     /// they describe; each foreign declaration attribute applies once.
     fn check_foreign_attribute_targets(&mut self) {
         let applications = self.attributes.applications.clone();
-        let mut seen: HashMap<(Span, String), Span> = HashMap::new();
+        let mut seen: HashMap<(Span, String), Span> = HashMap::default();
         for application in &applications {
             let class = application.canonical_class_name.as_str();
             let (allowed, expected) = if class == crate::compiler_known_ffi::LIBRARY {

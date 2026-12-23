@@ -45,7 +45,7 @@ pub(crate) unsafe fn validate_admission(set: *mut c_void, key: *mut c_void) -> R
 /// Frame is null or live for owner-allocation failure reporting during this call.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_transfer_set_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     cancellation: *mut DrCancellationV1,
     status: *mut DrIoStatusV1,
 ) -> *mut c_void {

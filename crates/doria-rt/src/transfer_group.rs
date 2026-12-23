@@ -135,7 +135,7 @@ pub(crate) trait TerminalOutcome: Sized {
 
     /// # Safety
     /// Frame is null or live throughout destruction and is never retained.
-    unsafe fn drop_in_frame(self, _: *const crate::DrStackFrameV2) {
+    unsafe fn drop_in_frame(self, _: *const crate::DrStackFrameV3) {
         drop(self);
     }
 }
@@ -539,9 +539,9 @@ pub(crate) unsafe trait GroupDriver<T = Result<usize, Failure>> {
     /// Complete adapters retain observable behavior for empty regions, too.
     const EMPTY_MUST_DISPATCH: bool = false;
 
-    fn set_call_frame(&mut self, _: *const crate::DrStackFrameV2) {}
+    fn set_call_frame(&mut self, _: *const crate::DrStackFrameV3) {}
 
-    fn call_frame(&self) -> *const crate::DrStackFrameV2 {
+    fn call_frame(&self) -> *const crate::DrStackFrameV3 {
         core::ptr::null()
     }
 
@@ -813,7 +813,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
 
     /// # Safety
     /// Frame is null or live throughout cleanup; no acquisition frame is used.
-    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const crate::DrStackFrameV2) {
+    pub(crate) unsafe fn drop_in_frame(mut self, frame: *const crate::DrStackFrameV3) {
         self.driver.set_call_frame(frame);
         drop(self);
     }
@@ -824,7 +824,7 @@ impl<'s, 'b, D: GroupDriver<T>, C: Control<D::Timeout>, T: TerminalOutcome>
     /// during host unwinding. No frame is retained after the operation returns.
     pub(crate) unsafe fn with_call_frame<R>(
         &mut self,
-        frame: *const crate::DrStackFrameV2,
+        frame: *const crate::DrStackFrameV3,
         operation: impl FnOnce(&mut Self) -> R,
     ) -> R {
         struct Reset<D: GroupDriver<T>, T>(*mut D, core::marker::PhantomData<T>);

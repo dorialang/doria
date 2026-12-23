@@ -7,7 +7,7 @@ use core::ffi::c_void;
 use super::TerminalOutcome;
 use crate::io_status::DrIoStatusV1;
 use crate::platform_io::Failure;
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3};
 
 pub(crate) mod host_error;
 use host_error::OwnedHostError;
@@ -47,7 +47,7 @@ impl DrAdapterContextV1 {
 }
 
 pub(crate) type ReadCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *mut u8,
     usize,
@@ -56,7 +56,7 @@ pub(crate) type ReadCallback = unsafe extern "C" fn(
 ) -> u8;
 
 pub(crate) type WriteCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *const u8,
     usize,
@@ -102,7 +102,7 @@ impl DrTransferAdapterV1 {
     /// remain live for this call. Frame is null or live for this call only.
     pub(crate) unsafe fn read(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         data: *mut u8,
         length: usize,
     ) -> AdapterAttempt {
@@ -120,7 +120,7 @@ impl DrTransferAdapterV1 {
     /// live for this call. Frame is null or live for this call only.
     pub(crate) unsafe fn write(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         data: *const u8,
         length: usize,
     ) -> AdapterAttempt {
@@ -266,7 +266,7 @@ impl TerminalOutcome for AdapterTerminal {
         }
     }
 
-    unsafe fn drop_in_frame(self, frame: *const DrStackFrameV2) {
+    unsafe fn drop_in_frame(self, frame: *const DrStackFrameV3) {
         if let Self::CheckedError { error, .. } = self {
             error.drop_in_frame(frame);
         }

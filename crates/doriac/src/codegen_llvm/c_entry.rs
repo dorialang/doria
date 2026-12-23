@@ -266,40 +266,13 @@ fn entry_frame<'ctx>(
     function: &mir::Function,
 ) -> Result<PointerValue<'ctx>, BackendError> {
     let pointer = context.ptr_type(AddressSpace::default());
-    let usize_type = context.ptr_sized_int_type(target_data, None);
-    let callable_name = program.diagnostic_callable_name(function);
-    let source = program
-        .source_for_span(function.source_span)
-        .unwrap_or(&program.source);
-    // A function that owns its frame defined this data; a binding entry,
-    // which runs at its caller's frame, has its own here.
-    let data = |name: String, bytes: &[u8]| -> Result<PointerValue<'ctx>, BackendError> {
-        Ok(match module.get_global(&name) {
-            Some(global) => global.as_pointer_value(),
-            None => {
-                let value = context.const_string(bytes, false);
-                let global = module.add_global(value.get_type(), None, &name);
-                global.set_initializer(&value);
-                global.set_constant(true);
-                global.set_linkage(Linkage::Private);
-                global.as_pointer_value()
-            }
-        })
-    };
-    let symbols = frame_data_symbols(function.id);
-    let word = |value: usize| usize_type.const_int(value as u64, false).into();
-    let fields: [BasicValueEnum<'ctx>; 11] = [
+    let fields: [BasicValueEnum<'ctx>; 3] = [
         pointer.const_null().into(),
-        data(symbols.name, callable_name.as_bytes())?.into(),
-        word(callable_name.len()),
-        data(symbols.path, source.path.as_bytes())?.into(),
-        word(source.path.len()),
-        data(symbols.text, source.text.as_bytes())?.into(),
-        word(source.text.len()),
-        word(function.source_span.start),
-        word(function.source_span.end),
-        word(function.source_span.start),
-        word(function.source_span.end),
+        callable_record(context, module, target_data, program, function).into(),
+        context
+            .i64_type()
+            .const_int(active_span_word(function, function.source_span), false)
+            .into(),
     ];
     let value = context.const_struct(&fields, false);
     let global = module.add_global(
@@ -367,7 +340,7 @@ fn emit<'ctx>(
         };
         (symbol, [frame.into(), caller.into()])
     } else {
-        let frame_type = context.struct_type(&[word.into(); 11], false);
+        let frame_type = context.struct_type(&[word.into(); 3], false);
         let marker = build(builder.build_alloca(frame_type, "c.entry.marker"))?;
         (
             crate::native_abi::ENTER_C_FUNCTION,
@@ -386,8 +359,8 @@ fn emit<'ctx>(
         .basic()
         .ok_or_else(|| backend_failure("the C entry runtime call returns the parent frame"))?;
 
-    let mut aggregates: HashMap<usize, PointerValue<'ctx>> = HashMap::new();
-    let mut scalars: HashMap<usize, BasicValueEnum<'ctx>> = HashMap::new();
+    let mut aggregates: HashMap<usize, PointerValue<'ctx>> = HashMap::default();
+    let mut scalars: HashMap<usize, BasicValueEnum<'ctx>> = HashMap::default();
     let mut result_address = None;
     for (parameter, value) in physical.parameters.iter().zip(&received) {
         match parameter {

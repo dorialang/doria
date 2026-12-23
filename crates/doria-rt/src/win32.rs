@@ -466,6 +466,12 @@ unsafe extern "system" {
     // Memory.
     pub(crate) fn GetProcessHeap() -> NativeHandle;
     pub(crate) fn HeapAlloc(heap: NativeHandle, flags: u32, size: usize) -> *mut c_void;
+    pub(crate) fn HeapReAlloc(
+        heap: NativeHandle,
+        flags: u32,
+        memory: *mut c_void,
+        size: usize,
+    ) -> *mut c_void;
     pub(crate) fn HeapFree(heap: NativeHandle, flags: u32, memory: *mut c_void) -> i32;
     pub(crate) fn LocalFree(memory: *mut c_void) -> *mut c_void;
 }

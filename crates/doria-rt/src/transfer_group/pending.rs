@@ -17,7 +17,7 @@ use crate::io_status::DrIoStatusV1;
 use crate::native_handle::FileOrigin;
 use crate::native_handle::{PhysicalOrigin, ReadinessProjection};
 use crate::platform_io::Failure;
-use crate::{DrInterfaceCarrierV1, DrStackFrameV2};
+use crate::{DrInterfaceCarrierV1, DrStackFrameV3};
 
 pub(crate) mod host;
 mod preparation;
@@ -97,7 +97,7 @@ pub(crate) struct DrPendingRegionV1 {
 }
 
 pub(crate) type PrepareReadCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *mut c_void,
     *mut u8,
@@ -107,7 +107,7 @@ pub(crate) type PrepareReadCallback = unsafe extern "C" fn(
 ) -> u8;
 
 pub(crate) type PrepareWriteCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *mut c_void,
     *const u8,
@@ -133,7 +133,7 @@ pub(crate) type PrepareWriteCallback = unsafe extern "C" fn(
 /// accepted only when there is no actual native/immediate outcome to discard;
 /// malformed absence is checked InvalidInput, not an internal-invariant panic.
 pub(crate) type CompleteReadCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *mut c_void,
     *mut u8,
@@ -143,7 +143,7 @@ pub(crate) type CompleteReadCallback = unsafe extern "C" fn(
 ) -> u8;
 
 pub(crate) type CompleteWriteCallback = unsafe extern "C" fn(
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     *const DrAdapterContextV1,
     *mut c_void,
     *const u8,
@@ -242,7 +242,7 @@ impl DrPendingTransferAdapterV1 {
 
     unsafe fn prepare(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffer: &mut Buffer<'_>,
         record: *mut PendingState,
     ) -> Prepared {
@@ -278,7 +278,7 @@ impl DrPendingTransferAdapterV1 {
 
     unsafe fn complete(
         &self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         record: *mut PendingState,
     ) -> AdapterTerminal {
         let mut view = DrPendingRequestViewV1::completion(record);
@@ -395,7 +395,7 @@ type ResolveSource = unsafe fn(
     *mut c_void,
     usize,
     *mut c_void,
-    *const DrStackFrameV2,
+    *const DrStackFrameV3,
     Option<*const c_void>,
 ) -> Result<Option<SourceSnapshot>, AdapterTerminal>;
 
@@ -411,7 +411,7 @@ unsafe fn configure_source<D: PendingNativeDriver>(
     driver: *mut c_void,
     index: usize,
     request: *mut c_void,
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     external: Option<*const c_void>,
 ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
     (&mut *driver.cast::<D>()).select_source(index, request.cast(), frame, external)
@@ -567,7 +567,7 @@ impl PendingState {
 
     unsafe fn finalize(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         submitted: bool,
         native: Option<(u8, DrIoStatusV1)>,
         immediate: Option<&DrAdapterOutcomeV1>,
@@ -628,7 +628,7 @@ pub(crate) unsafe trait PendingNativeDriver: GroupDriver {
         &mut self,
         _: usize,
         _: *mut Self::Request,
-        _: *const DrStackFrameV2,
+        _: *const DrStackFrameV3,
         _: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         Ok(None)
@@ -642,7 +642,7 @@ pub(crate) unsafe trait PendingNativeDriver: GroupDriver {
         &mut self,
         _: usize,
         _: *mut Self::Request,
-        _: *const DrStackFrameV2,
+        _: *const DrStackFrameV3,
         _: Option<*const c_void>,
     ) -> Result<Option<SourceSnapshot>, AdapterTerminal> {
         Ok(None)
@@ -696,7 +696,7 @@ fn numeric_status(result: Result<usize, Failure>) -> (u8, DrIoStatusV1) {
 pub(crate) struct PendingDriver<'s, D: PendingNativeDriver, R: PendingRecords> {
     native: D,
     records: &'s mut R,
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
 }
 
 impl<'s, D: PendingNativeDriver, R: PendingRecords> PendingDriver<'s, D, R> {
@@ -708,7 +708,7 @@ impl<'s, D: PendingNativeDriver, R: PendingRecords> PendingDriver<'s, D, R> {
     /// core clears it when begin/with_call_frame returns. Prepared callbacks do
     /// no I/O and select only compiler-retained storage, never a local scratch
     /// cell. Native provides the existing GroupDriver retirement guarantees.
-    pub(crate) unsafe fn new(native: D, records: &'s mut R, frame: *const DrStackFrameV2) -> Self {
+    pub(crate) unsafe fn new(native: D, records: &'s mut R, frame: *const DrStackFrameV3) -> Self {
         Self {
             native,
             records,
@@ -836,12 +836,12 @@ unsafe impl<D: PendingNativeDriver, R: PendingRecords> GroupDriver<AdapterTermin
         self.native.resource(index, request)
     }
 
-    fn set_call_frame(&mut self, frame: *const DrStackFrameV2) {
+    fn set_call_frame(&mut self, frame: *const DrStackFrameV3) {
         self.frame = frame;
         self.native.set_call_frame(frame);
     }
 
-    fn call_frame(&self) -> *const DrStackFrameV2 {
+    fn call_frame(&self) -> *const DrStackFrameV3 {
         self.frame
     }
 

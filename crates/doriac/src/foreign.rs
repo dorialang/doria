@@ -468,7 +468,7 @@ impl ForeignAggregateFacts {
 pub fn region_identity(
     compilation: &crate::names::CompilationContext,
     span: Span,
-    substitutions: &std::collections::HashMap<String, crate::types::ResolvedType>,
+    substitutions: &crate::collections::HashMap<String, crate::types::ResolvedType>,
 ) -> String {
     let mut substitutions = substitutions.iter().collect::<Vec<_>>();
     substitutions.sort_by(|left, right| left.0.cmp(right.0));

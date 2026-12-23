@@ -6,7 +6,7 @@ pub(super) type MemberDeclarations<'a> =
     HashMap<Span, (std::borrow::Cow<'a, FunctionDecl>, &'a ClassDecl)>;
 
 pub(super) fn member_declarations(program: &Program) -> MemberDeclarations<'_> {
-    let mut declarations = HashMap::new();
+    let mut declarations = HashMap::default();
     for item in &program.items {
         let Item::Class(class) = item else { continue };
         for member in &class.members {
@@ -79,7 +79,7 @@ pub(crate) enum CallGraph {
 
 impl CallGraph {
     pub(super) fn begin() -> Self {
-        Self::Checked(HashMap::new())
+        Self::Checked(HashMap::default())
     }
 
     pub(super) fn scope(&mut self, caller: Option<Instance>) {
@@ -358,6 +358,7 @@ impl Seeds {
     }
 }
 
+/// Returns the checker whose bodies were checked under the settled contracts.
 pub(super) fn refined_checker<'source>(
     mut fresh: impl FnMut() -> Checker<'source>,
     check: impl Fn(&mut Checker<'source>),
@@ -374,6 +375,7 @@ pub(super) fn refined_checker<'source>(
 
     // Each pass rebuilds callable types from complete loans and effects. Catch
     // coverage narrows the initial over-approximation until all contracts agree.
+    // The pass that confirms its own contracts is the program's checked result.
     loop {
         let mut checker = fresh();
         seeds.apply(&mut checker);
@@ -381,10 +383,7 @@ pub(super) fn refined_checker<'source>(
         check(&mut checker);
         let refined = Seeds::collect(&mut checker, false);
         if seeds.equivalent(&refined) {
-            let mut final_checker = fresh();
-            refined.apply(&mut final_checker);
-            final_checker.generated_test_effect_seed = generated_effects;
-            return final_checker;
+            return checker;
         }
         seeds = refined;
     }

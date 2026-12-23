@@ -5728,7 +5728,7 @@ fn shared_validator_skips_the_implicit_constructor_receiver() {
         id: FunctionId(1),
         name: "Message::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -5821,7 +5821,7 @@ fn shared_validator_requires_promoted_class_arguments_to_transfer_ownership() {
         id: FunctionId(1),
         name: "Parent::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -6701,7 +6701,7 @@ fn shared_validator_rejects_reusing_a_moved_constructor_argument() {
         id: FunctionId(1),
         name: "Pair::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -6984,7 +6984,7 @@ fn shared_validator_rejects_a_promoted_class_owner_also_owned_by_the_constructor
         id: FunctionId(1),
         name: "Parent::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -7295,7 +7295,7 @@ fn shared_validator_requires_constructor_body_initializers_on_every_return_path(
         id: FunctionId(1),
         name: "Message::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -7949,9 +7949,207 @@ function main(): void {
         Some(doriac::types::RetainedFieldAccess::Readonly),
     );
     field.borrowed_source = Some(doriac::types::RetainedFieldAccess::Writable);
+    assert_malformed(&program, "class changes an inherited field");
+}
+
+#[test]
+fn a_class_begins_with_its_parents_fields_and_its_ancestry_ends() {
+    let source = r#"
+open class Root {
+    function __construct(int $first) {}
+    function __destruct() { Ended::count += 1; }
+}
+open class Middle extends Root {
+    function __construct(int $second) { parent::__construct(1); }
+}
+class Leaf extends Middle {
+    function __construct(int $third) { parent::__construct(2); }
+    function __destruct() { Ended::count += 1; }
+}
+class Ended { static writable int $count = 0; }
+class Other { function reset(): void {} }
+function main(): void {
+    let $leaf = new Leaf(3);
+    let $other = new Other();
+    $other->reset();
+    echo "{$leaf->first}{$leaf->second}{$leaf->third}\n";
+}
+"#;
+    let program = doriac::lower_source_to_mir("ancestry.doria", source).unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let id = |name: &str| {
+        let class = program.classes.iter().find(|class| class.name == name);
+        class.unwrap().id
+    };
+    let (root, middle, leaf, other) = (id("Root"), id("Middle"), id("Leaf"), id("Other"));
+    let rejects = |expected: &str, damage: &dyn Fn(&mut [mir::Class])| {
+        let mut damaged = program.clone();
+        damage(&mut damaged.classes);
+        assert_malformed(&damaged, expected);
+    };
+
+    let ancestors = "class ancestors are not its parent and the parent's ancestors";
+    rejects(ancestors, &|classes| classes[leaf.0].ancestors.clear());
+    rejects(ancestors, &|classes| classes[leaf.0].ancestors.push(root));
+    rejects(ancestors, &|classes| classes[leaf.0].parent = Some(root));
+    rejects(ancestors, &|classes| {
+        classes[middle.0].parent = Some(middle)
+    });
+    rejects("class without a parent inherits", &|classes| {
+        classes[leaf.0].parent = None;
+    });
+    rejects("class derives from a closed class", &|classes| {
+        classes[leaf.0].parent = Some(other);
+        classes[leaf.0].ancestors = vec![other];
+    });
+
+    rejects("class omits an inherited field", &|classes| {
+        classes[leaf.0].properties.truncate(1);
+    });
+    let changed = "class changes an inherited field";
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[0].ty = Type::String;
+    });
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[1].writable = true;
+    });
+    rejects("class adds an inherited field", &|classes| {
+        classes[leaf.0].properties[2].inherited = true;
+    });
+
+    rejects("does not run its Leaf::__construct", &|classes| {
+        classes[leaf.0].constructor = None;
+    });
+    rejects("does not run its Root::__destruct", &|classes| {
+        classes[root.0].destructor = None;
+    });
+    let reset = |function: &&mir::Function| function.name == "Other::reset";
+    let ordinary = program.functions.iter().find(reset).unwrap().id;
+    rejects(
+        "destructor Other::reset is not its __destruct",
+        &|classes| {
+            classes[other.0].destructor = Some(ordinary);
+        },
+    );
+}
+
+/// An override that adds a setter stores into the field it inherits. The
+/// field changes in that class and nowhere above it.
+#[test]
+fn only_a_class_that_adds_a_setter_can_change_a_field_its_parent_reads() {
+    let source = r#"
+open class Base<T> {
+    open int $count = 1 { get => $this->count; }
+    open int $limit = 2 { get => $this->limit; }
+    open ?T $value = null { get => $this->value; }
+}
+open class Middle extends Base<string> {
+    override writable int $count {
+        get => $this->count;
+        set (int $next) => $this->count = $next;
+    }
+}
+class Leaf extends Middle {
+    override writable ?string $value {
+        get => $this->value;
+        set (?string $next) => $this->value = $next;
+    }
+}
+function main(): void {
+    let $leaf = new Leaf();
+    echo "{$leaf->count}{$leaf->limit}{$leaf->value ?? "none"}\n";
+}
+"#;
+    // Nothing calls either setter.
+    let program = doriac::lower_source_to_mir("setters.doria", source).unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let id = |name: &str| {
+        let class = program.classes.iter().find(|class| class.name == name);
+        class.unwrap().id
+    };
+    let (base, middle, leaf) = (id("Base<string>"), id("Middle"), id("Leaf"));
+    let writable = |class: doriac::class_layout::ClassId| {
+        let fields = program.classes[class.0].properties.iter();
+        fields.map(|field| field.writable).collect::<Vec<_>>()
+    };
+    assert_eq!(writable(base), [false, false, false]);
+    assert_eq!(writable(middle), [true, false, false]);
+    assert_eq!(writable(leaf), [true, false, true]);
+
+    let changed = "class changes an inherited field";
+    let rejects = |expected: &str, damage: &dyn Fn(&mut [mir::Class])| {
+        let mut damaged = program.clone();
+        damage(&mut damaged.classes);
+        assert_malformed(&damaged, expected);
+    };
+    // A child cannot lose a write its parent has, or that its setter needs.
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[0].writable = false;
+    });
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[0].writable = false;
+    });
+    // It cannot gain one without a setter, or from another field's setter.
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[1].writable = true;
+    });
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[1].writable = true;
+        classes[leaf.0].properties[1].writable = true;
+    });
+    // The setter changes nothing else about the field.
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[0].ty = Type::String;
+    });
+
+    let setter = program.classes[leaf.0].virtual_methods.len() - 1;
+    let renamed = "limit::set".to_string();
+    assert_eq!(
+        program.classes[leaf.0].virtual_methods[setter].name,
+        "value::set"
+    );
+    rejects(changed, &|classes| {
+        classes[leaf.0].virtual_methods[setter].name = renamed.clone();
+    });
+    rejects(
+        "virtual slot changes its inherited canonical identity",
+        &|classes| {
+            classes[leaf.0].virtual_methods[0].name = renamed.clone();
+        },
+    );
+}
+
+/// Neither class has fields, so only the ancestry rules can reject these.
+#[test]
+fn classes_without_fields_still_need_their_own_hierarchy() {
+    let source =
+        include_str!("../../../examples/native/main_stage34_inheritance_parent_static.doria");
+    let program = doriac::lower_source_to_mir("parent-static.doria", source).unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let child = program
+        .classes
+        .iter()
+        .position(|class| class.parent.is_some());
+    let child = child.expect("the example derives a class");
+    for unrelated in &program.classes {
+        if Some(unrelated.id) == program.classes[child].parent {
+            continue;
+        }
+        let mut damaged = program.clone();
+        damaged.classes[child].parent = Some(unrelated.id);
+        doriac::mir_validation::validate_program(&damaged)
+            .expect_err("a class cannot derive from an unrelated class");
+    }
+
+    // A parent chain that never ends.
+    let mut endless = program.clone();
+    let (child, parent) = (ClassId(child), program.classes[child].parent.unwrap());
+    endless.classes[child.0].is_open = true;
+    endless.classes[parent.0].parent = Some(child);
+    endless.classes[parent.0].ancestors = vec![child, parent];
     assert_malformed(
-        &program,
-        "inherited property changes its retained source access",
+        &endless,
+        "class ancestors are not its parent and the parent's ancestors",
     );
 }
 
@@ -8180,7 +8378,7 @@ fn shared_validator_checks_lifecycle_metadata_even_when_unused() {
         id: FunctionId(1),
         name: "Class0::__destruct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__destruct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -8777,7 +8975,7 @@ fn shared_validator_treats_promoted_nullable_class_arguments_as_transfers() {
         id: FunctionId(1),
         name: "Holder::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -9226,6 +9424,18 @@ fn borrowed_class_local(index: usize, class: ClassId) -> Local {
     local
 }
 
+/// The first class's constructor or destructor.
+fn lifecycle_method(name: &str) -> Option<mir::MethodIdentity> {
+    Some(mir::MethodIdentity {
+        class: ClassId(0),
+        name: name.to_string(),
+        access: doriac::ast::MemberAccess::External,
+        direct_entry_of: None,
+        return_adapter: None,
+        virtual_family: None,
+    })
+}
+
 fn class_new_program() -> Program {
     let mut program = class_program();
     let property = PropertyId {
@@ -9265,7 +9475,7 @@ fn class_new_program() -> Program {
         id: FunctionId(1),
         name: "Message::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,
@@ -9350,7 +9560,7 @@ fn promoted_class_alias_program() -> (Program, PropertyId) {
         id: FunctionId(1),
         name: "Parent::__construct".to_string(),
         source_span: Default::default(),
-        method: None,
+        method: lifecycle_method("__construct"),
         diagnostic_frame: doriac::mir::DiagnosticFrame::Authored,
         type_arguments: Vec::new(),
         virtual_slot: None,

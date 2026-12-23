@@ -294,7 +294,7 @@ fn cfg_reaches_without(
     stops: &[mir::BlockId],
 ) -> Result<bool, BackendError> {
     let mut pending = vec![start];
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(block) = pending.pop() {
         if stops.contains(&block) || !visited.insert(block) {
             continue;

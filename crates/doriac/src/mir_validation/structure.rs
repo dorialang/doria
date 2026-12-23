@@ -8,7 +8,7 @@
 //! complete and consistent exactly when that walk reaches every reachable
 //! block once.
 
-use std::collections::HashMap;
+use crate::collections::HashMap;
 
 use super::malformed_mir;
 use crate::backend::BackendError;
@@ -135,11 +135,11 @@ impl<'function> Walk<'function> {
                 )))
             }
         };
-        let mut conditionals = HashMap::new();
-        let mut switches = HashMap::new();
-        let mut dispatches = HashMap::new();
-        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::new();
-        let mut decisions = HashMap::new();
+        let mut conditionals = HashMap::default();
+        let mut switches = HashMap::default();
+        let mut dispatches = HashMap::default();
+        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::default();
+        let mut decisions = HashMap::default();
         for (index, construct) in plan.constructs.iter().enumerate() {
             let id = StructureId(index);
             let mut decision = |block: BlockId| {
@@ -235,7 +235,7 @@ impl<'function> Walk<'function> {
                 }
             }
         }
-        let mut exits = HashMap::new();
+        let mut exits = HashMap::default();
         for exit in &plan.exits {
             block_in(exit.source)?;
             if exits.insert(exit.source, *exit).is_some() {

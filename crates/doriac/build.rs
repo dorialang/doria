@@ -6,6 +6,7 @@ use std::process::Command;
 // One SHA-256 implementation shared with the compiler, so the digest recorded
 // in the sidecar here and the digest verified at compile time cannot diverge.
 include!("src/runtime_digest.rs");
+include!("src/runtime_archive.rs");
 
 /// Version of the sidecar document itself, independent of the runtime ABI.
 const RUNTIME_METADATA_SCHEMA_VERSION: u32 = 1;
@@ -295,6 +296,12 @@ fn build_runtime_profile(
     build: RuntimeBuild,
 ) {
     let shared = build == RuntimeBuild::Shared;
+    // A program's build time and a debug program's speed both depend on the
+    // runtime it links, so where the static archive is prelinked, every
+    // profile carries the optimized one.
+    let prelinked = build == RuntimeBuild::Static
+        && prelinks_runtime(&env::var("HOST").expect("cargo names the host"), target);
+    let cargo_profile = if prelinked { "release" } else { profile };
     let mut command = Command::new(cargo);
     command
         .arg(if shared { "rustc" } else { "build" })
@@ -340,7 +347,7 @@ fn build_runtime_profile(
     if build == RuntimeBuild::CrtHosted {
         command.arg("--no-default-features");
     }
-    if profile == "release" {
+    if cargo_profile == "release" {
         command.arg("--release");
     }
     if env::var("CARGO_NET_OFFLINE").is_ok_and(|value| value == "true") {
@@ -364,7 +371,10 @@ fn build_runtime_profile(
     // Exactly one path, derived from what was asked for rather than searched
     // for. If cargo did not put the archive here, that is a fact worth failing
     // on: the alternative is to go looking, which is the defect this replaced.
-    let built = runtime_target_dir.join(target).join(profile).join(filename);
+    let built = runtime_target_dir
+        .join(target)
+        .join(cargo_profile)
+        .join(filename);
     assert!(
         built.is_file(),
         "cargo did not produce the doria-rt runtime artifact at {}",
@@ -388,6 +398,21 @@ fn build_runtime_profile(
             output.display()
         )
     });
+
+    // Programs link the shared library by the names it exports, which are the
+    // runtime's own. A Windows program without foreign code links no C
+    // library, so its archive's copies are the only ones.
+    let links_c_library = match build {
+        RuntimeBuild::Static => !target.contains("windows"),
+        RuntimeBuild::CrtHosted => true,
+        RuntimeBuild::Shared => false,
+    };
+    if links_c_library {
+        privatize_c_functions(output, target);
+    }
+    if prelinked {
+        prelink_runtime(output);
+    }
 
     // Identity for the archive just produced. Without this the compiler can
     // only compare paths and modification times, which is how a stale archive

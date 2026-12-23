@@ -9,8 +9,8 @@
 //! reaches every reachable block once, so writing PHP as it goes writes
 //! every block once, in structured form.
 
+use crate::collections::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 
 use super::{location, malformed, Context, Emit};
 use crate::codegen_php::emit_php_string_literal;
@@ -250,9 +250,9 @@ fn inline_parts(
     if parts.is_empty() {
         return Inlining::default();
     }
-    let mut made: HashMap<LocalId, Vec<Made>> = HashMap::new();
-    let mut readers: HashMap<LocalId, Vec<(BlockId, Site)>> = HashMap::new();
-    let mut reads: HashMap<(BlockId, Site), Vec<LocalId>> = HashMap::new();
+    let mut made: HashMap<LocalId, Vec<Made>> = HashMap::default();
+    let mut readers: HashMap<LocalId, Vec<(BlockId, Site)>> = HashMap::default();
+    let mut reads: HashMap<(BlockId, Site), Vec<LocalId>> = HashMap::default();
     let mut predecessors = vec![0usize; function.blocks.len()];
     for block in &function.blocks {
         for target in block.terminator.targets() {
@@ -317,7 +317,7 @@ fn inline_parts(
         }
     }
     // A checked call's value, by the success block it continues into.
-    let mut calls = HashMap::new();
+    let mut calls = HashMap::default();
     for block in &function.blocks {
         if let Terminator::CheckedCall {
             result: Some(result),
@@ -335,7 +335,7 @@ fn inline_parts(
     }
     let mut inlining = Inlining::default();
     // Value constructs: each arm ends by giving the construct's value.
-    let mut constructs = HashMap::new();
+    let mut constructs = HashMap::default();
     for (index, construct) in function.structure.constructs.iter().enumerate() {
         let StructureShape::Conditional {
             condition,
@@ -622,7 +622,7 @@ pub(super) struct Loan {
 /// borrow local some assignment gives a place, and the result of a call
 /// that returns a writable borrow.
 fn reference_locals(context: &Context<'_>, function: &mir::Function) -> Emit<HashSet<LocalId>> {
-    let mut locals = HashSet::new();
+    let mut locals = HashSet::default();
     let borrow_home = |local: LocalId| {
         function.locals.get(local.0).is_some_and(|definition| {
             crate::native_closure_abi::local_needs_borrow_home(function, definition)
@@ -952,7 +952,7 @@ fn local_names(function: &mir::Function) -> Vec<String> {
         let receiver = index == 0 && function.receiver_mode.is_some();
         !receiver && (!local.synthetic || local.binding.is_some())
     };
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     let mut names = vec![String::new(); function.locals.len()];
     for (index, local) in function.locals.iter().enumerate() {
         if index == 0 && function.receiver_mode.is_some() {
@@ -1060,8 +1060,8 @@ fn bound_locals(
     function: &mir::Function,
     references: &HashSet<LocalId>,
 ) -> Emit<BorrowBindings> {
-    let mut bound: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
-    let mut opaque = HashSet::new();
+    let mut bound: HashMap<LocalId, Vec<LocalId>> = HashMap::default();
+    let mut opaque = HashSet::default();
     let shape = |local: LocalId| -> Emit<Option<Vec<String>>> {
         let Some(definition) = function.locals.get(local.0) else {
             return malformed(format!("MIR names missing local{}", local.0));
@@ -1134,7 +1134,7 @@ fn held_fields(
 ) -> Emit<FieldLayout> {
     let mut layout = FieldLayout::default();
     let mut used: HashSet<String> = names.iter().cloned().collect();
-    let mut objects: HashSet<LocalId> = HashSet::new();
+    let mut objects: HashSet<LocalId> = HashSet::default();
     for plan in traversals.values() {
         objects.insert(plan.value_binding);
         objects.extend(plan.first_binding);
@@ -1218,10 +1218,10 @@ fn held_fields(
 impl<'c, 'a> Walk<'c, 'a> {
     fn new(context: &'c Context<'a>, function: &'a mir::Function) -> Emit<Self> {
         let plan = &function.structure;
-        let mut conditionals = HashMap::new();
-        let mut switches = HashMap::new();
-        let mut dispatches = HashMap::new();
-        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::new();
+        let mut conditionals = HashMap::default();
+        let mut switches = HashMap::default();
+        let mut dispatches = HashMap::default();
+        let mut anchors: HashMap<BlockId, Vec<(u8, StructureId)>> = HashMap::default();
         for (index, construct) in plan.constructs.iter().enumerate() {
             let id = StructureId(index);
             match &construct.shape {
@@ -1254,7 +1254,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                 }
             }
         }
-        let mut exits = HashMap::new();
+        let mut exits = HashMap::default();
         for exit in &plan.exits {
             exits.insert(exit.source, *exit);
         }
@@ -1270,9 +1270,9 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
             pending.extend(function.blocks[block.0].terminator.targets());
         }
-        let mut traversals = HashMap::new();
-        let mut skipped = HashSet::new();
-        let mut elided = HashSet::new();
+        let mut traversals = HashMap::default();
+        let mut skipped = HashSet::default();
+        let mut elided = HashSet::default();
         for statement in function.blocks.iter().flat_map(|block| &block.statements) {
             let Statement::ControlFlowPlan(mir::ControlFlowPlan::Foreach(plan)) = statement else {
                 continue;
@@ -1342,7 +1342,7 @@ impl<'c, 'a> Walk<'c, 'a> {
             inline_parts: inlining.parts,
             construct_operands: inlining.operands,
             construct_results: inlining.results,
-            inlined: HashMap::new(),
+            inlined: HashMap::default(),
             held: RefCell::new(Vec::new()),
             null_safe_operand: None,
             null_safe_call: None,
@@ -2418,7 +2418,7 @@ impl<'c, 'a> Walk<'c, 'a> {
 
     /// The local a `try` statement's dispatcher reads the caught Error from.
     fn dispatcher_error(&self, dispatcher: BlockId) -> Emit<LocalId> {
-        let mut locals = HashSet::new();
+        let mut locals = HashSet::default();
         for exit in &self.plan.exits {
             if let StructuredExitKind::CheckedError { error } = exit.kind {
                 if matches!(self.terminator(exit.source), Terminator::Jump(target) if *target == dispatcher)
@@ -3256,7 +3256,7 @@ impl<'c, 'a> Walk<'c, 'a> {
     /// `expected` by jumping alone.
     fn transfers(&self, mut target: BlockId, expected: BlockId) -> Emit<Vec<&'a Statement>> {
         let mut statements = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while target != expected {
             match self.terminator(target) {
                 Terminator::Jump(next)

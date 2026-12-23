@@ -22,7 +22,7 @@ struct Stream {
     id: usize,
     calls: usize,
     expected_descriptor: *const c_void,
-    expected_drop_frame: *const DrStackFrameV2,
+    expected_drop_frame: *const DrStackFrameV3,
     dispatch_calls: usize,
     written: [u8; 2],
     pending: bool,
@@ -42,7 +42,7 @@ impl Drop for Stream {
     }
 }
 
-unsafe extern "C" fn drop_stream(frame: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_stream(frame: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         assert_eq!(frame, (*object.cast::<Stream>()).expected_drop_frame);
         drop(Box::from_raw(object.cast::<Stream>()));
@@ -74,7 +74,7 @@ unsafe fn observed_stream(context: *const DrAdapterContextV1) -> *mut Stream {
 }
 
 unsafe extern "C" fn read(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,
@@ -105,7 +105,7 @@ unsafe extern "C" fn read(
 }
 
 unsafe extern "C" fn prepare(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -130,7 +130,7 @@ unsafe extern "C" fn prepare(
 }
 
 unsafe extern "C" fn complete(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *mut u8,
@@ -263,7 +263,7 @@ unsafe fn register(
 }
 
 unsafe fn register_in_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     pending: bool,
     set: *mut c_void,
     value: &mut DrInterfaceCarrierV1,
@@ -325,7 +325,7 @@ unsafe fn source(value: &DrInterfaceCarrierV1) -> *const c_void {
 }
 
 unsafe extern "C" fn resolve_source(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     home: *const DrInterfaceCarrierV1,
     source_out: *mut *const c_void,
     context_out: *mut DrAdapterContextV1,
@@ -348,7 +348,7 @@ unsafe fn remove(set: *mut c_void, key: &PlanKey, value: &mut DrInterfaceCarrier
 }
 
 unsafe extern "C" fn prepare_buffered_write(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     data: *const u8,
@@ -371,7 +371,7 @@ unsafe extern "C" fn prepare_buffered_write(
 }
 
 unsafe extern "C" fn complete_buffered_write(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     view: *mut c_void,
     _: *const u8,
@@ -392,7 +392,7 @@ unsafe extern "C" fn complete_buffered_write(
 }
 
 unsafe extern "C" fn buffered_write(
-    _: *const DrStackFrameV2,
+    _: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *const u8,
     length: usize,
@@ -432,7 +432,7 @@ struct ErasedDispatchTable {
 macro_rules! erased_callback {
     ($name:ident, $slot:ident, $($argument:ident: $ty:ty),+) => {
         unsafe extern "C" fn $name(
-            frame: *const DrStackFrameV2,
+            frame: *const DrStackFrameV3,
             context: *const DrAdapterContextV1,
             $($argument: $ty,)+
             outcome: *mut DrAdapterOutcomeV1,
@@ -823,20 +823,8 @@ fn owned_admission_rejection_uses_current_frame_before_and_after_staging() {
     }
 }
 
-fn diagnostic_frame(name: &[u8]) -> DrStackFrameV2 {
-    DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: name.as_ptr(),
-        function_name_length: name.len(),
-        source_path: b"owned-stream-test".as_ptr(),
-        source_path_length: b"owned-stream-test".len(),
-        source_text: b"".as_ptr(),
-        source_text_length: 0,
-        function_span_start: 0,
-        function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
-    }
+fn diagnostic_frame(name: &[u8]) -> DrStackFrameV3 {
+    DrStackFrameV3::for_test(name, b"owned-stream-test", b"", 0..0, 0..0)
 }
 
 #[test]

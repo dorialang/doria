@@ -1,7 +1,7 @@
 use core::mem;
 use core::ptr;
 
-use crate::{allocate, byte_region, deallocate, dr_v2_panic_code, DrStackFrameV2};
+use crate::{allocate, byte_region, deallocate, dr_v2_panic_code, DrStackFrameV3};
 
 #[repr(C)]
 pub struct DrBytesV1 {
@@ -79,11 +79,11 @@ pub unsafe fn contents<'a>(bytes: *const DrBytesV1) -> &'a [u8] {
     }
 }
 
-pub unsafe fn get(frame: *const DrStackFrameV2, bytes: *const DrBytesV1, index: usize) -> u8 {
+pub unsafe fn get(frame: *const DrStackFrameV3, bytes: *const DrBytesV1, index: usize) -> u8 {
     byte_region::dr_v2_byte_region_get(frame, (*bytes).data, (*bytes).length, index as i64)
 }
 
-pub unsafe fn set(frame: *const DrStackFrameV2, bytes: *mut DrBytesV1, index: usize, value: u8) {
+pub unsafe fn set(frame: *const DrStackFrameV3, bytes: *mut DrBytesV1, index: usize, value: u8) {
     byte_region::dr_v2_byte_region_set(frame, (*bytes).data, (*bytes).length, index as i64, value)
 }
 

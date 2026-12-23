@@ -145,8 +145,8 @@ pub(super) fn collect(
                 .collect::<DiagnosticResult<Vec<_>>>()?,
         });
     }
-    let mut class_plans = HashMap::new();
-    let mut instances = HashMap::new();
+    let mut class_plans = HashMap::default();
+    let mut instances = HashMap::default();
     for class in classes {
         let receiver = ClassType::new(class.declaration_name.clone(), class.arguments.clone());
         let hierarchy = class

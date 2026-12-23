@@ -2,10 +2,13 @@ use core::mem;
 use core::ptr;
 
 mod core_ops;
+mod ordering;
+
+use ordering::{ordered_position, sort_ordered};
 
 use crate::{
-    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, DrStackFrameV2,
-    DrStringV1,
+    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, reallocate,
+    DrStackFrameV3, DrStringV1,
 };
 
 pub(crate) const COMPARE_STRING: u8 = 1;
@@ -86,6 +89,11 @@ pub const DR_COLLECTION_VALUE_WIDTH_OFFSET: usize = mem::offset_of!(DrCollection
 pub const DR_COLLECTION_KIND_OFFSET: usize = mem::offset_of!(DrCollectionV1, kind);
 pub const DR_COLLECTION_HEAD_OFFSET: usize = mem::offset_of!(DrCollectionV1, head);
 pub const DR_COLLECTION_INDEX_OFFSET: usize = mem::offset_of!(DrCollectionV1, index);
+pub const DR_COLLECTION_VALUE_NULLABLE_OFFSET: usize =
+    mem::offset_of!(DrCollectionV1, value_nullable);
+pub const DR_COLLECTION_INDEX_SLOTS_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_slots);
+pub const DR_COLLECTION_INDEX_KIND_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_kind);
+pub const DR_COLLECTION_INDEX_KEYED_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_keyed);
 pub const DR_COLLECTION_VALUE_SIZE_OFFSET: usize = mem::offset_of!(DrCollectionV1, value_size);
 pub const DR_COLLECTION_VALUE_STRIDE_OFFSET: usize = mem::offset_of!(DrCollectionV1, value_stride);
 pub const DR_COLLECTION_VALUE_ALIGNMENT_OFFSET: usize =
@@ -104,7 +112,7 @@ pub struct DrCollectionIteratorV1 {
 /// `source` must remain live and readonly until the returned cursor is dropped.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_collection_iterator_new(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: *const DrCollectionV1,
 ) -> *mut DrCollectionIteratorV1 {
     let cursor =
@@ -123,7 +131,7 @@ pub unsafe extern "C" fn dr_v1_collection_iterator_new(
 /// `cursor` must be a live cursor allocated by `dr_v1_collection_iterator_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dr_v1_collection_iterator_drop(
-    _frame: *const DrStackFrameV2,
+    _frame: *const DrStackFrameV3,
     cursor: *mut DrCollectionIteratorV1,
 ) {
     deallocate(cursor.cast());
@@ -233,7 +241,7 @@ unsafe fn write_nullable_value(
     }
 }
 
-unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV2, capacity: usize) -> *mut u64 {
+unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV3, capacity: usize) -> *mut u64 {
     if capacity == 0 {
         return ptr::null_mut();
     }
@@ -248,26 +256,37 @@ unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV2, capacity: usiz
     words
 }
 
-unsafe fn allocate_words(capacity: usize) -> *mut u64 {
-    allocate_words_with_frame(ptr::null(), capacity)
+unsafe fn storage_size(frame: *const DrStackFrameV3, capacity: usize, stride: usize) -> usize {
+    // Preserve the implementation-wide maximum collection length even when a
+    // compact scalar representation needs fewer physical bytes.
+    capacity
+        .checked_mul(mem::size_of::<u64>().max(stride))
+        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
+    capacity * stride
+}
+
+/// Gives storage room for `capacity` elements of `stride` bytes. The first
+/// `length` keep their bytes and the rest are zero.
+unsafe fn grow_storage(storage: *mut u8, length: usize, capacity: usize, stride: usize) -> *mut u8 {
+    let bytes = storage_size(ptr::null(), capacity, stride);
+    let grown = reallocate(storage, bytes);
+    if grown.is_null() {
+        collection_panic(b"P1313");
+    }
+    let used = length * stride;
+    ptr::write_bytes(grown.add(used), 0, bytes - used);
+    grown
 }
 
 unsafe fn allocate_values_with_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     capacity: usize,
     value_stride: usize,
 ) -> *mut u8 {
     if capacity == 0 {
         return ptr::null_mut();
     }
-    // Preserve the implementation-wide maximum collection length even when a
-    // compact scalar representation needs fewer physical bytes.
-    capacity
-        .checked_mul(mem::size_of::<u64>())
-        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
-    let bytes = capacity
-        .checked_mul(value_stride)
-        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
+    let bytes = storage_size(frame, capacity, value_stride);
     let values = allocate(bytes);
     if values.is_null() {
         collection_panic_with_frame(frame, b"P1313");
@@ -285,58 +304,44 @@ unsafe fn grow(collection: *mut DrCollectionV1) {
         .checked_mul(2)
         .unwrap_or_else(|| collection_panic(b"P1313"))
         .max(4);
-    let values = allocate_values_with_frame(ptr::null(), next, (*collection).value_stride);
-    if (*collection).length != 0 {
-        if (*collection).kind == KIND_DEQUE {
-            for index in 0..(*collection).length {
-                ptr::copy_nonoverlapping(
-                    value_address(collection, index),
-                    values.add(index * (*collection).value_stride),
-                    (*collection).value_stride,
-                );
-            }
-        } else {
+    let length = (*collection).length;
+    let stride = (*collection).value_stride;
+    if (*collection).head == 0 {
+        (*collection).values = grow_storage((*collection).values, length, next, stride);
+    } else {
+        // A deque that starts inside its storage is laid out again from the
+        // beginning.
+        let values = allocate_values_with_frame(ptr::null(), next, stride);
+        for index in 0..length {
             ptr::copy_nonoverlapping(
-                (*collection).values,
-                values,
-                (*collection).length * (*collection).value_stride,
+                value_address(collection, index),
+                values.add(index * stride),
+                stride,
             );
         }
-    }
-    if !(*collection).values.is_null() {
-        deallocate((*collection).values.cast::<u8>());
-    }
-    (*collection).values = values;
-
-    if (*collection).keyed != 0 {
-        let keys =
-            allocate_values_with_frame(ptr::null(), next, (*collection).key_stride).cast::<u64>();
-        if (*collection).length != 0 {
-            ptr::copy_nonoverlapping(
-                (*collection).keys.cast::<u8>(),
-                keys.cast::<u8>(),
-                (*collection).length * (*collection).key_stride,
-            );
-        }
-        if !(*collection).keys.is_null() {
-            deallocate((*collection).keys.cast::<u8>());
-        }
-        (*collection).keys = keys;
-    }
-    if (*collection).hashed != 0 {
-        let hashes = allocate_words(next);
-        if (*collection).length != 0 {
-            ptr::copy_nonoverlapping((*collection).hashes, hashes, (*collection).length);
-        }
-        if !(*collection).hashes.is_null() {
-            deallocate((*collection).hashes.cast());
-        }
-        (*collection).hashes = hashes;
-    }
-    (*collection).capacity = next;
-    if (*collection).kind == KIND_DEQUE {
+        deallocate((*collection).values);
+        (*collection).values = values;
         (*collection).head = 0;
     }
+    if (*collection).keyed != 0 {
+        (*collection).keys = grow_storage(
+            (*collection).keys.cast(),
+            length,
+            next,
+            (*collection).key_stride,
+        )
+        .cast();
+    }
+    if (*collection).hashed != 0 {
+        (*collection).hashes = grow_storage(
+            (*collection).hashes.cast(),
+            length,
+            next,
+            mem::size_of::<u64>(),
+        )
+        .cast();
+    }
+    (*collection).capacity = next;
 }
 
 pub unsafe fn new(length: usize, keyed: bool, fixed: bool, value_width: u8) -> *mut DrCollectionV1 {
@@ -344,7 +349,7 @@ pub unsafe fn new(length: usize, keyed: bool, fixed: bool, value_width: u8) -> *
 }
 
 unsafe fn new_with_frame(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     length: usize,
     keyed: bool,
     fixed: bool,
@@ -395,7 +400,7 @@ unsafe fn new_with_frame(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn new_aggregate(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     length: usize,
     keyed: bool,
     fixed: bool,
@@ -528,7 +533,7 @@ unsafe fn fill_values(collection: *mut DrCollectionV1, value: u64, count: usize)
 }
 
 pub unsafe fn fill_word(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: u64,
     count: usize,
     fixed: bool,
@@ -542,7 +547,7 @@ pub unsafe fn fill_word(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn fill_value(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const u8,
     count: usize,
     fixed: bool,
@@ -577,7 +582,7 @@ pub unsafe fn fill_value(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn construction_capacity(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     count: usize,
     fixed: bool,
     value_width: u8,
@@ -617,7 +622,7 @@ pub unsafe fn initialize_key(collection: *mut DrCollectionV1, key: u64) {
 }
 
 pub unsafe fn fill_string(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *mut DrStringV1,
     count: usize,
     fixed: bool,
@@ -684,7 +689,7 @@ pub unsafe fn reset_after_cleanup(collection: *mut DrCollectionV1) {
 /// into a private snapshot makes that re-entrant view empty and prevents a
 /// refill from overwriting entries whose drop glue has not run yet.
 pub unsafe fn detach_for_cleanup(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     detached: *mut DrCollectionV1,
 ) {
@@ -769,7 +774,7 @@ pub unsafe fn length(collection: *const DrCollectionV1) -> usize {
 /// `collection` is a live typed array whose elements need no cleanup, and
 /// `data` addresses `length` of its elements.
 pub(crate) unsafe fn replace_elements(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     data: *const u8,
     length: usize,
@@ -886,27 +891,16 @@ pub unsafe fn push_nullable(collection: *mut DrCollectionV1, present: bool, valu
     restore_priority_queue_order(collection);
 }
 
+/// The kind is tested here, so an append to any other collection makes no call.
+#[inline(always)]
 unsafe fn restore_priority_queue_order(collection: *mut DrCollectionV1) {
     if (*collection).kind == KIND_PRIORITY_QUEUE && (*collection).finalized != 0 {
-        let mut child = (*collection).length - 1;
-        while child != 0 {
-            let parent = (child - 1) / 2;
-            if compare_words(
-                read_value(collection, parent),
-                read_value(collection, child),
-                (*collection).comparator,
-            ) != core::cmp::Ordering::Greater
-            {
-                break;
-            }
-            swap_values(collection, parent, child);
-            child = parent;
-        }
+        ordering::place_last(collection);
     }
 }
 
 pub unsafe fn insert_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -931,7 +925,7 @@ pub unsafe fn insert_at(
 }
 
 pub unsafe fn insert_at_nullable(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: bool,
@@ -957,7 +951,7 @@ pub unsafe fn insert_at_nullable(
 }
 
 pub unsafe fn remove_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -979,32 +973,32 @@ pub unsafe fn remove_at(
 }
 
 pub unsafe fn pop(collection: *mut DrCollectionV1, found: *mut u8) -> u64 {
-    index_discard(collection);
     if (*collection).length == 0 {
         *found = 0;
         return 0;
     }
     *found = 1;
-    if (*collection).kind == KIND_PRIORITY_QUEUE {
-        let removed = read_value(collection, 0);
-        (*collection).length -= 1;
-        if (*collection).length != 0 {
-            copy_value_slot(collection, (*collection).length, 0);
-            sift_down_min(collection, 0);
-        }
-        removed
-    } else {
-        (*collection).length -= 1;
-        read_value(collection, (*collection).length)
-    }
+    remove_next(collection).1
 }
 
-unsafe fn swap_values(collection: *mut DrCollectionV1, left: usize, right: usize) {
-    ptr::swap_nonoverlapping(
-        value_address(collection, left),
-        value_address(collection, right),
-        (*collection).value_stride,
-    );
+/// Removes the element a pop returns from a collection that is not empty: the
+/// first of a priority queue, the last of any other.
+unsafe fn remove_next(collection: *mut DrCollectionV1) -> (bool, u64) {
+    index_discard(collection);
+    let is_queue = (*collection).kind == KIND_PRIORITY_QUEUE;
+    let position = if is_queue {
+        0
+    } else {
+        (*collection).length - 1
+    };
+    let present = (*collection).value_nullable == 0 || read_present(collection, position);
+    let value = if is_queue {
+        ordering::remove_first(collection)
+    } else {
+        (*collection).length = position;
+        read_value(collection, position)
+    };
+    (present, value)
 }
 
 unsafe fn copy_value_slot(collection: *mut DrCollectionV1, source: usize, target: usize) {
@@ -1015,95 +1009,6 @@ unsafe fn copy_value_slot(collection: *mut DrCollectionV1, source: usize, target
     );
 }
 
-unsafe fn swap_entries(collection: *mut DrCollectionV1, left: usize, right: usize, keyed: bool) {
-    swap_values(collection, left, right);
-    if keyed {
-        ptr::swap((*collection).keys.add(left), (*collection).keys.add(right));
-    }
-}
-
-unsafe fn sift_down_min(collection: *mut DrCollectionV1, mut parent: usize) {
-    loop {
-        let left = parent * 2 + 1;
-        if left >= (*collection).length {
-            return;
-        }
-        let right = left + 1;
-        let child = if right < (*collection).length
-            && compare_words(
-                read_value(collection, right),
-                read_value(collection, left),
-                (*collection).comparator,
-            ) == core::cmp::Ordering::Less
-        {
-            right
-        } else {
-            left
-        };
-        if compare_words(
-            read_value(collection, parent),
-            read_value(collection, child),
-            (*collection).comparator,
-        ) != core::cmp::Ordering::Greater
-        {
-            return;
-        }
-        swap_values(collection, parent, child);
-        parent = child;
-    }
-}
-
-unsafe fn sift_down_max(
-    collection: *mut DrCollectionV1,
-    mut parent: usize,
-    length: usize,
-    keyed: bool,
-) {
-    loop {
-        let left = parent * 2 + 1;
-        if left >= length {
-            return;
-        }
-        let right = left + 1;
-        let ordered = |index| {
-            if keyed {
-                *(*collection).keys.add(index)
-            } else {
-                read_value(collection, index)
-            }
-        };
-        let child = if right < length
-            && compare_words(ordered(right), ordered(left), (*collection).comparator)
-                == core::cmp::Ordering::Greater
-        {
-            right
-        } else {
-            left
-        };
-        if compare_words(ordered(parent), ordered(child), (*collection).comparator)
-            != core::cmp::Ordering::Less
-        {
-            return;
-        }
-        swap_entries(collection, parent, child, keyed);
-        parent = child;
-    }
-}
-
-unsafe fn sort_ordered(collection: *mut DrCollectionV1, keyed: bool) {
-    let length = (*collection).length;
-    if length < 2 {
-        return;
-    }
-    for root in (0..=(length / 2)).rev() {
-        sift_down_max(collection, root, length, keyed);
-    }
-    for end in (1..length).rev() {
-        swap_entries(collection, 0, end, keyed);
-        sift_down_max(collection, 0, end, keyed);
-    }
-}
-
 unsafe fn deduplicate_sorted_set(collection: *mut DrCollectionV1) {
     if (*collection).length < 2 {
         return;
@@ -1111,12 +1016,11 @@ unsafe fn deduplicate_sorted_set(collection: *mut DrCollectionV1) {
     let mut write = 1usize;
     for read in 1..(*collection).length {
         let value = read_value(collection, read);
-        if compare_words(
+        if keys_equal(
             read_value(collection, write - 1),
             value,
             (*collection).comparator,
-        ) == core::cmp::Ordering::Equal
-        {
+        ) {
             if (*collection).comparator == COMPARE_STRING {
                 crate::dr_v1_string_release(value as *mut DrStringV1);
             }
@@ -1138,13 +1042,7 @@ pub unsafe fn finalize_stage26(collection: *mut DrCollectionV1) {
             sort_ordered(collection, false);
             deduplicate_sorted_set(collection);
         }
-        KIND_PRIORITY_QUEUE => {
-            if (*collection).length > 1 {
-                for root in (0..=((*collection).length / 2)).rev() {
-                    sift_down_min(collection, root);
-                }
-            }
-        }
+        KIND_PRIORITY_QUEUE => ordering::build_queue(collection),
         KIND_LEGACY | KIND_DEQUE => {}
         _ => collection_panic(b"P1001"),
     }
@@ -1278,7 +1176,7 @@ pub unsafe fn pop_front(collection: *mut DrCollectionV1, found: *mut u8) -> u64 
 }
 
 pub unsafe fn value_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -1289,7 +1187,7 @@ pub unsafe fn value_at(
 }
 
 pub unsafe fn aggregate_value_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index_or_key: u64,
     positional: bool,
@@ -1313,7 +1211,7 @@ pub unsafe fn aggregate_value_at(
 /// its real slot. The caller's checked source loan keeps the backing storage
 /// stable for the lifetime of the returned address.
 pub unsafe fn borrow_slot(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     key: u64,
     key_kind: u8,
@@ -1378,7 +1276,7 @@ pub unsafe fn aggregate_push_front_slot(collection: *mut DrCollectionV1) -> *mut
 }
 
 pub unsafe fn aggregate_insert_slot(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
 ) -> *mut u8 {
@@ -1403,7 +1301,7 @@ pub unsafe fn aggregate_insert_slot(
 }
 
 pub unsafe fn aggregate_remove_at_into(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     destination: *mut u8,
@@ -1627,7 +1525,7 @@ pub unsafe fn aggregate_nullable_access_into(
 }
 
 pub unsafe fn key_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *const DrCollectionV1,
     index: usize,
 ) -> u64 {
@@ -1641,7 +1539,7 @@ pub unsafe fn key_at(
 }
 
 pub unsafe fn set_at(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     value: u64,
@@ -1656,7 +1554,7 @@ pub unsafe fn set_at(
 }
 
 pub unsafe fn set_at_nullable(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     collection: *mut DrCollectionV1,
     index: usize,
     present: bool,
@@ -1674,6 +1572,9 @@ pub unsafe fn set_at_nullable(
 }
 
 const INDEX_EMPTY: usize = usize::MAX;
+
+pub const DR_COLLECTION_HASH_SHIFT: u32 = 33;
+pub const DR_COLLECTION_HASH_FACTOR: u64 = 0xff51_afd7_ed55_8ccd;
 const INDEX_MIN_SLOTS: usize = 16;
 
 /// Hashes a key or value word the same way `keys_equal` compares one.
@@ -1700,9 +1601,8 @@ unsafe fn hash_word(word: u64, kind: u8) -> usize {
             if value == 0.0 { 0.0f64 } else { value }.to_bits()
         }
         // Every other kind compares as a plain word, so the word is the hash
-        // input. Note this differs from `compare_words`, which truncates by
-        // width for ordering; equality does not truncate, and this follows
-        // equality.
+        // input. Ordered collections read only the bytes of the type; equality
+        // reads the whole word, and this follows equality.
         _ => word,
     };
     mix_bits(bits)
@@ -1715,22 +1615,49 @@ unsafe fn hash_string(string: *const DrStringV1) -> usize {
     }
     let length = (*string).byte_length;
     let bytes = core::slice::from_raw_parts(crate::string_bytes(string), length);
-    let mut hash = 1469598103934665603u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(1099511628211);
+    let mut hash = length as u64;
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        hash = fold_multiply(hash ^ u64::from_le_bytes(*word));
+    }
+    // The rest is one more word. A long text repeats a few earlier bytes.
+    if !rest.is_empty() {
+        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+        let half = |at: usize| {
+            u64::from(u32::from_le_bytes(
+                bytes[at..at + 4].try_into().unwrap_or([0; 4]),
+            ))
+        };
+        let last = if length >= 8 {
+            word(length - 8)
+        } else if length >= 4 {
+            half(0) | half(length - 4) << 32
+        } else {
+            u64::from(bytes[0])
+                | u64::from(bytes[length / 2]) << 8
+                | u64::from(bytes[length - 1]) << 16
+        };
+        hash = fold_multiply(hash ^ last);
     }
     mix_bits(hash)
+}
+
+/// Spreads every bit of a word over the whole result.
+fn fold_multiply(value: u64) -> u64 {
+    let product = u128::from(value ^ 0x9e37_79b9_7f4a_7c15) * u128::from(DR_COLLECTION_HASH_FACTOR);
+    product as u64 ^ (product >> 64) as u64
 }
 
 /// One multiply, which is the same finalizer the C peer uses. The full
 /// two-multiply murmur mix scatters marginally better but the second multiply
 /// sits on the critical path of every lookup, and the probe lengths measured
 /// with this one do not justify it.
+///
+/// Compiled programs hash the words they look up in the same way.
 fn mix_bits(mut value: u64) -> usize {
-    value ^= value >> 33;
-    value = value.wrapping_mul(0xff51afd7ed558ccd);
-    value ^= value >> 33;
+    value ^= value >> DR_COLLECTION_HASH_SHIFT;
+    value = value.wrapping_mul(DR_COLLECTION_HASH_FACTOR);
+    value ^= value >> DR_COLLECTION_HASH_SHIFT;
     value as usize
 }
 
@@ -1901,6 +1828,35 @@ unsafe fn index_position(
     }
 }
 
+/// The position of a string among the keys, or the values, of a collection
+/// that keeps insertion order. `usize::MAX` means that it is not there.
+pub unsafe fn string_position(
+    collection: *mut DrCollectionV1,
+    string: *const DrStringV1,
+    keyed: bool,
+) -> usize {
+    if !index_ready(collection, COMPARE_STRING, keyed) {
+        return (0..(*collection).length)
+            .find(|position| {
+                let word = indexed_word(collection, *position, keyed);
+                crate::string_equal(word as *const DrStringV1, string)
+            })
+            .unwrap_or(INDEX_EMPTY);
+    }
+    let table: *const u64 = (*collection).index;
+    let mask = (*collection).index_slots - 1;
+    let mut slot = hash_string(string) & mask;
+    loop {
+        let position = index_slot_position(table, slot);
+        if position == INDEX_EMPTY
+            || crate::string_equal(index_slot_word(table, slot) as *const DrStringV1, string)
+        {
+            return position;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
 /// Removes the entry at `position` from the index and renumbers the rest.
 ///
 /// **Must be called before the caller shifts the entries down**, because the
@@ -2004,50 +1960,6 @@ unsafe fn keys_equal(left: u64, right: u64, key_kind: u8) -> bool {
         COMPARE_FLOAT64 => f64::from_bits(left) == f64::from_bits(right),
         _ => left == right,
     }
-}
-
-unsafe fn compare_words(left: u64, right: u64, kind: u8) -> core::cmp::Ordering {
-    match kind {
-        COMPARE_STRING => {
-            crate::dr_v1_string_compare(left as *const DrStringV1, right as *const DrStringV1)
-                .cmp(&0)
-        }
-        COMPARE_SIGNED_8 => (left as i8).cmp(&(right as i8)),
-        COMPARE_SIGNED_16 => (left as i16).cmp(&(right as i16)),
-        COMPARE_SIGNED_32 => (left as i32).cmp(&(right as i32)),
-        COMPARE_SIGNED_64 => (left as i64).cmp(&(right as i64)),
-        COMPARE_UNSIGNED_8 => (left as u8).cmp(&(right as u8)),
-        COMPARE_UNSIGNED_16 => (left as u16).cmp(&(right as u16)),
-        COMPARE_UNSIGNED_32 => (left as u32).cmp(&(right as u32)),
-        COMPARE_UNSIGNED_64 => left.cmp(&right),
-        COMPARE_BOOL => (left != 0).cmp(&(right != 0)),
-        _ => {
-            collection_panic(b"P1001");
-        }
-    }
-}
-
-unsafe fn ordered_position(
-    collection: *const DrCollectionV1,
-    value: u64,
-    keyed: bool,
-) -> Result<usize, usize> {
-    let mut low = 0;
-    let mut high = (*collection).length;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let current = if keyed {
-            *(*collection).keys.add(middle)
-        } else {
-            read_value(collection, middle)
-        };
-        match compare_words(current, value, (*collection).comparator) {
-            core::cmp::Ordering::Less => low = middle + 1,
-            core::cmp::Ordering::Greater => high = middle,
-            core::cmp::Ordering::Equal => return Ok(middle),
-        }
-    }
-    Err(low)
 }
 
 unsafe fn find(collection: *const DrCollectionV1, key: u64, key_kind: u8) -> Option<usize> {
@@ -2297,15 +2209,13 @@ unsafe fn nullable_pop(collection: *mut DrCollectionV1, found: *mut u8, front: b
         *found = 0;
         return 0;
     }
-    let index = if front { 0 } else { (*collection).length - 1 };
-    let present = read_present(collection, index);
-    let mut existed = 0;
-    let value = if front {
-        pop_front(collection, &mut existed)
+    let (present, value) = if front {
+        let present = read_present(collection, 0);
+        (present, pop_front(collection, found))
     } else {
-        pop(collection, &mut existed)
+        remove_next(collection)
     };
-    *found = u8::from(existed != 0 && present);
+    *found = u8::from(present);
     value
 }
 
@@ -2501,11 +2411,11 @@ fn collection_panic(code: &'static [u8]) -> ! {
     collection_panic_with_frame(ptr::null(), code)
 }
 
-fn collection_panic_with_frame(frame: *const DrStackFrameV2, code: &'static [u8]) -> ! {
+fn collection_panic_with_frame(frame: *const DrStackFrameV3, code: &'static [u8]) -> ! {
     unsafe { dr_v2_panic_code(frame, code.as_ptr(), code.len(), ptr::null(), 0) }
 }
 
-fn collection_bounds_panic(frame: *const DrStackFrameV2, index: usize, length: usize) -> ! {
+fn collection_bounds_panic(frame: *const DrStackFrameV3, index: usize, length: usize) -> ! {
     unsafe { dr_v2_panic_index_out_of_bounds(frame, b"P1310".as_ptr(), 5, index as i64, length) }
 }
 
@@ -3425,6 +3335,26 @@ mod tests {
                 }
             }
             free(collection);
+        }
+    }
+
+    #[test]
+    fn growth_keeps_elements_and_clears_the_new_storage() {
+        unsafe {
+            for stride in [1, 8, 16, 24] {
+                let mut storage = ptr::null_mut();
+                let mut length = 0;
+                for capacity in [4, 8, 16, 512, 1024] {
+                    storage = grow_storage(storage, length, capacity, stride);
+                    let bytes = core::slice::from_raw_parts_mut(storage, capacity * stride);
+                    assert!(bytes[..length * stride].iter().all(|byte| *byte == 0xa5));
+                    assert!(bytes[length * stride..].iter().all(|byte| *byte == 0));
+                    // One slot past the length holds what a removal left.
+                    length = capacity - 1;
+                    bytes.fill(0xa5);
+                }
+                deallocate(storage);
+            }
         }
     }
 

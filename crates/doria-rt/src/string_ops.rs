@@ -7,7 +7,7 @@ use doria_unicode::{CaseMapping, PadSide, StringError, TrimMode};
 use crate::{
     allocate, allocate_string_with_frame, bytes, collection, deallocate, dr_v1_string_retain,
     dr_v2_panic_code, dr_v2_panic_signed_fact, dr_v2_panic_string_padding_empty, string_bytes_mut,
-    DrBytesV1, DrCollectionV1, DrStackFrameV2, DrStringV1,
+    DrBytesV1, DrCollectionV1, DrStackFrameV3, DrStringV1,
 };
 
 unsafe fn text<'a>(value: *const DrStringV1) -> &'a str {
@@ -18,7 +18,7 @@ unsafe fn text<'a>(value: *const DrStringV1) -> &'a str {
     core::str::from_utf8_unchecked(bytes)
 }
 
-unsafe fn panic_error(frame: *const DrStackFrameV2, error: StringError) -> ! {
+unsafe fn panic_error(frame: *const DrStackFrameV3, error: StringError) -> ! {
     let code = match error {
         StringError::SliceLengthNegative => b"P1201",
         StringError::PaddingLengthNegative => b"P1202",
@@ -36,12 +36,12 @@ unsafe fn panic_error(frame: *const DrStackFrameV2, error: StringError) -> ! {
     )
 }
 
-unsafe fn new_result(frame: *const DrStackFrameV2, byte_length: usize) -> *mut DrStringV1 {
+unsafe fn new_result(frame: *const DrStackFrameV3, byte_length: usize) -> *mut DrStringV1 {
     allocate_string_with_frame(frame, byte_length)
 }
 
 unsafe fn copy_range(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     source: &str,
     range: core::ops::Range<usize>,
 ) -> *mut DrStringV1 {
@@ -104,7 +104,7 @@ unsafe fn write_assertion_escape(output: *mut u8, byte: u8) -> usize {
 /// failed assertion edge. The source string is borrowed and unchanged.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_string_assertion_quote(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     let source = text(value).as_bytes();
@@ -205,7 +205,7 @@ impl AssertionBuffer {
         }
     }
 
-    unsafe fn finish(mut self, frame: *const DrStackFrameV2) -> *mut DrStringV1 {
+    unsafe fn finish(mut self, frame: *const DrStackFrameV3) -> *mut DrStringV1 {
         if self.truncated {
             self.length = self
                 .length
@@ -311,7 +311,7 @@ fn first_differing_grapheme(actual: &str, expected: &str, suffix: bool) -> usize
 /// Both strings must be live Doria strings and `frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_string_assertion_difference(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     actual: *const DrStringV1,
     expected: *const DrStringV1,
     mode: i64,
@@ -347,7 +347,7 @@ pub unsafe extern "C" fn dr_v4_string_assertion_difference(
 /// Both values must be live Doria Bytes values and `frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_bytes_assertion_difference(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     actual: *const DrBytesV1,
     expected: *const DrBytesV1,
 ) -> *mut DrStringV1 {
@@ -379,7 +379,7 @@ pub unsafe extern "C" fn dr_v4_bytes_assertion_difference(
 /// `frame` must be null or point to a live stack frame.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_assertion_count_difference(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     actual: i64,
     expected: i64,
 ) -> *mut DrStringV1 {
@@ -398,7 +398,7 @@ pub unsafe extern "C" fn dr_v4_collection_assertion_count_difference(
 /// Both values must be live Doria strings and `frame` must be null or valid.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_error_assertion_presentation(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     error_type: *const DrStringV1,
     message: *const DrStringV1,
 ) -> *mut DrStringV1 {
@@ -483,7 +483,7 @@ unsafe fn write_assertion_collection_value(
 /// described by the compiler-provided kind metadata.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v4_collection_assertion_presentation(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const u8,
     type_name: *const DrStringV1,
     collection_kind: i64,
@@ -578,7 +578,7 @@ pub unsafe extern "C" fn dr_v4_collection_assertion_presentation(
 }
 
 unsafe fn transform(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     mapping: CaseMapping,
 ) -> *mut DrStringV1 {
@@ -594,7 +594,7 @@ unsafe fn transform(
 }
 
 unsafe fn transform_first(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     mapping: CaseMapping,
 ) -> *mut DrStringV1 {
@@ -632,7 +632,7 @@ pub unsafe extern "C" fn dr_v1_string_grapheme_boundary_after(
 /// 0147). Compiler-private, like the boundary walk.
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_text_between(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     start: i64,
     end: i64,
@@ -666,7 +666,7 @@ pub unsafe extern "C" fn dr_v1_string_to_bytes(value: *const DrStringV1) -> *mut
 }
 
 unsafe fn trim(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     mode: TrimMode,
 ) -> *mut DrStringV1 {
@@ -680,7 +680,7 @@ unsafe fn trim(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_trim(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     trim(frame, value, TrimMode::Both)
@@ -688,7 +688,7 @@ pub unsafe extern "C" fn dr_v2_string_trim(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_trim_start(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     trim(frame, value, TrimMode::Start)
@@ -696,7 +696,7 @@ pub unsafe extern "C" fn dr_v2_string_trim_start(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_trim_end(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     trim(frame, value, TrimMode::End)
@@ -704,7 +704,7 @@ pub unsafe extern "C" fn dr_v2_string_trim_end(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_lower(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     transform(frame, value, CaseMapping::Lower)
@@ -712,7 +712,7 @@ pub unsafe extern "C" fn dr_v2_string_lower(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_upper(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     transform(frame, value, CaseMapping::Upper)
@@ -720,7 +720,7 @@ pub unsafe extern "C" fn dr_v2_string_upper(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_lower_first(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     transform_first(frame, value, CaseMapping::Lower)
@@ -728,7 +728,7 @@ pub unsafe extern "C" fn dr_v2_string_lower_first(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_upper_first(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
 ) -> *mut DrStringV1 {
     transform_first(frame, value, CaseMapping::Upper)
@@ -759,7 +759,7 @@ pub unsafe extern "C" fn dr_v1_string_ends_with(
 }
 
 unsafe fn ignore_case_predicate(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
     predicate: impl FnOnce(&str, &str) -> Result<bool, StringError>,
@@ -771,7 +771,7 @@ unsafe fn ignore_case_predicate(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_contains_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
 ) -> u8 {
@@ -785,7 +785,7 @@ pub unsafe extern "C" fn dr_v2_string_contains_ignore_case(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_starts_with_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     prefix: *const DrStringV1,
 ) -> u8 {
@@ -799,7 +799,7 @@ pub unsafe extern "C" fn dr_v2_string_starts_with_ignore_case(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_ends_with_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     suffix: *const DrStringV1,
 ) -> u8 {
@@ -813,7 +813,7 @@ pub unsafe extern "C" fn dr_v2_string_ends_with_ignore_case(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_equals_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     left: *const DrStringV1,
     right: *const DrStringV1,
 ) -> u8 {
@@ -865,7 +865,7 @@ unsafe fn index_of(
 }
 
 unsafe fn index_of_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
     found: *mut u8,
@@ -906,7 +906,7 @@ pub unsafe extern "C" fn dr_v1_string_last_index_of(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_index_of_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
     found: *mut u8,
@@ -916,7 +916,7 @@ pub unsafe extern "C" fn dr_v2_string_index_of_ignore_case(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_last_index_of_ignore_case(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
     found: *mut u8,
@@ -926,7 +926,7 @@ pub unsafe extern "C" fn dr_v2_string_last_index_of_ignore_case(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_count_occurrences(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     needle: *const DrStringV1,
 ) -> i64 {
@@ -937,7 +937,7 @@ pub unsafe extern "C" fn dr_v2_string_count_occurrences(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_replace(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     search: *const DrStringV1,
     replacement: *const DrStringV1,
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn dr_v2_string_replace(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_split(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     text_value: *const DrStringV1,
     separator: *const DrStringV1,
 ) -> *mut DrCollectionV1 {
@@ -974,7 +974,7 @@ pub unsafe extern "C" fn dr_v2_string_split(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_join(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     separator: *const DrStringV1,
     values: *const DrCollectionV1,
 ) -> *mut DrStringV1 {
@@ -1012,7 +1012,7 @@ pub unsafe extern "C" fn dr_v2_string_join(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_slice(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     start: i64,
     length: i64,
@@ -1036,7 +1036,7 @@ pub unsafe extern "C" fn dr_v2_string_slice(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_repeat(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     count: i64,
 ) -> *mut DrStringV1 {
@@ -1063,7 +1063,7 @@ pub unsafe extern "C" fn dr_v2_string_repeat(
 }
 
 unsafe fn pad(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     target_length: i64,
     padding: *const DrStringV1,
@@ -1101,7 +1101,7 @@ unsafe fn pad(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_pad_start(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     target_length: i64,
     padding: *const DrStringV1,
@@ -1111,7 +1111,7 @@ pub unsafe extern "C" fn dr_v2_string_pad_start(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v2_string_pad_end(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     value: *const DrStringV1,
     target_length: i64,
     padding: *const DrStringV1,

@@ -17,7 +17,7 @@ use crate::win32::{
     GetLastError, InitializeProcThreadAttributeList, ProcessInformation, SecurityAttributes,
     StartupInfoEx, TerminateProcess, UpdateProcThreadAttribute, INFINITE,
 };
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 pub(super) const SHELL: &[u8] = b"cmd.exe";
 
@@ -195,11 +195,11 @@ struct Wide {
     data: *mut u16,
     length: usize,
     capacity: usize,
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
 }
 
 impl Wide {
-    fn new(frame: *const DrStackFrameV2) -> Self {
+    fn new(frame: *const DrStackFrameV3) -> Self {
         Self {
             data: ptr::null_mut(),
             length: 0,
@@ -279,14 +279,14 @@ fn wide_name(entry: &[u16]) -> &[u16] {
     }
 }
 
-unsafe fn wide_of(frame: *const DrStackFrameV2, text: &[u8]) -> Wide {
+unsafe fn wide_of(frame: *const DrStackFrameV3, text: &[u8]) -> Wide {
     let mut wide = Wide::new(frame);
     wide.text(text);
     wide
 }
 
 /// The child's environment block, sorted by folded name, or None to inherit.
-unsafe fn environment(frame: *const DrStackFrameV2, request: &Request<'_>) -> Option<Wide> {
+unsafe fn environment(frame: *const DrStackFrameV3, request: &Request<'_>) -> Option<Wide> {
     if request.names.len() == 0 && request.removed.len() == 0 {
         return None;
     }
@@ -411,7 +411,7 @@ unsafe fn is_file(path: &Wide) -> bool {
 
 /// A name with a separator is used as written; otherwise the first file on the
 /// child's PATH, trying the name and then the name with `.exe`.
-unsafe fn resolve(frame: *const DrStackFrameV2, request: &Request<'_>) -> Result<Wide, Failure> {
+unsafe fn resolve(frame: *const DrStackFrameV3, request: &Request<'_>) -> Result<Wide, Failure> {
     let program = if request.shell {
         SHELL
     } else {
@@ -510,7 +510,7 @@ unsafe fn push_decimal(wide: &mut Wide, mut value: u64) {
 }
 
 /// A unique pipe name, NUL-terminated.
-unsafe fn pipe_name(frame: *const DrStackFrameV2) -> Wide {
+unsafe fn pipe_name(frame: *const DrStackFrameV3) -> Wide {
     use core::sync::atomic::Ordering;
     let mut name = Wide::new(frame);
     name.text(b"\\\\.\\pipe\\doria-child-");
@@ -525,7 +525,7 @@ unsafe fn pipe_name(frame: *const DrStackFrameV2) -> Wide {
 /// overlapped, so it can join a transfer group, and is not inheritable. The
 /// child's end is an ordinary synchronous handle the child inherits.
 unsafe fn pipe(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     child_reads: bool,
 ) -> Result<(OwnedHandle, OwnedHandle), Failure> {
     let access = if child_reads {
@@ -585,7 +585,7 @@ unsafe fn pipe(
 /// Spawns the child with its own pipe ends as standard handles and returns
 /// the parent's ends: input, output, error output.
 pub(super) unsafe fn spawn(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     request: &Request<'_>,
 ) -> Result<(Process, [OwnedHandle; 3]), Failure> {
     let mut application = resolve(frame, request)?;

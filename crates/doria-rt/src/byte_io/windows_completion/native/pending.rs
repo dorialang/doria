@@ -20,7 +20,7 @@ use crate::transfer_group::{
     BufferList, FixedSlice, SetupFailure, StableSlots, Stop, TransferGroup,
 };
 use crate::wait_budget::DrWaitBudgetV1;
-use crate::DrStackFrameV2;
+use crate::DrStackFrameV3;
 
 pub(crate) struct PendingSet {
     native: Option<NativeTransferSet>,
@@ -257,7 +257,7 @@ impl PendingSet {
     /// throughout the group. No callback moves or reenters this set/group.
     pub(crate) unsafe fn begin_selected<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -271,7 +271,7 @@ impl PendingSet {
     /// null or live for acquisition; its new claim belongs to this group.
     pub(crate) unsafe fn begin_selected_controlled<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -287,7 +287,7 @@ impl PendingSet {
     /// Same retained owner, source, buffer and frame contract as begin_selected.
     pub(crate) unsafe fn configure_selected<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -305,7 +305,7 @@ impl PendingSet {
     /// independently by completion control before any operation is submitted.
     pub(crate) unsafe fn configure_selected_controlled<'s, 'b>(
         &'s mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         buffers: BufferList<'b, AdapterTerminal>,
         budget: &DrWaitBudgetV1,
         selection: FixedSlice<usize>,
@@ -389,7 +389,7 @@ pub(crate) struct PendingGroup<'s, 'b> {
 impl PendingGroup<'_, '_> {
     /// # Safety
     /// Frame is null or live throughout cleanup and is never retained.
-    pub(crate) unsafe fn drop_in_frame(self, frame: *const DrStackFrameV2) {
+    pub(crate) unsafe fn drop_in_frame(self, frame: *const DrStackFrameV3) {
         self.inner.drop_in_frame(frame);
     }
 
@@ -399,7 +399,7 @@ impl PendingGroup<'_, '_> {
     #[cfg(test)]
     pub(crate) unsafe fn next(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
     ) -> Option<crate::transfer_group::Completion<AdapterTerminal>> {
         self.inner.with_call_frame(frame, |group| group.next())
     }
@@ -409,7 +409,7 @@ impl PendingGroup<'_, '_> {
     /// Frame is null or live for this call; neither frame nor budget is retained.
     pub(crate) unsafe fn observe(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         mut budget: DrWaitBudgetV1,
     ) -> crate::transfer_group::Observation<AdapterTerminal> {
         self.inner
@@ -421,7 +421,7 @@ impl PendingGroup<'_, '_> {
     /// obeys the retained storage/endpoint contract established by add/begin.
     pub(crate) unsafe fn submit(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         index: usize,
         offset: usize,
         length: usize,

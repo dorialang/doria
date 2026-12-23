@@ -63,7 +63,7 @@ impl TestObject<Script> {
 impl Script {
     unsafe fn attempt(
         &mut self,
-        frame: *const DrStackFrameV2,
+        frame: *const DrStackFrameV3,
         data: *mut u8,
         length: usize,
         reading: bool,
@@ -128,7 +128,7 @@ impl Script {
 }
 
 unsafe extern "C" fn read(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *mut u8,
     length: usize,
@@ -142,7 +142,7 @@ unsafe extern "C" fn read(
 }
 
 unsafe extern "C" fn write(
-    frame: *const DrStackFrameV2,
+    frame: *const DrStackFrameV3,
     context: *const DrAdapterContextV1,
     data: *const u8,
     length: usize,
@@ -161,20 +161,8 @@ unsafe extern "C" fn write(
     })
 }
 
-fn frame() -> DrStackFrameV2 {
-    DrStackFrameV2 {
-        parent: ptr::null(),
-        function_name: ptr::null(),
-        function_name_length: 0,
-        source_path: ptr::null(),
-        source_path_length: 0,
-        source_text: ptr::null(),
-        source_text_length: 0,
-        function_span_start: 0,
-        function_span_end: 0,
-        active_span_start: 0,
-        active_span_end: 0,
-    }
+fn frame() -> DrStackFrameV3 {
+    DrStackFrameV3::for_test(b"", b"", b"", 0..0, 0..0)
 }
 
 #[test]
@@ -501,7 +489,7 @@ struct ExactError {
     drops: *const AtomicUsize,
 }
 
-unsafe extern "C" fn drop_error(frame: *const DrStackFrameV2, object: *mut u8) {
+unsafe extern "C" fn drop_error(frame: *const DrStackFrameV3, object: *mut u8) {
     crate::test_callback::guard(|| {
         assert!(
             frame.is_null(),

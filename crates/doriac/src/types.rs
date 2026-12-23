@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::collections::HashMap;
 use std::fmt;
 
 /// Access retained by a promoted non-owning field.
@@ -1497,7 +1497,7 @@ mod specialization_tests {
         assert_eq!(resolved_type_complexity(&symbolic), 5);
         let concrete = substitute_resolved_type(
             &symbolic,
-            &HashMap::from([("T".into(), ResolvedType::String)]),
+            &HashMap::from_iter([("T".into(), ResolvedType::String)]),
         );
         let expected = ResolvedType::Enum(EnumType::with_arguments(
             declaration,
@@ -1553,9 +1553,9 @@ mod specialization_tests {
     #[test]
     fn nominal_resolution_recurses_through_enum_arguments() {
         let status = EnumType::new(crate::enums::EnumId(1), "Status");
-        let enums = HashMap::from([(ClassType::new("Status", Vec::new()), status.clone())]);
+        let enums = HashMap::from_iter([(ClassType::new("Status", Vec::new()), status.clone())]);
         let readable = InterfaceType::new("Readable", Vec::new());
-        let interfaces = HashMap::from([(readable.clone(), ())]);
+        let interfaces = HashMap::from_iter([(readable.clone(), ())]);
         let outer = EnumType::with_arguments(
             crate::enums::EnumId(2),
             "Packet",
@@ -1590,7 +1590,7 @@ mod specialization_tests {
             .into_iter()
             .map(|ty| (ClassType::new(ty.name.clone(), ty.arguments.clone()), ty))
             .collect();
-        let interfaces = HashMap::<InterfaceType<ResolvedType>, ()>::new();
+        let interfaces = HashMap::<InterfaceType<ResolvedType>, ()>::default();
         for (arguments, expected) in [
             (vec![ResolvedType::Bool], first),
             (
@@ -1655,7 +1655,7 @@ mod specialization_tests {
                 lifetime: RetainedLifetime::LastUse,
             }),
         }));
-        let substitutions = HashMap::from([(
+        let substitutions = HashMap::from_iter([(
             "T".to_string(),
             ResolvedType::ByteRegion(ByteRegionKind::Writable),
         )]);
@@ -1720,7 +1720,7 @@ mod specialization_tests {
                 }))
             },
         ];
-        let substitutions = HashMap::from([("T".to_string(), ResolvedType::String)]);
+        let substitutions = HashMap::from_iter([("T".to_string(), ResolvedType::String)]);
         let trait_self = ResolvedType::TraitSelf("Inspection".into());
         let receiver = ResolvedType::Class(ClassType::new("Record", vec![ResolvedType::String]));
         for outer in constructors {
@@ -1728,18 +1728,20 @@ mod specialization_tests {
                 let symbolic = outer(inner(parameter.clone()));
                 assert!(resolved_type_is_symbolic(&symbolic), "{symbolic:?}");
                 let concrete = substitute_resolved_type(&symbolic, &substitutions);
-                let expected =
-                    substitute_resolved_type(&outer(inner(ResolvedType::String)), &HashMap::new());
+                let expected = substitute_resolved_type(
+                    &outer(inner(ResolvedType::String)),
+                    &HashMap::default(),
+                );
                 assert_eq!(concrete, expected);
                 assert!(!resolved_type_is_symbolic(&concrete), "{concrete:?}");
                 let authored = outer(inner(trait_self.clone()));
                 assert_eq!(
                     substitute_resolved_type(&authored, &substitutions),
-                    substitute_resolved_type(&authored, &HashMap::new()),
+                    substitute_resolved_type(&authored, &HashMap::default()),
                 );
                 assert_eq!(
                     substitute_trait_type(&authored, &substitutions, &receiver),
-                    substitute_resolved_type(&outer(inner(receiver.clone())), &HashMap::new()),
+                    substitute_resolved_type(&outer(inner(receiver.clone())), &HashMap::default()),
                 );
             }
         }
@@ -1764,7 +1766,7 @@ mod specialization_tests {
     fn trait_receivers_preserve_owner_parameters_during_simultaneous_method_substitution() {
         let owner = ResolvedType::TypeParameter("U".into());
         let receiver = ResolvedType::Class(ClassType::new("Record", vec![owner]));
-        let bindings = HashMap::from([("U".into(), ResolvedType::String)]);
+        let bindings = HashMap::from_iter([("U".into(), ResolvedType::String)]);
         let self_type = ResolvedType::TraitSelf("Inspection".into());
         let authored = ResolvedType::Interface(InterfaceType::new(
             "Ready",

@@ -54,7 +54,7 @@ pub(super) fn exact_pointer_type(
     ty: &ResolvedType,
     context: &LoweringContext,
 ) -> Option<ForeignType<ResolvedType>> {
-    match substitute_resolved_type(ty, &context.type_substitutions) {
+    match substitute_resolved_type(ty, context.type_substitutions) {
         ResolvedType::Foreign(foreign)
             if matches!(
                 *foreign,
@@ -75,7 +75,7 @@ fn exact_foreign_scalar(
     context: &LoweringContext,
 ) -> Option<ForeignType<ResolvedType>> {
     exact_pointer_type(ty, context).or_else(|| {
-        match substitute_resolved_type(ty, &context.type_substitutions) {
+        match substitute_resolved_type(ty, context.type_substitutions) {
             ResolvedType::Foreign(foreign) if matches!(*foreign, ForeignType::Boundary(_)) => {
                 Some(*foreign)
             }
