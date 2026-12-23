@@ -1666,6 +1666,16 @@ fn php_preserves_optimizer_fixture_ownership_and_cleanup() {
             include_str!("../../../examples/native/main_stage35a_transferred_closure.doria"),
             include_str!("fixtures/native_io/main_stage35a_transferred_closure/expected_stdout"),
         ),
+        (
+            "class key updates",
+            include_str!("../../../examples/native/main_class_key_updates.doria"),
+            include_str!("fixtures/native_io/main_class_key_updates/expected_stdout"),
+        ),
+        (
+            "foreach source temporaries",
+            include_str!("../../../examples/native/main_foreach_source_temporaries.doria"),
+            include_str!("fixtures/native_io/main_foreach_source_temporaries/expected_stdout"),
+        ),
     ] {
         let php = doriac::compile_source_to_php(name, source).unwrap();
         let script = format!(
