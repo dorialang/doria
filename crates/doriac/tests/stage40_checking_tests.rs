@@ -1365,6 +1365,9 @@ fn a_borrow_stored_through_an_array_region_must_outlive_the_array() {
     };
     let kept = program("let writable $region = $parts->getWritableRegion(0, 1); $region[0] = $kept->getRegion(1, 1); foreach ($region as writable ArrayRegion<int> $part) { $part = $kept->getRegion(0, 2); }");
     assert!(codes(&kept).is_empty(), "{:#?}", findings(&kept));
+    // Replacing an element leaves alone what the old element borrowed.
+    let replaced = program("writable ArrayRegion<int>[] $inner = [$kept->getRegion(0, 1)]; foreach ($inner as writable ArrayRegion<int> $part) { $part = $short->getRegion(0, 1); } echo $inner[0][0];");
+    assert!(codes(&replaced).is_empty(), "{:#?}", findings(&replaced));
     for body in [
         "let writable $region = $parts->getWritableRegion(0, 1); $region[0] = $short->getRegion(0, 1);",
         "$parts->getWritableRegion(0, 1)[0] = $short->getRegion(0, 1);",

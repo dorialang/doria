@@ -199,21 +199,7 @@ function default_commands(string $root, string $target): array
     $native = $root . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'native';
 
     return [
-        command(['php', 'scripts/check_build_artifact_policy.php'], $target),
-        command(['php', 'scripts/test_rust_toolchain_authority.php'], $target),
-        command(['php', 'scripts/check_rust_toolchain_authority.php'], $target),
-        command(['php', 'scripts/test_test_callback_guards.php'], $target),
-        command(['php', 'scripts/check_test_callback_guards.php'], $target),
-        command(['php', 'scripts/check_ci_timeouts.php'], $target),
-        command(['php', 'scripts/check_ci_shells.php'], $target),
-        command(['php', 'scripts/check_vet_covers_ci.php'], $target),
-        command(['php', 'scripts/test_cross_repo_pins.php'], $target),
-        command(['php', 'scripts/check_cross_repo_pins.php'], $target),
-        command(['php', 'scripts/check_docs_authority.php'], $target),
-        command(['php', 'scripts/check_diagnostic_style.php'], $target),
-        command(['php', 'scripts/check_panic_catalogue.php'], $target),
-        command(['php', 'scripts/check_runtime_diagnostic_architecture.php'], $target),
-        command(['php', 'scripts/check_indexed_foreach_and_scalar_display.php'], $target),
+        command(['php', 'scripts/run_guards.php'], $target),
         command(['cargo', 'fmt', '--all', '--', '--check'], $target),
         command(['cargo', 'build', '-p', 'doria-rt', '--locked'], $target),
         command(['cargo', 'build', '-p', 'doriac', '--bin', 'doriac', '--locked'], $target),
