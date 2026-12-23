@@ -553,8 +553,12 @@ impl TypeRef {
         }
     }
 
+    /// The name of the type the parser puts where it could not read one. It is
+    /// no name a program can write.
+    pub(crate) const UNKNOWN: &'static str = "[unknown]";
+
     pub fn unknown() -> Self {
-        Self::named("Unknown")
+        Self::named(Self::UNKNOWN)
     }
 
     pub fn nullable(mut self) -> Self {
@@ -677,10 +681,22 @@ impl TypeRef {
             return None;
         }
         match self.name.as_str() {
-            "void" | "float" | "float32" | "float64" | "string" | "bool" | "mixed" | "null"
-            | "resource" | "Error" | "Bytes" | "List" | "Dictionary" | "Set" | "[]" | "Unknown" => {
-                None
-            }
+            "void"
+            | "float"
+            | "float32"
+            | "float64"
+            | "string"
+            | "bool"
+            | "mixed"
+            | "null"
+            | "resource"
+            | "Error"
+            | "Bytes"
+            | "List"
+            | "Dictionary"
+            | "Set"
+            | "[]"
+            | Self::UNKNOWN => None,
             _ => Some(&self.name),
         }
     }

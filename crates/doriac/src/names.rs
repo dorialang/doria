@@ -2334,7 +2334,7 @@ fn is_language_type_name(name: &str) -> bool {
             | "object"
             | "resource"
             | "array"
-            | "Unknown"
+            | TypeRef::UNKNOWN
             | "[]"
             | "self"
     ) || SharedHandleKind::from_source_name(name).is_some()

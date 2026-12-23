@@ -22593,6 +22593,10 @@ impl<'program> Checker<'program> {
             inner.nullable |= ty.nullable;
             return self.resolve_type_ref_in_position(&inner, span, position, declaring_class);
         }
+        if ty.name == TypeRef::UNKNOWN {
+            // The parser reported what it could not read.
+            return self.types.unknown();
+        }
         if let Some(foreign) = self.resolve_foreign_type_ref(ty, span, position, declaring_class) {
             return foreign;
         }
@@ -22925,22 +22929,6 @@ impl<'program> Checker<'program> {
                     _ => unreachable!(),
                 }
             }
-            "Queue" | "Stack" | "HashMap" | "HashSet" | "SortedMap" => {
-                let replacement = match ty.name.as_str() {
-                    "Queue" | "Stack" => "Deque<T>",
-                    "HashMap" => "Dictionary<K, V>",
-                    "HashSet" => "Set<T>",
-                    "SortedMap" => "SortedDictionary<K, V>",
-                    _ => unreachable!(),
-                };
-                self.reject_type_ref_with_help(
-                    ty,
-                    span,
-                    "E0401",
-                    format!("Unknown Type `{}`", ty.name),
-                    format!("use `{replacement}`"),
-                )
-            }
             name if crate::compiler_known_test::is_future_member(name) => {
                 for arg in ty.type_arguments() {
                     self.resolve_type_ref_in_position(
@@ -22998,6 +22986,24 @@ impl<'program> Checker<'program> {
                 let class = ClassType::new(name, arguments);
                 self.record_class_instantiation(class.clone(), declaring_class);
                 self.types.intern(TypeKind::Class(class))
+            }
+            // Names other languages use for a collection. A program's own type
+            // of that name is found above.
+            "Queue" | "Stack" | "HashMap" | "HashSet" | "SortedMap" => {
+                let replacement = match ty.name.as_str() {
+                    "Queue" | "Stack" => "Deque<T>",
+                    "HashMap" => "Dictionary<K, V>",
+                    "HashSet" => "Set<T>",
+                    "SortedMap" => "SortedDictionary<K, V>",
+                    _ => unreachable!(),
+                };
+                self.reject_type_ref_with_help(
+                    ty,
+                    span,
+                    "E0401",
+                    format!("unknown type `{}`", ty.name),
+                    format!("use `{replacement}`"),
+                )
             }
             name => {
                 for arg in ty.type_arguments() {
