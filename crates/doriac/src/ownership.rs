@@ -5128,6 +5128,7 @@ impl Checker<'_> {
                             );
                             self.use_expr(expr, scopes, UseMode::Read);
                         } else {
+                            self.check_branch_access(expr, scopes, mode);
                             let value = self.evaluate_retained_value(expr, scopes, mode);
                             let previous = self
                                 .retained
@@ -7104,6 +7105,21 @@ impl Checker<'_> {
         } else {
             mode
         };
+        // Writing through a chosen value writes through whichever branch was
+        // chosen; each branch is checked for that access as it is used.
+        if mode == UseMode::Write
+            && matches!(
+                expr,
+                Expr::When(_)
+                    | Expr::Match { .. }
+                    | Expr::Binary {
+                        op: BinaryOp::Coalesce,
+                        ..
+                    }
+            )
+        {
+            self.writable_borrow_sources.insert(expr.span());
+        }
         if check_pending {
             self.check_pending_storage_access(expr, mode, scopes);
         }
@@ -7936,16 +7952,19 @@ impl Checker<'_> {
             } => {
                 match self.flow_fact(left) {
                     Some(Fact::NonNull | Fact::Exact(_) | Fact::Constructed { .. }) => {
+                        self.check_branch_access(left, scopes, mode);
                         self.use_expr(left, scopes, mode);
                         return;
                     }
                     Some(Fact::Null) => {
                         self.use_expr(left, scopes, UseMode::Read);
+                        self.check_branch_access(right, scopes, mode);
                         self.use_expr(right, scopes, mode);
                         return;
                     }
                     None if matches!(ungroup_expr(left), Expr::Null { .. }) => {
                         self.use_expr(left, scopes, UseMode::Read);
+                        self.check_branch_access(right, scopes, mode);
                         self.use_expr(right, scopes, mode);
                         return;
                     }
@@ -7953,9 +7972,11 @@ impl Checker<'_> {
                 }
                 let before = scopes.clone();
                 let mut selected = before.clone();
+                self.check_branch_access(left, &selected, mode);
                 self.use_expr(left, &mut selected, mode);
                 let mut fallback = before;
                 self.use_expr(left, &mut fallback, UseMode::Read);
+                self.check_branch_access(right, &fallback, mode);
                 self.use_expr(right, &mut fallback, mode);
                 scopes.merge_from(&selected, &fallback);
             }
@@ -8495,6 +8516,7 @@ impl Checker<'_> {
             } else {
                 mode
             };
+            self.check_branch_access(&arm.value, &selected, result_mode);
             let value = self.evaluate_retained_value(&arm.value, &mut selected, result_mode);
             result_value = join_retained_value(result_value.as_ref(), value.as_ref());
             let result = self.cleanup_take_expr(&arm.value, &mut selected);
@@ -9507,6 +9529,14 @@ impl Checker<'_> {
         self.use_expr(expr, scopes, UseMode::Read);
         self.activate_place_input_borrows(expr, scopes);
         self.record_checked_borrow(expr, UseMode::Read, scopes);
+    }
+
+    /// A branch whose value may be chosen for `mode`. It needs the same
+    /// writable path as if it were used there directly.
+    fn check_branch_access(&mut self, branch: &Expr, scopes: &Scopes, mode: UseMode) {
+        if mode == UseMode::Write {
+            self.check_writable_move_argument(branch, scopes);
+        }
     }
 
     fn check_writable_move_argument(&mut self, expr: &Expr, scopes: &Scopes) {

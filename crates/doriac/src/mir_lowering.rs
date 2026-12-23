@@ -9355,6 +9355,9 @@ fn lower_region_foreach_in_scope(
             context.collection_type(array).value
         });
     let writable = foreach.value_binding.writable;
+    // As for a collection, a writable binding makes every place on the way to
+    // the region writable.
+    materialize_nested_collection_places(&foreach.iterable, writable, context)?;
     let region = byte_region::local(&foreach.iterable, writable, context)?;
     let index_type = IntegerType::Int64;
     let index_local = context.declare_temp(true, index_type);
@@ -11694,6 +11697,14 @@ impl<'semantic> LoweringContext<'semantic> {
                 .expect("region has an active lexical scope")
                 .push(obligation);
         }
+    }
+
+    /// The local a branching expression at `site` leaves its borrowed result
+    /// in. It is writable where the result lends writable access, because
+    /// borrow checking then required that access of every branch.
+    fn declare_borrowed_branch_result(&mut self, site: Span, ty: mir::Type) -> mir::LocalId {
+        let writable = self.semantic_info.writable_borrow_sources.contains(&site);
+        self.declare_borrowed_temp(ty, writable)
     }
 
     fn declare_borrowed_temp(&mut self, ty: mir::Type, writable: bool) -> mir::LocalId {
@@ -17032,7 +17043,7 @@ fn lower_when_yield(
         lower_rvalue_as_borrowed(expr, target.result_type, context)?
     };
     let value =
-        stabilize_borrowed_branch_value(value, target.result_type, target.transfer, context);
+        stabilize_borrowed_branch_value(value, target.result_local, target.transfer, context);
     if !target.transfer {
         // The yield finishes a branch, not the full expression consuming its
         // result. Retain the expression's owners even across attached finalizers.
@@ -17323,13 +17334,7 @@ fn lower_coalesce_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(
-            expected,
-            context
-                .semantic_info
-                .writable_borrow_sources
-                .contains(&site),
-        )
+        context.declare_borrowed_branch_result(site, expected)
     };
     context.structure.expression_parts.insert(result_local);
 
@@ -17358,7 +17363,7 @@ fn lower_coalesce_rvalue(
         present_value
     };
     let present_value =
-        stabilize_borrowed_branch_value(present_value, expected, result_transfer, context);
+        stabilize_borrowed_branch_value(present_value, result_local, result_transfer, context);
     context.push_statement(mir::Statement::AssignLocal {
         target: result_local,
         value: present_value,
@@ -17375,7 +17380,7 @@ fn lower_coalesce_rvalue(
         lower_rvalue_as_borrowed(right, expected, context)?
     };
     let absent_value =
-        stabilize_borrowed_branch_value(absent_value, expected, result_transfer, context);
+        stabilize_borrowed_branch_value(absent_value, result_local, result_transfer, context);
     context.push_statement(mir::Statement::AssignLocal {
         target: result_local,
         value: absent_value,
@@ -17394,13 +17399,20 @@ fn lower_coalesce_rvalue(
     ))
 }
 
+/// The value one branch leaves in `result`, the local all branches share. A
+/// borrowed result gets an owner for a value the branch made itself, and
+/// where the result lends writable access, that owner lends it too.
 fn stabilize_borrowed_branch_value(
     value: mir::Rvalue,
-    ty: mir::Type,
+    result: mir::LocalId,
     transfers: bool,
     context: &mut LoweringContext,
 ) -> mir::Rvalue {
-    if !transfers && rvalue_has_owned_temporary(&value) {
+    if transfers {
+        return value;
+    }
+    let value = if rvalue_has_owned_temporary(&value) {
+        let ty = context.local_type(result);
         let owner = context.declare_owned_temp(ty);
         context.push_statement(mir::Statement::AssignLocal {
             target: owner,
@@ -17409,7 +17421,14 @@ fn stabilize_borrowed_branch_value(
         local_rvalue(owner, ty, false)
     } else {
         value
+    };
+    if context.locals[result.0].writable {
+        if let Some(owner) = value.direct_place_local() {
+            let owner = &mut context.locals[owner.0];
+            owner.writable |= owner.synthetic && owner.owned;
+        }
     }
+    value
 }
 
 fn lower_match_rvalue(
@@ -17498,7 +17517,7 @@ fn lower_match_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(expected, false)
+        context.declare_borrowed_branch_result(*span, expected)
     };
     let plan_block = context.current_block();
     let merge_block = context.create_block();
@@ -17583,18 +17602,10 @@ fn lower_match_rvalue(
         let arm_value = if result_transfer {
             lower_rvalue_as_expected(&arm.value, expected, context)?
         } else {
-            let value = lower_rvalue_as_borrowed(&arm.value, expected, context)?;
-            if rvalue_has_owned_temporary(&value) {
-                let owner = context.declare_owned_temp(expected);
-                context.push_statement(mir::Statement::AssignLocal {
-                    target: owner,
-                    value,
-                });
-                local_rvalue(owner, expected, false)
-            } else {
-                value
-            }
+            lower_rvalue_as_borrowed(&arm.value, expected, context)?
         };
+        let arm_value =
+            stabilize_borrowed_branch_value(arm_value, result_local, result_transfer, context);
         context.push_statement(mir::Statement::AssignLocal {
             target: result_local,
             value: arm_value,
@@ -17672,7 +17683,7 @@ fn lower_when_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(expected, false)
+        context.declare_borrowed_branch_result(expr.span(), expected)
     };
     let merge_block = context.create_block();
     context.push_scope();
