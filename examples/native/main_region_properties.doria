@@ -1,0 +1,104 @@
+// A class keeps a region of someone else's array or bytes in a property. The
+// object reads and writes through it, and the source stays in use for as long
+// as the object lives.
+
+use Doria\Std\Io\{ByteRegion, WritableByteRegion};
+
+open class View
+{
+    function __construct(ArrayRegion<int> $items) {}
+    function part(int $length): ArrayRegion<int> { return $this->items->getRegion(0, $length); }
+    function all(): ArrayRegion<int> { return $this->items; }
+}
+class LabeledView extends View
+{
+    ?ArrayRegion<string> $labels;
+    function __construct(override ArrayRegion<int> $items, parameter ?ArrayRegion<string> $names)
+    {
+        parent::__construct($items);
+        $this->labels = $names;
+    }
+}
+class Editor
+{
+    function __construct(take writable WritableArrayRegion<int> $items) {}
+    writable function add(int $amount): void
+    {
+        foreach ($this->items as writable int $value) { $value += $amount; }
+    }
+}
+class Page<T>
+{
+    function __construct(ArrayRegion<T> $entries) {}
+    function at(int $index): T { return $this->entries[$index]; }
+}
+class Packet
+{
+    ByteRegion $payload;
+    function __construct(parameter ByteRegion $source, take writable WritableByteRegion $output)
+    {
+        $this->payload = $source->getRegion(1, 2);
+    }
+    writable function send(): int { return $this->output->copyFrom($this->payload); }
+}
+class Checked
+{
+    function __construct(ArrayRegion<int> $items) {}
+    function __destruct() { if ($this->items[0] != 7) { panic("the array changed too early"); } }
+}
+function sum(ArrayRegion<int> $items): int
+{
+    let writable $total = 0;
+    foreach ($items as int $item) { $total += $item; }
+    return $total;
+}
+function count(ByteRegion $text): int { return $text->length; }
+function increment(writable WritableArrayRegion<int> $items): void { $items[0] += 1; }
+
+function main(): void
+{
+    int[] $numbers = [4, 5, 6];
+    string[] $names = ["four", "five"];
+    let $view = new LabeledView($numbers->getRegion(0, 3), $names->getRegion(0, 2));
+    echo "{$view->items[1]} {$view->items->length} {sum($view->items)}\n";
+    echo "{$view->part(2)->length} {$view->all()[2]} {$view->labels?->length ?? 0}\n";
+    let $unnamed = new LabeledView($numbers->getRegion(1, 1), null);
+    echo "{$unnamed->items[0]} {$unnamed->labels?->length ?? 0}\n";
+    let $kept = $view->items;
+    echo "{$kept[0]}\n";
+    let $page = new Page<string>($names->getRegion(1, 1));
+    echo "{$page->at(0)}\n";
+
+    writable int[] $counts = [1, 2, 3];
+    {
+        let writable $editor = new Editor($counts->getWritableRegion(0, 3));
+        $editor->add(10);
+        $editor->items[2] = 40;
+        $editor->items[2] += 1;
+        increment($editor->items);
+        {
+            let writable $tail = $editor->items->getWritableRegion(1, 2);
+            $tail[0] = 20;
+        }
+        echo "{$editor->items[0]} {$editor->items[1]} {$editor->items[2]}\n";
+    }
+    echo "{sum($counts->getRegion(0, 3))}\n";
+
+    let $text = "doria";
+    writable Bytes $bytes = Bytes::allocate(2);
+    {
+        let writable $packet = new Packet($text->byteRegion, $bytes->getWritableRegion(0, 2));
+        let $sent = $packet->send();
+        echo "{$sent} {$packet->payload->length}\n";
+    }
+    echo "{$bytes[0]} {$bytes[1]}\n";
+    echo "{count("doria"->byteRegion)} {count($text->byteRegion)}\n";
+
+    writable int[] $checked = [7];
+    {
+        let $holder = new Checked($checked->getRegion(0, 1));
+        echo "{$holder->items[0]}\n";
+    }
+    $checked[0] = 8;
+    echo "{$checked[0]}\n";
+}

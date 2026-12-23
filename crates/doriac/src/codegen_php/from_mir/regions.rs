@@ -73,6 +73,9 @@ impl Walk<'_, '_> {
                     self.region_site(*span)
                 ))
             }
+            RegionExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
             RegionExpression::Local {
                 local, transfer, ..
             } => self.operand_local(*local, *transfer),
@@ -126,6 +129,9 @@ impl Walk<'_, '_> {
     pub(super) fn nullable_region(&mut self, value: &NullableRegionExpression) -> Emit<String> {
         match value {
             NullableRegionExpression::Null { .. } => Ok("null".into()),
+            NullableRegionExpression::Property {
+                object, property, ..
+            } => self.property(*object, *property),
             NullableRegionExpression::Present(value) => self.byte_region(value),
             NullableRegionExpression::Local {
                 local, transfer, ..

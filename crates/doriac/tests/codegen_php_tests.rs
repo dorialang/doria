@@ -1667,6 +1667,11 @@ fn php_preserves_optimizer_fixture_ownership_and_cleanup() {
             include_str!("fixtures/native_io/main_stage35a_transferred_closure/expected_stdout"),
         ),
         (
+            "text values under class keys",
+            include_str!("../../../examples/native/main_class_key_text_values.doria"),
+            include_str!("fixtures/native_io/main_class_key_text_values/expected_stdout"),
+        ),
+        (
             "class key updates",
             include_str!("../../../examples/native/main_class_key_updates.doria"),
             include_str!("fixtures/native_io/main_class_key_updates/expected_stdout"),

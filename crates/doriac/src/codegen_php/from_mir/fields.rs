@@ -618,7 +618,9 @@ impl Walk<'_, '_> {
                 let right = self.stable(right);
                 Ok(self.coalesced(left, right))
             }
-            RegionExpression::CollectionIndex { .. } | RegionExpression::Foreign { .. } => {
+            RegionExpression::Property { .. }
+            | RegionExpression::CollectionIndex { .. }
+            | RegionExpression::Foreign { .. } => {
                 let object = self.byte_region(value)?;
                 self.unbox(Type::Region(value.kind()), &object, into)
             }
@@ -640,7 +642,8 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call_fields(*function, args, *span, into),
-            NullableRegionExpression::CollectionIndex { .. }
+            NullableRegionExpression::Property { .. }
+            | NullableRegionExpression::CollectionIndex { .. }
             | NullableRegionExpression::CollectionGet { .. } => {
                 let object = self.nullable_region(value)?;
                 self.unbox(Type::NullableRegion(value.kind()), &object, into)
@@ -1010,7 +1013,9 @@ impl Walk<'_, '_> {
             RegionExpression::Coalesce { left, right, .. } => {
                 self.nullable_region_prefers(left) || self.region_prefers(right)
             }
-            RegionExpression::CollectionIndex { .. } | RegionExpression::Foreign { .. } => false,
+            RegionExpression::Property { .. }
+            | RegionExpression::CollectionIndex { .. }
+            | RegionExpression::Foreign { .. } => false,
         }
     }
 
@@ -1022,7 +1027,8 @@ impl Walk<'_, '_> {
             NullableRegionExpression::Call { function, .. } => self
                 .context
                 .returns_fields(self.context.call_target(*function)),
-            NullableRegionExpression::CollectionIndex { .. }
+            NullableRegionExpression::Property { .. }
+            | NullableRegionExpression::CollectionIndex { .. }
             | NullableRegionExpression::CollectionGet { .. } => false,
         }
     }

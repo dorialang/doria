@@ -78,6 +78,12 @@ impl Assignment {
         self.contents.sources()
     }
 
+    /// See [`Contents::read_as`].
+    pub(super) fn read_as(mut self, ty: mir::Type) -> Self {
+        self.contents = self.contents.read_as(ty);
+        self
+    }
+
     /// These contents, where `sources` are the loans no part is known to hold
     /// unless the contents already say which those are.
     pub(super) fn into_contents(mut self, sources: HashSet<Source>) -> Contents {
@@ -128,6 +134,22 @@ impl Contents {
             } else {
                 self.members.push(incoming.clone());
             }
+        }
+    }
+
+    /// What a value of type `ty` read out of these contents holds. A region
+    /// holds what it views. Where its owner kept it says nothing about the
+    /// region's own storage.
+    fn read_as(self, ty: mir::Type) -> Self {
+        if byte_regions::kind(ty).is_none() {
+            return self;
+        }
+        Self {
+            direct: self
+                .direct
+                .is_some()
+                .then(|| retained::region_held(self.sources())),
+            ..Self::default()
         }
     }
 
@@ -330,11 +352,12 @@ impl Storage {
         returned
     }
 
-    /// What a stored property holds.
+    /// What a stored property of type `ty` holds.
     pub(super) fn property_value(
         &self,
         object: mir::LocalId,
         property: crate::class_layout::PropertyId,
+        ty: mir::Type,
         roots: &[HashSet<Place>],
         loans: &[HashSet<Source>],
     ) -> Assignment {
@@ -350,7 +373,7 @@ impl Storage {
             self.held_at(places.iter(), loans)
         };
         Assignment {
-            contents,
+            contents: contents.read_as(ty),
             selectors: HashSet::default(),
         }
     }
@@ -552,7 +575,7 @@ impl Storage {
             _ => {}
         }
         let source = value.direct_place_local();
-        let contents = if let Some(source) = source {
+        let mut contents = if let Some(source) = source {
             if byte_regions::kind(value.ty()).is_some() {
                 self.contents[source.0].clone()
             } else {
@@ -569,7 +592,8 @@ impl Storage {
         } else if let Some((object, property)) = retained::stored_property(value)
             .filter(|_| retained::carries_source(program, value.ty()))
         {
-            self.property_value(object, property, roots, loans).contents
+            self.property_value(object, property, value.ty(), roots, loans)
+                .contents
         } else {
             match value {
                 mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Construct {
@@ -871,6 +895,9 @@ impl Storage {
                 _ => Contents::default(),
             }
         };
+        if source.is_none() {
+            contents = contents.read_as(value.ty());
+        }
         let selectors = self.value_selectors(program, value)?;
         Ok(Assignment {
             contents,

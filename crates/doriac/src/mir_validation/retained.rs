@@ -346,7 +346,12 @@ pub(super) fn validate_contract(
     for source in &plan.constructs {
         validate_source_path(program, function, source)?;
         let local = local_in(function, source.local)?;
-        let inherited_owner = source.inherited && local.owned && carries_source(program, local.ty);
+        // A readonly region is copied into the object. A writable loan has to
+        // come with an owned input, or the caller could use it again while the
+        // object lives.
+        let inherited_input = source.inherited
+            && carries_source(program, local.ty)
+            && (local.owned || !source.writable);
         let borrowed_input =
             !source.inherited && !local.owned && (!source.writable || local.writable);
         if function
@@ -355,12 +360,12 @@ pub(super) fn validate_contract(
             .is_none_or(|method| method.name != "__construct")
             || !function.params.contains(&source.local)
             || function.params.first() == Some(&source.local)
-            || !(inherited_owner || borrowed_input)
+            || !(inherited_input || borrowed_input)
             || source.lifetime != mir::RetainedLifetime::Cleanup
             || !constructed.insert((source.local, source.inherited, source.owned_path.clone()))
         {
             return Err(malformed_mir(
-                "constructed source must borrow an input or inherit an owned carrier's cleanup loans",
+                "constructed source must borrow an input or inherit an input's loans until cleanup",
             ));
         }
     }
@@ -790,7 +795,7 @@ pub(super) fn direct_call_sources(
                 value_sources(program, value, roots, loans)?
                     .into_iter()
                     .map(|mut inherited| {
-                        if !consumed {
+                        if constructing || !consumed {
                             inherited.lifetime = inherited.lifetime.join(source.lifetime);
                         }
                         inherited
@@ -1079,6 +1084,14 @@ pub(super) fn stored_property(
             property,
             ..
         })
+        | mir::Rvalue::Region(mir::RegionExpression::Property {
+            object, property, ..
+        })
+        | mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Property {
+            object,
+            property,
+            ..
+        })
         | mir::Rvalue::Mixed(mir::MixedExpression::Property { object, property })
         | mir::Rvalue::NullableMixed(mir::NullableMixedExpression::Property { object, property })
         | mir::Rvalue::Interface(mir::InterfaceExpression {
@@ -1169,6 +1182,7 @@ fn region_sources(
             mir::Type::Region(value.kind()),
             &loans[collection.0],
         )),
+        E::Property { object, .. } => Ok(loans[object.0].clone()),
         E::Local { local, .. } => Ok(loans[local.0].clone()),
         E::Region { kind, source, .. }
         | E::Foreign {
@@ -1216,6 +1230,7 @@ fn nullable_region_sources(
         E::CollectionIndex { collection, .. } | E::CollectionGet { collection, .. } => Ok(
             element_sources(mir::Type::Region(value.kind()), &loans[collection.0]),
         ),
+        E::Property { object, .. } => Ok(loans[object.0].clone()),
         E::Null { .. } => Ok(HashSet::default()),
         E::Present(value) => region_sources(program, value, roots, loans),
         E::Local { local, .. } => Ok(loans[local.0].clone()),
@@ -1379,7 +1394,12 @@ pub(super) fn value_sources(
     }
     if carries_source(program, value.ty()) {
         if let Some(source) = collection_element_source(value) {
-            return Ok(element_sources(value.ty(), &loans[source.0]));
+            let sources = element_sources(value.ty(), &loans[source.0]);
+            return Ok(if byte_regions::kind(value.ty()).is_some() {
+                region_held(sources)
+            } else {
+                sources
+            });
         }
     }
     match value {
@@ -1715,8 +1735,12 @@ pub(super) fn validate_return(
             || (!source.inherited && local.owned)
             || contract(function).is_none_or(|plan| {
                 !plan.returns.iter().any(|declared| {
+                    // Borrowing an owner the caller keeps also keeps what
+                    // that owner holds.
+                    let covers_held =
+                        !declared.inherited && !local.owned && local.ty.has_move_ownership();
                     declared.local == source.local
-                        && declared.inherited == source.inherited
+                        && (declared.inherited == source.inherited || covers_held)
                         && source.place.fields.starts_with(&declared.owned_path)
                         && (!source.writable || declared.writable)
                         && declared.lifetime.accepts(source.lifetime)
@@ -1749,6 +1773,14 @@ pub(super) fn validate_independent(
     Ok(())
 }
 
+/// Whether a constructor's contract keeps `source` until the object is
+/// destroyed, which is how long the object can use it.
+fn constructs_source(function: &mir::Function, source: &Source) -> bool {
+    let mut kept = source.contract.clone();
+    kept.lifetime = mir::RetainedLifetime::Cleanup;
+    contract(function).is_some_and(|plan| plan.constructs.contains(&kept))
+}
+
 pub(super) fn validate_property_storage(
     program: &mir::Program,
     function: &mir::Function,
@@ -1756,10 +1788,9 @@ pub(super) fn validate_property_storage(
     sources: &HashSet<Source>,
 ) -> Result<(), BackendError> {
     if is_direct_constructor_receiver(program, function, local_in(function, object)?)?
-        && sources.iter().all(|source| {
-            source.inherited
-                && contract(function).is_some_and(|plan| plan.constructs.contains(&source.contract))
-        })
+        && sources
+            .iter()
+            .all(|source| source.inherited && constructs_source(function, source))
     {
         return Ok(());
     }
@@ -1798,9 +1829,10 @@ pub(super) fn validate_call_inputs(
                 roots,
                 loans,
             )?;
-            if sources.iter().any(|source| {
-                contract(function).is_none_or(|plan| !plan.constructs.contains(&source.contract))
-            }) {
+            if sources
+                .iter()
+                .any(|source| !constructs_source(function, source))
+            {
                 return Err(malformed_mir(
                     "child construction loses its parent's retained source loans",
                 ));
