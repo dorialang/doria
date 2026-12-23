@@ -1,0 +1,69 @@
+class Entry {
+    writable int $visits = 0;
+    writable ?string $last = null;
+    function __construct(string $name, int $number) {}
+    writable function visit(): int {
+        $this->last = "{$this->name} visited";
+        $this->visits += $this->number + 1;
+        return $this->visits;
+    }
+    function __destruct() {
+        try { echo "drop {$this->name} {$this->visits} {$this->last ?? $this->name}\n"; } catch (Error) { panic("output failed"); }
+    }
+}
+
+class Failure implements Error {
+    function __construct(string $message) {}
+}
+
+function check(int $number): void throws Failure {
+    if ($number == 2) { throw new Failure("stopped at {$number}"); }
+}
+
+function continues(): void {
+    for (let writable $index = 0; $index < 4; $index++) {
+        let writable $entry = new Entry("continue {$index}", $index);
+        if ($index == 1) { continue; }
+        if ($index == 3) { break; }
+        echo "visited {$entry->visit()}\n";
+    }
+}
+
+function fails(): void throws Failure {
+    let writable $index = 0;
+    while (true) {
+        let writable $entry = new Entry("fail {$index}", $index);
+        echo "visited {$entry->visit()}\n";
+        check($index);
+        $index++;
+    }
+}
+
+function nests(): void {
+    foreach (0..1 as int $outer) {
+        let writable $first = new Entry("outer {$outer}", $outer);
+        foreach (0..1 as int $inner) {
+            let writable $second = new Entry("inner {$outer}{$inner}", $inner);
+            echo "total {$first->visit() + $second->visit()}\n";
+        }
+    }
+}
+
+// Both objects are alive in each pass, and each call has its own two.
+function pairs<T>(string $name, T $value, int $depth): void {
+    foreach (0..1 as int $index) {
+        let writable $left = new Entry("{$name} left {$depth}{$index}", 1);
+        let writable $right = new Entry("{$name} right {$depth}{$index}", 2);
+        $left->visit();
+        if ($depth > 0) { pairs($name, $value, $depth - 1); }
+        echo "total {$left->visit() + $right->visit()}\n";
+    }
+}
+
+function main(): void {
+    continues();
+    try { fails(); } catch (Failure $error) { echo "caught {$error->message}\n"; }
+    nests();
+    pairs("int", 7, 1);
+    pairs("string", "text", 0);
+}
