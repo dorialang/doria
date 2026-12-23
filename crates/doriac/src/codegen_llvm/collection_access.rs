@@ -95,6 +95,25 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .into_int_value())
     }
 
+    /// How many elements a live collection of any kind but `Bytes` holds.
+    pub(super) fn collection_length(
+        &self,
+        collection: PointerValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        self.collection_word_field(collection, COLLECTION_LENGTH_FIELD, "collection.length")
+    }
+
+    /// The word of the element at a position known to be below the length.
+    pub(super) fn stored_word(
+        &self,
+        collection: PointerValue<'ctx>,
+        elements: WordElements,
+        position: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        let address = self.word_element_address(collection, elements, position)?;
+        Ok(self.load_word_element(elements, address)?.1)
+    }
+
     fn collection_pointer_field(
         &self,
         collection: PointerValue<'ctx>,
@@ -493,8 +512,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .const_int(1, false);
         let paths = self.begin_collection_paths()?;
         let indexed = self.has_membership_index(collection, elements)?;
-        let length =
-            self.collection_word_field(collection, COLLECTION_LENGTH_FIELD, "collection.length")?;
+        let length = self.collection_length(collection)?;
         let capacity = self.collection_word_field(
             collection,
             COLLECTION_CAPACITY_FIELD,
@@ -623,8 +641,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.leave_for_runtime(paths, indexed)?;
             }
         }
-        let length =
-            self.collection_word_field(collection, COLLECTION_LENGTH_FIELD, "collection.length")?;
+        let length = self.collection_length(collection)?;
         let (exists, position) = self.word_place(place, length)?;
         let function = current_function(&self.builder)?;
         let some = self
@@ -1153,8 +1170,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let word = self.context.i64_type();
         let paths = self.begin_collection_paths()?;
-        let length =
-            self.collection_word_field(collection, COLLECTION_LENGTH_FIELD, "collection.length")?;
+        let length = self.collection_length(collection)?;
         let (exists, position) = self.word_place(Place::At(offset), length)?;
         let absent = build(self.builder.build_not(exists, "collection.key.absent"))?;
         self.leave_for_runtime(&paths, absent)?;

@@ -482,6 +482,47 @@ function main(): void {
     assert_eq!(borrowed_strings(source, "called"), 0);
 }
 
+/// A shared object that nothing keeps needs no allocation and no counts, and
+/// one constructed for its owner shares the owner's allocation.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn shared_objects_allocate_once_when_kept_and_never_otherwise() {
+    let program = program(include_str!(
+        "../../../examples/native/main_shared_object_storage.doria"
+    ));
+    let built = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    // The optimizer may inline `passes`, which leaves nothing to look for.
+    let passes = function(&program, "passes");
+    assert!(llvm_body(&built, passes).contains("@dr_v1_shared_allocate("));
+    if optimized.contains(&format!("@__doria_fn_{}_", passes.id.0)) {
+        let body = llvm_body(&optimized, passes);
+        assert!(!body.contains("allocate("), "{body}");
+        assert!(!body.contains("shared"), "{body}");
+    }
+    let outlives = llvm_body(&built, function(&program, "outlives"));
+    assert_eq!(outlives.matches("allocate(").count(), 1, "{outlives}");
+}
+
+/// An object without fields still occupies a byte after its counters.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn shared_objects_without_fields_have_storage() {
+    let program = program(
+        "class Token {} function make(): SharedReference<Token> { return shared new Token(); } \
+         function main(): void { let $token = make(); }",
+    );
+    let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let make = llvm_body(&ir, function(&program, "make"));
+    let word = std::mem::size_of::<usize>();
+    let size = (5 * word).next_multiple_of(2 * word) + 1;
+    let call = make
+        .lines()
+        .find(|line| line.contains("@dr_v1_shared_allocate("))
+        .unwrap();
+    assert!(call.contains(&format!("i{} {size})", word * 8)), "{call}");
+}
+
 /// One storage serves every pass of a loop only while each path back to the
 /// construction drops the object.
 #[test]

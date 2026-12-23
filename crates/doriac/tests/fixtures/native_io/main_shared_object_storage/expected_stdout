@@ -1,0 +1,25 @@
+total 30
+observed 0 1
+drop observed 0 0
+drop observed 1 0
+observed 2 1
+drop observed 2 0
+drop short 0
+gone
+kept 0 2
+kept 1 2
+kept 2 2
+drop kept 2 0
+drop kept 1 0
+drop kept 0 0
+marked first 3, marked second 3
+unmark second
+drop marked second 0
+unmark first
+drop marked first 0
+1 1
+drop created 1
+drop moved 1
+made guard false
+drop guarded guard false
+no guard true

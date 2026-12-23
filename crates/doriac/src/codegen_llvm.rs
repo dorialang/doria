@@ -50,8 +50,8 @@ use crate::native_abi::{
     COLLECTION_FINISH_DETACHED_CLEANUP, COLLECTION_FREE, COLLECTION_INDEX_FIELD,
     COLLECTION_INDEX_OF, COLLECTION_INSERT_AT, COLLECTION_INSERT_AT_NULLABLE,
     COLLECTION_KEYED_GET_NULLABLE, COLLECTION_KEYED_HAS, COLLECTION_KEYED_SET,
-    COLLECTION_KEYED_SET_NULLABLE, COLLECTION_KEY_AT, COLLECTION_LENGTH, COLLECTION_LENGTH_FIELD,
-    COLLECTION_NEW, COLLECTION_NULLABLE_ACCESS, COLLECTION_PUSH, COLLECTION_PUSH_FRONT,
+    COLLECTION_KEYED_SET_NULLABLE, COLLECTION_KEY_AT, COLLECTION_LENGTH_FIELD, COLLECTION_NEW,
+    COLLECTION_NULLABLE_ACCESS, COLLECTION_PUSH, COLLECTION_PUSH_FRONT,
     COLLECTION_PUSH_FRONT_NULLABLE, COLLECTION_PUSH_NULLABLE, COLLECTION_PUSH_UNIQUE,
     COLLECTION_REMOVE_AT, COLLECTION_REMOVE_VALUE, COLLECTION_RESET_AFTER_CLEANUP,
     COLLECTION_SET_ALGEBRA, COLLECTION_SET_AT, COLLECTION_SET_AT_NULLABLE,
@@ -94,6 +94,7 @@ mod collection_access;
 mod companion;
 mod process;
 mod readiness_set;
+mod shared_control;
 mod stream_callbacks;
 mod terminal;
 
@@ -1627,8 +1628,11 @@ fn define_class_drop_functions<'ctx>(
     declarations: &DeclaredProgram<'ctx>,
 ) -> Result<(), BackendError> {
     let function = function_in(program, program.entry)?;
+    // Every class has a drop that frees its object. A class whose objects are
+    // stored in a shared control block also has one that leaves the storage.
+    let mut definitions = Vec::with_capacity(program.classes.len());
     for class in &program.classes {
-        let llvm_function = *declarations
+        let owning = *declarations
             .class_drop_functions
             .get(class.id.0)
             .ok_or_else(|| {
@@ -1637,6 +1641,13 @@ fn define_class_drop_functions<'ctx>(
                     class.id.0
                 ))
             })?;
+        definitions.push((class, owning, true));
+        let contents = shared_control::class_contents_drop_name(class.id);
+        if let Some(contents) = module.get_function(&contents) {
+            definitions.push((class, contents, false));
+        }
+    }
+    for (class, llvm_function, free_storage) in definitions {
         let builder = context.create_builder();
         let entry = context.append_basic_block(llvm_function, "entry");
         builder.position_at_end(entry);
@@ -1695,7 +1706,7 @@ fn define_class_drop_functions<'ctx>(
                 lowerer.release_inline_value(value, ty)?;
             }
         } else {
-            lowerer.drop_class_value(object, class.id)?;
+            lowerer.drop_class_value_impl(object, class.id, true, free_storage)?;
         }
         build(lowerer.builder.build_return(None))?;
     }
@@ -2330,6 +2341,17 @@ fn define_immortal_string<'ctx>(
     global.set_linkage(Linkage::Private);
     global.set_unnamed_address(UnnamedAddress::Global);
     global.as_pointer_value()
+}
+
+/// Where a constructed object is stored.
+#[derive(Clone, Copy)]
+enum ClassStorage<'ctx> {
+    /// An allocation of its own.
+    Heap,
+    /// The function's own frame, for an object proven not to leave it.
+    Frame(PointerValue<'ctx>),
+    /// After the control block of the shared reference that will own it.
+    SharedControl(shared_control::Family),
 }
 
 struct FunctionLowerer<'ctx, 'program> {
@@ -6174,9 +6196,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let slot = local_slot(&self.local_slots, *target)?;
                 let borrows_string = self.borrowed_strings.contains(target);
                 let evaluated = match (value, self.stack_classes.get(target).copied()) {
-                    (mir::Rvalue::Class(expression), Some(storage)) => {
-                        self.lower_class_expression_with_storage(expression, Some(storage))?
-                    }
+                    (mir::Rvalue::Class(expression), Some(storage)) => self
+                        .lower_class_expression_with_storage(
+                            expression,
+                            ClassStorage::Frame(storage),
+                        )?,
                     (mir::Rvalue::String(expression), _) if borrows_string => {
                         self.load_stored_string(expression)?.into()
                     }
@@ -7526,7 +7550,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 debug_assert!(self.deferred_class_temporary_drops.is_empty());
                 self.defer_class_temporary_drops = true;
                 let (object, lowered) =
-                    self.lower_class_allocation(*class, properties, args, None)?;
+                    self.lower_class_allocation(*class, properties, args, ClassStorage::Heap)?;
                 let callee = *self.functions.get(constructor.0).ok_or_else(|| {
                     malformed_mir(format!("function{} does not exist", constructor.0))
                 })?;
@@ -13430,15 +13454,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("aggregate collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(collection)?;
         let function = current_function(&self.builder)?;
         let index_slot = self.entry_alloca(usize_type, "aggregate.search.index")?;
         build(
@@ -16612,15 +16628,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("copied collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(collection)?;
         let index_slot = self.entry_alloca(usize_type, "collection.copy.index")?;
         build(
             self.builder
@@ -16883,15 +16891,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?
             .ok_or_else(|| backend_failure("set allocation produced no result"))?
             .into_pointer_value();
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[source_value.into()],
-            )?
-            .ok_or_else(|| backend_failure("collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(source_value)?;
         let index_slot = self.entry_alloca(usize_type, "set.from.index")?;
         build(
             self.builder
@@ -16987,15 +16987,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let kind = stage26_collection_kind(target.kind).ok_or_else(|| {
             malformed_mir("aggregate collection conversion targets a legacy kind")
         })?;
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[source.into()],
-            )?
-            .ok_or_else(|| backend_failure("aggregate collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(source)?;
         let result = self
             .call_runtime(
                 COLLECTION_AGGREGATE_NEW,
@@ -17361,15 +17353,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         } else {
             collection
         };
-        let length = self
-            .call_runtime(
-                COLLECTION_LENGTH,
-                &[pointer.into()],
-                Some(usize_type.into()),
-                &[cleanup_collection.into()],
-            )?
-            .ok_or_else(|| backend_failure("collection length produced no result"))?
-            .into_int_value();
+        let length = self.collection_length(cleanup_collection)?;
         let index_slot = self.entry_alloca(usize_type, "collection.drop.index")?;
         build(self.builder.build_store(index_slot, length))?;
         let header = self
@@ -17563,8 +17547,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .into_pointer_value();
             self.drop_inline_element_at(value, storage)?;
         } else {
-            let value_word = self
-                .call_runtime(
+            let value_word = if let Some(elements) = self.word_elements(&definition) {
+                self.stored_word(cleanup_collection, elements, current)?
+            } else {
+                self.call_runtime(
                     COLLECTION_VALUE_AT,
                     &[pointer.into(), pointer.into(), usize_type.into()],
                     Some(self.context.i64_type().into()),
@@ -17575,7 +17561,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ],
                 )?
                 .ok_or_else(|| backend_failure("collection value read produced no result"))?
-                .into_int_value();
+                .into_int_value()
+            };
             let stored_value_type =
                 nullable_payload_type(definition.value).unwrap_or(definition.value);
             let value = self.collection_word_to_value(value_word, stored_value_type)?;
@@ -17645,7 +17632,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &mut self,
         expression: &mir::ClassExpression,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let value = self.lower_class_expression_with_storage(expression, None)?;
+        let value = self.lower_class_expression_with_storage(expression, ClassStorage::Heap)?;
         self.remember_explicit_borrow_home(&mir::Rvalue::Class(expression.clone()), value)?;
         Ok(value)
     }
@@ -17653,7 +17640,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     fn lower_class_expression_with_storage(
         &mut self,
         expression: &mir::ClassExpression,
-        storage: Option<PointerValue<'ctx>>,
+        storage: ClassStorage<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         match expression {
@@ -18030,6 +18017,25 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
     }
 
+    /// The dynamic-class descriptor an interface table names.
+    fn interface_class_descriptor(
+        &self,
+        view: PointerValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let field = build(self.builder.build_struct_gep(
+            interface_vtable_header_type(self.context, self.target_data),
+            view,
+            crate::native_abi::INTERFACE_VTABLE_CLASS_DESCRIPTOR_WORD,
+            "shared.class.field",
+        ))?;
+        Ok(build(self.builder.build_load(
+            self.context.ptr_type(AddressSpace::default()),
+            field,
+            "shared.class",
+        ))?
+        .into_pointer_value())
+    }
+
     fn lower_shared_interface_payload(
         &mut self,
         local: mir::LocalId,
@@ -18125,24 +18131,38 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         );
         match expression.operation() {
             O::New { value, symbol } => {
+                if let Some((created, class, vtable)) =
+                    shared_control::direct_construction(self.program, value)
+                {
+                    let family = shared_control::Family::created_by(symbol)?;
+                    let lowered = self.lower_class_expression_with_storage(
+                        created,
+                        ClassStorage::SharedControl(family),
+                    )?;
+                    let (object, mut descriptor) = self.class_parts(lowered, created.class())?;
+                    let view = match vtable {
+                        Some(vtable) => {
+                            let view = self.class_interface_vtable(descriptor, vtable)?;
+                            descriptor = Some(self.interface_class_descriptor(view)?);
+                            Some(view)
+                        }
+                        None => None,
+                    };
+                    let control = self.own_shared_object(
+                        family,
+                        object,
+                        descriptor.unwrap_or_else(|| pointer.const_null()),
+                        class,
+                    )?;
+                    return self.shared_value(control, view);
+                }
                 let lowered = self.lower_rvalue(value)?;
                 let (object, descriptor, drop_fn, view) = match expression.payload() {
                     mir::SharedPayload::Interface(_) => {
                         let (object, view) = self.open_class_parts(lowered)?;
                         let table_type =
                             interface_vtable_header_type(self.context, self.target_data);
-                        let descriptor_field = build(self.builder.build_struct_gep(
-                            table_type,
-                            view,
-                            8,
-                            "shared.class.field",
-                        ))?;
-                        let descriptor = build(self.builder.build_load(
-                            pointer,
-                            descriptor_field,
-                            "shared.class",
-                        ))?
-                        .into_pointer_value();
+                        let descriptor = self.interface_class_descriptor(view)?;
                         let drop_field = build(self.builder.build_struct_gep(
                             table_type,
                             view,
@@ -19688,7 +19708,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 Some(result) => result.fn_type(params, false),
                 None => self.context.void_type().fn_type(params, false),
             };
-            self.module.add_function(name, ty, Some(Linkage::External))
+            let function = self.module.add_function(name, ty, Some(Linkage::External));
+            shared_control::describe_allocator(self.context, name, function);
+            function
         });
         if name == "dr_v2_panic" {
             for name in ["cold", "noreturn"] {
@@ -19709,7 +19731,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         result: Option<BasicTypeEnum<'ctx>>,
         values: &[BasicMetadataValueEnum<'ctx>],
     ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
-        let function = self.runtime_function(name, params, result);
+        let function = match self.shared_operation(name, params, result)? {
+            Some(function) => function,
+            None => self.runtime_function(name, params, result),
+        };
         let call = build(self.builder.build_call(function, values, name))?;
         Ok(call.try_as_basic_value().basic())
     }
@@ -22350,14 +22375,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
-    fn drop_class_value(
-        &mut self,
-        object: PointerValue<'ctx>,
-        class: crate::class_layout::ClassId,
-    ) -> Result<(), BackendError> {
-        self.drop_class_value_impl(object, class, true, true)
-    }
-
     fn drop_class_value_impl(
         &mut self,
         object: PointerValue<'ctx>,
@@ -24653,18 +24670,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 };
                 let kind = self.collection_definition(collection_type)?.kind;
                 let collection = self.collection_pointer(*collection)?;
+                if kind != mir::CollectionKind::Bytes {
+                    return self.collection_length(collection);
+                }
                 Ok(self
                     .call_runtime(
-                        if kind == mir::CollectionKind::Bytes {
-                            BYTES_LENGTH
-                        } else {
-                            COLLECTION_LENGTH
-                        },
+                        BYTES_LENGTH,
                         &[pointer.into()],
                         Some(usize_type.into()),
                         &[collection.into()],
                     )?
-                    .ok_or_else(|| backend_failure("collection length produced no result"))?
+                    .ok_or_else(|| backend_failure("Bytes length produced no result"))?
                     .into_int_value())
             }
             mir::Operand::CollectionIndex {
@@ -25127,7 +25143,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         class: crate::class_layout::ClassId,
         properties: &[mir::PropertyValue],
         args: &[mir::Rvalue],
-        storage: Option<PointerValue<'ctx>>,
+        storage: ClassStorage<'ctx>,
     ) -> Result<(PointerValue<'ctx>, LoweredCallArguments<'ctx>), BackendError> {
         // Property initializers precede constructor arguments in Doria source order.
         let mut lowered_properties = Vec::with_capacity(properties.len());
@@ -25145,10 +25161,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let factory = class_definition
             .runtime_payload
             .and_then(mir::RuntimeClassPayload::constructor_factory);
+        // An object without fields still has storage, which gives it an address.
+        let storage_size = class_definition.layout.size.max(1);
         let object = if let Some(factory) = factory {
-            if storage.is_some() {
+            if !matches!(storage, ClassStorage::Heap) {
                 return Err(malformed_mir(
-                    "opaque runtime factory cannot use stack class storage",
+                    "opaque runtime factory cannot use given class storage",
                 ));
             }
             self.call_runtime(
@@ -25159,11 +25177,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?
             .ok_or_else(|| backend_failure("runtime class factory produced no result"))?
             .into_pointer_value()
-        } else if let Some(storage) = storage {
-            let bytes = self
-                .context
-                .i8_type()
-                .array_type(class_definition.layout.size.max(1));
+        } else if let Some(storage) = match storage {
+            ClassStorage::Heap => None,
+            ClassStorage::Frame(storage) => Some(storage),
+            ClassStorage::SharedControl(family) => {
+                Some(self.allocate_shared_object(family, storage_size)?)
+            }
+        } {
+            let bytes = self.context.i8_type().array_type(storage_size);
             build(self.builder.build_store(storage, bytes.const_zero()))?;
             storage
         } else {
@@ -25173,9 +25194,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 Some(pointer.into()),
                 &[
                     self.current_frame.into(),
-                    usize_type
-                        .const_int(u64::from(class_definition.layout.size), false)
-                        .into(),
+                    usize_type.const_int(u64::from(storage_size), false).into(),
                     usize_type
                         .const_int(u64::from(class_definition.layout.align), false)
                         .into(),
@@ -26683,18 +26702,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?;
             }
             mir::BoolExpression::CollectionIsEmpty { collection } => {
-                let pointer = self.context.ptr_type(AddressSpace::default());
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 let collection = self.collection_pointer(*collection)?;
-                let length = self
-                    .call_runtime(
-                        COLLECTION_LENGTH,
-                        &[pointer.into()],
-                        Some(usize_type.into()),
-                        &[collection.into()],
-                    )?
-                    .ok_or_else(|| backend_failure("collection length produced no result"))?
-                    .into_int_value();
+                let length = self.collection_length(collection)?;
                 let empty = build(self.builder.build_int_compare(
                     IntPredicate::EQ,
                     length,

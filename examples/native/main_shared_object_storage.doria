@@ -1,0 +1,102 @@
+interface Titled { function title(): string; }
+
+open class Entry implements Titled {
+    writable int $reads = 0;
+    function __construct(string $name, take List<int> $values) {}
+    function title(): string { return "{$this->name} {$this->values->count}"; }
+    writable function read(): int {
+        $this->reads++;
+        return $this->reads;
+    }
+    function __destruct() {
+        try { echo "drop {$this->name} {$this->reads}\n"; } catch (Error) { panic("output failed"); }
+    }
+}
+
+class Marked extends Entry {
+    function __construct(string $mark) {
+        parent::__construct("marked {$mark}", [1, 2, 3]);
+    }
+    function __destruct() {
+        try { echo "unmark {$this->mark}\n"; } catch (Error) { panic("output failed"); }
+    }
+}
+
+class Number {
+    function __construct(int $value) {}
+}
+
+class Failure implements Error {
+    function __construct(string $message) {}
+}
+
+class Guarded {
+    function __construct(string $name, bool $fails) throws Failure {
+        if ($fails) { throw new Failure("no {$this->name}"); }
+    }
+    function __destruct() {
+        try { echo "drop guarded {$this->name}\n"; } catch (Error) { panic("output failed"); }
+    }
+}
+
+function passes(): int {
+    let writable $total = 0;
+    foreach (1..5 as int $index) {
+        let $first = shared new Number($index);
+        let $second = $first->share();
+        $total += $second->value + $first->value;
+    }
+    return $total;
+}
+
+function observes(): void throws Doria\Std\Io\IoError {
+    foreach (0..2 as int $index) {
+        let $owner = shared new Entry("observed {$index}", [$index]);
+        let $weak = $owner->createWeakReference();
+        if ($index == 1) { continue; }
+        echo "{$weak->acquire()?->title() ?? "gone"}\n";
+    }
+}
+
+function outlives(): WeakReference<Entry> {
+    let $owner = shared new Entry("short", []);
+    return $owner->createWeakReference();
+}
+
+function guards(bool $fails): void throws Failure, Doria\Std\Io\IoError {
+    let $guarded = shared new Guarded("guard {$fails}", $fails);
+    echo "made {$guarded->name}\n";
+}
+
+function main(): void {
+    echo "total {passes()}\n";
+    observes();
+    echo "{outlives()->acquire()?->title() ?? "gone"}\n";
+
+    {
+        writable List<SharedReference<Entry>> $kept = [];
+        foreach (0..2 as int $index) {
+            $kept->add(shared new Entry("kept {$index}", [$index, $index]));
+        }
+        foreach ($kept as SharedReference<Entry> $entry) { echo "{$entry->title()}\n"; }
+    }
+
+    {
+        let $marked = shared new Marked("first");
+        SharedReference<Titled> $titled = shared new Marked("second");
+        echo "{$marked->title()}, {$titled->title()}\n";
+    }
+
+    {
+        let $existing = new Entry("moved", [7]);
+        let $moved = new WritableSharedReference($existing);
+        let $created = new WritableSharedReference(new Entry("created", [8]));
+        let writable $moving = $moved->acquireWritableAccess();
+        let writable $creating = $created->acquireWritableAccess();
+        echo "{$moving->read()} {$creating->read()}\n";
+    }
+
+    foreach ([false, true] as bool $fails) {
+        try { guards($fails); } catch (Failure $failure) { echo "{$failure->message}\n"; }
+    }
+}

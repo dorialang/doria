@@ -124,6 +124,9 @@ Their sidecars require identical output and reverse destruction on normal and
 checked exits; Linux CI includes both in each native profile's leak checks.
 `main_loop_objects.doria` reuses one storage for objects made in a loop and
 leaves the loop through `continue`, `break`, a checked error, and a nested loop.
+`main_shared_object_storage.doria` creates shared objects that die in the pass that
+made them, outlive it in a list, leave a weak reference behind, or fail to
+construct. Optimized builds store them in their control block.
 `performance_report_tests.rs` covers opt-in code-size/optimizer evidence for
 standalone and multi-file builds. Specialized/erased workloads and specialization
 growth belong to the pinned benchmarks repository, not a second runner here.

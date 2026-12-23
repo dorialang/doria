@@ -7,8 +7,8 @@ mod ordering;
 use ordering::{ordered_position, sort_ordered};
 
 use crate::{
-    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, DrStackFrameV3,
-    DrStringV1,
+    allocate, deallocate, dr_v2_panic_code, dr_v2_panic_index_out_of_bounds, reallocate,
+    DrStackFrameV3, DrStringV1,
 };
 
 pub(crate) const COMPARE_STRING: u8 = 1;
@@ -256,8 +256,26 @@ unsafe fn allocate_words_with_frame(frame: *const DrStackFrameV3, capacity: usiz
     words
 }
 
-unsafe fn allocate_words(capacity: usize) -> *mut u64 {
-    allocate_words_with_frame(ptr::null(), capacity)
+unsafe fn storage_size(frame: *const DrStackFrameV3, capacity: usize, stride: usize) -> usize {
+    // Preserve the implementation-wide maximum collection length even when a
+    // compact scalar representation needs fewer physical bytes.
+    capacity
+        .checked_mul(mem::size_of::<u64>().max(stride))
+        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
+    capacity * stride
+}
+
+/// Gives storage room for `capacity` elements of `stride` bytes. The first
+/// `length` keep their bytes and the rest are zero.
+unsafe fn grow_storage(storage: *mut u8, length: usize, capacity: usize, stride: usize) -> *mut u8 {
+    let bytes = storage_size(ptr::null(), capacity, stride);
+    let grown = reallocate(storage, bytes);
+    if grown.is_null() {
+        collection_panic(b"P1313");
+    }
+    let used = length * stride;
+    ptr::write_bytes(grown.add(used), 0, bytes - used);
+    grown
 }
 
 unsafe fn allocate_values_with_frame(
@@ -268,14 +286,7 @@ unsafe fn allocate_values_with_frame(
     if capacity == 0 {
         return ptr::null_mut();
     }
-    // Preserve the implementation-wide maximum collection length even when a
-    // compact scalar representation needs fewer physical bytes.
-    capacity
-        .checked_mul(mem::size_of::<u64>())
-        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
-    let bytes = capacity
-        .checked_mul(value_stride)
-        .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
+    let bytes = storage_size(frame, capacity, value_stride);
     let values = allocate(bytes);
     if values.is_null() {
         collection_panic_with_frame(frame, b"P1313");
@@ -293,58 +304,44 @@ unsafe fn grow(collection: *mut DrCollectionV1) {
         .checked_mul(2)
         .unwrap_or_else(|| collection_panic(b"P1313"))
         .max(4);
-    let values = allocate_values_with_frame(ptr::null(), next, (*collection).value_stride);
-    if (*collection).length != 0 {
-        if (*collection).kind == KIND_DEQUE {
-            for index in 0..(*collection).length {
-                ptr::copy_nonoverlapping(
-                    value_address(collection, index),
-                    values.add(index * (*collection).value_stride),
-                    (*collection).value_stride,
-                );
-            }
-        } else {
+    let length = (*collection).length;
+    let stride = (*collection).value_stride;
+    if (*collection).head == 0 {
+        (*collection).values = grow_storage((*collection).values, length, next, stride);
+    } else {
+        // A deque that starts inside its storage is laid out again from the
+        // beginning.
+        let values = allocate_values_with_frame(ptr::null(), next, stride);
+        for index in 0..length {
             ptr::copy_nonoverlapping(
-                (*collection).values,
-                values,
-                (*collection).length * (*collection).value_stride,
+                value_address(collection, index),
+                values.add(index * stride),
+                stride,
             );
         }
-    }
-    if !(*collection).values.is_null() {
-        deallocate((*collection).values.cast::<u8>());
-    }
-    (*collection).values = values;
-
-    if (*collection).keyed != 0 {
-        let keys =
-            allocate_values_with_frame(ptr::null(), next, (*collection).key_stride).cast::<u64>();
-        if (*collection).length != 0 {
-            ptr::copy_nonoverlapping(
-                (*collection).keys.cast::<u8>(),
-                keys.cast::<u8>(),
-                (*collection).length * (*collection).key_stride,
-            );
-        }
-        if !(*collection).keys.is_null() {
-            deallocate((*collection).keys.cast::<u8>());
-        }
-        (*collection).keys = keys;
-    }
-    if (*collection).hashed != 0 {
-        let hashes = allocate_words(next);
-        if (*collection).length != 0 {
-            ptr::copy_nonoverlapping((*collection).hashes, hashes, (*collection).length);
-        }
-        if !(*collection).hashes.is_null() {
-            deallocate((*collection).hashes.cast());
-        }
-        (*collection).hashes = hashes;
-    }
-    (*collection).capacity = next;
-    if (*collection).kind == KIND_DEQUE {
+        deallocate((*collection).values);
+        (*collection).values = values;
         (*collection).head = 0;
     }
+    if (*collection).keyed != 0 {
+        (*collection).keys = grow_storage(
+            (*collection).keys.cast(),
+            length,
+            next,
+            (*collection).key_stride,
+        )
+        .cast();
+    }
+    if (*collection).hashed != 0 {
+        (*collection).hashes = grow_storage(
+            (*collection).hashes.cast(),
+            length,
+            next,
+            mem::size_of::<u64>(),
+        )
+        .cast();
+    }
+    (*collection).capacity = next;
 }
 
 pub unsafe fn new(length: usize, keyed: bool, fixed: bool, value_width: u8) -> *mut DrCollectionV1 {
@@ -3338,6 +3335,26 @@ mod tests {
                 }
             }
             free(collection);
+        }
+    }
+
+    #[test]
+    fn growth_keeps_elements_and_clears_the_new_storage() {
+        unsafe {
+            for stride in [1, 8, 16, 24] {
+                let mut storage = ptr::null_mut();
+                let mut length = 0;
+                for capacity in [4, 8, 16, 512, 1024] {
+                    storage = grow_storage(storage, length, capacity, stride);
+                    let bytes = core::slice::from_raw_parts_mut(storage, capacity * stride);
+                    assert!(bytes[..length * stride].iter().all(|byte| *byte == 0xa5));
+                    assert!(bytes[length * stride..].iter().all(|byte| *byte == 0));
+                    // One slot past the length holds what a removal left.
+                    length = capacity - 1;
+                    bytes.fill(0xa5);
+                }
+                deallocate(storage);
+            }
         }
     }
 

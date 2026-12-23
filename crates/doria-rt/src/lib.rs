@@ -209,21 +209,27 @@ const RUNTIME_FACT_STATIC_STRING: usize = 4;
 
 /// Opaque shared-ownership control block.
 ///
-/// The class payload remains a separately allocated, headerless native class
-/// value. Weak references keep this block alive after the payload is destroyed.
+/// The class payload is a headerless native class value. It is either an
+/// allocation of its own, which `payload` names, or it was constructed for this
+/// block and follows it at `DR_SHARED_PAYLOAD_OFFSET`, which a null `payload`
+/// records. Weak references keep this block, and a payload stored in it, alive
+/// after the payload is destroyed.
 #[repr(C)]
 pub struct DrSharedControlV1 {
     strong_references: usize,
     weak_references: usize,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
+    /// Absent once the payload has been destroyed.
+    drop_payload: Option<unsafe extern "C" fn(*const DrStackFrameV3, *mut u8)>,
 }
 
 /// Opaque writable shared-ownership control block.
 ///
 /// Unlike the readonly family, every writable-family handle and access object
-/// observes the access state stored in this single per-allocation block.
+/// observes the access state stored in this single per-allocation block. Its
+/// payload is stored as the readonly family's is, at
+/// `DR_WRITABLE_SHARED_PAYLOAD_OFFSET`.
 #[repr(C)]
 pub struct DrWritableSharedControlV1 {
     strong_references: usize,
@@ -232,7 +238,67 @@ pub struct DrWritableSharedControlV1 {
     writable_access_active: bool,
     payload: *mut u8,
     payload_descriptor: *mut u8,
-    drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
+    /// Absent once the payload has been destroyed.
+    drop_payload: Option<unsafe extern "C" fn(*const DrStackFrameV3, *mut u8)>,
+}
+
+pub const DR_SHARED_STRONG_OFFSET: usize = mem::offset_of!(DrSharedControlV1, strong_references);
+pub const DR_SHARED_WEAK_OFFSET: usize = mem::offset_of!(DrSharedControlV1, weak_references);
+pub const DR_SHARED_POINTER_OFFSET: usize = mem::offset_of!(DrSharedControlV1, payload);
+pub const DR_SHARED_DESCRIPTOR_OFFSET: usize =
+    mem::offset_of!(DrSharedControlV1, payload_descriptor);
+pub const DR_SHARED_DROP_OFFSET: usize = mem::offset_of!(DrSharedControlV1, drop_payload);
+pub const DR_SHARED_SIZE: usize = mem::size_of::<DrSharedControlV1>();
+/// Where a payload constructed for its readonly control block begins.
+pub const DR_SHARED_PAYLOAD_OFFSET: usize =
+    DR_SHARED_SIZE.next_multiple_of(NATURAL_ALLOCATION_ALIGNMENT);
+pub const DR_WRITABLE_SHARED_STRONG_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, strong_references);
+pub const DR_WRITABLE_SHARED_WEAK_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, weak_references);
+pub const DR_WRITABLE_SHARED_READONLY_ACCESSES_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, readonly_accesses);
+pub const DR_WRITABLE_SHARED_WRITABLE_ACCESS_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, writable_access_active);
+pub const DR_WRITABLE_SHARED_POINTER_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, payload);
+pub const DR_WRITABLE_SHARED_DESCRIPTOR_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, payload_descriptor);
+pub const DR_WRITABLE_SHARED_DROP_OFFSET: usize =
+    mem::offset_of!(DrWritableSharedControlV1, drop_payload);
+pub const DR_WRITABLE_SHARED_SIZE: usize = mem::size_of::<DrWritableSharedControlV1>();
+/// Where a payload constructed for its writable control block begins.
+pub const DR_WRITABLE_SHARED_PAYLOAD_OFFSET: usize =
+    DR_WRITABLE_SHARED_SIZE.next_multiple_of(NATURAL_ALLOCATION_ALIGNMENT);
+
+impl DrSharedControlV1 {
+    /// # Safety
+    ///
+    /// `control` must point to a live control block.
+    unsafe fn payload(control: *const Self) -> *mut u8 {
+        stored_payload(control.cast(), (*control).payload, DR_SHARED_PAYLOAD_OFFSET)
+    }
+}
+
+impl DrWritableSharedControlV1 {
+    /// # Safety
+    ///
+    /// `control` must point to a live control block.
+    unsafe fn payload(control: *const Self) -> *mut u8 {
+        stored_payload(
+            control.cast(),
+            (*control).payload,
+            DR_WRITABLE_SHARED_PAYLOAD_OFFSET,
+        )
+    }
+}
+
+unsafe fn stored_payload(control: *const u8, payload: *mut u8, offset: usize) -> *mut u8 {
+    if payload.is_null() {
+        control.add(offset).cast_mut()
+    } else {
+        payload
+    }
 }
 
 /// Opaque outside doria-rt. Bytes immediately follow this header.
@@ -1650,6 +1716,37 @@ pub unsafe extern "C" fn dr_v1_closure_environment_free(environment: *mut u8) {
     deallocate(allocation);
 }
 
+/// Allocates a shared control block of either family for generated code, which
+/// initializes it.
+///
+/// # Safety
+///
+/// `current_frame` must be null or a valid generated frame chain. The returned
+/// address must be released exactly once, by `dr_v1_shared_free` or by the
+/// runtime release of the last reference to an initialized block.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_shared_allocate(
+    current_frame: *const DrStackFrameV3,
+    byte_length: usize,
+) -> *mut u8 {
+    let control = allocate(byte_length);
+    if control.is_null() {
+        panic_catalogued(current_frame, b"P1502");
+    }
+    control
+}
+
+/// Frees a shared control block without inspecting it.
+///
+/// # Safety
+///
+/// `control` must be a live block that no handle refers to, and must not be
+/// used afterward.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v1_shared_free(control: *mut u8) {
+    deallocate(control);
+}
+
 /// Creates the first strong reference for an already-constructed class payload.
 ///
 /// # Safety
@@ -1681,16 +1778,14 @@ pub unsafe extern "C" fn dr_v3_shared_create(
     payload_descriptor: *mut u8,
     drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrSharedControlV1 {
-    let control = allocate(mem::size_of::<DrSharedControlV1>()).cast::<DrSharedControlV1>();
-    if control.is_null() {
-        panic_catalogued(current_frame, b"P1502");
-    }
+    let control = dr_v1_shared_allocate(current_frame, mem::size_of::<DrSharedControlV1>())
+        .cast::<DrSharedControlV1>();
     control.write(DrSharedControlV1 {
         strong_references: 1,
         weak_references: 0,
         payload,
         payload_descriptor,
-        drop_payload,
+        drop_payload: Some(drop_payload),
     });
     control
 }
@@ -1731,11 +1826,12 @@ pub unsafe extern "C" fn dr_v2_shared_release(
     if (*control).strong_references != 0 {
         return;
     }
-    // Destroying the payload can release the last weak reference. The payload
+    // Destroying the payload can release the last weak reference. The drop
     // stays recorded until then, which keeps the control block alive.
-    ((*control).drop_payload)(current_frame, (*control).payload);
-    (*control).payload = ptr::null_mut();
-    (*control).payload_descriptor = ptr::null_mut();
+    if let Some(drop_payload) = (*control).drop_payload {
+        drop_payload(current_frame, DrSharedControlV1::payload(control));
+    }
+    (*control).drop_payload = None;
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1769,9 +1865,9 @@ pub unsafe extern "C" fn dr_v1_shared_release_weak(control: *mut DrSharedControl
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    // A payload still recorded has an owner, or its release is under way and
+    // A drop still recorded has an owner, or its release is under way and
     // frees the control block.
-    if (*control).weak_references == 0 && (*control).payload.is_null() {
+    if (*control).weak_references == 0 && (*control).drop_payload.is_none() {
         deallocate(control.cast());
     }
 }
@@ -1801,8 +1897,8 @@ pub unsafe extern "C" fn dr_v2_shared_acquire(
 pub unsafe extern "C" fn dr_v1_shared_payload(control: *const DrSharedControlV1) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).strong_references != 0);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrSharedControlV1::payload(control)
 }
 
 /// Returns the optional dynamic-class descriptor stored with a shared payload.
@@ -1848,11 +1944,8 @@ pub unsafe extern "C" fn dr_v3_writable_shared_create(
     payload_descriptor: *mut u8,
     drop_payload: unsafe extern "C" fn(*const DrStackFrameV3, *mut u8),
 ) -> *mut DrWritableSharedControlV1 {
-    let control =
-        allocate(mem::size_of::<DrWritableSharedControlV1>()).cast::<DrWritableSharedControlV1>();
-    if control.is_null() {
-        panic_catalogued(current_frame, b"P1502");
-    }
+    let control = dr_v1_shared_allocate(current_frame, mem::size_of::<DrWritableSharedControlV1>())
+        .cast::<DrWritableSharedControlV1>();
     control.write(DrWritableSharedControlV1 {
         strong_references: 1,
         weak_references: 0,
@@ -1860,7 +1953,7 @@ pub unsafe extern "C" fn dr_v3_writable_shared_create(
         writable_access_active: false,
         payload,
         payload_descriptor,
-        drop_payload,
+        drop_payload: Some(drop_payload),
     });
     control
 }
@@ -1902,11 +1995,12 @@ pub unsafe extern "C" fn dr_v2_writable_shared_release(
     }
     debug_assert_eq!((*control).readonly_accesses, 0);
     debug_assert!(!(*control).writable_access_active);
-    // Destroying the payload can release the last weak reference. The payload
+    // Destroying the payload can release the last weak reference. The drop
     // stays recorded until then, which keeps the control block alive.
-    ((*control).drop_payload)(current_frame, (*control).payload);
-    (*control).payload = ptr::null_mut();
-    (*control).payload_descriptor = ptr::null_mut();
+    if let Some(drop_payload) = (*control).drop_payload {
+        drop_payload(current_frame, DrWritableSharedControlV1::payload(control));
+    }
+    (*control).drop_payload = None;
     if (*control).weak_references == 0 {
         deallocate(control.cast());
     }
@@ -1941,9 +2035,9 @@ pub unsafe extern "C" fn dr_v1_writable_shared_release_weak(
     debug_assert!(!control.is_null());
     debug_assert!((*control).weak_references != 0);
     (*control).weak_references -= 1;
-    // A payload still recorded has an owner, or its release is under way and
+    // A drop still recorded has an owner, or its release is under way and
     // frees the control block.
-    if (*control).weak_references == 0 && (*control).payload.is_null() {
+    if (*control).weak_references == 0 && (*control).drop_payload.is_none() {
         deallocate(control.cast());
     }
 }
@@ -2064,8 +2158,8 @@ pub unsafe extern "C" fn dr_v1_writable_shared_readonly_payload(
 ) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).readonly_accesses != 0);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrWritableSharedControlV1::payload(control)
 }
 
 /// Returns the payload behind a live writable access object.
@@ -2079,8 +2173,8 @@ pub unsafe extern "C" fn dr_v1_writable_shared_writable_payload(
 ) -> *mut u8 {
     debug_assert!(!control.is_null());
     debug_assert!((*control).writable_access_active);
-    debug_assert!(!(*control).payload.is_null());
-    (*control).payload
+    debug_assert!((*control).drop_payload.is_some());
+    DrWritableSharedControlV1::payload(control)
 }
 
 /// Returns the optional dynamic-class descriptor stored with a writable shared
@@ -4702,6 +4796,16 @@ unsafe fn allocate(byte_length: usize) -> *mut u8 {
     }
     malloc(byte_length).cast::<u8>()
 }
+/// Resizes a block, keeping its bytes up to the smaller size. A null block is
+/// a new allocation. On failure the result is null and the block is unchanged.
+#[cfg(unix)]
+unsafe fn reallocate(memory: *mut u8, byte_length: usize) -> *mut u8 {
+    #[cfg(test)]
+    if record_runtime_allocation() {
+        return ptr::null_mut();
+    }
+    realloc(memory.cast::<c_void>(), byte_length).cast::<u8>()
+}
 #[cfg(unix)]
 unsafe fn deallocate(memory: *mut u8) {
     free(memory.cast::<c_void>());
@@ -4715,6 +4819,19 @@ unsafe fn allocate(byte_length: usize) -> *mut u8 {
     }
     HeapAlloc(GetProcessHeap(), 0, byte_length).cast::<u8>()
 }
+/// Resizes a block, keeping its bytes up to the smaller size. A null block is
+/// a new allocation. On failure the result is null and the block is unchanged.
+#[cfg(windows)]
+unsafe fn reallocate(memory: *mut u8, byte_length: usize) -> *mut u8 {
+    if memory.is_null() {
+        return allocate(byte_length);
+    }
+    #[cfg(test)]
+    if record_runtime_allocation() {
+        return ptr::null_mut();
+    }
+    HeapReAlloc(GetProcessHeap(), 0, memory.cast::<c_void>(), byte_length).cast::<u8>()
+}
 #[cfg(windows)]
 unsafe fn deallocate(memory: *mut u8) {
     let _ = HeapFree(GetProcessHeap(), 0, memory.cast::<c_void>());
@@ -4725,6 +4842,10 @@ unsafe fn allocate(_byte_length: usize) -> *mut u8 {
     #[cfg(test)]
     let _ = record_runtime_allocation();
     ptr::null_mut()
+}
+#[cfg(not(any(unix, windows)))]
+unsafe fn reallocate(_memory: *mut u8, byte_length: usize) -> *mut u8 {
+    allocate(byte_length)
 }
 #[cfg(not(any(unix, windows)))]
 unsafe fn deallocate(_memory: *mut u8) {}
@@ -4782,6 +4903,7 @@ extern "C" {
     fn getenv(name: *const u8) -> *const u8;
     fn _exit(status: i32) -> !;
     fn malloc(byte_length: usize) -> *mut c_void;
+    fn realloc(memory: *mut c_void, byte_length: usize) -> *mut c_void;
     fn free(memory: *mut c_void);
 }
 
@@ -4996,7 +5118,8 @@ pub unsafe extern "C" fn memset(destination: *mut c_void, value: i32, count: usi
 
 #[cfg(windows)]
 use win32::{
-    ExitProcess, GetCurrentProcess, GetProcessHeap, HeapAlloc, HeapFree, TerminateProcess,
+    ExitProcess, GetCurrentProcess, GetProcessHeap, HeapAlloc, HeapFree, HeapReAlloc,
+    TerminateProcess,
 };
 
 #[cfg(all(not(test), panic = "abort"))]
@@ -5284,7 +5407,7 @@ mod tests {
             dr_v2_shared_release(ptr::null(), control);
             assert_eq!(shared_payload_drops(), 1);
             assert_eq!((*control).strong_references, 0);
-            assert!((*control).payload.is_null());
+            assert!((*control).drop_payload.is_none());
             assert!(dr_v2_shared_acquire(ptr::null(), control).is_null());
 
             dr_v1_shared_release_weak(control);
@@ -5482,7 +5605,7 @@ mod tests {
 
             assert_eq!(shared_payload_drops(), 1);
             assert_eq!((*control).strong_references, 0);
-            assert!((*control).payload.is_null());
+            assert!((*control).drop_payload.is_none());
             assert!(dr_v2_writable_shared_acquire(ptr::null(), control).is_null());
 
             dr_v1_writable_shared_release_weak(control);
