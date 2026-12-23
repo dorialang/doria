@@ -98,6 +98,7 @@ examples/native/main_line_count.doria
 examples/native/main_minimum_string_runtime.doria
 examples/native/main_string_operands.doria
 examples/native/main_string_operand_replacement.doria
+examples/native/main_collection_direct_paths.doria
 examples/native/main_multiply_overflow_panic.doria
 examples/native/main_mutual_recursion_42.doria
 examples/native/main_missing_file_panic.doria

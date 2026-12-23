@@ -86,6 +86,11 @@ pub const DR_COLLECTION_VALUE_WIDTH_OFFSET: usize = mem::offset_of!(DrCollection
 pub const DR_COLLECTION_KIND_OFFSET: usize = mem::offset_of!(DrCollectionV1, kind);
 pub const DR_COLLECTION_HEAD_OFFSET: usize = mem::offset_of!(DrCollectionV1, head);
 pub const DR_COLLECTION_INDEX_OFFSET: usize = mem::offset_of!(DrCollectionV1, index);
+pub const DR_COLLECTION_VALUE_NULLABLE_OFFSET: usize =
+    mem::offset_of!(DrCollectionV1, value_nullable);
+pub const DR_COLLECTION_INDEX_SLOTS_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_slots);
+pub const DR_COLLECTION_INDEX_KIND_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_kind);
+pub const DR_COLLECTION_INDEX_KEYED_OFFSET: usize = mem::offset_of!(DrCollectionV1, index_keyed);
 pub const DR_COLLECTION_VALUE_SIZE_OFFSET: usize = mem::offset_of!(DrCollectionV1, value_size);
 pub const DR_COLLECTION_VALUE_STRIDE_OFFSET: usize = mem::offset_of!(DrCollectionV1, value_stride);
 pub const DR_COLLECTION_VALUE_ALIGNMENT_OFFSET: usize =
@@ -1674,6 +1679,9 @@ pub unsafe fn set_at_nullable(
 }
 
 const INDEX_EMPTY: usize = usize::MAX;
+
+pub const DR_COLLECTION_HASH_SHIFT: u32 = 33;
+pub const DR_COLLECTION_HASH_FACTOR: u64 = 0xff51_afd7_ed55_8ccd;
 const INDEX_MIN_SLOTS: usize = 16;
 
 /// Hashes a key or value word the same way `keys_equal` compares one.
@@ -1715,22 +1723,49 @@ unsafe fn hash_string(string: *const DrStringV1) -> usize {
     }
     let length = (*string).byte_length;
     let bytes = core::slice::from_raw_parts(crate::string_bytes(string), length);
-    let mut hash = 1469598103934665603u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(1099511628211);
+    let mut hash = length as u64;
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        hash = fold_multiply(hash ^ u64::from_le_bytes(*word));
+    }
+    // The rest is one more word. A long text repeats a few earlier bytes.
+    if !rest.is_empty() {
+        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+        let half = |at: usize| {
+            u64::from(u32::from_le_bytes(
+                bytes[at..at + 4].try_into().unwrap_or([0; 4]),
+            ))
+        };
+        let last = if length >= 8 {
+            word(length - 8)
+        } else if length >= 4 {
+            half(0) | half(length - 4) << 32
+        } else {
+            u64::from(bytes[0])
+                | u64::from(bytes[length / 2]) << 8
+                | u64::from(bytes[length - 1]) << 16
+        };
+        hash = fold_multiply(hash ^ last);
     }
     mix_bits(hash)
+}
+
+/// Spreads every bit of a word over the whole result.
+fn fold_multiply(value: u64) -> u64 {
+    let product = u128::from(value ^ 0x9e37_79b9_7f4a_7c15) * u128::from(DR_COLLECTION_HASH_FACTOR);
+    product as u64 ^ (product >> 64) as u64
 }
 
 /// One multiply, which is the same finalizer the C peer uses. The full
 /// two-multiply murmur mix scatters marginally better but the second multiply
 /// sits on the critical path of every lookup, and the probe lengths measured
 /// with this one do not justify it.
+///
+/// Compiled programs hash the words they look up in the same way.
 fn mix_bits(mut value: u64) -> usize {
-    value ^= value >> 33;
-    value = value.wrapping_mul(0xff51afd7ed558ccd);
-    value ^= value >> 33;
+    value ^= value >> DR_COLLECTION_HASH_SHIFT;
+    value = value.wrapping_mul(DR_COLLECTION_HASH_FACTOR);
+    value ^= value >> DR_COLLECTION_HASH_SHIFT;
     value as usize
 }
 
@@ -1896,6 +1931,35 @@ unsafe fn index_position(
         };
         if matched {
             return Some(position);
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+/// The position of a string among the keys, or the values, of a collection
+/// that keeps insertion order. `usize::MAX` means that it is not there.
+pub unsafe fn string_position(
+    collection: *mut DrCollectionV1,
+    string: *const DrStringV1,
+    keyed: bool,
+) -> usize {
+    if !index_ready(collection, COMPARE_STRING, keyed) {
+        return (0..(*collection).length)
+            .find(|position| {
+                let word = indexed_word(collection, *position, keyed);
+                crate::string_equal(word as *const DrStringV1, string)
+            })
+            .unwrap_or(INDEX_EMPTY);
+    }
+    let table: *const u64 = (*collection).index;
+    let mask = (*collection).index_slots - 1;
+    let mut slot = hash_string(string) & mask;
+    loop {
+        let position = index_slot_position(table, slot);
+        if position == INDEX_EMPTY
+            || crate::string_equal(index_slot_word(table, slot) as *const DrStringV1, string)
+        {
+            return position;
         }
         slot = (slot + 1) & mask;
     }

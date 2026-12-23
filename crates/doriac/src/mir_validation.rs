@@ -9,6 +9,7 @@ use crate::mir;
 use crate::numeric::{FloatType, IntegerType};
 use crate::Span;
 
+mod borrowed_strings;
 mod borrowed_views;
 mod byte_regions;
 mod call_origins;

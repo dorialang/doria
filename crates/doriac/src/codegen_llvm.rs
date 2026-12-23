@@ -90,6 +90,7 @@ use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
 
 mod c_entry;
+mod collection_access;
 mod companion;
 mod process;
 mod readiness_set;
@@ -1550,6 +1551,7 @@ fn define_function<'ctx>(
         closure_bound_fields: HashMap::default(),
         stack_collection_iterators: HashMap::default(),
         stack_classes: HashMap::default(),
+        borrowed_strings: HashSet::default(),
         region_views: HashMap::default(),
         borrow_home_addresses,
         evaluated_borrow_homes: HashMap::default(),
@@ -1577,6 +1579,9 @@ fn define_function<'ctx>(
         }
     }
     lowerer.retain_string_parameters()?;
+    lowerer
+        .borrowed_strings
+        .clone_from(&optimization.borrowed_strings);
     for local in &function.locals {
         if let Some(class) = optimization.stack_classes.get(&local.id) {
             let layout = &program.classes[class.0].layout;
@@ -1667,6 +1672,7 @@ fn define_class_drop_functions<'ctx>(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -1744,6 +1750,7 @@ fn define_collection_drop_functions<'ctx>(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -1810,6 +1817,7 @@ fn define_closure_drop_functions<'ctx>(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -2351,6 +2359,7 @@ struct FunctionLowerer<'ctx, 'program> {
     closure_bound_fields: HashMap<mir::LocalId, BoundClosureField<'ctx>>,
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, PointerValue<'ctx>)>,
     stack_classes: HashMap<mir::LocalId, PointerValue<'ctx>>,
+    borrowed_strings: HashSet<mir::LocalId>,
     borrow_home_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
     evaluated_borrow_homes: HashMap<BasicValueEnum<'ctx>, BorrowHome<'ctx>>,
     writable_parameter_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -6163,9 +6172,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Statement::AssignLocal { target, value } => {
                 let local = local_in(self.function, *target)?;
                 let slot = local_slot(&self.local_slots, *target)?;
+                let borrows_string = self.borrowed_strings.contains(target);
                 let evaluated = match (value, self.stack_classes.get(target).copied()) {
                     (mir::Rvalue::Class(expression), Some(storage)) => {
                         self.lower_class_expression_with_storage(expression, Some(storage))?
+                    }
+                    (mir::Rvalue::String(expression), _) if borrows_string => {
+                        self.load_stored_string(expression)?.into()
                     }
                     _ => self.lower_rvalue(value)?,
                 };
@@ -6219,6 +6232,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .transpose()?;
                 let old: Option<(PointerValue<'ctx>, Option<crate::class_layout::ClassId>)> =
                     match local.ty {
+                        mir::Type::String if borrows_string => None,
                         mir::Type::String => Some((
                             build(self.builder.build_load(
                                 self.context.ptr_type(AddressSpace::default()),
@@ -6776,8 +6790,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     self.drop_class_carrier_checked(value, class)?;
                 }
             }
-            mir::Statement::DropString { local }
-                if self.writable_parameter_addresses.contains_key(local) => {}
+            mir::Statement::DropString { local } if !self.owns_string_local(*local) => {}
             mir::Statement::DropString { local } => {
                 let slot = local_slot(&self.local_slots, *local)?;
                 let ty = local_in(self.function, *local)?.ty;
@@ -14989,7 +15002,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             (false, Some(key)) => key,
             _ => mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64)),
         };
-        let index_value = self.lower_rvalue(index)?;
+        let (index_value, owned_index) = self.lower_lookup_value(index)?;
         self.set_active_panic_site(index_span)?;
         if !remove
             && (definition.value.has_move_ownership()
@@ -14997,18 +15010,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 || stage26_collection_kind(definition.kind).is_some())
         {
             let key = self.value_to_collection_word(index_value, index_type)?;
-            let address = self.collection_borrow_slot(
+            let address = self.borrowed_word_slot(
                 collection_value,
-                key,
-                index_type,
+                &definition,
+                (key, index_type),
                 mir::NullableCollectionAccess::Index,
                 positional,
             )?;
             let value =
                 self.load_borrowed_collection_slot(address, definition.value, definition.value)?;
-            if index_type == mir::Type::String {
-                self.release_string(index_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_index)?;
             return Ok(value);
         }
         if remove {
@@ -15280,8 +15291,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         offset: &mir::Rvalue,
         expected: mir::Type,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
         let local = local_in(self.function, collection)?;
         let mir::Type::Collection(collection_type) = local.ty else {
             return Err(malformed_mir(
@@ -15294,19 +15303,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let collection = self.collection_pointer(collection)?;
         let offset = self.lower_rvalue(offset)?;
         self.set_active_panic_site(index_span)?;
-        let word = self
-            .call_runtime(
-                COLLECTION_KEY_AT,
-                &[pointer.into(), pointer.into(), usize_type.into()],
-                Some(self.context.i64_type().into()),
-                &[
-                    self.current_frame.into(),
-                    collection.into(),
-                    offset.into_int_value().into(),
-                ],
-            )?
-            .ok_or_else(|| backend_failure("collection key read produced no result"))?
-            .into_int_value();
+        let word = self.collection_key_word(collection, offset.into_int_value())?;
         self.collection_word_to_value(word, expected)
     }
 
@@ -15347,19 +15344,22 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .access_key_type(access)
             .ok_or_else(|| malformed_mir("dictionary access has no key type"))?;
         let collection = self.collection_pointer(collection)?;
-        let key_value = self.lower_rvalue(key)?;
+        let (key_value, owned_key) = self.lower_lookup_value(key)?;
         self.set_active_panic_site(index_span)?;
         let key_word = self.value_to_collection_word(key_value, key_type)?;
         if !access.removes_element()
             && (expected.has_move_ownership() || access == mir::NullableCollectionAccess::Index)
         {
-            let address =
-                self.collection_borrow_slot(collection, key_word, key_type, access, false)?;
+            let address = self.borrowed_word_slot(
+                collection,
+                &definition,
+                (key_word, key_type),
+                access,
+                false,
+            )?;
             let value =
                 self.load_borrowed_collection_slot(address, definition.value, definition.value)?;
-            if key_type == mir::Type::String {
-                self.release_string(key_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_key)?;
             if matches!(
                 definition.value,
                 mir::Type::NullableScalar(_) | mir::Type::NullableString
@@ -15450,9 +15450,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 "dictionary.index.missing",
             ))?;
             self.lower_panic_if_code_at_active_site(missing, "P1312")?;
-            if key_type == mir::Type::String {
-                self.release_string(key_value.into_pointer_value())?;
-            }
+            self.release_string_operand(owned_key)?;
             let present = build(self.builder.build_load(
                 self.context.i8_type(),
                 present,
@@ -15466,57 +15464,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             ))?;
             return Ok((present, self.collection_word_to_value(word, expected)?));
         }
-        let access_value =
-            self.context.i8_type().const_int(
-                u64::from(nullable_collection_access_code(access).ok_or_else(|| {
-                    malformed_mir("nullable index must use the direct index path")
-                })?),
-                false,
-            );
-        let word = self
-            .call_runtime(
-                COLLECTION_NULLABLE_ACCESS,
-                &[
-                    pointer.into(),
-                    self.context.i64_type().into(),
-                    self.context.i8_type().into(),
-                    self.context.i8_type().into(),
-                    pointer.into(),
-                    pointer.into(),
-                ],
-                Some(self.context.i64_type().into()),
-                &[
-                    collection.into(),
-                    key_word.into(),
-                    self.collection_compare_kind(key_type)?.into(),
-                    access_value.into(),
-                    found.into(),
-                    removed_key.into(),
-                ],
-            )?
-            .ok_or_else(|| backend_failure("nullable collection access produced no result"))?
+        let (found, word) = self.nullable_word_access(
+            collection,
+            &definition,
+            (key_word, key_type),
+            access,
+            removed_key,
+        )?;
+        self.release_string_operand(owned_key)?;
+        if key_type == mir::Type::String && access == mir::NullableCollectionAccess::Remove {
+            let removed_key = build(self.builder.build_load(
+                self.context.i64_type(),
+                removed_key,
+                "dictionary.removed.key.value",
+            ))?
             .into_int_value();
-        if key_type == mir::Type::String {
-            self.release_string(key_value.into_pointer_value())?;
-            if access == mir::NullableCollectionAccess::Remove {
-                let removed_key = build(self.builder.build_load(
-                    self.context.i64_type(),
-                    removed_key,
-                    "dictionary.removed.key.value",
-                ))?
-                .into_int_value();
-                self.release_string(
-                    self.collection_word_to_value(removed_key, mir::Type::String)?
-                        .into_pointer_value(),
-                )?;
-            }
+            self.release_string(
+                self.collection_word_to_value(removed_key, mir::Type::String)?
+                    .into_pointer_value(),
+            )?;
         }
-        let found = build(self.builder.build_load(
-            self.context.i8_type(),
-            found,
-            "dictionary.get.found.value",
-        ))?
-        .into_int_value();
         let present = build(self.builder.build_int_z_extend(
             found,
             self.context.ptr_sized_int_type(self.target_data, None),
@@ -15765,20 +15732,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     ],
                 )?;
             } else {
-                let name = if op == mir::CollectionMutationOp::PushFront {
-                    COLLECTION_PUSH_FRONT_NULLABLE
-                } else {
-                    COLLECTION_PUSH_NULLABLE
-                };
-                let _ = self.call_runtime(
-                    name,
-                    &[
-                        pointer.into(),
-                        self.context.i8_type().into(),
-                        self.context.i64_type().into(),
-                    ],
-                    None,
-                    &[collection_value.into(), present.into(), word.into()],
+                self.append_word_element(
+                    collection_value,
+                    &definition,
+                    op == mir::CollectionMutationOp::PushFront,
+                    Some(present),
+                    word,
                 )?;
             }
             return Ok(());
@@ -15864,19 +15823,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("set insertion produced no result"))?
                 .into_int_value();
             self.drop_value_unless(inserted, value, definition.value)?;
-        } else if op == mir::CollectionMutationOp::PushFront {
-            let _ = self.call_runtime(
-                COLLECTION_PUSH_FRONT,
-                &[pointer.into(), self.context.i64_type().into()],
-                None,
-                &[collection_value.into(), word.into()],
-            )?;
         } else {
-            let _ = self.call_runtime(
-                COLLECTION_PUSH,
-                &[pointer.into(), self.context.i64_type().into()],
+            self.append_word_element(
+                collection_value,
+                &definition,
+                op == mir::CollectionMutationOp::PushFront,
                 None,
-                &[collection_value.into(), word.into()],
+                word,
             )?;
         }
         Ok(())
@@ -22016,9 +21969,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    /// Whether the frame holds a reference for this string local, which its
+    /// drops and the end of the function give up.
+    fn owns_string_local(&self, local: mir::LocalId) -> bool {
+        !self.writable_parameter_addresses.contains_key(&local)
+            && !self.borrowed_strings.contains(&local)
+    }
+
     fn cleanup_string_locals(&self) -> Result<(), BackendError> {
         for local in &self.function.locals {
-            if self.writable_parameter_addresses.contains_key(&local.id) {
+            if !self.owns_string_local(local.id) {
                 continue;
             }
             if matches!(local.ty, mir::Type::String | mir::Type::NullableString) {
@@ -22538,6 +22498,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.lower_property_address(*object, *property)?,
                 "string.property",
             ),
+            mir::StringExpression::CollectionIndex {
+                index_span,
+                positional,
+                collection,
+                index,
+                remove: false,
+            } => {
+                return Ok(self
+                    .lower_collection_index(*index_span, *collection, index, false, *positional)?
+                    .into_pointer_value());
+            }
             _ => return Err(malformed_mir("string operand has no place")),
         };
         Ok(build(self.builder.build_load(pointer, address, name))?.into_pointer_value())
@@ -22560,6 +22531,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. }
         );
         Ok((value, owned.then_some(value)))
+    }
+
+    /// Lowers a value that a lookup only compares, and the string that has to
+    /// be released after it.
+    fn lower_lookup_value(
+        &mut self,
+        value: &mir::Rvalue,
+    ) -> Result<(BasicValueEnum<'ctx>, Option<PointerValue<'ctx>>), BackendError> {
+        if let mir::Rvalue::String(value) = value {
+            let (value, owned) = self.lower_string_operand(value, true)?;
+            return Ok((value.into(), owned));
+        }
+        Ok((self.lower_rvalue(value)?, None))
     }
 
     fn lower_string_expression(
@@ -26488,13 +26472,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     return Ok(());
                 }
                 let mixed_ownership = value.mixed_ownership();
+                // Adding keeps the value and removing drops the stored one.
+                let only_reads = !matches!(
+                    op,
+                    mir::CollectionMembershipOp::Add | mir::CollectionMembershipOp::Remove
+                );
+                let mut looked_up_string = None;
                 let (needle_present, needle, needle_type) =
                     if nullable_payload_type(stored_needle_type).is_some() {
                         self.lower_nullable_collection_parts(value, stored_needle_type)?
                     } else {
+                        let needle = if only_reads {
+                            let (needle, owned) = self.lower_lookup_value(value)?;
+                            looked_up_string =
+                                matches!(&**value, mir::Rvalue::String(_)).then_some(owned);
+                            needle
+                        } else {
+                            self.lower_rvalue(value)?
+                        };
                         (
                             self.context.i8_type().const_int(1, false),
-                            self.lower_rvalue(value)?,
+                            needle,
                             stored_needle_type,
                         )
                     };
@@ -26536,17 +26534,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                                 ],
                             )
                         };
-                        let found = self
-                            .call_runtime(
-                                name,
-                                &parameter_types,
-                                Some(self.context.i8_type().into()),
-                                &arguments,
-                            )?
-                            .ok_or_else(|| {
-                                backend_failure("collection membership produced no result")
-                            })?
-                            .into_int_value();
+                        let byte = self.context.i8_type();
+                        let found = self.collection_contains_word(
+                            collection_value,
+                            &definition,
+                            name == COLLECTION_KEYED_HAS,
+                            (needle_word, needle_type),
+                            |lowerer| {
+                                Ok(lowerer
+                                    .call_runtime(
+                                        name,
+                                        &parameter_types,
+                                        Some(byte.into()),
+                                        &arguments,
+                                    )?
+                                    .ok_or_else(|| {
+                                        backend_failure("collection membership produced no result")
+                                    })?
+                                    .into_int_value())
+                            },
+                        )?;
                         if matches!(
                             stored_needle_type,
                             mir::Type::Mixed | mir::Type::NullableMixed
@@ -26555,6 +26562,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                                 needle.into_pointer_value(),
                                 mixed_ownership,
                             )?;
+                        } else if let Some(owned) = looked_up_string {
+                            self.release_string_operand(owned)?;
                         } else {
                             self.drop_stored_value(needle, stored_needle_type)?;
                         }
@@ -28365,6 +28374,22 @@ mod tests {
                 doria_rt::DR_COLLECTION_INDEX_OFFSET,
             ),
             (
+                crate::native_abi::COLLECTION_VALUE_NULLABLE_FIELD,
+                doria_rt::DR_COLLECTION_VALUE_NULLABLE_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_SLOTS_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_SLOTS_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_KIND_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_KIND_OFFSET,
+            ),
+            (
+                crate::native_abi::COLLECTION_INDEX_KEYED_FIELD,
+                doria_rt::DR_COLLECTION_INDEX_KEYED_OFFSET,
+            ),
+            (
                 crate::native_abi::COLLECTION_VALUE_SIZE_FIELD,
                 doria_rt::DR_COLLECTION_VALUE_SIZE_OFFSET,
             ),
@@ -28393,6 +28418,14 @@ mod tests {
         assert_eq!(
             target_data.get_abi_alignment(&header),
             doria_rt::DR_COLLECTION_ALIGN as u32
+        );
+        assert_eq!(
+            crate::native_abi::COLLECTION_HASH_SHIFT,
+            doria_rt::DR_COLLECTION_HASH_SHIFT
+        );
+        assert_eq!(
+            crate::native_abi::COLLECTION_HASH_FACTOR,
+            doria_rt::DR_COLLECTION_HASH_FACTOR
         );
     }
 }

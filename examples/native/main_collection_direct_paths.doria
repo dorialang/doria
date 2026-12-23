@@ -1,0 +1,208 @@
+class Item
+{
+    static writable int $gone = 0;
+
+    function __construct(int $id) {}
+
+    function __destruct()
+    {
+        Item::gone += $this->id;
+    }
+}
+
+class Names
+{
+    static writable string $kept = "";
+}
+
+function name(int $value): string
+{
+    return "name number {$value}";
+}
+
+// Replaces the text that the caller may still be naming.
+function change(int $value): string
+{
+    Names::kept = name($value);
+    return name($value + 50);
+}
+
+function joined(string $first, string $second, string $third): string
+{
+    return "{$first}, {$second}, {$third}";
+}
+
+function names(): List<string>
+{
+    return [name(1), name(2)];
+}
+
+function show(?int $value): string
+{
+    if ($value == null) {
+        return "null";
+    }
+    return "{$value}";
+}
+
+// A deque wraps around its storage from both ends and grows while wrapped.
+function deques(): void
+{
+    writable Deque<?int> $values = Deque::from([]);
+    for (let writable $round = 0; $round < 3; $round++) {
+        for (let writable $index = 0; $index < 5; $index++) {
+            $values->pushBack($index);
+            $values->pushFront(null);
+            $values->pushFront(-$index);
+            let $front = $values->popFront();
+            let $back = $values->popBack();
+            echo "{show($front)},{show($back)},{$values->count} ";
+        }
+    }
+    echo "\n";
+    while (!$values->isEmpty) {
+        let $front = $values->popFront();
+        echo "{show($front)} ";
+    }
+    let $none = $values->popBack();
+    echo "{show($none)} {show($values->peekFront)} {show($values->peekBack)}\n";
+}
+
+// Elements of one, two, four and eight bytes, and ones that can be null.
+function widths(): void
+{
+    writable List<uint8> $bytes = [];
+    writable List<int16> $shorts = [];
+    writable List<bool> $flags = [];
+    writable List<float> $halves = [];
+    writable float $half = 0.0;
+    writable List<?string> $texts = [];
+    for (let writable $index = 0; $index < 9; $index++) {
+        $bytes->add(UInt8::from(247 + $index));
+        $shorts->add(Int16::from(-32768 + $index));
+        $flags->add($index % 2 == 0);
+        $halves->add($half);
+        $half += 0.5;
+        $texts->add($index % 2 == 0 ? null : name($index));
+    }
+    let $byte = $bytes->pop();
+    let $flag = $flags->pop();
+    let $text = $texts->pop();
+    let $next = $texts->pop();
+    echo $byte ?? UInt8::from(0);
+    echo $flag ?? false;
+    echo ($text ?? "null") . " " . ($next ?? "null") . "\n";
+    echo "{$bytes[0]} {$bytes[7]} {$shorts[0]} {$shorts[8]} {$flags[1]} {$halves[7]}\n";
+    echo "{$bytes->count} {$bytes->get(8) ?? UInt8::from(1)} {$shorts->last ?? Int16::from(0)} ";
+    echo "{$texts->get(1) ?? "null"} {$texts->first ?? "null"} {$texts->last ?? "null"}\n";
+}
+
+// Asking whether a list contains a value builds an index. Every change after
+// that has to keep the answers right.
+function indexed(): void
+{
+    writable List<int> $values = [3, 1, 3];
+    for (let writable $index = 0; $index < 12; $index++) {
+        $values->add($index * 7);
+        let $before = $values->contains($index * 7);
+        let $last = $values->pop();
+        let $after = $values->contains($index * 7);
+        $values->add($index);
+        echo "{$before}{$after}{show($last)} ";
+    }
+    echo "{$values->count} {show($values->first)} {show($values->last)}\n";
+
+    writable Set<int8> $small = Set::from([]);
+    for (let writable $index = -4; $index < 4; $index++) {
+        $small->add(Int8::from($index));
+    }
+    $small->remove(Int8::from(-4));
+    echo "{$small->contains(Int8::from(-4))} {$small->contains(Int8::from(-3))} ";
+    echo "{$small->contains(Int8::from(3))} {$small->contains(Int8::from(4))}\n";
+}
+
+function dictionaries(): void
+{
+    writable Dictionary<int, ?string> $texts = [];
+    writable Dictionary<string, int> $ages = [];
+    for (let writable $index = 0; $index < 40; $index++) {
+        $texts->set($index * $index, $index % 3 == 0 ? null : name($index));
+        $ages->set(name($index), $index);
+        $ages->set(String::repeat("é", $index), -$index);
+    }
+    let $removed = $ages->remove(name(7));
+    let $total = $ages[name(39)] + $ages[String::repeat("é", 17)];
+    echo "{show($removed)} {show($ages->get(name(7)))} {show($ages->get(name(8)))} {$total}\n";
+    echo "{$texts->get(16) ?? "none"} {$texts->get(9) ?? "none"} {$texts->get(10) ?? "none"} ";
+    echo "{$texts->containsKey(9)} {$texts->containsKey(10)}\n";
+}
+
+// Searching the values and searching the keys need different indexes.
+function searches(): void
+{
+    writable Dictionary<int, int> $squares = [];
+    for (let writable $index = 0; $index < 20; $index++) {
+        $squares->set($index, $index * $index);
+    }
+    foreach ([4, 25, 361] as int $value) {
+        echo "{$squares->containsValue($value)} {$squares->containsKey($value)} ";
+        echo "{$squares->containsValue($value)} {$squares->get($value) ?? -1} ";
+    }
+    echo "\n";
+}
+
+// Temporaries that name an element, and the ones that have to hold it.
+function elements(): void
+{
+    writable List<string> $lines = names();
+    for (let writable $index = 0; $index < 3; $index++) {
+        if (String::contains($lines[$index % 2], $lines[($index + 1) % 2])) {
+            echo "in ";
+        } else {
+            echo "out ";
+        }
+        let $changed = $lines[($index + 1) % 2] . "!";
+        $lines[$index % 2] = $changed;
+    }
+    echo $lines[0] . "|" . $lines[1] . "\n";
+    echo names()[1] . String::replace(names()[0], names()[0], names()[1]) . "\n";
+
+    Names::kept = name(1);
+    echo joined(Names::kept, change(2), Names::kept) . "\n";
+    if (String::contains(Names::kept, change(3))) {
+        echo "yes ";
+    }
+    echo String::replace(Names::kept, "name", change(4)) . "\n";
+
+    writable Dictionary<string, string> $next = ["a" => "b", "b" => "c", "c" => "a"];
+    writable string $at = "a";
+    for (let writable $index = 0; $index < 4; $index++) {
+        $at = $next[$at];
+    }
+    echo "{$at} {$next[$next[$next["a"]]]}\n";
+}
+
+function items(): void
+{
+    writable List<Item> $items = [];
+    for (let writable $index = 1; $index <= 6; $index++) {
+        $items->add(new Item($index));
+    }
+    {
+        let $last = $items->pop();
+        echo $last?->id ?? 0;
+    }
+    echo " {Item::gone} {$items->last?->id ?? 0} {$items[2]->id}\n";
+}
+
+function main(): void
+{
+    deques();
+    widths();
+    indexed();
+    dictionaries();
+    searches();
+    elements();
+    items();
+    echo "{Item::gone}\n";
+}

@@ -1,6 +1,6 @@
 //! Which string operands a backend may read where they are stored.
 //!
-//! A string that a local, property or static holds is kept alive by that
+//! A string that a local, property, static or collection holds is kept alive by that
 //! place, so an operation that only reads it needs no reference of its own,
 //! as long as nothing replaces the string before the operation ends. Runtime
 //! operations never do. The operands evaluated in between could.
@@ -16,6 +16,7 @@ impl StringExpression {
                 | Self::NullableLocalAssumeNonNull(_)
                 | Self::Property { .. }
                 | Self::Static(_)
+                | Self::CollectionIndex { remove: false, .. }
         )
     }
 
@@ -25,6 +26,8 @@ impl StringExpression {
             Self::Literal(_) | Self::Constant { .. } => true,
             Self::Concat(parts) => parts.iter().all(Self::keeps_stored_strings),
             Self::Display(value) => value.keeps_stored_strings(),
+            Self::Intrinsic(call) => call.keeps_stored_strings(),
+            Self::CollectionIndex { index, .. } => self.is_stored() && index.keeps_stored_strings(),
             _ => self.is_stored(),
         }
     }
@@ -66,9 +69,7 @@ impl ValueExpression {
             Self::Float(value) => {
                 matches!(value, FloatExpression::Use { operand, .. } if operand.keeps_stored_strings())
             }
-            Self::Bool(value) => {
-                matches!(value, BoolExpression::Use { operand } if operand.keeps_stored_strings())
-            }
+            Self::Bool(value) => value.keeps_stored_strings(),
             Self::Enum(_) | Self::Inline(_) => false,
         }
     }
@@ -88,17 +89,47 @@ impl IntegerExpression {
     }
 }
 
+impl BoolExpression {
+    /// Whether evaluating this leaves every stored string in its place.
+    pub fn keeps_stored_strings(&self) -> bool {
+        match self {
+            Self::Use { operand } => operand.keeps_stored_strings(),
+            Self::Compare { left, right, .. } => {
+                left.keeps_stored_strings() && right.keeps_stored_strings()
+            }
+            Self::StringCompare { left, right, .. } => {
+                left.keeps_stored_strings() && right.keeps_stored_strings()
+            }
+            Self::Not(value) => value.keeps_stored_strings(),
+            Self::Binary { left, right, .. } => {
+                left.keeps_stored_strings() && right.keeps_stored_strings()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl StringIntrinsicCall {
+    /// A `String` operation runs no code of the program.
+    fn keeps_stored_strings(&self) -> bool {
+        self.args.iter().all(Rvalue::keeps_stored_strings)
+    }
+}
+
 impl Operand {
     fn keeps_stored_strings(&self) -> bool {
-        matches!(
-            self,
-            Self::Scalar(_)
-                | Self::Constant { .. }
-                | Self::Local(_)
-                | Self::NullablePayload(_)
-                | Self::Static(_)
-                | Self::Property { .. }
-                | Self::RegionLength(_)
-        )
+        match self {
+            Self::StringIntrinsic(call) => call.keeps_stored_strings(),
+            _ => matches!(
+                self,
+                Self::Scalar(_)
+                    | Self::Constant { .. }
+                    | Self::Local(_)
+                    | Self::NullablePayload(_)
+                    | Self::Static(_)
+                    | Self::Property { .. }
+                    | Self::RegionLength(_)
+            ),
+        }
     }
 }

@@ -644,6 +644,7 @@ pub const COLLECTION_STAGE26_FROM_COPY: &str = "dr_v2_collection_from_copy";
 pub const COLLECTION_FILL_WORD: &str = "dr_v2_collection_fill_word";
 pub const COLLECTION_CONSTRUCTION_CAPACITY: &str = "dr_v6_collection_construction_capacity";
 pub const COLLECTION_FILL_VALUE: &str = "dr_v6_collection_fill_value";
+pub const COLLECTION_STRING_POSITION: &str = "dr_v7_collection_string_position";
 pub const COLLECTION_INITIALIZE_KEY: &str = "dr_v5_collection_initialize_key";
 pub const COLLECTION_FILL_STRING: &str = "dr_v2_collection_fill_string";
 pub const COLLECTION_FREE: &str = "dr_v1_collection_free";
@@ -703,12 +704,19 @@ pub const COLLECTION_KEYED_FIELD: u32 = 4;
 pub const COLLECTION_FIXED_FIELD: u32 = 5;
 pub const COLLECTION_VALUE_WIDTH_FIELD: u32 = 6;
 pub const COLLECTION_KIND_FIELD: u32 = 7;
+pub const COLLECTION_VALUE_NULLABLE_FIELD: u32 = 10;
 pub const COLLECTION_HEAD_FIELD: u32 = 11;
 pub const COLLECTION_INDEX_FIELD: u32 = 12;
+pub const COLLECTION_INDEX_SLOTS_FIELD: u32 = 13;
+pub const COLLECTION_INDEX_KIND_FIELD: u32 = 14;
+pub const COLLECTION_INDEX_KEYED_FIELD: u32 = 15;
 pub const COLLECTION_VALUE_SIZE_FIELD: u32 = 16;
 pub const COLLECTION_VALUE_STRIDE_FIELD: u32 = 17;
 pub const COLLECTION_VALUE_ALIGNMENT_FIELD: u32 = 18;
 pub const COLLECTION_AGGREGATE_FIELD: u32 = 19;
+/// How the runtime hashes a word for a membership index.
+pub const COLLECTION_HASH_SHIFT: u32 = 33;
+pub const COLLECTION_HASH_FACTOR: u64 = 0xff51_afd7_ed55_8ccd;
 
 pub const fn collection_header_size(pointer_bytes: u32) -> u32 {
     let prefix = align_to(4 * pointer_bytes + 7, pointer_bytes);

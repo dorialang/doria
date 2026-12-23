@@ -251,10 +251,12 @@ pub use byte_region::{
 pub use bytes::DrBytesV1;
 pub use collection::{
     DrCollectionV1, DR_COLLECTION_AGGREGATE_OFFSET, DR_COLLECTION_ALIGN,
-    DR_COLLECTION_CAPACITY_OFFSET, DR_COLLECTION_FIXED_OFFSET, DR_COLLECTION_HEAD_OFFSET,
-    DR_COLLECTION_INDEX_OFFSET, DR_COLLECTION_KEYED_OFFSET, DR_COLLECTION_KEYS_OFFSET,
-    DR_COLLECTION_KIND_OFFSET, DR_COLLECTION_LENGTH_OFFSET, DR_COLLECTION_SIZE,
-    DR_COLLECTION_VALUES_OFFSET, DR_COLLECTION_VALUE_ALIGNMENT_OFFSET,
+    DR_COLLECTION_CAPACITY_OFFSET, DR_COLLECTION_FIXED_OFFSET, DR_COLLECTION_HASH_FACTOR,
+    DR_COLLECTION_HASH_SHIFT, DR_COLLECTION_HEAD_OFFSET, DR_COLLECTION_INDEX_KEYED_OFFSET,
+    DR_COLLECTION_INDEX_KIND_OFFSET, DR_COLLECTION_INDEX_OFFSET, DR_COLLECTION_INDEX_SLOTS_OFFSET,
+    DR_COLLECTION_KEYED_OFFSET, DR_COLLECTION_KEYS_OFFSET, DR_COLLECTION_KIND_OFFSET,
+    DR_COLLECTION_LENGTH_OFFSET, DR_COLLECTION_SIZE, DR_COLLECTION_VALUES_OFFSET,
+    DR_COLLECTION_VALUE_ALIGNMENT_OFFSET, DR_COLLECTION_VALUE_NULLABLE_OFFSET,
     DR_COLLECTION_VALUE_SIZE_OFFSET, DR_COLLECTION_VALUE_STRIDE_OFFSET,
     DR_COLLECTION_VALUE_WIDTH_OFFSET,
 };
@@ -625,6 +627,21 @@ pub unsafe extern "C" fn dr_v5_collection_initialize_key(
     key: u64,
 ) {
     collection::initialize_key(collection, key);
+}
+
+/// Finds a string among the keys or the values of an insertion-ordered
+/// collection, and returns `u64::MAX` when it is not there.
+///
+/// # Safety
+/// `collection` must be live and hold strings where `keyed` says to look, and
+/// `string` must be a live doria-rt string.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v7_collection_string_position(
+    collection: *mut DrCollectionV1,
+    string: u64,
+    keyed: u8,
+) -> u64 {
+    collection::string_position(collection, string as *const DrStringV1, keyed != 0) as u64
 }
 
 /// Allocates a sequence containing `count` retained references to `value`.
@@ -3906,8 +3923,35 @@ pub(crate) unsafe fn string_equal(left: *const DrStringV1, right: *const DrStrin
     if left.is_null() || right.is_null() || (*left).byte_length != (*right).byte_length {
         return false;
     }
-    core::slice::from_raw_parts(string_bytes(left), (*left).byte_length)
-        == core::slice::from_raw_parts(string_bytes(right), (*right).byte_length)
+    bytes_equal(string_bytes(left), string_bytes(right), (*left).byte_length)
+}
+
+/// Compares `length` bytes. Short texts, which most keys are, take two loads
+/// from each side.
+///
+/// # Safety
+/// Both pointers must be valid for reads of `length` bytes.
+unsafe fn bytes_equal(left: *const u8, right: *const u8, length: usize) -> bool {
+    unsafe fn ends_equal<T: Copy + PartialEq>(
+        left: *const u8,
+        right: *const u8,
+        length: usize,
+    ) -> bool {
+        let last = length - mem::size_of::<T>();
+        left.cast::<T>().read_unaligned() == right.cast::<T>().read_unaligned()
+            && left.add(last).cast::<T>().read_unaligned()
+                == right.add(last).cast::<T>().read_unaligned()
+    }
+    match length {
+        0 => true,
+        1 => *left == *right,
+        2..=3 => ends_equal::<u16>(left, right, length),
+        4..=7 => ends_equal::<u32>(left, right, length),
+        8..=16 => ends_equal::<u64>(left, right, length),
+        _ => {
+            core::slice::from_raw_parts(left, length) == core::slice::from_raw_parts(right, length)
+        }
+    }
 }
 
 /// Retains one owned reference.

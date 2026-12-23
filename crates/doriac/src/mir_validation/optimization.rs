@@ -16,6 +16,8 @@ pub struct ParameterFacts {
 pub struct FunctionOptimizationFacts {
     pub parameters: Vec<ParameterFacts>,
     pub stack_classes: HashMap<mir::LocalId, ClassId>,
+    /// Temporaries that hold no reference to the string they name.
+    pub borrowed_strings: HashSet<mir::LocalId>,
     pub constructed_closures: HashSet<mir::ClosureDescriptorId>,
 }
 
@@ -242,6 +244,7 @@ pub(crate) fn optimization_facts_with_metrics(
             FunctionOptimizationFacts {
                 parameters,
                 stack_classes,
+                borrowed_strings: borrowed_strings::borrowed_strings(function),
                 constructed_closures,
             }
         })
@@ -250,47 +253,54 @@ pub(crate) fn optimization_facts_with_metrics(
 }
 
 fn assignment_count(function: &mir::Function, local: mir::LocalId) -> usize {
-    function
-        .blocks
-        .iter()
-        .map(|block| {
-            let statements = block
-                .statements
-                .iter()
-                .filter(|statement| match statement {
-                    mir::Statement::AssignLocal { target, .. } => *target == local,
-                    mir::Statement::AssignLocalGroup { targets, .. }
-                    | mir::Statement::BindPayloadEnumFields { targets, .. } => {
-                        targets.contains(&local)
-                    }
-                    mir::Statement::BindClosureEnvironment { bindings, .. } => {
-                        bindings.iter().any(|(_, target)| *target == local)
-                    }
-                    mir::Statement::CoreCollection { operation, .. } => {
-                        operation.outputs().contains(&local)
-                    }
-                    mir::Statement::ExtractErrorObject { target, .. }
-                    | mir::Statement::TakeProperty { target, .. } => *target == local,
-                    _ => false,
-                })
-                .count();
-            let result = match &block.terminator {
-                mir::Terminator::CheckedCall { result, error, .. }
-                | mir::Terminator::CheckedIndirectCall { result, error, .. }
-                | mir::Terminator::CheckedIo { result, error, .. }
-                | mir::Terminator::CheckedDeadlineFromNow { result, error, .. }
-                | mir::Terminator::CheckedCancellationRequest { result, error, .. } => {
-                    *result == Some(local) || *error == local
-                }
-                mir::Terminator::IndirectCall { result, .. } => *result == Some(local),
-                mir::Terminator::CheckedConstruct { result, error, .. } => {
-                    *result == local || *error == local
-                }
-                _ => false,
-            };
-            statements + usize::from(result)
-        })
-        .sum()
+    let mut count = 0;
+    for block in &function.blocks {
+        for_each_assigned_local(block, |target| count += usize::from(target == local));
+    }
+    count
+}
+
+/// Names each local that a statement or the terminator gives a value.
+pub(super) fn for_each_assigned_local(
+    block: &mir::BasicBlock,
+    mut assigned: impl FnMut(mir::LocalId),
+) {
+    for statement in &block.statements {
+        match statement {
+            mir::Statement::AssignLocal { target, .. }
+            | mir::Statement::ExtractErrorObject { target, .. }
+            | mir::Statement::TakeProperty { target, .. } => assigned(*target),
+            mir::Statement::AssignLocalGroup { targets, .. }
+            | mir::Statement::BindPayloadEnumFields { targets, .. } => {
+                targets.iter().copied().for_each(&mut assigned);
+            }
+            mir::Statement::BindClosureEnvironment { bindings, .. } => {
+                bindings.iter().for_each(|(_, target)| assigned(*target));
+            }
+            mir::Statement::CoreCollection { operation, .. } => {
+                operation.outputs().into_iter().for_each(&mut assigned);
+            }
+            _ => {}
+        }
+    }
+    match &block.terminator {
+        mir::Terminator::CheckedCall { result, error, .. }
+        | mir::Terminator::CheckedIndirectCall { result, error, .. }
+        | mir::Terminator::CheckedIo { result, error, .. }
+        | mir::Terminator::CheckedDeadlineFromNow { result, error, .. }
+        | mir::Terminator::CheckedCancellationRequest { result, error, .. } => {
+            result.iter().copied().for_each(&mut assigned);
+            assigned(*error);
+        }
+        mir::Terminator::IndirectCall { result, .. } => {
+            result.iter().copied().for_each(&mut assigned);
+        }
+        mir::Terminator::CheckedConstruct { result, error, .. } => {
+            assigned(*result);
+            assigned(*error);
+        }
+        _ => {}
+    }
 }
 
 fn local_alias(value: &mir::Rvalue) -> Option<mir::LocalId> {

@@ -1944,6 +1944,7 @@ fn define_function(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             region_views: HashMap::default(),
             borrow_home_addresses,
             evaluated_borrow_homes: HashMap::default(),
@@ -1964,6 +1965,9 @@ fn define_function(
             runtime_data: *runtime_data,
         };
         retain_string_parameters(&mut builder, function, &mut resources)?;
+        resources
+            .borrowed_strings
+            .clone_from(&optimization.borrowed_strings);
         for local in &function.locals {
             if let Some(class) = optimization.stack_classes.get(&local.id) {
                 let layout = &program.classes[class.0].layout;
@@ -2142,6 +2146,7 @@ fn define_class_drop_function(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2228,6 +2233,7 @@ fn define_collection_drop_function(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2313,6 +2319,7 @@ fn define_closure_drop_function(
             closure_bound_fields: HashMap::default(),
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2696,7 +2703,7 @@ fn cleanup_string_locals(
         .map(|local| local.id)
         .collect::<Vec<_>>();
     for local in string_locals {
-        if resources.writable_parameter_addresses.contains_key(&local) {
+        if !resources.owns_string_local(local) {
             continue;
         }
         let definition = local_in(function, local)?;
@@ -3370,6 +3377,7 @@ struct LoweringResources<'module, 'program> {
     closure_bound_fields: HashMap<mir::LocalId, BoundClosureField>,
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, StackSlot)>,
     stack_classes: HashMap<mir::LocalId, StackSlot>,
+    borrowed_strings: HashSet<mir::LocalId>,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, StackSlot>,
     borrow_home_addresses: HashMap<mir::LocalId, Value>,
@@ -3418,6 +3426,13 @@ enum DeferredOwnedTemporary {
 }
 
 impl<'module, 'program> LoweringResources<'module, 'program> {
+    /// Whether the frame holds a reference for this string local, which its
+    /// drops and the end of the function give up.
+    fn owns_string_local(&self, local: mir::LocalId) -> bool {
+        !self.writable_parameter_addresses.contains_key(&local)
+            && !self.borrowed_strings.contains(&local)
+    }
+
     fn declare_write_stdout(&mut self) -> Result<FuncId, BackendError> {
         if let Some(id) = self.write_stdout_func_id {
             return Ok(id);
@@ -4619,6 +4634,7 @@ fn lower_statement(
         }
         mir::Statement::AssignLocal { target, value } => {
             let definition = local_definition(resources.program, resources.function_id, *target)?;
+            let borrows_string = resources.borrowed_strings.contains(target);
             let new_value = match (value, resources.stack_classes.get(target).copied()) {
                 (mir::Rvalue::Class(expression), Some(storage)) => {
                     lower_class_expression_with_storage(
@@ -4627,6 +4643,9 @@ fn lower_statement(
                         Some(storage),
                         resources,
                     )?
+                }
+                (mir::Rvalue::String(expression), _) if borrows_string => {
+                    LoweredValue::Single(load_stored_string(builder, expression, resources)?)
                 }
                 _ => lower_rvalue(builder, value, resources)?,
             };
@@ -4689,6 +4708,7 @@ fn lower_statement(
                     ty if ty.shared_interface().is_some() && owns_replaced_value => {
                         Some((builder.ins().stack_load(pointer, pointer, slot, 0), None))
                     }
+                    mir::Type::String if borrows_string => None,
                     mir::Type::String => Some((
                         load_lowered_from_stack(
                             builder,
@@ -5298,8 +5318,7 @@ fn lower_statement(
                 lower_drop_class_carrier_checked(builder, value, class, resources)?;
             }
         }
-        mir::Statement::DropString { local }
-            if resources.writable_parameter_addresses.contains_key(local) => {}
+        mir::Statement::DropString { local } if !resources.owns_string_local(*local) => {}
         mir::Statement::DropString { local } => {
             let pointer = resources.module.target_config().pointer_type();
             let slot = local_slot(resources.local_slots, *local)?;
@@ -20212,6 +20231,23 @@ fn load_stored_string(
         mir::StringExpression::Static(id) => lower_static_address(builder, *id, resources)?,
         mir::StringExpression::Property { object, property } => {
             lower_property_address(builder, *object, *property, resources)?
+        }
+        mir::StringExpression::CollectionIndex {
+            index_span,
+            positional,
+            collection,
+            index,
+            remove: false,
+        } => {
+            return lower_collection_index(
+                builder,
+                *index_span,
+                *collection,
+                index,
+                false,
+                *positional,
+                resources,
+            );
         }
         _ => return Err(malformed_mir("string operand has no place")),
     };

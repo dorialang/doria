@@ -446,3 +446,41 @@ fn llvm_body<'a>(ir: &'a str, function: &mir::Function) -> &'a str {
         .next()
         .unwrap()
 }
+
+fn borrowed_strings(source: &str, name: &str) -> usize {
+    let program = program(source);
+    let facts = mir_validation::optimization_facts(&program);
+    facts.functions[function(&program, name).id.0]
+        .borrowed_strings
+        .len()
+}
+
+#[test]
+fn a_string_temporary_holds_no_reference_while_its_source_stays() {
+    let source = r#"
+class Names { static writable string $kept = "a"; }
+function change(): string { Names::kept = Names::kept . "!"; return "b"; }
+function inPlace(writable List<string> $lines, int $at): bool {
+    return String::contains($lines[$at], $lines[$at + 1]);
+}
+function branches(writable List<string> $lines, int $at): int {
+    if (String::contains($lines[$at], $lines[$at + 1])) { return 1; }
+    return 2;
+}
+function replaced(writable List<string> $lines): bool {
+    return String::contains(Names::kept, change());
+}
+function called(writable List<string> $lines): string {
+    return keep($lines[0], change());
+}
+function keep(string $first, string $second): string { return $first . $second; }
+function main(): void {
+    writable List<string> $lines = ["ab", "b"];
+    echo inPlace($lines, 0); echo branches($lines, 0);
+    echo replaced($lines); echo called($lines);
+}
+"#;
+    assert_eq!(borrowed_strings(source, "branches"), 2);
+    assert_eq!(borrowed_strings(source, "replaced"), 0);
+    assert_eq!(borrowed_strings(source, "called"), 0);
+}
