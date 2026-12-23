@@ -1714,7 +1714,7 @@ fn validate_class(
         }
         if let Some(parent) = class.parent {
             if let Some(inherited) = class_in(program, parent)?.virtual_methods.get(slot) {
-                if inherited.family != entry.family {
+                if inherited.family != entry.family || inherited.name != entry.name {
                     return Err(malformed_mir(
                         "virtual slot changes its inherited canonical identity",
                     ));
@@ -1750,6 +1750,7 @@ fn validate_class(
         if target.receiver_mode.is_none()
             || target.virtual_slot != Some(slot as u32)
             || method.virtual_family.as_ref() != Some(&entry.family)
+            || method.name != entry.name
             || !class_is_subtype(program, class.id, method.class)
         {
             return Err(malformed_mir(
@@ -1842,8 +1843,10 @@ fn validate_lifecycle_tables(program: &mir::Program) -> Result<(), BackendError>
 }
 
 /// An object is used as each of its ancestors, so it must begin with the
-/// parent's fields. Every parent has one ancestor fewer than its child, so
-/// following parents ends.
+/// parent's fields. A property override stores into the field it inherits, so
+/// a class that adds the setter may change a field its parent only reads.
+/// Every parent has one ancestor fewer than its child, so following parents
+/// ends.
 fn validate_class_ancestry(program: &mir::Program, class: &mir::Class) -> Result<(), BackendError> {
     let Some(parent) = class.parent else {
         if !class.ancestors.is_empty() || class.properties.iter().any(|field| field.inherited) {
@@ -1877,6 +1880,7 @@ fn validate_class_ancestry(program: &mir::Program, class: &mir::Class) -> Result
                 ..inherited.id
             },
             inherited: true,
+            writable: inherited.writable || class_adds_setter(class, parent, &inherited.name),
             ..inherited.clone()
         };
         if *declared != expected {
@@ -1890,6 +1894,18 @@ fn validate_class_ancestry(program: &mir::Program, class: &mir::Class) -> Result
         return Err(malformed_mir("class adds an inherited field"));
     }
     Ok(())
+}
+
+/// Whether `class` is the first of its line with a setter for `property`. Such
+/// a setter has a dispatch slot after the parent's, even where nothing calls
+/// it.
+fn class_adds_setter(class: &mir::Class, parent: &mir::Class, property: &str) -> bool {
+    let setter = crate::property_hooks::accessor_name(property, crate::ast::PropertyHookKind::Set);
+    class
+        .virtual_methods
+        .iter()
+        .skip(parent.virtual_methods.len())
+        .any(|slot| slot.family.owner == class.id && slot.name == setter)
 }
 
 fn validate_lifecycle(

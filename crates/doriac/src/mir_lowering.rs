@@ -2468,6 +2468,7 @@ fn lower_program_impl(
                     },
                 )?;
                 Ok(mir::VirtualMethodSlot {
+                    name: declaration.function.name.clone(),
                     family: lower_virtual_family(
                         &slot.family,
                         &program.semantic_info,
