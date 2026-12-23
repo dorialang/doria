@@ -7978,6 +7978,92 @@ function main(): void {
     );
 }
 
+/// An override that adds a setter stores into the field it inherits. The
+/// field changes in that class and nowhere above it.
+#[test]
+fn only_a_class_that_adds_a_setter_can_change_a_field_its_parent_reads() {
+    let source = r#"
+open class Base<T> {
+    open int $count = 1 { get => $this->count; }
+    open int $limit = 2 { get => $this->limit; }
+    open ?T $value = null { get => $this->value; }
+}
+open class Middle extends Base<string> {
+    override writable int $count {
+        get => $this->count;
+        set (int $next) => $this->count = $next;
+    }
+}
+class Leaf extends Middle {
+    override writable ?string $value {
+        get => $this->value;
+        set (?string $next) => $this->value = $next;
+    }
+}
+function main(): void {
+    let $leaf = new Leaf();
+    echo "{$leaf->count}{$leaf->limit}{$leaf->value ?? "none"}\n";
+}
+"#;
+    // Nothing calls either setter.
+    let program = doriac::lower_source_to_mir("setters.doria", source).unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let id = |name: &str| {
+        let class = program.classes.iter().find(|class| class.name == name);
+        class.unwrap().id
+    };
+    let (base, middle, leaf) = (id("Base<string>"), id("Middle"), id("Leaf"));
+    let writable = |class: doriac::class_layout::ClassId| {
+        let fields = program.classes[class.0].properties.iter();
+        fields.map(|field| field.writable).collect::<Vec<_>>()
+    };
+    assert_eq!(writable(base), [false, false, false]);
+    assert_eq!(writable(middle), [true, false, false]);
+    assert_eq!(writable(leaf), [true, false, true]);
+
+    let changed = "class changes an inherited field";
+    let rejects = |expected: &str, damage: &dyn Fn(&mut [mir::Class])| {
+        let mut damaged = program.clone();
+        damage(&mut damaged.classes);
+        assert_malformed(&damaged, expected);
+    };
+    // A child cannot lose a write its parent has, or that its setter needs.
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[0].writable = false;
+    });
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[0].writable = false;
+    });
+    // It cannot gain one without a setter, or from another field's setter.
+    rejects(changed, &|classes| {
+        classes[leaf.0].properties[1].writable = true;
+    });
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[1].writable = true;
+        classes[leaf.0].properties[1].writable = true;
+    });
+    // The setter changes nothing else about the field.
+    rejects(changed, &|classes| {
+        classes[middle.0].properties[0].ty = Type::String;
+    });
+
+    let setter = program.classes[leaf.0].virtual_methods.len() - 1;
+    let renamed = "limit::set".to_string();
+    assert_eq!(
+        program.classes[leaf.0].virtual_methods[setter].name,
+        "value::set"
+    );
+    rejects(changed, &|classes| {
+        classes[leaf.0].virtual_methods[setter].name = renamed.clone();
+    });
+    rejects(
+        "virtual slot changes its inherited canonical identity",
+        &|classes| {
+            classes[leaf.0].virtual_methods[0].name = renamed.clone();
+        },
+    );
+}
+
 /// Neither class has fields, so only the ancestry rules can reject these.
 #[test]
 fn classes_without_fields_still_need_their_own_hierarchy() {
