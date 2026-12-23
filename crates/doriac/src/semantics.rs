@@ -12950,8 +12950,10 @@ impl<'program> Checker<'program> {
             AssertionSemanticInfo {
                 matcher,
                 negated,
-                actual_type: Some(self.types.resolved(actual_ty)),
-                expected_type: expected_ty.map(|ty| self.types.resolved(ty)),
+                actual_type: Some(self.checked_expression_type(actual, actual_ty)),
+                expected_type: expected
+                    .zip(expected_ty)
+                    .map(|(expected, ty)| self.checked_expression_type(expected, ty)),
                 actual_span: Some(actual.span()),
                 expected_span: expected.map(Expr::span),
                 terminal_span: *span,
@@ -12965,6 +12967,15 @@ impl<'program> Checker<'program> {
         );
         self.expression_types.insert(*span, ResolvedType::Void);
         true
+    }
+
+    /// The type checking gave `expr`, or `inferred` where it recorded none. A
+    /// literal compared with a value has that value's type.
+    fn checked_expression_type(&self, expr: &Expr, inferred: TypeId) -> ResolvedType {
+        self.expression_types
+            .get(&expr.span())
+            .cloned()
+            .unwrap_or_else(|| self.types.resolved(inferred))
     }
 
     fn select_assertion_matcher(

@@ -1416,6 +1416,36 @@ it("core matcher matrix", function (): void {
 }
 
 #[test]
+fn a_literal_in_an_expectation_takes_the_type_it_is_compared_with() {
+    let source = r#"
+use Doria\Std\Test\{expect, it};
+
+function small(): int32 { return Int32::from(42); }
+function wide(): uint64 { return 7; }
+function half(): float32 { return 0.5; }
+
+it("sized numbers", function (): void {
+    expect(small())->toEqual(42);
+    expect(small())->toEqual((42));
+    expect(small())->not->toEqual(-42);
+    expect(42)->toEqual(small());
+    expect(small())->toBeGreaterThan(-1);
+    expect(50)->toBeGreaterThan(small());
+    expect(wide())->toBeLessThanOrEqual(7);
+    expect(half())->toEqual(0.5);
+    expect(1.5)->toBeGreaterThan(half());
+
+    List<int32> $sizes = [1, 2];
+    Dictionary<string, int32> $named = ["one" => 1];
+    expect($sizes)->toContain(2);
+    expect($named)->toHaveValue(1);
+    echo "sized ok\n";
+});
+"#;
+    assert_behavioral_output_on_every_enabled_backend(source, b"sized ok\n");
+}
+
+#[test]
 fn slice_three_collection_matchers_execute_on_every_backend() {
     let source = r#"
 use Doria\Std\Test\{expect, it};
