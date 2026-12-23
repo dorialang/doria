@@ -2687,33 +2687,44 @@ fn cleanup_string_locals(
     builder: &mut FunctionBuilder,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<(), BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
     let function = function_in(resources.program, resources.function_id)?;
     let string_locals = function
         .locals
         .iter()
-        .filter(|local| matches!(local.ty, mir::Type::String | mir::Type::NullableString))
+        .filter(|local| local.claims_string())
         .map(|local| local.id)
         .collect::<Vec<_>>();
     for local in string_locals {
         if resources.writable_parameter_addresses.contains_key(&local) {
             continue;
         }
-        let definition = local_in(function, local)?;
-        let offset = if matches!(definition.ty, mir::Type::NullableString) {
-            pointer.bytes() as i32
-        } else {
-            0
-        };
-        let value = builder.ins().stack_load(
-            pointer,
-            pointer,
-            local_slot(resources.local_slots, local)?,
-            offset,
-        );
-        release_string(builder, value, resources)?;
+        if let Some(value) = claimed_string(builder, local, resources)? {
+            release_string(builder, value, resources)?;
+        }
     }
     Ok(())
+}
+
+/// The string a local's claim counts, none when it is not a string local.
+fn claimed_string(
+    builder: &mut FunctionBuilder,
+    local: mir::LocalId,
+    resources: &LoweringResources<'_, '_>,
+) -> Result<Option<Value>, BackendError> {
+    let definition = local_definition(resources.program, resources.function_id, local)?;
+    if !definition.claims_string() {
+        return Ok(None);
+    }
+    let pointer = resources.module.target_config().pointer_type();
+    let offset = if matches!(definition.ty, mir::Type::NullableString) {
+        pointer.bytes() as i32
+    } else {
+        0
+    };
+    let slot = local_slot(resources.local_slots, local)?;
+    Ok(Some(
+        builder.ins().stack_load(pointer, pointer, slot, offset),
+    ))
 }
 
 fn cleanup_class_locals(
@@ -9255,6 +9266,20 @@ fn lower_byte_region_expression(
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     match expression {
+        mir::RegionExpression::Property {
+            kind,
+            object,
+            property,
+        } => {
+            let address = lower_property_address(builder, *object, *property, resources)?;
+            Ok(load_lowered_from_address(
+                builder,
+                resources.program,
+                mir::Type::Region(*kind),
+                address,
+                pointer,
+            ))
+        }
         mir::RegionExpression::CollectionIndex {
             collection,
             index,
@@ -9349,14 +9374,18 @@ fn lower_byte_region_expression(
                     resources,
                 )?
                 .ok_or_else(|| backend_failure("string byte length produced no value"))?;
-                runtime_call(
+                let data = runtime_call(
                     builder,
                     BYTE_REGION_SUBREGION,
                     &[pointer, pointer, pointer, types::I64, types::I64],
                     Some(pointer),
                     &[resources.current_frame, data, source_length, offset, length],
                     resources,
-                )?
+                )?;
+                // The region borrows the string's owner, which keeps its own
+                // claim while the region lives.
+                release_string(builder, string, resources)?;
+                data
             } else {
                 runtime_call(
                     builder,
@@ -9449,6 +9478,20 @@ fn lower_nullable_byte_region_expression(
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     match expression {
+        mir::NullableRegionExpression::Property {
+            kind,
+            object,
+            property,
+        } => {
+            let address = lower_property_address(builder, *object, *property, resources)?;
+            Ok(load_lowered_from_address(
+                builder,
+                resources.program,
+                mir::Type::NullableRegion(*kind),
+                address,
+                pointer,
+            ))
+        }
         mir::NullableRegionExpression::CollectionIndex {
             collection,
             index,
@@ -10243,6 +10286,14 @@ fn rvalue_borrow_home(
         })
         | mir::Rvalue::Collection(mir::CollectionExpression::Property {
             object, property, ..
+        })
+        | mir::Rvalue::Region(mir::RegionExpression::Property {
+            object, property, ..
+        })
+        | mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Property {
+            object,
+            property,
+            ..
         })
         | mir::Rvalue::Mixed(mir::MixedExpression::Property {
             object, property, ..
@@ -15679,6 +15730,34 @@ fn lower_collection_add(
     Ok(())
 }
 
+/// Copies the value at `source` into the local `target`. A borrowed string is
+/// counted once more, because the collection keeps its own claim on it.
+fn store_core_collection_output(
+    builder: &mut FunctionBuilder,
+    target: mir::LocalId,
+    source: Value,
+    size: u32,
+    borrowed: bool,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    let pointer = resources.module.target_config().pointer_type();
+    let replaced = claimed_string(builder, target, resources)?;
+    let destination =
+        builder
+            .ins()
+            .stack_addr(pointer, local_slot(resources.local_slots, target)?, 0);
+    copy_inline_bytes(builder, destination, source, size, pointer);
+    if let Some(replaced) = replaced {
+        if borrowed {
+            if let Some(value) = claimed_string(builder, target, resources)? {
+                retain_string(builder, value, resources)?;
+            }
+        }
+        release_string(builder, replaced, resources)?;
+    }
+    Ok(())
+}
+
 fn lower_core_collection_operation(
     builder: &mut FunctionBuilder,
     collection: mir::LocalId,
@@ -15740,7 +15819,9 @@ fn lower_core_collection_operation(
                 resources,
             )?;
             for local in operation.transfers() {
-                if local_definition(resources.program, resources.function_id, local)?.owned {
+                if local_definition(resources.program, resources.function_id, local)?
+                    .clears_when_transferred()
+                {
                     let slot = local_slot(resources.local_slots, local)?;
                     let size = builder.func.sized_stack_slots[slot].size;
                     let address = builder.ins().stack_addr(pointer, slot, 0);
@@ -15754,6 +15835,11 @@ fn lower_core_collection_operation(
             value,
         } => {
             let position = integer(builder, *position)?;
+            let replaced = operation
+                .outputs()
+                .into_iter()
+                .map(|output| claimed_string(builder, output, resources))
+                .collect::<Result<Vec<_>, _>>()?;
             let key = key
                 .map(|key| address(builder, key))
                 .transpose()?
@@ -15767,6 +15853,9 @@ fn lower_core_collection_operation(
                 &[resources.current_frame, receiver, position, key, value],
                 resources,
             )?;
+            for replaced in replaced.into_iter().flatten() {
+                release_string(builder, replaced, resources)?;
+            }
         }
         Op::Swap { left, right } => {
             let left = integer(builder, *left)?;
@@ -15792,14 +15881,8 @@ fn lower_core_collection_operation(
             )?
             .ok_or_else(|| backend_failure("core key read produced no address"))?;
             let target_slot = local_slot(resources.local_slots, *target)?;
-            let target = builder.ins().stack_addr(pointer, target_slot, 0);
-            copy_inline_bytes(
-                builder,
-                target,
-                source,
-                builder.func.sized_stack_slots[target_slot].size,
-                pointer,
-            );
+            let size = builder.func.sized_stack_slots[target_slot].size;
+            store_core_collection_output(builder, *target, source, size, true, resources)?;
         }
         Op::ValueAt { position, target }
         | Op::Exchange {
@@ -15830,12 +15913,14 @@ fn lower_core_collection_operation(
             let ty = local_definition(resources.program, resources.function_id, *target)?.ty;
             let size =
                 native_closure_abi::value_layout(resources.program, ty, pointer.bytes()).size;
-            let destination = address(builder, *target)?;
-            copy_inline_bytes(builder, destination, source, size, pointer);
+            let borrowed = matches!(operation, Op::ValueAt { .. });
+            store_core_collection_output(builder, *target, source, size, borrowed, resources)?;
             if let Op::Exchange { value, .. } = operation {
                 let replacement = address(builder, *value)?;
                 copy_inline_bytes(builder, source, replacement, size, pointer);
-                if local_definition(resources.program, resources.function_id, *value)?.owned {
+                if local_definition(resources.program, resources.function_id, *value)?
+                    .clears_when_transferred()
+                {
                     zero_inline_bytes(builder, replacement, size, pointer);
                 }
             }

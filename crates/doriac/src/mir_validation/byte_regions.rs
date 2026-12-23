@@ -19,6 +19,17 @@ pub(super) fn validate_expression(
 ) -> Result<(), BackendError> {
     use mir::RegionExpression as E;
     match value {
+        E::Property {
+            kind,
+            object,
+            property,
+        } => validate_property_operand(
+            program,
+            function,
+            *object,
+            *property,
+            mir::Type::Region(*kind),
+        ),
         E::CollectionIndex {
             kind,
             collection,
@@ -179,6 +190,17 @@ pub(super) fn validate_nullable_expression(
 ) -> Result<(), BackendError> {
     use mir::NullableRegionExpression as E;
     match value {
+        E::Property {
+            kind,
+            object,
+            property,
+        } => validate_property_operand(
+            program,
+            function,
+            *object,
+            *property,
+            mir::Type::NullableRegion(*kind),
+        ),
         E::CollectionIndex {
             kind,
             collection,
@@ -325,6 +347,20 @@ pub(super) fn require_writable(
         }
         return Ok(());
     }
+    if let Some((object, property)) = property_place(value) {
+        let object = local_in(function, object)?;
+        let (mir::Type::Class(class) | mir::Type::NullableClass(class)) = object.ty else {
+            return Err(malformed_mir("region property uses a non-class local"));
+        };
+        if !property_receiver_allows_writable(program, function, object)?
+            || !property_in(program, class, property)?.permits_write_through()
+        {
+            return Err(malformed_mir(
+                "writable byte region access uses a readonly property",
+            ));
+        }
+        return Ok(());
+    }
     if let Some(local) = place(value) {
         if !local_in(function, local)?.writable {
             return Err(malformed_mir(
@@ -404,6 +440,9 @@ pub(super) fn collect_expression<'a>(
 ) {
     use mir::RegionExpression as E;
     match value {
+        E::Property {
+            object, property, ..
+        } => accesses.borrow_property(*object, *property),
         E::CollectionIndex {
             collection,
             index,
@@ -490,6 +529,7 @@ fn nullable_presence(
         }
         mir::NullableRegionExpression::Null { .. } => Some(false),
         mir::NullableRegionExpression::Call { .. }
+        | mir::NullableRegionExpression::Property { .. }
         | mir::NullableRegionExpression::CollectionIndex { .. }
         | mir::NullableRegionExpression::CollectionGet { .. } => None,
     }
@@ -514,6 +554,7 @@ pub(super) fn value_parents(
     }
     match value {
         mir::Rvalue::Region(value) => match value {
+            mir::RegionExpression::Property { object, .. } => Ok(parents[object.0].clone()),
             mir::RegionExpression::CollectionIndex { collection, .. } => {
                 Ok(parents[collection.0].clone())
             }
@@ -552,6 +593,7 @@ pub(super) fn value_parents(
             }
         },
         mir::Rvalue::NullableRegion(value) => match value {
+            mir::NullableRegionExpression::Property { object, .. } => Ok(parents[object.0].clone()),
             mir::NullableRegionExpression::CollectionIndex { collection, .. }
             | mir::NullableRegionExpression::CollectionGet { collection, .. } => {
                 Ok(parents[collection.0].clone())
@@ -646,12 +688,26 @@ pub(super) fn place(value: &mir::Rvalue) -> Option<mir::LocalId> {
     })
 }
 
+/// The class property a region is read from, narrowed or not.
+pub(super) fn property_place(
+    value: &mir::Rvalue,
+) -> Option<(mir::LocalId, crate::class_layout::PropertyId)> {
+    match value {
+        mir::Rvalue::Region(mir::RegionExpression::AssumePresent { value, .. }) => {
+            property_place(&mir::Rvalue::NullableRegion((**value).clone()))
+        }
+        mir::Rvalue::Region(_) | mir::Rvalue::NullableRegion(_) => value.property_place(),
+        _ => None,
+    }
+}
+
 pub(super) fn escaping(
     program: &mir::Program,
     value: &mir::Rvalue,
 ) -> Result<Vec<mir::LocalId>, BackendError> {
     match value {
         mir::Rvalue::Region(value) => match value {
+            mir::RegionExpression::Property { object, .. } => Ok(vec![*object]),
             mir::RegionExpression::CollectionIndex { collection, .. } => Ok(vec![*collection]),
             mir::RegionExpression::Local {
                 local, transfer, ..
@@ -683,6 +739,7 @@ pub(super) fn escaping(
             }
         },
         mir::Rvalue::NullableRegion(value) => match value {
+            mir::NullableRegionExpression::Property { object, .. } => Ok(vec![*object]),
             mir::NullableRegionExpression::CollectionIndex { collection, .. }
             | mir::NullableRegionExpression::CollectionGet { collection, .. } => {
                 Ok(vec![*collection])
@@ -859,6 +916,9 @@ pub(super) fn collect_nullable_expression<'a>(
 ) {
     use mir::NullableRegionExpression as E;
     match value {
+        E::Property {
+            object, property, ..
+        } => accesses.borrow_property(*object, *property),
         E::CollectionIndex {
             collection,
             index,

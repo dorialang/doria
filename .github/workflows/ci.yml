@@ -197,6 +197,13 @@ jobs:
           cargo run -p doriac -- compile examples/native/main_stage26a_grouped_locals.doria --out build/native/main_stage26a_grouped_locals
           valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect --track-origins=yes --error-exitcode=1 build/native/main_stage26a_grouped_locals
 
+      - name: Leak-check class keys and regions in properties with Cranelift
+        run: |
+          for name in main_class_key_updates main_class_key_text_values main_region_properties; do
+            cargo run -p doriac -- compile "examples/native/${name}.doria" --out "build/native/${name}"
+            valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect --track-origins=yes --error-exitcode=1 "build/native/${name}"
+          done
+
       - name: Leak-check Stage 27 payload enum ownership with Cranelift
         run: |
           for name in main_payload_enums_copy main_payload_enums_drop_order; do
@@ -638,6 +645,15 @@ jobs:
         shell: bash
         run: |
           for name in main_stage19_destructor_order main_stage19_initialization_order main_stage19_raii_guard main_stage19_playground_message main_stage20_parser main_stage20_displayable main_stage20_method_ownership main_stage20_static_constructor main_stage20_self main_stage20b_const_string_defaults main_stage21_conditional_constructor; do
+            cargo run -p doriac --features llvm-backend -- compile "examples/native/${name}.doria" --release --out "build/native/${name}_release"
+            valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect --track-origins=yes --error-exitcode=1 "build/native/${name}_release"
+          done
+
+      - name: Leak-check class keys and regions in properties with LLVM
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for name in main_class_key_updates main_class_key_text_values main_region_properties; do
             cargo run -p doriac --features llvm-backend -- compile "examples/native/${name}.doria" --release --out "build/native/${name}_release"
             valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect --track-origins=yes --error-exitcode=1 "build/native/${name}_release"
           done

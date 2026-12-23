@@ -1224,3 +1224,89 @@ function main(): void {
         "E0763",
     );
 }
+
+const REGION_OWNERS: &str = r#"
+class View { function __construct(ArrayRegion<int> $items) {} }
+class Editor {
+    function __construct(take writable WritableArrayRegion<int> $items) {}
+    writable function view(): WritableArrayRegion<int> { return $this->items->getWritableRegion(0, 1); }
+}
+class Listed { function __construct(take List<ArrayRegion<int>> $items) {} }
+class Bodied { ByteRegion $bytes; function __construct(parameter ByteRegion $source) { $this->bytes = $source; } }
+function consume(take int[] $values): void {}
+function consumeText(take Bytes $values): void {}
+"#;
+
+#[test]
+fn an_object_holding_a_region_cannot_outlive_its_source() {
+    for body in [
+        "function make(): View { int[] $a = [1]; return new View($a->getRegion(0, 1)); }",
+        "function make(): Bodied { let $a = Bytes::allocate(1); return new Bodied($a->getRegion(0, 1)); }",
+        "function make(): Editor { writable int[] $a = [1]; return new Editor($a->getWritableRegion(0, 1)); }",
+        "function use(): void { int[] $a = [1]; let writable $v = new View($a->getRegion(0, 1)); { int[] $b = [2]; $v = new View($b->getRegion(0, 1)); } echo $v->items[0]; }",
+        "function use(): void { int[] $a = [1]; mixed $v = new View($a->getRegion(0, 1)); }",
+        "function use(): void { int[] $a = [1]; let $v = shared new View($a->getRegion(0, 1)); }",
+        // The caller lends this region for the call only.
+        "class Kept { List<WritableArrayRegion<int>> $all; function __construct(parameter writable WritableArrayRegion<int> $r) { $this->all = [$r->getWritableRegion(0, 1)]; } } function use(): void { writable int[] $a = [1]; let writable $r = $a->getWritableRegion(0, 1); let $k = new Kept($r); }",
+        "open class Base { function __construct(take WritableArrayRegion<int> $items) {} } class Child extends Base { function __construct(parameter writable WritableArrayRegion<int> $r) { parent::__construct($r->getWritableRegion(0, 1)); } }",
+        "class Held { static writable ?ArrayRegion<int> $items = null; } function use(): void { int[] $a = [1]; Held::items = $a->getRegion(0, 1); }",
+    ] {
+        rejects(&format!("{REGION_OWNERS}{body}\nfunction main(): void {{}}"), "E0762");
+    }
+}
+
+#[test]
+fn an_object_holding_a_region_keeps_its_source_in_use_until_it_is_destroyed() {
+    // No case uses the object again: destroying it can still read the region.
+    for body in [
+        "int[] $a = [1]; let $v = new View($a->getRegion(0, 1)); consume($a);",
+        "writable int[] $a = [1]; let $v = new View($a->getRegion(0, 1)); $a[0] = 2;",
+        "int[] $a = [1]; let $v = new Listed([$a->getRegion(0, 1)]); consume($a);",
+        "let $a = Bytes::allocate(1); let $v = new Bodied($a->getRegion(0, 1)); consumeText($a);",
+        "writable int[] $a = [1]; let $v = new Editor($a->getWritableRegion(0, 1)); echo $a[0];",
+        "writable int[] $a = [1]; let writable $v = new Editor($a->getWritableRegion(0, 1)); let writable $r = $v->view(); $v->items[0] = 1; $r[0] = 2;",
+        "writable int[] $a = [1]; let writable $v = new Editor($a->getWritableRegion(0, 1)); let writable $r = $v->items->getWritableRegion(0, 1); $v->items[0] = 1; $r[0] = 2;",
+    ] {
+        rejects(
+            &format!("{REGION_OWNERS}function main(): void {{ {body} }}"),
+            "E0763",
+        );
+    }
+    check(&format!(
+        "{REGION_OWNERS}{}",
+        r#"
+function main(): void {
+    writable int[] $a = [1];
+    { let $v = new View($a->getRegion(0, 1)); echo $v->items[0]; }
+    $a[0] = 2;
+    let $r = $a->getRegion(0, 1);
+    echo $r[0];
+    $a[0] = 3;
+}
+"#
+    ));
+}
+
+#[test]
+fn region_properties_keep_the_access_and_ownership_rules_of_properties() {
+    for (body, code) in [
+        (
+            "class E { function __construct(WritableArrayRegion<int> $items) {} } function main(): void {}",
+            "E0468",
+        ),
+        (
+            "function f(View $v): void { $v->items[0] = 1; } function main(): void {}",
+            "E0201",
+        ),
+        (
+            "function f(Editor $v): void { $v->items[0] = 1; } function main(): void {}",
+            "E0201",
+        ),
+        (
+            "function f(Editor $v): void { let $r = $v->items; } function main(): void {}",
+            "E0472",
+        ),
+    ] {
+        rejects(&format!("{REGION_OWNERS}{body}"), code);
+    }
+}

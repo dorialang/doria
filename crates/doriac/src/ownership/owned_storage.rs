@@ -220,13 +220,19 @@ struct Member {
 }
 
 impl Contents {
-    pub(super) fn retain_cleanup_loans(&mut self) {
-        for loans in self
-            .direct
+    fn held_mut(&mut self) -> impl Iterator<Item = &mut Vec<RetainedLoan>> {
+        self.direct
             .iter_mut()
             .chain(self.members.iter_mut().map(|member| &mut member.loans))
             .chain(self.selections.iter_mut().map(|(_, loans)| loans))
-        {
+    }
+
+    pub(super) fn loans_mut(&mut self) -> impl Iterator<Item = &mut RetainedLoan> {
+        self.held_mut().flatten()
+    }
+
+    pub(super) fn retain_cleanup_loans(&mut self) {
+        for loans in self.held_mut() {
             loans.retain(|loan| loan.lifetime == RetainedLifetime::Cleanup);
         }
     }

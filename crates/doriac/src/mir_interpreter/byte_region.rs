@@ -159,12 +159,38 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Pushes the region a class property holds.
+    fn push_region_property(
+        &mut self,
+        kind: mir::RegionType,
+        nullable: bool,
+        object: mir::LocalId,
+        property: crate::class_layout::PropertyId,
+    ) -> Result<(), InterpreterError> {
+        let LocalValue::ByteRegion(value) = self.read_property(object, property)? else {
+            return Err(InterpreterError::new(
+                "MIR region property contains another value type",
+            ));
+        };
+        if value.kind != kind || value.nullable != nullable {
+            return Err(InterpreterError::new(
+                "MIR region property changes its carrier type",
+            ));
+        }
+        self.push_region(value)
+    }
+
     pub(super) fn execute_region_task(
         &mut self,
         task: Task,
     ) -> Result<StepOutcome, InterpreterError> {
         match task {
             Task::Value(expression) => match expression {
+                mir::RegionExpression::Property {
+                    kind,
+                    object,
+                    property,
+                } => self.push_region_property(kind, false, object, property)?,
                 mir::RegionExpression::CollectionIndex {
                     collection,
                     index,
@@ -281,6 +307,11 @@ impl Interpreter<'_> {
                 }
             },
             Task::Nullable(expression) => match expression {
+                mir::NullableRegionExpression::Property {
+                    kind,
+                    object,
+                    property,
+                } => self.push_region_property(kind, true, object, property)?,
                 mir::NullableRegionExpression::CollectionIndex {
                     collection,
                     index,

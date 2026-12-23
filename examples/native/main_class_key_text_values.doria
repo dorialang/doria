@@ -1,0 +1,155 @@
+// Text, and enums that carry text, kept under keys that decide their own
+// equality or order. Each value is stored, replaced, read, removed and walked,
+// in and out of loops, and one is boxed into `mixed`.
+
+enum Note
+{
+    case Text(string $text);
+    case Blank;
+}
+
+class Seat implements Hashable, Equatable<Seat>, Comparable<Seat>
+{
+    function __construct(int $number) {}
+
+    function equals(Seat $other): bool
+    {
+        return $this->number == $other->number;
+    }
+
+    function hash(): uint64
+    {
+        return 7;
+    }
+
+    function compare(Seat $other): Ordering
+    {
+        if ($this->number < $other->number) {
+            return Ordering::Less;
+        }
+        return $this->number > $other->number ? Ordering::Greater : Ordering::Equal;
+    }
+}
+
+function name(string $first, int $number): string
+{
+    return "{$first} number {$number}";
+}
+
+function show(?Note $note): string
+{
+    if ($note == null) {
+        return "none";
+    }
+    return match ($note) {
+        Note::Text($text) => $text,
+        Note::Blank => "blank",
+    };
+}
+
+function pick(Dictionary<Seat, Note> $notes): Note
+{
+    return $notes[new Seat(2)];
+}
+
+function kind(mixed $value): string
+{
+    return $value is string ? "text" : "other";
+}
+
+function noted(): void
+{
+    writable Dictionary<Seat, Note> $notes = [];
+    writable List<Note> $kept = [];
+    foreach (0..<3 as int $round) {
+        $notes[new Seat($round)] = Note::Text(name("First", $round));
+        $notes->set(new Seat($round), Note::Text(name("Second", $round)));
+        $kept->add($notes[new Seat($round)]);
+        let $read = $notes->get(new Seat($round));
+        echo show($read) . "\n";
+    }
+    ?Note $maybe = $notes[new Seat(1)];
+    $notes->remove(new Seat(1));
+    let $gone = $notes->remove(new Seat(1));
+    echo show($maybe) . " " . show($gone) . "\n";
+    echo show(pick($notes)) . "\n";
+    echo show($notes->remove(new Seat(2))) . "\n";
+    $notes[new Seat(0)] = $kept[2];
+    echo show($notes->get(new Seat(0))) . " {$notes->count}\n";
+}
+
+// A copy read with `get`, `first` or `??` outlives the entry it came from.
+function find(Dictionary<int, Note> $notes): ?Note
+{
+    return $notes->get(1);
+}
+
+function kept(): void
+{
+    writable Dictionary<int, Note> $notes = [1 => Note::Text(name("Kept", 1))];
+    writable List<Note> $list = [Note::Text(name("Listed", 1))];
+    let $found = find($notes);
+    let $read = $notes->get(1);
+    let $chosen = $notes->get(1) ?? Note::Blank;
+    let $first = $list->first;
+    $notes->remove(1);
+    $list->pop();
+    $list->add(Note::Text(name("Listed", 2)));
+    echo show($found) . " " . show($read) . " " . show($chosen) . " " . show($first) . "\n";
+}
+
+function boxed(): void
+{
+    Dictionary<Seat, string> $names = [new Seat(1) => name("Boxed", 1)];
+    writable Dictionary<Seat, mixed> $values = [new Seat(2) => 7];
+    mixed $value = $names[new Seat(1)];
+    $values[new Seat(3)] = $names[new Seat(1)];
+    echo kind($value) . " " . kind($names[new Seat(1)]);
+    echo " " . kind($values[new Seat(2)]) . " " . kind($values[new Seat(3)]) . "\n";
+}
+
+function hashed(): void
+{
+    writable Dictionary<Seat, string> $names = [new Seat(9) => name("Nine", 9)];
+    let writable $shared = name("Shared", 0);
+    foreach (0..<3 as int $round) {
+        $names[new Seat($round)] = name("Ada", $round);
+        $names->set(new Seat($round), $shared);
+        $names[new Seat($round)] = name("Grace", $round);
+        let $read = $names[new Seat($round)];
+        echo "{$read} {$names->get(new Seat($round)) ?? "none"}\n";
+        let $longer = $names[new Seat($round)] . " again";
+        $names[new Seat($round)] = $longer;
+    }
+    $shared = name("Changed", 1);
+    let $gone = $names->remove(new Seat(0));
+    echo ($gone ?? "none") . "\n";
+    foreach (0..<2 as int $round) {
+        echo ($names->remove(new Seat(1)) ?? "none") . "\n";
+    }
+    foreach ($names as Seat $seat => string $value) {
+        echo "{$seat->number} {$value}\n";
+    }
+    echo "{$shared} {$names->count}\n";
+}
+
+function ordered(): void
+{
+    writable SortedDictionary<Seat, ?string> $names = SortedDictionary::from([]);
+    foreach (0..<3 as int $round) {
+        $names[new Seat(3 - $round)] = name("Ada", $round);
+        $names[new Seat(3)] = $round == 1 ? null : name("Last", $round);
+    }
+    foreach ($names as Seat $seat => ?string $value) {
+        echo "{$seat->number} {$value ?? "none"}\n";
+    }
+}
+
+function main(): void
+{
+    hashed();
+    ordered();
+    noted();
+    kept();
+    boxed();
+}
