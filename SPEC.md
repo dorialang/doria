@@ -2673,7 +2673,8 @@ runtime backend remain metadata-free. Doria has no runtime attribute reflection.
 `doriac metadata` and `doriac metadata --build-plan` emit deterministic strict
 schema-version-1 JSON. Schema version 2 additively carries callable facts, and
 schema version 3 additively unifies compiler-owned `#[Test]` and behavioral test
-suites/tests. Schemas 1 and 2 remain exact. The compiler also defines a strict versioned processor
+suites/tests. Schema version 4 additively lists the unsafe code of every
+authored source for `baton audit unsafe`. Schemas 1 to 3 remain exact. The compiler also defines a strict versioned processor
 request/response protocol, but Stage 32 executes no processor and writes no
 generated source. Baton orchestration begins in Stage 33; PHP bridge semantics
 remain Stage 41 work.

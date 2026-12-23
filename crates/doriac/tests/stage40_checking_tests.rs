@@ -1874,6 +1874,53 @@ fn the_unsafe_inventory_lists_every_form_in_source_order() {
 }
 
 #[test]
+fn metadata_schema_four_lists_each_unsafe_form_at_its_keyword() {
+    let (document, _) = doriac::metadata_source_with_warnings(
+        "ffi.doria",
+        EVERY_UNSAFE_FORM,
+        doriac::MetadataSchema::V4,
+    )
+    .unwrap();
+    let doriac::MetadataDocument::V4(document) = document else {
+        panic!("schema 4 was asked for");
+    };
+    assert_eq!(document.schema_version, 4);
+    let forms = document
+        .unsafe_forms
+        .iter()
+        .map(|form| {
+            assert_eq!(form.location.source, form.source);
+            let before = &EVERY_UNSAFE_FORM[..form.location.byte_start];
+            let line = before.matches('\n').count() + 1;
+            (
+                form.kind.as_str(),
+                form.name.as_deref(),
+                &EVERY_UNSAFE_FORM[form.location.byte_start..form.location.byte_end],
+                line,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        forms,
+        [
+            ("externDeclaration", Some("abs"), "abs", 7),
+            ("externDeclaration", Some("labs"), "labs", 9),
+            ("foreignAggregate", Some("Pair"), "extern", 12),
+            ("unsafeFunction", Some("absolute"), "unsafe", 19),
+            ("unsafeContext", None, "unsafe", 21),
+            ("cCallableFunction", Some("report"), "extern", 24),
+            ("unsafeContext", None, "unsafe", 31),
+        ]
+    );
+    let mut value = serde_json::to_value(&document).unwrap();
+    assert_eq!(value["unsafeForms"][0]["kind"], "externDeclaration");
+    value["unexpected"] = true.into();
+    assert!(
+        serde_json::from_value::<doriac::attributes::AttributeMetadataDocumentV4>(value).is_err()
+    );
+}
+
+#[test]
 fn a_denying_file_reports_each_unsafe_form_once() {
     let source = format!("declare(unsafe: \"deny\");\n{EVERY_UNSAFE_FORM}");
     let found = findings(&source);
@@ -1888,7 +1935,7 @@ fn a_denying_file_reports_each_unsafe_form_once() {
         assert_eq!(diagnostic.title, "Unsafe Code Denied By This File");
         assert!(diagnostic
             .message
-            .starts_with("this file declares `declare(unsafe: \"deny\")`, so it may contain no "));
+            .starts_with("this file declares `declare(unsafe: \"deny\")`, so it may not contain "));
         assert_eq!(diagnostic.related[0].span.start, directive);
     }
     let keywords = found

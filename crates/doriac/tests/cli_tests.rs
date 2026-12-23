@@ -202,14 +202,32 @@ function main(): void {}
     assert_eq!(schema_3_tests[0]["origin"], "attribute");
     assert_eq!(schema_3_tests[0]["displayName"], "main");
 
-    let unknown_schema = Command::new(doriac_bin())
+    let schema_4 = Command::new(doriac_bin())
         .current_dir(&temp_dir)
         .args(["metadata", "main.doria", "--schema-version", "4"])
+        .output()
+        .expect("schema-4 metadata should run");
+    assert_success("schema-4 metadata", schema_4.clone());
+    let mut schema_4_json: serde_json::Value =
+        serde_json::from_slice(&schema_4.stdout).expect("schema-4 metadata should be JSON");
+    assert_eq!(schema_4_json["schemaVersion"], 4);
+    let unsafe_forms = schema_4_json
+        .as_object_mut()
+        .unwrap()
+        .remove("unsafeForms")
+        .expect("schema 4 lists the unsafe forms");
+    assert_eq!(unsafe_forms, serde_json::json!([]));
+    schema_4_json["schemaVersion"] = 3.into();
+    assert_eq!(schema_4_json, schema_3_json, "schema 4 only adds a field");
+
+    let unknown_schema = Command::new(doriac_bin())
+        .current_dir(&temp_dir)
+        .args(["metadata", "main.doria", "--schema-version", "5"])
         .output()
         .expect("unsupported schema invocation should run");
     assert!(!unknown_schema.status.success());
     assert!(String::from_utf8_lossy(&unknown_schema.stderr)
-        .contains("unsupported metadata schema version `4`"));
+        .contains("unsupported metadata schema version `5`"));
 
     let plan = serde_json::json!({
         "schemaVersion": 1,

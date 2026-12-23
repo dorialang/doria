@@ -56,7 +56,10 @@ impl UnsafePolicy {
 }
 
 /// What makes a source form unsafe code for the policy and the audit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 pub enum UnsafeFormKind {
     /// `unsafe { ... }` or `unsafe(<expression>)`.
     UnsafeContext,
@@ -82,6 +85,12 @@ impl UnsafeFormKind {
             Self::ForeignAggregate => "foreignAggregate",
             Self::CCallableFunction => "cCallableFunction",
         }
+    }
+
+    /// Whether the audit lists the form. An extern block is listed through
+    /// each of its declarations.
+    pub const fn audited(self) -> bool {
+        !matches!(self, Self::ExternBlock)
     }
 
     /// The form in prose, with its article.
@@ -387,7 +396,7 @@ fn denied(form: &UnsafeForm, denial: &Denial<'_>) -> Diagnostic {
     let diagnostic = match denial {
         Denial::File(directive) => Diagnostic::new(
             DENIED_FORM_CODE,
-            format!("this file declares `declare(unsafe: \"deny\")`, so it may contain no {noun}"),
+            format!("this file declares `declare(unsafe: \"deny\")`, so it may not contain {noun}"),
             form.keyword_span,
         )
         .with_title("Unsafe Code Denied By This File")
@@ -395,7 +404,7 @@ fn denied(form: &UnsafeForm, denial: &Denial<'_>) -> Diagnostic {
         Denial::Package(package) => Diagnostic::new(
             DENIED_FORM_CODE,
             format!(
-                "package `{}` sets `unsafe = \"deny\"` in `Baton.toml`, so its sources may contain no {noun}",
+                "package `{}` sets `unsafe = \"deny\"` in `Baton.toml`, so its sources may not contain {noun}",
                 package.display_name()
             ),
             form.keyword_span,
