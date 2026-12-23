@@ -253,6 +253,88 @@ function main(): void {
 }
 
 #[test]
+fn an_override_can_add_a_setter_that_stores_into_the_inherited_field() {
+    let source = r#"
+class Trace { static writable string $events = ""; }
+class Item {
+    function __construct(string $name) {}
+    function __destruct() { Trace::events = Trace::events . $this->name . ";"; }
+}
+open class Base<T> {
+    open int $count = 1 { get => $this->count; }
+    open ?T $value = null { get => $this->value; }
+    open Item $item = new Item("root") { borrowed get => $this->item; }
+}
+open class Middle extends Base<int> {
+    override int $count = 5 { get => $this->count + 1; }
+    override writable ?int $value {
+        get => $this->value;
+        set (take ?int $next) => $this->value = $next;
+    }
+}
+class Child extends Middle {
+    override writable int $count {
+        get => $this->count * 10;
+        set (int $next) => $this->count = $next;
+    }
+    override writable Item $item {
+        borrowed get => $this->item;
+        set (take Item $next) => $this->item = $next;
+    }
+}
+function show(Base<int> $base): void {
+    echo $base->count . " " . ($base->value ?? -1) . " " . $base->item->name . "\n";
+}
+function main(): void {
+    {
+        let writable $child = new Child();
+        show($child);
+        $child->count = 4;
+        $child->count += 2;
+        $child->value = 7;
+        $child->item = new Item("changed");
+        show($child);
+        show(new Middle());
+    }
+    echo Trace::events . "\n";
+}
+"#;
+    let hir = lower_hook_integration_hir(source);
+    let mir = doriac::mir_lowering::lower_program(&hir).unwrap();
+    let writable = |class: &str| {
+        mir.classes
+            .iter()
+            .find(|found| found.name == class)
+            .unwrap_or_else(|| panic!("{class}"))
+            .properties
+            .iter()
+            .map(|property| property.writable)
+            .collect::<Vec<_>>()
+    };
+    // Each class says for itself whether its field can change.
+    assert_eq!(writable("Base<int>"), [false, false, false]);
+    assert_eq!(writable("Middle"), [false, true, false]);
+    assert_eq!(writable("Child"), [true, true, true]);
+    // (4 * 10 + 2) is stored and read back ten times larger.
+    assert_hook_php_execution(
+        source,
+        "50 -1 root\n420 7 changed\n6 -1 root\nroot;root;changed;\n",
+    );
+
+    let through_parent = source.replace(
+        "        show(new Middle());\n",
+        "        writable Base<int> $base = new Child();\n        $base->count = 1;\n",
+    );
+    let (_, analysis) = doriac::analyze_source_for_ide("hooks.doria", &through_parent).unwrap();
+    let codes = analysis
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect::<Vec<_>>();
+    assert_eq!(codes, ["E0768"], "{:?}", analysis.diagnostics);
+}
+
+#[test]
 fn backed_override_cannot_narrow_the_shared_physical_field_type() {
     let source = r#"
 open class Item {}

@@ -6090,6 +6090,31 @@ fn lower_with_statement_temporaries(
     result
 }
 
+/// Lowers what a loop walks. The temporaries it needs belong to the loop's
+/// scope, since the loop may walk what one of them owns, so they are
+/// released on every way out of the loop.
+fn lower_loop_source<T>(
+    context: &mut LoweringContext,
+    lower: impl FnOnce(&mut LoweringContext) -> DiagnosticResult<T>,
+) -> DiagnosticResult<T> {
+    context.begin_statement_temporaries();
+    let result = lower(context);
+    let owners = std::mem::take(
+        &mut context
+            .statement_owned_locals
+            .last_mut()
+            .expect("the loop source's temporaries")
+            .drops,
+    );
+    context
+        .scope_owned_locals
+        .last_mut()
+        .expect("the loop's scope")
+        .extend(owners);
+    context.finish_statement_temporaries(result.is_ok());
+    result
+}
+
 fn lower_with_statement_temporaries_at(
     context: &mut LoweringContext,
     span: Span,
@@ -8946,44 +8971,52 @@ fn lower_foreach_statement(
     // walks is a writable place, exactly as for an indexed write. Checking
     // already proved the source may be written.
     let writable = foreach.value_binding.writable;
-    materialize_nested_collection_places(collection_expr, writable, context)?;
-    if writable {
-        materialize_collection_place(collection_expr, true, context)?;
-    }
-    let (collection, collection_type) = match lower_collection_local(collection_expr, context) {
-        Ok(place) => place,
-        Err(_) => {
-            let mir::Type::Collection(collection_type) =
-                context.expression_type(collection_expr)?
-            else {
-                return Err(vec![unsupported(
-                    collection_expr.span(),
-                    "foreach iterable is not a collection",
-                )]);
-            };
-            let borrowed = collection_place_is_borrowed(collection_expr, context);
-            let value =
-                lower_collection_expression(collection_expr, collection_type, !borrowed, context)?;
-            let local = if borrowed {
-                context.declare_borrowed_temp(mir::Type::Collection(collection_type), writable)
-            } else {
-                context.declare_owned_temp(mir::Type::Collection(collection_type))
-            };
-            context.push_statement(mir::Statement::AssignLocal {
-                target: local,
-                value: mir::Rvalue::Collection(value),
-            });
-            (local, collection_type)
+    let source = lower_loop_source(context, |context| {
+        materialize_nested_collection_places(collection_expr, writable, context)?;
+        if writable {
+            materialize_collection_place(collection_expr, true, context)?;
         }
-    };
-    let result = lower_collection_foreach_in_scope(
-        foreach,
-        collection,
-        collection_type,
-        projection,
-        return_type,
-        context,
-    );
+        match lower_collection_local(collection_expr, context) {
+            Ok(place) => Ok(place),
+            Err(_) => {
+                let mir::Type::Collection(collection_type) =
+                    context.expression_type(collection_expr)?
+                else {
+                    return Err(vec![unsupported(
+                        collection_expr.span(),
+                        "foreach iterable is not a collection",
+                    )]);
+                };
+                let borrowed = collection_place_is_borrowed(collection_expr, context);
+                let value = lower_collection_expression(
+                    collection_expr,
+                    collection_type,
+                    !borrowed,
+                    context,
+                )?;
+                let local = if borrowed {
+                    context.declare_borrowed_temp(mir::Type::Collection(collection_type), writable)
+                } else {
+                    context.declare_owned_temp(mir::Type::Collection(collection_type))
+                };
+                context.push_statement(mir::Statement::AssignLocal {
+                    target: local,
+                    value: mir::Rvalue::Collection(value),
+                });
+                Ok((local, collection_type))
+            }
+        }
+    });
+    let result = source.and_then(|(collection, collection_type)| {
+        lower_collection_foreach_in_scope(
+            foreach,
+            collection,
+            collection_type,
+            projection,
+            return_type,
+            context,
+        )
+    });
     context.pop_scope();
     result
 }
@@ -9317,7 +9350,12 @@ fn lower_region_foreach_in_scope(
             context.collection_type(array).value
         });
     let writable = foreach.value_binding.writable;
-    let region = byte_region::local(&foreach.iterable, writable, context)?;
+    // As for a collection, a writable binding makes every place on the way to
+    // the region writable.
+    let region = lower_loop_source(context, |context| {
+        materialize_nested_collection_places(&foreach.iterable, writable, context)?;
+        byte_region::local(&foreach.iterable, writable, context)
+    })?;
     let index_type = IntegerType::Int64;
     let index_local = context.declare_temp(true, index_type);
     context.push_statement(mir::Statement::AssignLocal {
@@ -10028,25 +10066,28 @@ fn lower_range_foreach_in_scope(
         )]);
     }
 
-    let start_value = lower_integer_expression(start, context)?;
-    ensure_expression_type(&start_value, integer_type, start.span())?;
-    // The walk's position, which starts at the range's start, and the
-    // range's end are named for their roles, so readable output names them
-    // too.
-    let current_local = context.declare_role_temp("range_position", integer_type);
-    context.push_statement(mir::Statement::AssignLocal {
-        target: current_local,
-        value: mir::Rvalue::Value(mir::ValueExpression::Integer(start_value)),
-    });
+    let (current_local, end_local) = lower_loop_source(context, |context| {
+        let start_value = lower_integer_expression(start, context)?;
+        ensure_expression_type(&start_value, integer_type, start.span())?;
+        // The walk's position, which starts at the range's start, and the
+        // range's end are named for their roles, so readable output names
+        // them too.
+        let current_local = context.declare_role_temp("range_position", integer_type);
+        context.push_statement(mir::Statement::AssignLocal {
+            target: current_local,
+            value: mir::Rvalue::Value(mir::ValueExpression::Integer(start_value)),
+        });
 
-    let end_value = lower_integer_expression(end, context)?;
-    ensure_expression_type(&end_value, integer_type, end.span())?;
-    let end_local = context.declare_role_temp("range_end", integer_type);
-    context.locals[end_local.0].writable = false;
-    context.push_statement(mir::Statement::AssignLocal {
-        target: end_local,
-        value: mir::Rvalue::Value(mir::ValueExpression::Integer(end_value)),
-    });
+        let end_value = lower_integer_expression(end, context)?;
+        ensure_expression_type(&end_value, integer_type, end.span())?;
+        let end_local = context.declare_role_temp("range_end", integer_type);
+        context.locals[end_local.0].writable = false;
+        context.push_statement(mir::Statement::AssignLocal {
+            target: end_local,
+            value: mir::Rvalue::Value(mir::ValueExpression::Integer(end_value)),
+        });
+        Ok((current_local, end_local))
+    })?;
 
     let header_block = context.create_block();
     let body_block = context.create_block();
@@ -11658,6 +11699,14 @@ impl<'semantic> LoweringContext<'semantic> {
         }
     }
 
+    /// The local a branching expression at `site` leaves its borrowed result
+    /// in. It is writable where the result lends writable access, because
+    /// borrow checking then required that access of every branch.
+    fn declare_borrowed_branch_result(&mut self, site: Span, ty: mir::Type) -> mir::LocalId {
+        let writable = self.semantic_info.writable_borrow_sources.contains(&site);
+        self.declare_borrowed_temp(ty, writable)
+    }
+
     fn declare_borrowed_temp(&mut self, ty: mir::Type, writable: bool) -> mir::LocalId {
         let id = mir::LocalId(self.locals.len());
         let name = format!("_borrow{}", self.temp_counter);
@@ -13137,6 +13186,14 @@ enum ScalarPlace {
         index: mir::Rvalue,
         index_span: Span,
     },
+    /// The value at `position`, where looking up a key through its own
+    /// `hash`, `equals` or `compareTo` found it. `current` is that value.
+    CollectionPosition {
+        collection: mir::LocalId,
+        position: mir::LocalId,
+        current: mir::LocalId,
+        index_span: Span,
+    },
 }
 
 impl ScalarPlace {
@@ -13173,6 +13230,7 @@ impl ScalarPlace {
                 index: Box::new(index.clone()),
                 remove: false,
             },
+            Self::CollectionPosition { current, .. } => mir::Operand::Local(*current),
         }
     }
 
@@ -13239,6 +13297,18 @@ impl ScalarPlace {
                 positional: false,
                 collection,
                 index,
+                value: mir::Rvalue::Value(value),
+            },
+            Self::CollectionPosition {
+                collection,
+                position,
+                index_span,
+                ..
+            } => mir::Statement::AssignCollectionIndex {
+                index_span,
+                positional: true,
+                collection,
+                index: collection_offset_rvalue(position),
                 value: mir::Rvalue::Value(value),
             },
         }
@@ -13375,6 +13445,21 @@ fn lower_scalar_place(
                 .unwrap_or(mir::Type::Scalar(mir::ScalarType::Integer(
                     IntegerType::Int64,
                 )));
+            if info.key.is_some() && info.uses_core_operations() {
+                // Reading and writing back one place looks its key up once,
+                // and only borrows it: the entry keeps the key it has.
+                let (position, current) =
+                    core_collection::existing(collection, &info, index, *span, context)?;
+                return Ok((
+                    ScalarPlace::CollectionPosition {
+                        collection,
+                        position,
+                        current,
+                        index_span: *span,
+                    },
+                    scalar,
+                ));
+            }
             // A mutation borrows one evaluated place through its read and write.
             // Snapshot its index even when it is currently a local: evaluating
             // the right-hand side may change the source used to select it.
@@ -16994,7 +17079,7 @@ fn lower_when_yield(
         lower_rvalue_as_borrowed(expr, target.result_type, context)?
     };
     let value =
-        stabilize_borrowed_branch_value(value, target.result_type, target.transfer, context);
+        stabilize_borrowed_branch_value(value, target.result_local, target.transfer, context);
     if !target.transfer {
         // The yield finishes a branch, not the full expression consuming its
         // result. Retain the expression's owners even across attached finalizers.
@@ -17285,13 +17370,7 @@ fn lower_coalesce_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(
-            expected,
-            context
-                .semantic_info
-                .writable_borrow_sources
-                .contains(&site),
-        )
+        context.declare_borrowed_branch_result(site, expected)
     };
     context.structure.expression_parts.insert(result_local);
 
@@ -17320,7 +17399,7 @@ fn lower_coalesce_rvalue(
         present_value
     };
     let present_value =
-        stabilize_borrowed_branch_value(present_value, expected, result_transfer, context);
+        stabilize_borrowed_branch_value(present_value, result_local, result_transfer, context);
     context.push_statement(mir::Statement::AssignLocal {
         target: result_local,
         value: present_value,
@@ -17337,7 +17416,7 @@ fn lower_coalesce_rvalue(
         lower_rvalue_as_borrowed(right, expected, context)?
     };
     let absent_value =
-        stabilize_borrowed_branch_value(absent_value, expected, result_transfer, context);
+        stabilize_borrowed_branch_value(absent_value, result_local, result_transfer, context);
     context.push_statement(mir::Statement::AssignLocal {
         target: result_local,
         value: absent_value,
@@ -17356,13 +17435,20 @@ fn lower_coalesce_rvalue(
     ))
 }
 
+/// The value one branch leaves in `result`, the local all branches share. A
+/// borrowed result gets an owner for a value the branch made itself, and
+/// where the result lends writable access, that owner lends it too.
 fn stabilize_borrowed_branch_value(
     value: mir::Rvalue,
-    ty: mir::Type,
+    result: mir::LocalId,
     transfers: bool,
     context: &mut LoweringContext,
 ) -> mir::Rvalue {
-    if !transfers && rvalue_has_owned_temporary(&value) {
+    if transfers {
+        return value;
+    }
+    let value = if rvalue_has_owned_temporary(&value) {
+        let ty = context.local_type(result);
         let owner = context.declare_owned_temp(ty);
         context.push_statement(mir::Statement::AssignLocal {
             target: owner,
@@ -17371,7 +17457,14 @@ fn stabilize_borrowed_branch_value(
         local_rvalue(owner, ty, false)
     } else {
         value
+    };
+    if context.locals[result.0].writable {
+        if let Some(owner) = value.direct_place_local() {
+            let owner = &mut context.locals[owner.0];
+            owner.writable |= owner.synthetic && owner.owned;
+        }
     }
+    value
 }
 
 fn lower_match_rvalue(
@@ -17460,7 +17553,7 @@ fn lower_match_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(expected, false)
+        context.declare_borrowed_branch_result(*span, expected)
     };
     let plan_block = context.current_block();
     let merge_block = context.create_block();
@@ -17545,18 +17638,10 @@ fn lower_match_rvalue(
         let arm_value = if result_transfer {
             lower_rvalue_as_expected(&arm.value, expected, context)?
         } else {
-            let value = lower_rvalue_as_borrowed(&arm.value, expected, context)?;
-            if rvalue_has_owned_temporary(&value) {
-                let owner = context.declare_owned_temp(expected);
-                context.push_statement(mir::Statement::AssignLocal {
-                    target: owner,
-                    value,
-                });
-                local_rvalue(owner, expected, false)
-            } else {
-                value
-            }
+            lower_rvalue_as_borrowed(&arm.value, expected, context)?
         };
+        let arm_value =
+            stabilize_borrowed_branch_value(arm_value, result_local, result_transfer, context);
         context.push_statement(mir::Statement::AssignLocal {
             target: result_local,
             value: arm_value,
@@ -17634,7 +17719,7 @@ fn lower_when_rvalue(
     let result_local = if result_transfer {
         context.declare_return_temp(expected, true)
     } else {
-        context.declare_borrowed_temp(expected, false)
+        context.declare_borrowed_branch_result(expr.span(), expected)
     };
     let merge_block = context.create_block();
     context.push_scope();

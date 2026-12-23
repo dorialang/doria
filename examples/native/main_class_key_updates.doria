@@ -1,0 +1,100 @@
+class Log
+{
+    static writable string $text = "";
+}
+
+/// A key whose equal values share one entry.
+class Seat implements Hashable, Equatable<Seat>, Comparable<Seat>
+{
+    function __construct(string $row, int $number) {}
+
+    function equals(Seat $other): bool
+    {
+        return $this->number == $other->number;
+    }
+
+    function hash(): uint64
+    {
+        return 7;
+    }
+
+    function compare(Seat $other): Ordering
+    {
+        if ($this->number < $other->number) {
+            return Ordering::Less;
+        }
+        return $this->number > $other->number ? Ordering::Greater : Ordering::Equal;
+    }
+
+    function __destruct()
+    {
+        Log::text = Log::text . "{$this->row}{$this->number} ";
+    }
+}
+
+function seat(string $row, int $number): Seat
+{
+    echo "seat {$row}{$number}\n";
+    return new Seat($row, $number);
+}
+
+/// Updating an entry only reads its key, so the same key works again and the
+/// entry keeps the key it has.
+function updates(): void
+{
+    writable Dictionary<Seat, int> $guests = [];
+    $guests[new Seat("a", 1)] = 1;
+    $guests[new Seat("a", 2)] = 2;
+    let $key = new Seat("b", 2);
+    $guests[$key] += 10;
+    $guests[$key]++;
+    $guests[seat("c", 1)] *= 5;
+    foreach ([new Seat("d", 1), new Seat("d", 2)] as Seat $each) {
+        $guests[$each] -= 1;
+    }
+    foreach ($guests as Seat $guest => int $count) {
+        echo "{$guest->row}{$guest->number} {$count}\n";
+    }
+    echo "{$key->row} {$guests[$key]}\n";
+}
+
+function ordered(): void
+{
+    writable SortedDictionary<Seat, float> $prices = SortedDictionary::from([]);
+    $prices[new Seat("a", 3)] = 1.5;
+    $prices[new Seat("a", 1)] = 2.5;
+    let $key = new Seat("b", 3);
+    let $first = $prices[new Seat("b", 1)];
+    $prices[$key] += $first;
+    foreach ($prices as Seat $guest => float $price) {
+        echo "{$guest->row}{$guest->number} {$price}\n";
+    }
+}
+
+/// Storing an entry gives its key away. A key already there is kept.
+function stores(): void
+{
+    writable Dictionary<Seat, string> $names = [];
+    let $first = new Seat("a", 1);
+    $names[$first] = "Ada";
+    $names[new Seat("b", 1)] = "Grace";
+    foreach ($names as Seat $guest => string $name) {
+        echo "{$guest->row}{$guest->number} {$name}\n";
+    }
+}
+
+function report(string $title): void
+{
+    echo "{$title}: {Log::text}\n";
+    Log::text = "";
+}
+
+function main(): void
+{
+    updates();
+    report("updates");
+    ordered();
+    report("ordered");
+    stores();
+    report("stores");
+}
