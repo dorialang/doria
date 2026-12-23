@@ -3435,7 +3435,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                             &[source.into()],
                         )?
                         .ok_or_else(|| backend_failure("string length produced no result"))?;
-                    self.call_runtime(
+                    let data = self.call_runtime(
                         BYTE_REGION_SUBREGION,
                         &[
                             pointer.into(),
@@ -3452,7 +3452,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                             offset.into(),
                             length.into(),
                         ],
-                    )?
+                    )?;
+                    // The region borrows the string's owner, which keeps its
+                    // own claim while the region lives.
+                    self.release_string(source.into_pointer_value())?;
+                    data
                 } else {
                     self.call_runtime(
                         BYTES_REGION,
@@ -15877,6 +15881,31 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
+    /// Stores `value`, read from a collection, in the local `target`. A
+    /// borrowed string is counted once more, because the collection keeps its
+    /// own claim on it.
+    fn store_core_collection_output(
+        &self,
+        target: mir::LocalId,
+        value: BasicValueEnum<'ctx>,
+        borrowed: bool,
+    ) -> Result<(), BackendError> {
+        let replaced = self.claimed_string(target)?;
+        build(
+            self.builder
+                .build_store(local_slot(&self.local_slots, target)?, value),
+        )?;
+        if let Some(replaced) = replaced {
+            if borrowed {
+                if let Some(value) = self.claimed_string(target)? {
+                    self.retain_string(value)?;
+                }
+            }
+            self.release_string(replaced)?;
+        }
+        Ok(())
+    }
+
     fn lower_core_collection_operation(
         &mut self,
         collection: mir::LocalId,
@@ -15942,7 +15971,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?;
                 for local in operation.transfers() {
                     let definition = local_in(self.function, local)?;
-                    if definition.owned {
+                    if definition.clears_when_transferred() {
                         build(
                             self.builder.build_store(
                                 address(local)?,
@@ -15963,6 +15992,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 key,
                 value,
             } => {
+                let replaced = operation
+                    .outputs()
+                    .into_iter()
+                    .map(|output| self.claimed_string(output))
+                    .collect::<Result<Vec<_>, _>>()?;
                 self.call_runtime(
                     CORE_COLLECTION_REMOVE,
                     &[
@@ -15984,6 +16018,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         address(*value)?.into(),
                     ],
                 )?;
+                for replaced in replaced.into_iter().flatten() {
+                    self.release_string(replaced)?;
+                }
             }
             Op::Swap { left, right } => {
                 self.call_runtime(
@@ -16018,7 +16055,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     source,
                     "core.key",
                 ))?;
-                build(self.builder.build_store(address(*target)?, value))?;
+                self.store_core_collection_output(*target, value, true)?;
             }
             Op::ValueAt { position, target }
             | Op::Exchange {
@@ -16056,7 +16093,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     local_in(self.function, *target)?.ty,
                 );
                 let value = build(self.builder.build_load(ty, source, "core.value"))?;
-                build(self.builder.build_store(address(*target)?, value))?;
+                let borrowed = matches!(operation, Op::ValueAt { .. });
+                self.store_core_collection_output(*target, value, borrowed)?;
                 if let Op::Exchange { value, .. } = operation {
                     let replacement = build(self.builder.build_load(
                         ty,
@@ -16064,7 +16102,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         "core.replacement",
                     ))?;
                     build(self.builder.build_store(source, replacement))?;
-                    if local_in(self.function, *value)?.owned {
+                    if local_in(self.function, *value)?.clears_when_transferred() {
                         build(self.builder.build_store(address(*value)?, ty.const_zero()))?;
                     }
                 }
@@ -22006,23 +22044,36 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             if self.writable_parameter_addresses.contains_key(&local.id) {
                 continue;
             }
-            if matches!(local.ty, mir::Type::String | mir::Type::NullableString) {
-                let value = build(self.builder.build_load(
-                    llvm_type(self.context, self.target_data, self.program, local.ty),
-                    local_slot(&self.local_slots, local.id)?,
-                    "string.cleanup",
-                ))?;
-                let value = if matches!(local.ty, mir::Type::NullableString) {
-                    self.nullable_parts(value.into_struct_value())?
-                        .1
-                        .into_pointer_value()
-                } else {
-                    value.into_pointer_value()
-                };
+            if let Some(value) = self.claimed_string(local.id)? {
                 self.release_string(value)?;
             }
         }
         Ok(())
+    }
+
+    /// The string a local's claim counts, none when it is not a string local.
+    fn claimed_string(
+        &self,
+        local: mir::LocalId,
+    ) -> Result<Option<PointerValue<'ctx>>, BackendError> {
+        let definition = local_in(self.function, local)?;
+        if !definition.claims_string() {
+            return Ok(None);
+        }
+        let value = build(self.builder.build_load(
+            llvm_type(self.context, self.target_data, self.program, definition.ty),
+            local_slot(&self.local_slots, local)?,
+            "string.claim",
+        ))?;
+        Ok(Some(
+            if matches!(definition.ty, mir::Type::NullableString) {
+                self.nullable_parts(value.into_struct_value())?
+                    .1
+                    .into_pointer_value()
+            } else {
+                value.into_pointer_value()
+            },
+        ))
     }
 
     fn cleanup_class_locals(&mut self) -> Result<(), BackendError> {

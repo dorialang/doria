@@ -52,6 +52,7 @@ function sum(ArrayRegion<int> $items): int
     foreach ($items as int $item) { $total += $item; }
     return $total;
 }
+function count(ByteRegion $text): int { return $text->length; }
 function increment(writable WritableArrayRegion<int> $items): void { $items[0] += 1; }
 
 function main(): void
@@ -91,6 +92,7 @@ function main(): void
         echo "{$sent} {$packet->payload->length}\n";
     }
     echo "{$bytes[0]} {$bytes[1]}\n";
+    echo "{count("doria"->byteRegion)} {count($text->byteRegion)}\n";
 
     writable int[] $checked = [7];
     {

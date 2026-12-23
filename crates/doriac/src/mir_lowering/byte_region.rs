@@ -169,6 +169,17 @@ pub(super) fn expression(
                 mir::FunctionParameterMode::Readonly,
                 context,
             )?;
+            // A literal or constant gets a place, which owns the bytes for as
+            // long as the region reads them.
+            let source = match source {
+                mir::Rvalue::String(
+                    mir::StringExpression::Literal(_) | mir::StringExpression::Constant { .. },
+                ) => {
+                    let (local, ty) = core_value::materialize_value(source, context);
+                    local_rvalue(local, ty, false)
+                }
+                source => source,
+            };
             let int = IntegerType::Int64;
             let length = mir::Rvalue::Value(mir::ValueExpression::Integer(
                 mir::IntegerExpression::use_operand(

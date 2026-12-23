@@ -8080,8 +8080,16 @@ fn validate_nullable_payload_enum_expression(
                     "payload enum nullable access has incorrect stored nullability",
                 ));
             }
-            let mutating = access.removes_element();
-            if mutating == matches!(mode, mir::PayloadEnumUseMode::Borrow) {
+            // A removal hands the element over. A read leaves it in place, so
+            // it lends the element or copies it.
+            let agrees = match mode {
+                mir::PayloadEnumUseMode::Borrow => !access.removes_element(),
+                mir::PayloadEnumUseMode::Copy => true,
+                mir::PayloadEnumUseMode::Move | mir::PayloadEnumUseMode::TransferOwnedCopy => {
+                    access.removes_element()
+                }
+            };
+            if !agrees {
                 return Err(malformed_mir(
                     "payload enum nullable access transfer mode disagrees with mutation",
                 ));

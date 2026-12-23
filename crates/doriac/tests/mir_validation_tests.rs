@@ -3792,6 +3792,61 @@ function main(): void {
     );
 }
 
+#[test]
+fn optional_enum_reads_distinguish_copy_borrow_and_removal() {
+    use doriac::mir::{NullablePayloadEnumExpression, PayloadEnumUseMode};
+    let source = r#"
+class Item {}
+enum CopyPacket { case Value(string $value); }
+enum MovePacket { case Value(Item $value); }
+function main(): void {
+    writable Dictionary<int, CopyPacket> $copies = [1 => CopyPacket::Value("a")];
+    let $kept = $copies->get(1);
+    let $removedCopy = $copies->remove(1);
+    writable Dictionary<int, MovePacket> $moves = [1 => MovePacket::Value(new Item())];
+    let $lent = $moves->get(1);
+    let $removedMove = $moves->remove(1);
+}
+"#;
+    let valid = doriac::lower_source_to_mir("optional-enum-read.doria", source).unwrap();
+    doriac::mir_validation::validate_program(&valid).unwrap();
+
+    // A kept Copy enum owns its contents after the entry is gone.
+    for (name, expected, refused) in [
+        ("kept", PayloadEnumUseMode::Copy, None),
+        (
+            "lent",
+            PayloadEnumUseMode::Borrow,
+            Some(PayloadEnumUseMode::Move),
+        ),
+        (
+            "removedCopy",
+            PayloadEnumUseMode::Copy,
+            Some(PayloadEnumUseMode::Borrow),
+        ),
+        (
+            "removedMove",
+            PayloadEnumUseMode::Move,
+            Some(PayloadEnumUseMode::Borrow),
+        ),
+    ] {
+        let mut program = valid.clone();
+        let Rvalue::NullablePayloadEnum(NullablePayloadEnumExpression::CollectionGet {
+            mode, ..
+        }) = assignment_rvalue(&mut program, name)
+        else {
+            panic!("expected an optional enum read for {name}");
+        };
+        assert_eq!(*mode, expected, "{name}");
+        let Some(refused) = refused else { continue };
+        *mode = refused;
+        assert!(doriac::mir_validation::validate_program(&program)
+            .unwrap_err()
+            .message
+            .contains("payload enum nullable access transfer mode disagrees with mutation"));
+    }
+}
+
 fn assignment_rvalue<'a>(program: &'a mut Program, local_name: &str) -> &'a mut Rvalue {
     let function = &mut program.functions[program.entry.0];
     let local = function

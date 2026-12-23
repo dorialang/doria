@@ -1732,6 +1732,19 @@ impl Local {
     pub fn writes_elements(&self) -> bool {
         self.writable && !matches!(self.ty, Type::Region(region) if !region.is_writable())
     }
+
+    /// Whether native code counts the string this local holds. It does so for
+    /// every string local, owned or borrowed: the local's claim is released
+    /// when another string replaces it and when the function ends.
+    pub const fn claims_string(&self) -> bool {
+        matches!(self.ty, Type::String | Type::NullableString)
+    }
+
+    /// Whether handing this local's value to another owner has to clear it,
+    /// or the value would be released twice.
+    pub const fn clears_when_transferred(&self) -> bool {
+        self.owned || self.claims_string()
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]

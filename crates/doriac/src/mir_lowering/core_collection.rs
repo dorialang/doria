@@ -379,6 +379,27 @@ pub(super) fn preserving_set(
     })
 }
 
+/// The element a borrowed read gives, in the type its place expects. Where
+/// that place keeps the element, a Copy element is copied for it.
+fn read_element(
+    value: mir::Rvalue,
+    expected: mir::Type,
+    keeps: bool,
+    span: Span,
+    context: &mut LoweringContext<'_>,
+) -> DiagnosticResult<mir::Rvalue> {
+    let ty = value.ty();
+    let copies = keeps && !ty.has_move_ownership();
+    if ty == expected && !copies {
+        return Ok(value);
+    }
+    let (local, ty) = core_value::materialize_value(value, context);
+    if ty == expected {
+        return Ok(local_rvalue(local, ty, copies));
+    }
+    convert_call_result(local, ty, expected, copies, span, context)
+}
+
 pub(super) fn expression(
     expr: &hir::Expr,
     expected: mir::Type,
@@ -435,13 +456,25 @@ pub(super) fn expression(
     let Some(key_ty) = definition.key.filter(|_| definition.uses_core_operations()) else {
         return Ok(None);
     };
+    if matches!(expected, mir::Type::Mixed | mir::Type::NullableMixed)
+        && !matches!(
+            definition.value,
+            mir::Type::Mixed | mir::Type::NullableMixed
+        )
+    {
+        // `lower_mixed_expression` reads the element in its own type, then
+        // boxes it.
+        return Ok(None);
+    }
     let (collection, _) = lower_collection_local(object, context)?;
     let position = position_of(collection, &definition, key_ty, key, expr.span(), context)?;
     if required {
         operation(collection, Op::RequireKey { position }, context);
-        return value_at(collection, position, definition.value, expr.span(), context).map(Some);
+        let value = value_at(collection, position, definition.value, expr.span(), context)?;
+        return read_element(value, expected, consume, expr.span(), context).map(Some);
     }
-    let owned = user_local_type_owns_value(expected) && (remove || !expected.has_move_ownership());
+    let copies = !expected.has_move_ownership();
+    let owned = user_local_type_owns_value(expected) && (remove || copies);
     let result = context.declare_checked_call_slot(expected, owned);
     let present = context.create_block();
     let absent = context.create_block();
@@ -456,12 +489,13 @@ pub(super) fn expression(
     );
     context.current_block = Some(present);
     let value = if remove {
-        remove_at(collection, &definition, position, context)
+        let value = remove_at(collection, &definition, position, context);
+        let (value, ty) = core_value::materialize_value(value, context);
+        convert_call_result(value, ty, expected, true, expr.span(), context)?
     } else {
-        value_at(collection, position, definition.value, expr.span(), context)?
+        let value = value_at(collection, position, definition.value, expr.span(), context)?;
+        read_element(value, expected, copies, expr.span(), context)?
     };
-    let value = core_value::materialize_value(value, context);
-    let value = convert_call_result(value.0, value.1, expected, remove, expr.span(), context)?;
     context.push_statement(mir::Statement::AssignLocal {
         target: result,
         value,
@@ -477,7 +511,11 @@ pub(super) fn expression(
     if owned && !consume {
         context.track_statement_owned_local(result, expected);
     }
-    Ok(Some(local_rvalue(result, expected, owned && consume)))
+    Ok(Some(pending_owned_rvalue(
+        result,
+        expected,
+        owned && consume,
+    )))
 }
 
 /// The position of the entry under `key`, or -1. The lookup borrows `key`.
@@ -549,7 +587,7 @@ pub(super) fn set(
         },
         context,
     );
-    lower_discarded_rvalue(local_rvalue(previous, definition.value, true), context);
+    discard_slot(previous, definition.value, context);
     context.terminate_current(mir::Terminator::Jump(exit));
     context.current_block = Some(append);
     operation(
@@ -734,9 +772,9 @@ pub(super) fn remove_at(
         context,
     );
     if let (Some(key), Some(ty)) = (key, definition.key) {
-        lower_discarded_rvalue(local_rvalue(key, ty, true), context);
+        discard_slot(key, ty, context);
     }
-    local_rvalue(value, definition.value, true)
+    pending_owned_rvalue(value, definition.value, true)
 }
 
 pub(super) fn membership(

@@ -449,6 +449,7 @@ examples/native/main_ffi_callback_thread_panic.doria
 # Foreign function interface example packages run through their entry
 # source, linking the native libraries their fixture's `link` file names.
 examples/ffi/zlib/src/main.doria
+examples/native/main_class_key_text_values.doria
 examples/native/main_class_key_updates.doria
 examples/native/main_foreach_source_temporaries.doria
 examples/native/main_unsafe_narrowed_values.doria

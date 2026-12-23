@@ -604,7 +604,7 @@ pub(super) fn pop(
     if !consume {
         context.track_statement_owned_local(result, expected);
     }
-    Ok(local_rvalue(result, expected, consume))
+    Ok(pending_owned_rvalue(result, expected, consume))
 }
 
 fn empty(id: mir::CollectionTypeId, context: &mut LoweringContext<'_>) -> mir::LocalId {
