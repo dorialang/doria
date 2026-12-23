@@ -22964,7 +22964,7 @@ fn validate_call_args_for_params(
                     "taking byte region parameter receives a borrowed descriptor",
                 ));
             }
-            if parameter_definition.writable
+            if borrows_writable
                 && byte_regions::kind(parameter_type).is_some_and(mir::RegionType::is_writable)
             {
                 byte_regions::require_writable(program, caller, argument)?;

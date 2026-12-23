@@ -13,6 +13,21 @@ The master plan adds Stage 40a network/data foundations and the separate post-40
 
 ## Active
 
+- Regions in class properties, 2026-12-23 (Decision 0148 section 8 and the
+  borrow-bound storage rules). A class property holds a `ByteRegion`,
+  `WritableByteRegion`, `ArrayRegion<T>` or `WritableArrayRegion<T>`, or a
+  nullable form, promoted or assigned in the constructor body, on the
+  interpreter, both native profiles and PHP output. MIR reads one through
+  `RegionExpression::Property` and `NullableRegionExpression::Property`:
+  a readonly region is copied, a writable one is lent. The object keeps
+  the region's source in use until it is destroyed (E0763) and cannot
+  outlive it (E0762). A region returned from a property, a list element
+  or an interface getter keeps its source and not the object it came
+  from. A constructed object now holds every loan it was given until it
+  is destroyed, so an array can no longer be given away before a
+  destructor reads a list of its regions. Replacing a region property
+  outside the constructor, a static region property, and an object that
+  holds a region in a shared reference or in `mixed` are E0762.
 - Stage 40c, typed array regions of every element type, 2026-12-21
   (Decision 0148 section 8). `ArrayRegion<T>` and `WritableArrayRegion<T>`
   build for every element type a `T[]` holds, on the interpreter, both

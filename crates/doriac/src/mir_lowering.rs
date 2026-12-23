@@ -22419,7 +22419,11 @@ fn borrowed_stored_property_rvalue(
                 property,
             })
         }
-        Type::Region(_) | Type::NullableRegion(_) | Type::ClosureEnvironment(_) => {
+        Type::Region(kind) => field!(Region, RegionExpression, kind: kind),
+        Type::NullableRegion(kind) => {
+            field!(NullableRegion, NullableRegionExpression, kind: kind)
+        }
+        Type::ClosureEnvironment(_) => {
             return Err(vec![unsupported(
                 span,
                 "this type has no stored-property MIR representation",

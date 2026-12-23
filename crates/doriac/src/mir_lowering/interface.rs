@@ -923,7 +923,7 @@ fn build_entry(
         .map(|plan| plan.forwarded(remap))
         .unwrap_or_default();
     if let Some(storage) = &mut plan.returned_storage {
-        storage.keep_whole(params[0]);
+        storage.keep_whole(params[0], contract.return_type);
     }
     plan.state_region_contract(
         contract.return_type,

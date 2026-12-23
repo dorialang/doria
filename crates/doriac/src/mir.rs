@@ -3604,6 +3604,17 @@ impl Rvalue {
                     object, property, ..
                 },
             ))
+            | Self::Region(RegionExpression::Property {
+                object, property, ..
+            })
+            | Self::NullableRegion(NullableRegionExpression::Property {
+                object, property, ..
+            })
+            | Self::NullableRegion(NullableRegionExpression::Present(
+                RegionExpression::Property {
+                    object, property, ..
+                },
+            ))
             | Self::Mixed(MixedExpression::Property { object, property })
             | Self::NullableMixed(NullableMixedExpression::Property { object, property })
             | Self::NullableMixed(NullableMixedExpression::Mixed(MixedExpression::Property {
@@ -5454,6 +5465,13 @@ impl SharedReferenceAccessExpression {
 /// A region owns only its inline descriptor, never its source byte storage.
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum RegionExpression {
+    /// A region a class property holds. The read copies a readonly region
+    /// and borrows a writable one, whose descriptor stays in the property.
+    Property {
+        kind: RegionType,
+        object: LocalId,
+        property: PropertyId,
+    },
     CollectionIndex {
         kind: RegionType,
         collection: LocalId,
@@ -5511,6 +5529,7 @@ impl RegionExpression {
             | Self::Call { kind, .. }
             | Self::AssumePresent { kind, .. }
             | Self::CollectionIndex { kind, .. }
+            | Self::Property { kind, .. }
             | Self::Coalesce { kind, .. }
             | Self::Foreign { kind, .. } => *kind,
         }
@@ -5525,6 +5544,7 @@ impl RegionExpression {
                 Self::Coalesce { left, right, .. } => {
                     left.borrows_descriptor() || right.borrows_descriptor()
                 }
+                Self::Property { .. } => true,
                 Self::Region { .. } | Self::Call { .. } | Self::Foreign { .. } => false,
             }
     }
@@ -5532,6 +5552,12 @@ impl RegionExpression {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum NullableRegionExpression {
+    /// See [`RegionExpression::Property`].
+    Property {
+        kind: RegionType,
+        object: LocalId,
+        property: PropertyId,
+    },
     CollectionIndex {
         kind: RegionType,
         collection: LocalId,
@@ -5572,6 +5598,7 @@ impl NullableRegionExpression {
             | Self::Local { kind, .. }
             | Self::Call { kind, .. }
             | Self::CollectionIndex { kind, .. }
+            | Self::Property { kind, .. }
             | Self::CollectionGet { kind, .. } => *kind,
             Self::Present(value) => value.kind(),
         }
@@ -5582,6 +5609,7 @@ impl NullableRegionExpression {
             Self::Null { .. } | Self::Call { .. } => false,
             Self::Present(value) => value.borrows_descriptor(),
             Self::Local { kind, transfer, .. } => kind.is_writable() && !transfer,
+            Self::Property { kind, .. } => kind.is_writable(),
             Self::CollectionIndex { kind, remove, .. } => kind.is_writable() && !remove,
             Self::CollectionGet { kind, access, .. } => {
                 kind.is_writable() && !access.removes_element()
@@ -8429,7 +8457,8 @@ pub struct RetainedReturnedStorage {
 impl RetainedReturnedStorage {
     /// Describes a value taken from one of `owner`'s properties as keeping what
     /// `owner` keeps. An interface value's properties have no name of their own.
-    pub(crate) fn keep_whole(&mut self, owner: LocalId) {
+    /// A region taken from a property needs that only until its last use.
+    pub(crate) fn keep_whole(&mut self, owner: LocalId, returned: ReturnType) {
         let selected = self.selections.len();
         self.selections
             .retain(|selection| selection.destination != owner || selection.path.is_empty());
@@ -8437,7 +8466,12 @@ impl RetainedReturnedStorage {
             local: owner,
             inherited: true,
             writable: false,
-            lifetime: RetainedLifetime::Cleanup,
+            lifetime: match returned {
+                ReturnType::Value(Type::Region(_) | Type::NullableRegion(_)) => {
+                    RetainedLifetime::LastUse
+                }
+                _ => RetainedLifetime::Cleanup,
+            },
             owned_path: Vec::new(),
         };
         if self.selections.len() < selected && !self.direct.contains(&whole) {
@@ -10165,6 +10199,9 @@ impl fmt::Display for NullableFunctionExpression {
 impl fmt::Display for RegionExpression {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Property {
+                object, property, ..
+            } => write!(formatter, "local{}->property{}", object.0, property.index),
             Self::CollectionIndex {
                 collection,
                 index,
@@ -10222,6 +10259,9 @@ impl fmt::Display for RegionExpression {
 impl fmt::Display for NullableRegionExpression {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Property {
+                object, property, ..
+            } => write!(formatter, "local{}->property{}", object.0, property.index),
             Self::CollectionIndex {
                 collection,
                 index,

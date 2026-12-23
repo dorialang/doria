@@ -3286,6 +3286,22 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(value)
     }
 
+    /// Loads the region descriptor a class property holds.
+    fn lower_region_property(
+        &mut self,
+        object: mir::LocalId,
+        property: crate::class_layout::PropertyId,
+    ) -> Result<StructValue<'ctx>, BackendError> {
+        let ty = property_definition(self.program, property)?.ty;
+        let address = self.lower_property_address(object, property)?;
+        Ok(build(self.builder.build_load(
+            llvm_type(self.context, self.target_data, self.program, ty),
+            address,
+            "region.property",
+        ))?
+        .into_struct_value())
+    }
+
     fn lower_byte_region_expression(
         &mut self,
         expression: &mir::RegionExpression,
@@ -3294,6 +3310,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let word = self.context.ptr_sized_int_type(self.target_data, None);
         let int = self.context.i64_type();
         match expression {
+            mir::RegionExpression::Property {
+                object, property, ..
+            } => self.lower_region_property(*object, *property),
             mir::RegionExpression::CollectionIndex {
                 collection,
                 index,
@@ -3490,6 +3509,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         expression: &mir::NullableRegionExpression,
     ) -> Result<StructValue<'ctx>, BackendError> {
         match expression {
+            mir::NullableRegionExpression::Property {
+                object, property, ..
+            } => self.lower_region_property(*object, *property),
             mir::NullableRegionExpression::CollectionIndex {
                 collection,
                 index,
@@ -5043,6 +5065,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 object, property, ..
             })
             | mir::Rvalue::Collection(mir::CollectionExpression::Property {
+                object,
+                property,
+                ..
+            })
+            | mir::Rvalue::Region(mir::RegionExpression::Property {
+                object, property, ..
+            })
+            | mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Property {
                 object,
                 property,
                 ..

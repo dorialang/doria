@@ -1463,6 +1463,44 @@ impl Checker<'_> {
         sources
     }
 
+    /// What a constructed object keeps from its arguments. Destroying the
+    /// object can run code that reads what it holds, so every loan lasts until
+    /// then, also one whose own value would end at its last use.
+    fn constructed_loans(
+        &self,
+        site: Span,
+        args: &[Argument],
+        signature: &Signature,
+        scopes: &Scopes,
+    ) -> Option<Vec<RetainedLoan>> {
+        let sources = self.constructor_sources(signature);
+        if sources.is_empty() {
+            return None;
+        }
+        let mut loans = self.retained_call_loans(&sources, site, None, args, signature, scopes)?;
+        for loan in &mut loans {
+            loan.lifetime = RetainedLifetime::Cleanup;
+        }
+        Some(loans)
+    }
+
+    /// The constructor input a loan of the new object comes from. A writable
+    /// loan needs a `take` parameter: without it the caller lends its region
+    /// for the call only.
+    fn constructed_source(&self, loan: &RetainedLoan) -> Option<RetainedSource> {
+        let mut source = self.parameter_source(loan)?;
+        if loan.inherited && source.writable {
+            let BorrowSource::Parameter(index) = source.source else {
+                return None;
+            };
+            if !self.retained.current.as_ref()?.parameters.get(index)?.1 {
+                return None;
+            }
+        }
+        source.lifetime = RetainedLifetime::Cleanup;
+        Some(source)
+    }
+
     pub(super) fn retain_parent_constructor_sources(
         &mut self,
         site: Span,
@@ -1479,18 +1517,11 @@ impl Checker<'_> {
             return;
         }
         let loans = self
-            .retained_call_loans(
-                &self.constructor_sources(signature),
-                site,
-                None,
-                args,
-                signature,
-                scopes,
-            )
+            .constructed_loans(site, args, signature, scopes)
             .unwrap_or_default();
         let mut sources = Vec::new();
         for loan in loans {
-            if let Some(source) = self.parameter_source(&loan) {
+            if let Some(source) = self.constructed_source(&loan) {
                 append_sources(&mut sources, [source]);
             } else {
                 self.diagnostics.push(iterator_escape(
@@ -1773,15 +1804,16 @@ impl Checker<'_> {
                 );
             }
         }
-        let sources = if matches!(ungroup_expr(expr), Expr::New { .. }) {
-            self.constructor_sources(&signature)
-        } else {
-            signature
-                .declaration
-                .and_then(|declaration| self.retained.callables.get(&declaration))
-                .map(|info| info.for_callers().returns.clone())
-                .unwrap_or_default()
-        };
+        if matches!(ungroup_expr(expr), Expr::New { .. }) {
+            return self
+                .constructed_loans(expr.span(), args, &signature, scopes)
+                .map(iterator_value);
+        }
+        let sources = signature
+            .declaration
+            .and_then(|declaration| self.retained.callables.get(&declaration))
+            .map(|info| info.for_callers().returns.clone())
+            .unwrap_or_default();
         if sources.is_empty() {
             if signature
                 .return_borrow
@@ -2239,7 +2271,7 @@ impl Checker<'_> {
             for loan in &value.leases {
                 if let Some(source) = loan
                     .inherited
-                    .then(|| self.parameter_source(loan))
+                    .then(|| self.constructed_source(loan))
                     .flatten()
                 {
                     append_sources(&mut sources, [source]);

@@ -4,6 +4,37 @@ pub(super) const fn is_type(ty: mir::Type) -> bool {
     matches!(ty, mir::Type::Region(_) | mir::Type::NullableRegion(_))
 }
 
+/// Whether a property access names a field of a class, and not a value the
+/// compiler derives, such as `$text->byteRegion`.
+fn names_stored_property(
+    expr: &hir::Expr,
+    context: &LoweringContext<'_>,
+) -> DiagnosticResult<bool> {
+    let hir::Expr::PropertyAccess { object, .. } = expr else {
+        return Ok(false);
+    };
+    Ok(!matches!(
+        context.expression_type(object)?,
+        mir::Type::String | mir::Type::Region(_) | mir::Type::Collection(_)
+    ))
+}
+
+/// The place of a region a class holds. A writable region stays in its
+/// property, so reading it lends the descriptor.
+fn stored_property(
+    expr: &hir::Expr,
+    transfer: bool,
+    context: &mut LoweringContext<'_>,
+) -> DiagnosticResult<(mir::LocalId, crate::class_layout::PropertyId, mir::Type)> {
+    if transfer {
+        return Err(vec![unsupported(
+            expr.span(),
+            "a region property is borrowed and cannot be given away directly",
+        )]);
+    }
+    lower_property_place(expr, context)
+}
+
 pub(super) fn expression(
     expr: &hir::Expr,
     kind: mir::RegionType,
@@ -62,6 +93,35 @@ pub(super) fn expression(
                 positional: false,
                 remove: false,
             })
+        }
+        hir::Expr::PropertyAccess {
+            null_safe: false, ..
+        } if names_stored_property(expr, context)? => {
+            let (object, property, ty) = stored_property(expr, transfer, context)?;
+            match ty {
+                mir::Type::Region(actual) if actual == kind => {
+                    Ok(mir::RegionExpression::Property {
+                        kind,
+                        object,
+                        property,
+                    })
+                }
+                // Checking proved the property present here.
+                mir::Type::NullableRegion(actual) if actual == kind => {
+                    Ok(mir::RegionExpression::AssumePresent {
+                        kind,
+                        value: Box::new(mir::NullableRegionExpression::Property {
+                            kind,
+                            object,
+                            property,
+                        }),
+                    })
+                }
+                _ => Err(vec![unsupported(
+                    expr.span(),
+                    "region property has another checked type",
+                )]),
+            }
         }
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
@@ -281,6 +341,24 @@ pub(super) fn nullable_expression(
                 index_span: expr.span(),
                 positional: false,
                 remove: false,
+            })
+        }
+        hir::Expr::PropertyAccess {
+            null_safe: false, ..
+        } if context.expression_type(expr)? == mir::Type::NullableRegion(kind)
+            && names_stored_property(expr, context)? =>
+        {
+            let (object, property, ty) = stored_property(expr, transfer, context)?;
+            if ty != mir::Type::NullableRegion(kind) {
+                return Err(vec![unsupported(
+                    expr.span(),
+                    "nullable region property has another checked type",
+                )]);
+            }
+            Ok(mir::NullableRegionExpression::Property {
+                kind,
+                object,
+                property,
             })
         }
         hir::Expr::Variable { name, span } => {

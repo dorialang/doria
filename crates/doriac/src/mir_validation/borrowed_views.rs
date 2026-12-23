@@ -1349,15 +1349,20 @@ impl State {
                 property,
                 ..
             } => {
-                let value = retained::carries_source(program, local_in(function, *target)?.ty)
-                    .then(|| {
-                        self.storage
-                            .property_value(*object, *property, &self.roots, &self.loans)
-                    });
+                let local = local_in(function, *target)?;
+                let value = retained::carries_source(program, local.ty).then(|| {
+                    self.storage.property_value(
+                        *object,
+                        *property,
+                        local.ty,
+                        &self.roots,
+                        &self.loans,
+                    )
+                });
                 self.assign(function, *target, HashSet::new());
                 if let Some(value) = value {
                     self.loans[target.0] = value.sources();
-                    self.storage.assign(*target, &value, true);
+                    self.storage.assign(*target, &value, local.owned);
                 }
             }
             mir::Statement::BindPayloadEnumFields {
@@ -1770,6 +1775,13 @@ impl State {
                     .transpose()?
                     .unwrap_or_default()
             };
+            let ty = local_in(function, result)?.ty;
+            let loans = if byte_regions::kind(ty).is_some() {
+                retained::region_held(loans)
+            } else {
+                loans
+            };
+            let returned_storage = returned_storage.map(|storage| storage.read_as(ty));
             state.assign(function, result, roots);
             state.view_parents[result.0] = view_parents;
             state.loans[result.0] = loans;

@@ -9255,6 +9255,20 @@ fn lower_byte_region_expression(
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     match expression {
+        mir::RegionExpression::Property {
+            kind,
+            object,
+            property,
+        } => {
+            let address = lower_property_address(builder, *object, *property, resources)?;
+            Ok(load_lowered_from_address(
+                builder,
+                resources.program,
+                mir::Type::Region(*kind),
+                address,
+                pointer,
+            ))
+        }
         mir::RegionExpression::CollectionIndex {
             collection,
             index,
@@ -9449,6 +9463,20 @@ fn lower_nullable_byte_region_expression(
 ) -> Result<LoweredValue, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     match expression {
+        mir::NullableRegionExpression::Property {
+            kind,
+            object,
+            property,
+        } => {
+            let address = lower_property_address(builder, *object, *property, resources)?;
+            Ok(load_lowered_from_address(
+                builder,
+                resources.program,
+                mir::Type::NullableRegion(*kind),
+                address,
+                pointer,
+            ))
+        }
         mir::NullableRegionExpression::CollectionIndex {
             collection,
             index,
@@ -10243,6 +10271,14 @@ fn rvalue_borrow_home(
         })
         | mir::Rvalue::Collection(mir::CollectionExpression::Property {
             object, property, ..
+        })
+        | mir::Rvalue::Region(mir::RegionExpression::Property {
+            object, property, ..
+        })
+        | mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Property {
+            object,
+            property,
+            ..
         })
         | mir::Rvalue::Mixed(mir::MixedExpression::Property {
             object, property, ..

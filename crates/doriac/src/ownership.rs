@@ -1117,6 +1117,12 @@ impl RetainedValueState {
         self.provenance = retained::loan_provenance(&self.leases);
     }
 
+    fn end_at_last_use(&mut self) {
+        for loan in self.leases.iter_mut().chain(self.storage.loans_mut()) {
+            loan.lifetime = RetainedLifetime::LastUse;
+        }
+    }
+
     fn retain_cleanup_loans(&mut self) {
         self.leases
             .retain(|loan| loan.lifetime == RetainedLifetime::Cleanup);
@@ -6487,6 +6493,25 @@ impl Checker<'_> {
         expr: &Expr,
         scopes: &Scopes,
     ) -> Option<RetainedValueState> {
+        let mut value = self.recorded_retained_value(expr, scopes)?;
+        // Ending a region runs no cleanup, so what it views is in use until
+        // the region's last use, also when an owner it was read from needs the
+        // same source until that owner is destroyed.
+        if self
+            .resolved_type(expr)
+            .is_some_and(|ty| crate::types::ByteRegionKind::from_resolved(ty).is_some())
+        {
+            value.end_at_last_use();
+            // A region read out of an owner holds what it views. Where the
+            // owner keeps it says nothing about the region's own storage.
+            if !matches!(ungroup_expr(expr), Expr::Variable { .. }) {
+                value.storage = owned_storage::Contents::default();
+            }
+        }
+        Some(value)
+    }
+
+    fn recorded_retained_value(&self, expr: &Expr, scopes: &Scopes) -> Option<RetainedValueState> {
         if self.flow_fact(expr) == Some(&Fact::Null) {
             return None;
         }
