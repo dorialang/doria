@@ -1677,6 +1677,16 @@ fn php_preserves_optimizer_fixture_ownership_and_cleanup() {
             include_str!("fixtures/native_io/main_enum_region_returns/expected_stdout"),
         ),
         (
+            "literals of converted values",
+            include_str!("../../../examples/native/main_literals_of_converted_values.doria"),
+            include_str!("fixtures/native_io/main_literals_of_converted_values/expected_stdout"),
+        ),
+        (
+            "a total through many loops",
+            include_str!("../../../examples/native/main_total_through_many_loops.doria"),
+            include_str!("fixtures/native_io/main_total_through_many_loops/expected_stdout"),
+        ),
+        (
             "text values under class keys",
             include_str!("../../../examples/native/main_class_key_text_values.doria"),
             include_str!("fixtures/native_io/main_class_key_text_values/expected_stdout"),

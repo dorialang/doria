@@ -477,6 +477,23 @@ fn reports_each_context_and_only_keywords_the_parser_accepts() {
         &["object", "resource", "void", "null"],
     ));
     cases.push(case(
+        "a declare key",
+        "declare(|",
+        C::DirectiveKey,
+        &["unsafe"],
+        &["class", "declare", "function", "if"],
+    ));
+    cases.push(Case {
+        replaced: "uns",
+        ..case(
+            "a started declare key",
+            "declare(uns|",
+            C::DirectiveKey,
+            &["unsafe"],
+            &["class"],
+        )
+    });
+    cases.push(case(
         "after a closed block comment",
         "/* done */ |",
         C::TopLevel,

@@ -87,7 +87,7 @@ function check_stage33_slice3_phase_f(string $root): array
     $require($paths['cli'], $files['cli'], [
         'metadata_schema_version',
         'unsupported metadata schema version',
-        '[--schema-version 1|2|3]',
+        '[--schema-version 1|2|3|4]',
     ]);
     $require($paths['tests'], $files['tests'], [
         'metadata_schema_2_exposes_exact_callable_signatures_without_runtime_data',
@@ -97,7 +97,7 @@ function check_stage33_slice3_phase_f(string $root): array
     $require($paths['cliTests'], $files['cliTests'], [
         'the default metadata protocol must remain byte-identical to explicit schema 1',
         'schema-3 metadata should run',
-        'unsupported metadata schema version `4`',
+        'unsupported metadata schema version `5`',
     ]);
 
     return $failures;

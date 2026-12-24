@@ -144,9 +144,9 @@ compiler plan; `doriac` owns parsing, semantics, lowering, and code generation.
 
 ## Build Plans, Layouts, And Receipts
 
-Schema-2 commands emit compiler build-plan schema 1 and invoke `doriac` through
-`--build-plan`. Baton owns manifest parsing, target selection, source discovery,
-plan construction, target-scoped build directories, and build receipts. The
+Schema-2 commands emit compiler build-plan schema 1 (schema 2 since Decision
+0148) and invoke `doriac` through `--build-plan`. Baton owns manifest parsing,
+target selection, source discovery, plan construction, target-scoped build directories, and build receipts. The
 compiler owns the build-plan schema and compilation behavior.
 
 Schema 2 uses a target-scoped layout:

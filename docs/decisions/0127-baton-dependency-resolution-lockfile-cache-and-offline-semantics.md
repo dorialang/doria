@@ -166,8 +166,8 @@ diagnostics do not expose credentials.
 
 Baton resolves packages, discovers each package's sources, and emits
 multi-package compiler build plans through the existing compiler-owned
-build-plan schema 1. The plan preserves package nodes,
-normal dependency edges, direct dependency identities, package roots, source
+build-plan schema 1 (schema 2 since Decision 0148). The plan
+preserves package nodes, normal dependency edges, direct dependency identities, package roots, source
 origins, entries, scopes, and package-wide `internal` boundaries. Transitive
 packages are not flattened into direct dependencies.
 
@@ -178,7 +178,9 @@ package-wide `internal` rules remain compiler authority.
 Build receipts record the lockfile SHA-256 and live path-dependency content
 fingerprints alongside the existing build-plan and compiler facts. These
 machine/build facts do not enter `Baton.lock`, and receipts do not expose cache
-paths or absolute dependency roots.
+paths or absolute dependency roots. Decision 0148 section 19 adds the resolved
+link inputs and the raw pkg-config output, which can name absolute system
+library directories.
 
 ## Slice Boundary And Native Transition
 

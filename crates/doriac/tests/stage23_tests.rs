@@ -1118,3 +1118,47 @@ function main(): void { let $holder = new Holder(true); }
     )
     .expect("non-null assignments on every incoming path should preserve narrowing");
 }
+
+#[test]
+fn a_literal_checks_each_element_by_its_own_type() {
+    const DECLARATIONS: &str = r#"
+class Money { function __construct(int $cents) {} static function from(int $euros): Money { return new Money($euros * 100); } }
+function pay(Money[] $prices): void {}
+function count(?int[] $values): void {}
+"#;
+    for statement in [
+        "Money[] $a = [Money::from(2), Money::from(3)];",
+        "?Money[] $a = [Money::from(2)];",
+        "List<Money> $a = [Money::from(2)];",
+        "Dictionary<string, Money> $a = [\"tea\" => Money::from(2)];",
+        "pay([Money::from(2)]);",
+        "int32[] $a = [Int32::from(20), 3];",
+        "int32[] $a = [Int32::from(20); 3];",
+        "List<?int32> $a = [Int32::from(20), null];",
+        "?int[] $a = [1, 2];",
+        "?int[] $a = [0; 4];",
+        "count([1, 2]);",
+        "count([0; 4]);",
+        "List<Set<int>> $a = [Set::from([1, 2])];",
+    ] {
+        let source = format!("{DECLARATIONS}function main(): void {{ {statement} }}");
+        doriac::lower_source_to_mir("literal.doria", &source)
+            .unwrap_or_else(|errors| panic!("{statement}: {errors:?}"));
+    }
+    for (statement, code) in [
+        ("int[] $a = [Int32::from(9)];", "E0403"),
+        ("int32[] $a = [Money::from(9)];", "E0403"),
+        ("?int[] $a = [1, \"two\"];", "E0403"),
+        ("?int[] $a = [1, null];", "E0403"),
+        (
+            "List<Set<int>> $a = [Set::from([Int32::from(9)])];",
+            "E0403",
+        ),
+        ("?Deque<int> $a = [1];", "E0538"),
+        ("?Set<int> $a = [1; 2];", "E0529"),
+        ("?Money[] $a = [Money::from(1); 2];", "E0528"),
+    ] {
+        let source = format!("{DECLARATIONS}function main(): void {{ {statement} }}");
+        diagnostic(&source, code);
+    }
+}

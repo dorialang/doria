@@ -97,6 +97,7 @@ mod process;
 mod readiness_set;
 mod shared_control;
 mod stream_callbacks;
+mod sum_terms;
 mod terminal;
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
@@ -214,6 +215,7 @@ fn optimize_module(
     module
         .run_passes("default<O3>", target_machine, pass_options)
         .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))?;
+    sum_terms::limit_sum_terms(module);
     module
         .verify()
         .map_err(|error| backend_failure(format!("optimized LLVM verification failed: {error}")))?;

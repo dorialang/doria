@@ -52,13 +52,16 @@ doriac metadata source.doria --schema-version 2
 doriac metadata --build-plan build-plan.json --schema-version 2
 doriac metadata source.doria --schema-version 3
 doriac metadata --build-plan build-plan.json --schema-version 3
+doriac metadata source.doria --schema-version 4
+doriac metadata --build-plan build-plan.json --schema-version 4
 ```
 
 The command emits one deterministic JSON document to stdout. Schema version 1 remains the default,
 and explicit `--schema-version 1` is byte-identical to that
 default. Decision 0128 adds strict schema version 2 for Baton test discovery,
 and Decision 0129 adds strict schema version 3 for Native Testing discovery and
-execution facts. Unknown versions are rejected.
+execution facts. Decision 0148 adds strict schema version 4 for the unsafe
+audit. Unknown versions are rejected.
 It produces no backend artifact, invokes no processor, writes no generated
 source, and does not modify input files. Blocking diagnostics follow the
 ordinary CLI diagnostic rules.
@@ -67,7 +70,7 @@ The document contains:
 
 | Field | Meaning |
 | --- | --- |
-| `schemaVersion` | Exact metadata schema version; `1` by default, or explicit `2` |
+| `schemaVersion` | Exact metadata schema version; `1` by default, or explicit `2`, `3` or `4` |
 | `edition` | Doria source edition |
 | `compilerRevision` | Compiler revision that produced the document |
 | `graphFingerprint` | Deterministic identity of the complete compiler input |
@@ -107,6 +110,22 @@ package, source, access, generic arity, ordered parameters, return type, require
 effects, ambient effects, and location. Parameters preserve index, name, exact
 semantic type, and `readonly`, `writable`, or `take` ownership. Functions,
 methods, constructors, and destructors remain distinct.
+
+Schema version 4 contains every schema-version-3 field plus `unsafeForms`, the
+inventory that `baton audit unsafe` reads. It lists the unsafe code of every
+authored source of the graph, dependencies included, in package, source and
+position order. Each record has:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `unsafeContext`, `unsafeFunction`, `externDeclaration`, `foreignAggregate`, or `cCallableFunction` |
+| `name` | The declared name; `null` for an unsafe context |
+| `package` | The package that contains the form |
+| `source` | The public source identity |
+| `location` | The byte range of the word that makes the form unsafe, or of an extern declaration's name |
+
+An `extern "C"` block has no record of its own; each of its declarations has
+one.
 
 Callable metadata is static compiler output. It exposes no compiler numeric ID,
 Rust type, MIR or backend symbol, runtime address, or reflection API.

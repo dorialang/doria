@@ -298,6 +298,7 @@ pub enum MetadataSchema {
     V1,
     V2,
     V3,
+    V4,
 }
 
 /// An attribute metadata document in the schema a consumer asked for.
@@ -306,6 +307,7 @@ pub enum MetadataDocument {
     V1(attributes::AttributeMetadataDocumentV1),
     V2(attributes::AttributeMetadataDocumentV2),
     V3(attributes::AttributeMetadataDocumentV3),
+    V4(attributes::AttributeMetadataDocumentV4),
 }
 
 impl serde::Serialize for MetadataDocument {
@@ -314,12 +316,14 @@ impl serde::Serialize for MetadataDocument {
             Self::V1(document) => document.serialize(serializer),
             Self::V2(document) => document.serialize(serializer),
             Self::V3(document) => document.serialize(serializer),
+            Self::V4(document) => document.serialize(serializer),
         }
     }
 }
 
-fn metadata_document_for(
+fn metadata_document_for<'a>(
     hir: &hir::Program,
+    authored: impl IntoIterator<Item = &'a Program>,
     fingerprint: String,
     schema: MetadataSchema,
 ) -> MetadataDocument {
@@ -330,6 +334,9 @@ fn metadata_document_for(
         }
         MetadataSchema::V3 => {
             MetadataDocument::V3(attributes::metadata_document_v3(hir, fingerprint))
+        }
+        MetadataSchema::V4 => {
+            MetadataDocument::V4(attributes::metadata_document_v4(hir, fingerprint, authored))
         }
     }
 }
@@ -344,9 +351,13 @@ pub fn metadata_source_with_warnings(
     let path = path.into();
     let text = text.into();
     let fingerprint = source_fingerprint(&path, &text);
-    let hir = lower_source(path, text)?;
+    let context = CompilationContext::standalone(path.clone());
+    let (hir, authored) = lower_source_file_with_authored(SourceFile::new(path, text), context)?;
     let warnings = hir.semantic_info.warnings.clone();
-    Ok((metadata_document_for(&hir, fingerprint, schema), warnings))
+    Ok((
+        metadata_document_for(&hir, [&authored], fingerprint, schema),
+        warnings,
+    ))
 }
 
 /// The metadata document of a compilation graph in `schema`, with the
@@ -358,7 +369,12 @@ pub fn metadata_compilation_graph_with_warnings(
     let hir = lower_compilation_graph(graph)?;
     let warnings = hir.semantic_info.warnings.clone();
     Ok((
-        metadata_document_for(&hir, graph.fingerprint.clone(), schema),
+        metadata_document_for(
+            &hir,
+            graph.sources.values().map(|source| &source.authored),
+            graph.fingerprint.clone(),
+            schema,
+        ),
         warnings,
     ))
 }
@@ -409,10 +425,21 @@ fn lower_source_file_with_context(
     source: SourceFile,
     context: CompilationContext,
 ) -> DiagnosticResult<hir::Program> {
+    Ok(lower_source_file_with_authored(source, context)?.0)
+}
+
+/// Lowers `source` and keeps its authored tree beside the result.
+fn lower_source_file_with_authored(
+    source: SourceFile,
+    context: CompilationContext,
+) -> DiagnosticResult<(hir::Program, Program)> {
     let prepared = prepare_source(&source, context)?;
     let semantic_info = analyze_prepared_source(&prepared, &source)?;
     let hir = lowering::lower_program_with_semantics(&prepared.resolved, semantic_info)?;
-    Ok(complete_standalone_hir(hir, source, &prepared.context))
+    Ok((
+        complete_standalone_hir(hir, source, &prepared.context),
+        prepared.authored,
+    ))
 }
 
 pub(crate) fn complete_standalone_hir(

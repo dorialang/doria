@@ -100,6 +100,8 @@ pub enum CompletionContext {
     /// A variable being referenced: a word starting with `$` where an
     /// expression may begin.
     Variable,
+    /// The key of a `declare` directive, after its `(`.
+    DirectiveKey,
     /// No name may be written here, but keywords may, such as `extends` and
     /// `implements` after a class name, or `throws` after a return type.
     Continuation,
@@ -262,6 +264,10 @@ fn fits(path: &str, prefix: &str, context: &CompletionContext, keyword: &str) ->
             crate::types::rejected_type_name(name).is_none()
                 && (!new_expression || kind == TokenKind::SelfType)
                 && !(*parameter_modifiers_allowed && kind == TokenKind::Void)
+        }
+        // The parser takes any word as a key, and only these name a directive.
+        CompletionContext::DirectiveKey => {
+            crate::unsafe_policy::DirectiveKey::from_source(keyword).is_some()
         }
         // A modifier before the name leaves a name to write; a keyword the
         // parser takes as the name itself would replace the user's name.

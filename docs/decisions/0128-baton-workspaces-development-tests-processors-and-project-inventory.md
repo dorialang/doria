@@ -199,7 +199,9 @@ runs processors itself.
 All project paths are normalized, root-contained, and symlink-aware. Git and
 processor execution use argument vectors rather than shell construction.
 Credentials, absolute cache locations, and private host paths are excluded from
-public lockfiles, metadata, project JSON, receipts, and diagnostics. Offline
+public lockfiles, metadata, project JSON, receipts, and diagnostics. A build
+receipt may name the system library directories that pkg-config reports, which
+Decision 0148 section 19 records. Offline
 network prohibition remains one resolver-level policy shared by every command.
 
 Graph inspection and project inventory are intrinsically non-executing.

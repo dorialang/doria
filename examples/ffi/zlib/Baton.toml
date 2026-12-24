@@ -13,6 +13,9 @@ publishable = false
 kind = "binary"
 entry = "src/main.doria"
 
+[autoload.namespaces]
+"" = "src/"
+
 [native-libraries.zlib]
 link = "dynamic"
 linux = { pkg-config = "zlib" }

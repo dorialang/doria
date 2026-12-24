@@ -14,6 +14,7 @@ use crate::types::ResolvedType;
 pub const ATTRIBUTE_METADATA_SCHEMA_VERSION: u32 = 1;
 pub const ATTRIBUTE_METADATA_SCHEMA_VERSION_2: u32 = 2;
 pub const ATTRIBUTE_METADATA_SCHEMA_VERSION_3: u32 = 3;
+pub const ATTRIBUTE_METADATA_SCHEMA_VERSION_4: u32 = 4;
 pub const ATTRIBUTE_PROCESSOR_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -238,6 +239,37 @@ pub struct AttributeMetadataDocumentV3 {
     pub callables: Vec<MetadataCallableV2>,
     pub test_suites: Vec<MetadataTestSuiteV3>,
     pub tests: Vec<MetadataTestV3>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttributeMetadataDocumentV4 {
+    pub schema_version: u32,
+    pub edition: String,
+    pub compiler_revision: String,
+    pub graph_fingerprint: String,
+    pub selected_target: MetadataTargetV1,
+    pub packages: Vec<MetadataPackageV1>,
+    pub sources: Vec<MetadataSourceV1>,
+    pub attribute_classes: Vec<MetadataAttributeClassV1>,
+    pub applications: Vec<MetadataApplicationV1>,
+    pub callables: Vec<MetadataCallableV2>,
+    pub test_suites: Vec<MetadataTestSuiteV3>,
+    pub tests: Vec<MetadataTestV3>,
+    pub unsafe_forms: Vec<MetadataUnsafeFormV4>,
+}
+
+/// One unsafe form of an authored source (Decision 0148 section 25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MetadataUnsafeFormV4 {
+    pub kind: crate::unsafe_policy::UnsafeFormKind,
+    /// The declared name; an unsafe context has none.
+    pub name: Option<String>,
+    pub package: String,
+    pub source: String,
+    /// The word that makes the form unsafe, or an extern declaration's name.
+    pub location: MetadataLocationV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1455,6 +1487,67 @@ pub fn metadata_document_v3(
         callables: base.callables,
         test_suites,
         tests,
+    }
+}
+
+/// Schema version 4: version 3 with every unsafe form of the `authored`
+/// sources of `hir`.
+pub fn metadata_document_v4<'a>(
+    hir: &crate::hir::Program,
+    graph_fingerprint: impl Into<String>,
+    authored: impl IntoIterator<Item = &'a crate::ast::Program>,
+) -> AttributeMetadataDocumentV4 {
+    let base = metadata_document_v3(hir, graph_fingerprint);
+    let mut unsafe_forms = authored
+        .into_iter()
+        .flat_map(crate::unsafe_policy::inventory)
+        .filter(|form| form.kind.audited())
+        .filter_map(|form| {
+            let span = form.keyword_span;
+            let source = hir.sources.iter().find(|source| source.id == span.source)?;
+            let identity = public_source_identity(&source.identity.0);
+            Some(MetadataUnsafeFormV4 {
+                kind: form.kind,
+                name: form.name,
+                package: source.package.display_name().to_string(),
+                source: identity.clone(),
+                location: MetadataLocationV1 {
+                    source: identity,
+                    display_path: public_display_path(&source.display_path),
+                    byte_start: span.start,
+                    byte_end: span.end,
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    unsafe_forms.sort_by(|left, right| {
+        (
+            &left.package,
+            &left.source,
+            left.location.byte_start,
+            left.kind,
+        )
+            .cmp(&(
+                &right.package,
+                &right.source,
+                right.location.byte_start,
+                right.kind,
+            ))
+    });
+    AttributeMetadataDocumentV4 {
+        schema_version: ATTRIBUTE_METADATA_SCHEMA_VERSION_4,
+        edition: base.edition,
+        compiler_revision: base.compiler_revision,
+        graph_fingerprint: base.graph_fingerprint,
+        selected_target: base.selected_target,
+        packages: base.packages,
+        sources: base.sources,
+        attribute_classes: base.attribute_classes,
+        applications: base.applications,
+        callables: base.callables,
+        test_suites: base.test_suites,
+        tests: base.tests,
+        unsafe_forms,
     }
 }
 
