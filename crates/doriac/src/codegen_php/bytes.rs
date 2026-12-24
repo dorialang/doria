@@ -83,11 +83,19 @@ final class __DoriaBytes implements Countable, IteratorAggregate, __DoriaValueEq
 
     public function __doriaIsText(): bool { return $this->text; }
 
-    /** String::fromBytes: the bytes as a string when they are valid UTF-8, else null. */
-    public function __doriaUtf8String(): ?string
+    /** The place of the first line feed from $start on, or $end. */
+    public function __doriaLineEnd(int $start, int $end): int
+    {
+        while ($start < $end && $this->values[$start] !== 10) { $start++; }
+        return $start;
+    }
+
+    /** The bytes from $start as a string when they are valid UTF-8, else null. */
+    public function __doriaUtf8String(int $start = 0, ?int $length = null): ?string
     {
         $text = '';
-        for ($index = 0; $index < $this->length; $index++) {
+        $end = $length === null ? $this->length : $start + $length;
+        for ($index = $start; $index < $end; $index++) {
             $text .= chr($this->values[$index]);
         }
         // PCRE rejects overlong forms, surrogates and code points past U+10FFFF,

@@ -4,7 +4,7 @@
 //! occurs, so text without a match is never segmented.
 
 use alloc::boxed::Box;
-use core::iter::{self, Peekable};
+use core::iter::Peekable;
 
 use icu_properties::props::GraphemeClusterBreak;
 use icu_properties::CodePointMapData;
@@ -56,10 +56,123 @@ impl Iterator for Matches<'_> {
     }
 }
 
-/// Whether there is a match. Most searches ask only this, so the search is
-/// compiled into it and keeps its state in registers.
+/// Whether there is a match. Most searches ask only this, and the first
+/// occurrence or its absence usually settles it without any of the state that
+/// [`Matches`] keeps for long clusters and frequent near matches.
 pub(crate) fn has_aligned_match(text: &str, needle: &str) -> bool {
+    settled_match(text, needle).unwrap_or_else(|| any_match(text, needle))
+}
+
+#[cold]
+fn any_match(text: &str, needle: &str) -> bool {
     aligned_matches(text, needle).find_next().is_some()
+}
+
+/// How many near matches [`settled_match`] compares before it gives up.
+const NEAR_MATCHES: usize = 2;
+
+/// Whether there is a match, when the first occurrence of the needle's bytes
+/// or their absence tells.
+#[inline(always)]
+fn settled_match(text: &str, needle: &str) -> Option<bool> {
+    let (bytes, sought) = (text.as_bytes(), needle.as_bytes());
+    if sought.len() > bytes.len() {
+        return Some(false);
+    }
+    if sought.is_empty() || bytes.len() - sought.len() < WIDE {
+        return None;
+    }
+    let probes = probes(sought);
+    let mut next = 0;
+    for _ in 0..NEAR_MATCHES {
+        let Some(place) = candidate::<WIDE, Wide>(bytes, sought, probes, next) else {
+            return Some(false);
+        };
+        if bytes[place..].starts_with(sought) {
+            let settled =
+                boundary_between(text, place)? && boundary_between(text, place + sought.len())?;
+            return settled.then_some(true);
+        }
+        next = place + 1;
+    }
+    None
+}
+
+/// The two positions in the needle whose bytes are looked for: the last bytes
+/// of its first and of its last character. The first byte of a character that
+/// takes several is shared by most of its alphabet, and the last is not.
+#[inline(always)]
+fn probes(needle: &[u8]) -> [usize; 2] {
+    let last = needle.len().saturating_sub(1);
+    let lead = needle.first().map_or(0, |lead| lead.leading_ones());
+    let first = (lead as usize).saturating_sub(1);
+    [if first == last { 0 } else { first }, last]
+}
+
+/// The first place from `next` on where both probes match, so that the needle
+/// may occur there. The places in the text have to fill at least one block.
+#[inline(always)]
+fn candidate<const PLACES: usize, Bytes: Block<PLACES>>(
+    text: &[u8],
+    needle: &[u8],
+    [first, last]: [usize; 2],
+    next: usize,
+) -> Option<usize> {
+    // The needle no longer fits at `end`.
+    let end = text.len() - last;
+    let lasts = &text[last..];
+    let firsts = &text[first..][..end];
+    let (first, last) = (Bytes::repeat(needle[first]), Bytes::repeat(needle[last]));
+    let hits = |firsts, lasts| Bytes::hits(Bytes::read(firsts), first, Bytes::read(lasts), last);
+    let place = |hits: u64| (hits.trailing_zeros() / Bytes::BITS_PER_PLACE) as usize;
+
+    let (first_blocks, _) = firsts.get(next..)?.as_chunks::<PLACES>();
+    let (last_blocks, _) = lasts.get(next..)?.as_chunks::<PLACES>();
+    let last_blocks = &last_blocks[..first_blocks.len()];
+    for index in 0..first_blocks.len() {
+        let hits = hits(&first_blocks[index], &last_blocks[index]);
+        if hits != 0 {
+            return Some(next + index * PLACES + place(hits));
+        }
+    }
+    // The last block ends at the last place and repeats some.
+    let start = next + first_blocks.len() * PLACES;
+    if start == end {
+        return None;
+    }
+    let repeated = (start + PLACES - end) as u32;
+    let hits = hits(firsts.last_chunk()?, lasts.last_chunk()?);
+    let hits = hits >> (repeated * Bytes::BITS_PER_PLACE);
+    (hits != 0).then(|| start + place(hits))
+}
+
+/// The place of the first `byte` in `bytes`.
+pub(crate) fn find_byte(bytes: &[u8], byte: u8) -> Option<usize> {
+    #[inline(always)]
+    fn among<const PLACES: usize, Bytes: Block<PLACES>>(
+        block: &[u8; PLACES],
+        wanted: Bytes,
+    ) -> Option<usize> {
+        let block = Bytes::read(block);
+        let hits = Bytes::hits(block, wanted, block, wanted);
+        (hits != 0).then(|| (hits.trailing_zeros() / Bytes::BITS_PER_PLACE) as usize)
+    }
+
+    let Some(last) = bytes.last_chunk::<WIDE>() else {
+        return bytes.iter().position(|found| *found == byte);
+    };
+    let wanted = Wide::repeat(byte);
+    let (blocks, rest) = bytes.as_chunks::<WIDE>();
+    for (index, block) in blocks.iter().enumerate() {
+        if let Some(place) = among(block, wanted) {
+            return Some(index * WIDE + place);
+        }
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    // The last block repeats some places that hold no such byte.
+    Some(bytes.len() - WIDE + among(last, wanted)?)
 }
 
 /// The boundaries between clusters, asked for from left to right.
@@ -125,12 +238,14 @@ fn boundary_between(text: &str, offset: usize) -> Option<bool> {
     if before.is_ascii() && after.is_ascii() {
         return Some((before, after) != (b'\r', b'\n'));
     }
-    let before = text[..offset].chars().next_back()?;
-    let after = text[offset..].chars().next()?;
-    let breaks = CodePointMapData::<GraphemeClusterBreak>::new();
-    (breaks.get(before) == GraphemeClusterBreak::Other
-        && breaks.get(after) == GraphemeClusterBreak::Other)
-        .then_some(true)
+    let other = |character: Option<char>| {
+        let breaks = CodePointMapData::<GraphemeClusterBreak>::new();
+        character.is_some_and(|character| breaks.get(character) == GraphemeClusterBreak::Other)
+    };
+    // Every ASCII character that is not a control is `Other`.
+    let settled = (matches!(before, b' '..=b'~') || other(text[..offset].chars().next_back()))
+        && (matches!(after, b' '..=b'~') || other(text[offset..].chars().next()));
+    settled.then_some(true)
 }
 
 fn certain_boundary_before(text: &str, offset: usize) -> usize {
@@ -159,18 +274,11 @@ struct Occurrences<'a> {
 
 impl<'a> Occurrences<'a> {
     fn new(text: &'a str, needle: &'a str) -> Self {
-        // The first byte of a character that takes several is shared by most of
-        // its alphabet, and the last is not.
-        let last = needle.len().saturating_sub(1);
-        let first = needle
-            .chars()
-            .next()
-            .map_or(0, |first| first.len_utf8() - 1);
         Self {
             text,
             needle,
             next: 0,
-            probes: [if first == last { 0 } else { first }, last],
+            probes: probes(needle.as_bytes()),
             allowance: text.len().saturating_mul(4).saturating_add(256),
         }
     }
@@ -188,74 +296,27 @@ impl<'a> Occurrences<'a> {
 
     #[inline(always)]
     fn find(&mut self) -> Option<usize> {
-        // The places left, which end where the needle no longer fits.
-        let end = (self.text.len() + 1).checked_sub(self.needle.len())?;
-        let left = end.saturating_sub(self.next);
-        if left >= WIDE {
-            self.find_in_blocks::<WIDE, Wide>(end)
-        } else if left >= 8 {
-            self.find_in_blocks::<8, u64>(end)
-        } else {
-            (self.next..end).find(|place| self.occurs_at(*place))
-        }
-    }
-
-    /// Needs at least one whole block between `next` and `end`.
-    #[inline(always)]
-    fn find_in_blocks<const PLACES: usize, Bytes: Block<PLACES>>(
-        &mut self,
-        end: usize,
-    ) -> Option<usize> {
         let (text, needle) = (self.text.as_bytes(), self.needle.as_bytes());
-        let next = self.next;
-        let [first, last] = self.probes;
-        let (firsts, lasts) = (&text[first..][..end], &text[last..][..end]);
-        let (first, last) = (Bytes::repeat(needle[first]), Bytes::repeat(needle[last]));
-        let hits =
-            |firsts, lasts| Bytes::hits(Bytes::read(firsts), first, Bytes::read(lasts), last);
-
-        let mut start = next;
-        let blocks = iter::zip(
-            firsts[next..].as_chunks::<PLACES>().0,
-            lasts[next..].as_chunks::<PLACES>().0,
-        );
-        for (firsts, lasts) in blocks {
-            let hits = hits(firsts, lasts);
-            if hits != 0 {
-                if let Some(found) = self.first_among::<PLACES, Bytes>(start, hits) {
-                    return Some(found);
-                }
-            }
-            start += PLACES;
-        }
-        // The last block ends at the last place and may repeat some.
-        if start == end {
-            return None;
-        }
-        let start = end - PLACES;
-        let hits = hits(firsts.last_chunk()?, lasts.last_chunk()?);
-        self.first_among::<PLACES, Bytes>(start, hits)
-    }
-
-    /// The first occurrence at one of the `hits` in the block at `start`.
-    #[inline(always)]
-    fn first_among<const PLACES: usize, Bytes: Block<PLACES>>(
-        &mut self,
-        start: usize,
-        mut hits: u64,
-    ) -> Option<usize> {
-        while hits != 0 {
-            let place = start + (hits.trailing_zeros() / Bytes::BITS_PER_PLACE) as usize;
+        // The places left, which end where the needle no longer fits.
+        let places = (text.len() + 1).checked_sub(needle.len())?;
+        let mut next = self.next;
+        loop {
+            let place = if places >= WIDE {
+                candidate::<WIDE, Wide>(text, needle, self.probes, next)
+            } else if places >= 8 {
+                candidate::<8, u64>(text, needle, self.probes, next)
+            } else {
+                return (next..places).find(|place| self.occurs_at(*place));
+            }?;
             if self.occurs_at(place) {
                 return Some(place);
             }
-            if self.allowance < self.needle.len() {
+            if self.allowance < needle.len() {
                 return self.find_from(place);
             }
-            self.allowance -= self.needle.len();
-            hits &= hits - 1;
+            self.allowance -= needle.len();
+            next = place + 1;
         }
-        None
     }
 
     #[cold]

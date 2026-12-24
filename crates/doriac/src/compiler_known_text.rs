@@ -29,6 +29,12 @@ pub enum TextFunction {
     GraphemeBoundaryAfter,
     /// `GraphemeCursor::between(string $text, int $start, int $end): string`.
     TextBetween,
+    /// The line readers' `textAt(Bytes $buffer, int $start, int $length):
+    /// ?string`: part of a buffer as text, or null when it is not UTF-8.
+    TextAt,
+    /// The line readers' `lineEnd(Bytes $buffer, int $start, int $end): int`:
+    /// the place of the first line feed from `$start` on, or `$end`.
+    LineEnd,
 }
 
 impl TextFunction {
@@ -36,6 +42,8 @@ impl TextFunction {
         match self {
             Self::GraphemeBoundaryAfter => crate::mir::StringIntrinsicKind::GraphemeBoundaryAfter,
             Self::TextBetween => crate::mir::StringIntrinsicKind::TextBetween,
+            Self::TextAt => crate::mir::StringIntrinsicKind::TextAt,
+            Self::LineEnd => crate::mir::StringIntrinsicKind::LineEnd,
         }
     }
 }

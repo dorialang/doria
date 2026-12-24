@@ -9,6 +9,9 @@ pub struct DrBytesV1 {
     data: *mut u8,
 }
 
+pub const DR_BYTES_LENGTH_OFFSET: usize = core::mem::offset_of!(DrBytesV1, length);
+pub const DR_BYTES_DATA_OFFSET: usize = core::mem::offset_of!(DrBytesV1, data);
+
 pub unsafe fn copy(source: *const u8, length: usize) -> *mut DrBytesV1 {
     let data = allocate_data(length);
     if length != 0 {
@@ -79,6 +82,27 @@ pub unsafe fn contents<'a>(bytes: *const DrBytesV1) -> &'a [u8] {
     }
 }
 
+/// The place of the first line feed from `start` on, or `end` when there is
+/// none before it. Panics with P1304 when the buffer has no such bytes.
+///
+/// # Safety
+/// `bytes` must be a live byte buffer, and `frame` null or a valid frame chain.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v2_bytes_line_end(
+    frame: *const DrStackFrameV3,
+    bytes: *const DrBytesV1,
+    start: i64,
+    end: i64,
+) -> i64 {
+    let length = end.saturating_sub(start);
+    let data = byte_region::dr_v2_bytes_region(frame, bytes, start, length);
+    if length == 0 {
+        return end;
+    }
+    let part = core::slice::from_raw_parts(data, length as usize);
+    doria_unicode::find_byte(part, b'\n').map_or(end, |place| start + place as i64)
+}
+
 pub unsafe fn get(frame: *const DrStackFrameV3, bytes: *const DrBytesV1, index: usize) -> u8 {
     byte_region::dr_v2_byte_region_get(frame, (*bytes).data, (*bytes).length, index as i64)
 }
@@ -124,6 +148,24 @@ mod tests {
 
             free(left);
             free(right);
+        }
+    }
+
+    #[test]
+    fn line_ends_are_found_in_every_part_of_a_buffer() {
+        unsafe {
+            let mut source = [b'x'; 40];
+            source[33] = b'\n';
+            source[39] = b'\n';
+            let bytes = copy(source.as_ptr(), source.len());
+            for start in 0..=40 {
+                for end in start..=40 {
+                    let expected = (start..end).find(|at| source[*at] == b'\n').unwrap_or(end);
+                    let found = dr_v2_bytes_line_end(ptr::null(), bytes, start as i64, end as i64);
+                    assert_eq!(found, expected as i64);
+                }
+            }
+            free(bytes);
         }
     }
 

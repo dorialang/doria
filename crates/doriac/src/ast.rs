@@ -675,6 +675,10 @@ impl CompilerIntrinsic {
             Self::Time(_) => crate::compiler_known_time::SOURCE_ID,
             Self::Concurrency(_) => crate::compiler_known_concurrency::SOURCE_ID,
             Self::Term(_) => crate::compiler_known_term::SOURCE_ID,
+            Self::Text(
+                crate::compiler_known_text::TextFunction::TextAt
+                | crate::compiler_known_text::TextFunction::LineEnd,
+            ) => crate::compiler_known_stream::SOURCE_ID,
             Self::Text(_) => crate::compiler_known_text::SOURCE_ID,
         }
     }

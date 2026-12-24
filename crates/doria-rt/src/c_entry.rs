@@ -103,7 +103,7 @@ pub unsafe extern "C" fn dr_v1_enter_c_function(
         source_text: ptr::null(),
         source_text_length: 0,
         function_span_start: 0,
-        function_span_end: 0,
+        active_sites: ptr::null(),
     };
     marker.write(DrStackFrameV3 {
         parent: caller,

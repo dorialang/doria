@@ -736,6 +736,8 @@ natively; `FFI::memcpy` or an array copy in PHP):
 The buffered readers and writers, line readers and their compaction now use
 these instead of byte loops. `LineReader::takeLine` also validates each line
 once (`String::fromBytes`) and runs the locating scan only for invalid input.
+Since 2026-12-23 it makes the line's text straight from its buffer through a
+compiler-private operation (Decision 0044, Byte Access amendment).
 
 | Option | Pros | Cons |
 |---|---|---|

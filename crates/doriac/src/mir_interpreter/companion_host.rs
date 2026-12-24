@@ -50,7 +50,7 @@ struct Callable {
     source_text: *const u8,
     source_text_length: usize,
     function_span_start: usize,
-    function_span_end: usize,
+    active_sites: *const u64,
 }
 
 impl StackFrame {
@@ -1363,7 +1363,7 @@ impl<'program> Interpreter<'program> {
                         source_text: std::ptr::null(),
                         source_text_length: 0,
                         function_span_start: 0,
-                        function_span_end: 0,
+                        active_sites: std::ptr::null(),
                     });
                     let callable: *const Callable = callables.last().expect("just pushed");
                     frames.push(StackFrame {
@@ -1396,7 +1396,7 @@ impl<'program> Interpreter<'program> {
                 source_text: source.text.as_ptr(),
                 source_text_length: source.text.len(),
                 function_span_start: function.source_span.start,
-                function_span_end: function.source_span.end,
+                active_sites: std::ptr::null(),
             });
             let callable: *const Callable = callables.last().expect("just pushed");
             frames.push(StackFrame {

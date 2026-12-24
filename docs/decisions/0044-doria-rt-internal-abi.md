@@ -42,6 +42,29 @@ source path, source text and function span, which every V2 frame stored again
 on each call. The bounded frame chain, the panic-site identity and the V2
 outcome record are unchanged.
 
+## Nested calls amendment
+
+A function that calls itself can hold a few of its own nested calls in one
+frame. Its active word then lists one 12-bit site number for each of those
+calls, the innermost in the lowest bits. `DrCallableV1` holds a pointer to the
+spans those numbers name, in place of the end of the function's span, which the
+runtime did not read. The pointer is null when an active word is a span. The
+runtime reads such a frame back as separate calls, so a panic's call path has
+one entry for every call the source made. Only the LLVM profile makes such
+frames.
+
+## Byte access amendment
+
+The LLVM profile reads the length and data pointer of a `Bytes` buffer from its
+`{ length, data }` header, so the order of those two words is part of the ABI.
+It checks each index in the program and calls the runtime only to panic. The
+Cranelift profile and the interpreter keep the runtime calls.
+
+`dr_v2_bytes_line_end` finds the first line feed in part of a buffer.
+`dr_v2_string_from_bytes_at` makes text from part of a buffer in one step and
+returns null when the bytes are not UTF-8. The line readers use both. A part
+outside the buffer panics with P1304.
+
 Stage 12 `doria-rt` owns:
 
 - process entry policy

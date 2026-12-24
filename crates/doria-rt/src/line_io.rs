@@ -144,10 +144,8 @@ unsafe fn find_newline(input: &mut InputBuffer) -> Option<usize> {
 }
 
 fn scan_newline(bytes: &[u8], scanned: &mut usize) -> Option<usize> {
-    let newline = bytes[*scanned..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map(|offset| *scanned + offset);
+    let newline =
+        doria_unicode::find_byte(&bytes[*scanned..], b'\n').map(|offset| *scanned + offset);
     *scanned = newline.map_or(bytes.len(), |index| index + 1);
     newline
 }

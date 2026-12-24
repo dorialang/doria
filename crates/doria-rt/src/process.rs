@@ -47,12 +47,19 @@ const TRUNCATED: u8 = 12;
 const CLEANUP_WAIT: u64 = 0;
 const CLEANUP_TERMINATE: u64 = 1;
 
+/// The free space a stream read is offered. A read of a full capture is
+/// offered the caller's scratch space instead, and its bytes are dropped.
+pub(crate) const READ_SPACE: usize = 16384;
+
 /// The bytes `collect` keeps from one stream: at most its limit, grown by
-/// doubling, so memory stays bounded however much the child writes.
+/// doubling, so memory stays bounded however much the child writes. Reads
+/// fill its storage directly.
 pub(crate) struct Capture {
     data: *mut u8,
     length: usize,
     capacity: usize,
+    limit: usize,
+    truncated: bool,
 }
 
 impl Capture {
@@ -61,41 +68,43 @@ impl Capture {
             data: ptr::null_mut(),
             length: 0,
             capacity: 0,
+            limit: 0,
+            truncated: false,
         }
     }
 
-    /// Keeps what fits under `limit`; returns false when bytes were dropped.
-    pub(crate) unsafe fn append(
+    /// Where the next read puts its bytes: free storage, or `scratch` once
+    /// the limit is reached. [`Capture::filled`] follows the read.
+    pub(crate) unsafe fn space(
         &mut self,
         frame: *const DrStackFrameV3,
-        bytes: &[u8],
-        limit: usize,
-    ) -> bool {
-        let kept = bytes.len().min(limit.saturating_sub(self.length));
-        if kept != 0 {
-            let needed = self.length + kept;
-            if needed > self.capacity {
-                let capacity = needed
-                    .max(self.capacity.saturating_mul(2))
-                    .max(4096)
-                    .min(limit);
-                let grown = crate::allocate(capacity);
-                if grown.is_null() {
-                    crate::panic_catalogued(frame, b"P1302");
-                }
-                if self.length != 0 {
-                    ptr::copy_nonoverlapping(self.data, grown, self.length);
-                }
-                if !self.data.is_null() {
-                    crate::deallocate(self.data);
-                }
-                self.data = grown;
-                self.capacity = capacity;
+        scratch: &mut [u8; READ_SPACE],
+    ) -> (*mut u8, usize) {
+        if self.capacity - self.length < READ_SPACE && self.capacity < self.limit {
+            let capacity = (self.length.saturating_add(READ_SPACE))
+                .max(self.capacity.saturating_mul(2))
+                .min(self.limit);
+            let grown = crate::reallocate(self.data, capacity);
+            if grown.is_null() {
+                crate::panic_catalogued(frame, b"P1302");
             }
-            ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(self.length), kept);
-            self.length = needed;
+            self.data = grown;
+            self.capacity = capacity;
         }
-        kept == bytes.len()
+        match self.capacity - self.length {
+            0 => (scratch.as_mut_ptr(), scratch.len()),
+            free => (self.data.add(self.length), free),
+        }
+    }
+
+    /// Records that a read put `count` bytes where `space` said.
+    pub(crate) fn filled(&mut self, count: usize) {
+        if self.length == self.capacity {
+            self.truncated |= count != 0;
+        } else {
+            debug_assert!(count <= self.capacity - self.length);
+            self.length += count;
+        }
     }
 
     /// Moves the captured bytes into a new `Bytes`, leaving this capture empty.
@@ -292,17 +301,11 @@ pub unsafe extern "C" fn dr_v1_checked_process(
                     file_object_handle(child.pipes[1]),
                     file_object_handle(child.pipes[2]),
                 ];
-                // One sink per stream: Windows drains the error output on a
-                // helper thread, so the sinks share no mutable state.
-                let [output, errors] = &mut child.captured;
-                let mut dropped = [false, false];
-                let [output_dropped, errors_dropped] = &mut dropped;
-                let drained = platform::drain(
-                    handles,
-                    &mut |bytes: &[u8]| *output_dropped |= !output.append(frame, bytes, limit),
-                    &mut |bytes: &[u8]| *errors_dropped |= !errors.append(frame, bytes, limit),
-                );
-                child.truncated |= dropped[0] || dropped[1];
+                for capture in &mut child.captured {
+                    capture.limit = limit;
+                }
+                let drained = platform::drain(frame, handles, &mut child.captured);
+                child.truncated |= child.captured.iter().any(|capture| capture.truncated);
                 if let Err((index, failure)) = drained {
                     return fail(OP_READ, PIPE_TARGETS[index + 1], failure);
                 }

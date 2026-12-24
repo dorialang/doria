@@ -6,7 +6,7 @@
 //! group; the child's ends are ordinary synchronous handles.
 use core::{ffi::c_void, mem, ptr};
 
-use super::Request;
+use super::{Capture, Request, READ_SPACE};
 use crate::byte_io::{PipeEnd, ReadProgress};
 use crate::native_handle::{NativeHandle, OwnedHandle};
 use crate::platform_io::{last_failure, Failure};
@@ -117,18 +117,24 @@ pub(super) unsafe fn kill(process: &mut Process) -> Result<(), Failure> {
 
 struct ErrorsJob {
     handle: NativeHandle,
-    sink: *mut dyn FnMut(&[u8]),
+    capture: *mut Capture,
+    frame: *const DrStackFrameV3,
     failure: Option<Failure>,
 }
 
 /// Reads one pipe end to the end of the stream. Each call owns its own wait,
 /// because the two ends of a drain are read on separate threads.
-unsafe fn read_to_end(handle: NativeHandle, sink: &mut dyn FnMut(&[u8])) -> Option<Failure> {
+unsafe fn read_to_end(
+    frame: *const DrStackFrameV3,
+    handle: NativeHandle,
+    capture: &mut Capture,
+) -> Option<Failure> {
     let mut pipe = PipeEnd::new();
-    let mut chunk = [0u8; 16384];
+    let mut scratch = [0u8; READ_SPACE];
     loop {
-        match pipe.read(handle, chunk.as_mut_ptr(), chunk.len()) {
-            Ok(ReadProgress::Data(count)) => sink(&chunk[..count]),
+        let (space, length) = capture.space(frame, &mut scratch);
+        match pipe.read(handle, space, length) {
+            Ok(ReadProgress::Data(count)) => capture.filled(count),
             Ok(ReadProgress::EndOfStream) => return None,
             Ok(ReadProgress::WouldBlock(failure)) | Err(failure) => return Some(failure),
         }
@@ -136,24 +142,25 @@ unsafe fn read_to_end(handle: NativeHandle, sink: &mut dyn FnMut(&[u8])) -> Opti
 }
 
 extern "system" fn drain_errors(job: *mut c_void) -> u32 {
-    // The job and its sink outlive the thread: drain joins before returning.
+    // The job and its capture outlive the thread: drain joins before returning.
     unsafe {
         let job = &mut *job.cast::<ErrorsJob>();
-        job.failure = read_to_end(job.handle, &mut *job.sink);
+        job.failure = read_to_end(job.frame, job.handle, &mut *job.capture);
     }
     0
 }
 
 /// Reads both outputs to their end concurrently: the error output on a
-/// helper thread, the output here. Each sink receives its stream's chunks.
-pub(super) unsafe fn drain<'a>(
+/// helper thread, the output here. Each thread fills only its own capture.
+pub(super) unsafe fn drain(
+    frame: *const DrStackFrameV3,
     handles: [Option<NativeHandle>; 2],
-    output: &'a mut dyn FnMut(&[u8]),
-    errors: &'a mut dyn FnMut(&[u8]),
+    [output, errors]: &mut [Capture; 2],
 ) -> Result<(), (usize, Failure)> {
     let mut job = ErrorsJob {
         handle: handles[1].unwrap_or(ptr::null_mut()),
-        sink: mem::transmute::<*mut (dyn FnMut(&[u8]) + 'a), *mut dyn FnMut(&[u8])>(errors),
+        capture: errors,
+        frame,
         failure: None,
     };
     let thread = if handles[1].is_some() {
@@ -172,7 +179,7 @@ pub(super) unsafe fn drain<'a>(
     } else {
         None
     };
-    let output_failure = handles[0].and_then(|handle| read_to_end(handle, output));
+    let output_failure = handles[0].and_then(|handle| read_to_end(frame, handle, output));
     if let Some(thread) = thread {
         wait_for_single_object(
             thread,

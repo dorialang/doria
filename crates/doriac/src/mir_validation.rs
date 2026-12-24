@@ -36,7 +36,7 @@ pub use iterator_storage::{stack_collection_iterators, StackCollectionIterator};
 pub(crate) use optimization::optimization_facts_with_metrics;
 pub use optimization::{
     optimization_facts, FunctionOptimizationFacts, OptimizationFacts, OptimizationMetrics,
-    ParameterFacts,
+    ParameterFacts, Recursion,
 };
 
 pub fn validate_program(program: &mir::Program) -> Result<(), BackendError> {
@@ -10521,11 +10521,20 @@ fn validate_string_intrinsic(
             exact(&[string, int, string])?;
             require_string_intrinsic_result(call, string)
         }
-        Kind::FromBytes => {
-            if call.args.len() != 1 {
+        Kind::FromBytes | Kind::TextAt | Kind::LineEnd => {
+            let expected = if call.kind == Kind::FromBytes { 1 } else { 3 };
+            if call.args.len() != expected {
                 return Err(malformed_mir(format!(
-                    "String fromBytes expects 1 argument, got {}",
+                    "String {} expects {expected} arguments, got {}",
+                    call.kind,
                     call.args.len()
+                )));
+            }
+            if let Some(position) = call.args[1..].iter().find(|arg| arg.ty() != int) {
+                return Err(malformed_mir(format!(
+                    "String {} has a position of type {}",
+                    call.kind,
+                    position.ty()
                 )));
             }
             require_collection_shape(
@@ -10535,8 +10544,13 @@ fn validate_string_intrinsic(
                 None,
                 mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8)),
             )?;
-            require_borrowed_collection_argument(&call.args[0], "String fromBytes")?;
-            require_string_intrinsic_result(call, mir::Type::NullableString)
+            require_borrowed_collection_argument(&call.args[0], "String bytes")?;
+            let result = if call.kind == Kind::LineEnd {
+                int
+            } else {
+                mir::Type::NullableString
+            };
+            require_string_intrinsic_result(call, result)
         }
     }
 }
@@ -13207,6 +13221,8 @@ enum StorageAccess<'a> {
 #[derive(Default)]
 struct ClassLocalAccesses<'a> {
     accesses: Vec<ClassLocalAccess<'a>>,
+    /// How many values, numbers, strings and conditions were visited.
+    expressions: usize,
     // Canonical postorder call ordinals let provenance consumers distinguish
     // repeated calls inside one statement, including calls inside operands.
     direct_calls: usize,
@@ -13454,6 +13470,7 @@ fn collect_rvalue_class_local_accesses<'a>(
     value: &'a mir::Rvalue,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     accesses
         .value_call_starts
         .push((value, accesses.direct_calls));
@@ -14448,6 +14465,7 @@ fn collect_value_class_local_accesses<'a>(
     value: &'a mir::ValueExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::ValueExpression::Integer(value) => {
             collect_integer_class_local_accesses(value, accesses)
@@ -14548,6 +14566,7 @@ fn collect_operand_class_local_accesses<'a>(
     operand: &'a mir::Operand,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match operand {
         mir::Operand::RegionLength(local) => accesses.resource_read(*local),
         mir::Operand::RegionIndex { region, index, .. } => {
@@ -14584,6 +14603,11 @@ fn collect_operand_class_local_accesses<'a>(
         mir::Operand::MixedPayload { mixed, tag } => accesses.assume_mixed_tag(*mixed, *tag),
         mir::Operand::StringIntrinsic(call) => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses);
+            if call.kind == mir::StringIntrinsicKind::LineEnd {
+                if let Some(source) = call.args.first() {
+                    accesses.contents_value(source);
+                }
+            }
         }
         mir::Operand::CollectionLength(local) => accesses.resource_read(*local),
         mir::Operand::Local(local) => accesses.resource_read(*local),
@@ -14595,6 +14619,7 @@ fn collect_integer_class_local_accesses<'a>(
     value: &'a mir::IntegerExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::IntegerExpression::InlineWord(value) => {
             collect_inline_class_local_accesses(value, accesses);
@@ -14653,6 +14678,7 @@ fn collect_float_class_local_accesses<'a>(
     value: &'a mir::FloatExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::FloatExpression::Use { operand, .. } => {
             collect_operand_class_local_accesses(operand, accesses);
@@ -14694,6 +14720,7 @@ fn collect_string_class_local_accesses<'a>(
     value: &'a mir::StringExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::StringExpression::Concat(parts) => {
             for part in parts {
@@ -14774,6 +14801,7 @@ fn collect_nullable_string_class_local_accesses<'a>(
     value: &'a mir::NullableStringExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::NullableStringExpression::String(value) => {
             collect_string_class_local_accesses(value, accesses);
@@ -14840,7 +14868,10 @@ fn collect_nullable_string_class_local_accesses<'a>(
         }
         mir::NullableStringExpression::Intrinsic(call) => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses);
-            if call.kind == mir::StringIntrinsicKind::FromBytes {
+            if matches!(
+                call.kind,
+                mir::StringIntrinsicKind::FromBytes | mir::StringIntrinsicKind::TextAt
+            ) {
                 if let Some(source) = call.args.first() {
                     accesses.contents_value(source);
                 }
@@ -15022,6 +15053,7 @@ fn collect_bool_class_local_accesses<'a>(
     value: &'a mir::BoolExpression,
     accesses: &mut ClassLocalAccesses<'a>,
 ) {
+    accesses.expressions += 1;
     match value {
         mir::BoolExpression::CancellationRequested { source } => accesses.borrow(*source),
         mir::BoolExpression::NominalIs { local, .. } => accesses.borrow(*local),

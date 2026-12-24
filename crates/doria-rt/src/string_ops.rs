@@ -1121,7 +1121,30 @@ pub unsafe extern "C" fn dr_v2_string_pad_end(
 
 #[no_mangle]
 pub unsafe extern "C" fn dr_v1_string_from_bytes(value: *const DrBytesV1) -> *mut DrStringV1 {
-    let source = bytes::contents(value);
+    text_from(bytes::contents(value))
+}
+
+/// Text from `length` bytes of a buffer, or null when they are not UTF-8.
+/// Panics with P1304 when the buffer has no such bytes.
+///
+/// # Safety
+/// `value` must be a live byte buffer, and `frame` null or a valid frame chain.
+#[no_mangle]
+pub unsafe extern "C" fn dr_v2_string_from_bytes_at(
+    frame: *const DrStackFrameV3,
+    value: *const DrBytesV1,
+    start: i64,
+    length: i64,
+) -> *mut DrStringV1 {
+    let data = crate::byte_region::dr_v2_bytes_region(frame, value, start, length);
+    if length == 0 {
+        // An empty buffer may have no storage to point into.
+        return text_from(&[]);
+    }
+    text_from(core::slice::from_raw_parts(data, length as usize))
+}
+
+unsafe fn text_from(source: &[u8]) -> *mut DrStringV1 {
     if core::str::from_utf8(source).is_err() {
         return ptr::null_mut();
     }
@@ -1300,6 +1323,34 @@ mod tests {
             bytes::set(ptr::null(), bytes, 0, b'D');
             assert!(dr_v1_string_from_bytes(bytes).is_null());
             bytes::free(bytes);
+        }
+    }
+
+    #[test]
+    fn part_of_a_buffer_converts_to_text_when_it_is_valid() {
+        unsafe {
+            let source = "aé\u{1f600}".as_bytes();
+            let bytes = bytes::copy(source.as_ptr(), source.len());
+            for (start, length, expected) in [
+                (0, 1, Some("a")),
+                (1, 2, Some("é")),
+                (3, 4, Some("\u{1f600}")),
+                (7, 0, Some("")),
+                (1, 1, None),
+                (4, 3, None),
+            ] {
+                let text = dr_v2_string_from_bytes_at(ptr::null(), bytes, start, length);
+                assert_eq!((!text.is_null()).then(|| read(text)), expected);
+                if !text.is_null() {
+                    crate::dr_v1_string_release(text);
+                }
+            }
+            bytes::free(bytes);
+            let empty = bytes::copy(ptr::null(), 0);
+            let text = dr_v2_string_from_bytes_at(ptr::null(), empty, 0, 0);
+            assert_eq!(read(text), "");
+            crate::dr_v1_string_release(text);
+            bytes::free(empty);
         }
     }
 

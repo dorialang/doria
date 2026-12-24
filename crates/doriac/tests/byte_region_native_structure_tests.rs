@@ -55,21 +55,37 @@ fn reference_scope_excludes_unreachable_constructors_but_follows_helpers() {
     assert!(!references.contains("unrelated-retain"));
 }
 
-fn assert_region_runtime_references(references: BTreeSet<String>, context: &str) {
+/// How a profile reads and writes the bytes of a region.
+enum ByteAccess {
+    /// Through the runtime.
+    Runtime,
+    /// In place, with the runtime called only for an index outside the region.
+    #[cfg_attr(not(feature = "llvm-backend"), allow(dead_code))]
+    InPlace,
+}
+
+fn assert_region_runtime_references(
+    references: BTreeSet<String>,
+    access: ByteAccess,
+    context: &str,
+) {
     use doriac::native_abi::*;
+    let through_runtime = [BYTE_REGION_GET, BYTE_REGION_SET];
+    let (used, unused): (&[&str], &[&str]) = match access {
+        ByteAccess::Runtime => (&through_runtime, &[]),
+        ByteAccess::InPlace => (&["dr_v2_panic_index_out_of_bounds"], &through_runtime),
+    };
     assert!(
         references
             .iter()
             .all(|target| !target.starts_with("unresolved text target")),
         "cannot establish exact region helper reachability: {references:?}\n{context}"
     );
-    for required in [
-        BYTES_ALLOCATE,
-        BYTES_REGION,
-        BYTE_REGION_SUBREGION,
-        BYTE_REGION_GET,
-        BYTE_REGION_SET,
-    ] {
+    for required in [BYTES_ALLOCATE, BYTES_REGION, BYTE_REGION_SUBREGION]
+        .iter()
+        .chain(used)
+        .copied()
+    {
         assert!(
             references.contains(required),
             "missing {required}: {references:?}\n{context}"
@@ -95,7 +111,11 @@ fn assert_region_runtime_references(references: BTreeSet<String>, context: &str)
         MIXED_NEW_BORROWED,
         MIXED_NEW_AGGREGATE,
         MIXED_NEW_AGGREGATE_BORROWED,
-    ] {
+    ]
+    .iter()
+    .chain(unused)
+    .copied()
+    {
         assert!(
             !references.contains(forbidden),
             "region transport references {forbidden}: {references:?}\n{context}"
@@ -186,6 +206,7 @@ fn cranelift_regions_reference_only_nonowning_region_runtime_operations() {
             &graph,
             native_structure::authored_symbols(&mir, &["main", "pair", "triple"]),
         ),
+        ByteAccess::Runtime,
         "Cranelift byte-region references",
     );
 }
@@ -200,6 +221,7 @@ fn llvm_region_calls_and_signatures_preserve_pair_and_explicit_presence_triple()
             &graph,
             native_structure::authored_symbols(&mir, &["main", "pair", "triple"]),
         ),
+        ByteAccess::InPlace,
         &ir,
     );
 

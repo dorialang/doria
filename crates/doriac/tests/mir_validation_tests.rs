@@ -4684,6 +4684,138 @@ fn shared_validator_rejects_confused_string_intrinsic_collection_shapes() {
     assert!(error.message.contains("wrong shape"));
 }
 
+/// The line readers' private operations take a borrowed byte buffer and two
+/// positions, and each has one result type.
+#[test]
+fn shared_validator_rejects_malformed_line_operations() {
+    let program = |kind: CollectionKind, element: Type, call: StringIntrinsicCall| {
+        let mut program = valid_void_program();
+        program.collection_types.push(CollectionType {
+            id: CollectionTypeId(0),
+            kind,
+            key: None,
+            value: element,
+            comparator: None,
+        });
+        let local = |id, name: &str, ty, owned| Local {
+            id: LocalId(id),
+            name: name.to_string(),
+            ty,
+            writable: false,
+            synthetic: true,
+            binding: None,
+            owned,
+        };
+        let nullable = call.kind == StringIntrinsicKind::TextAt;
+        let int = Type::Scalar(ScalarType::Integer(IntegerType::Int64));
+        program.functions[0].locals = vec![
+            local(0, "buffer", Type::Collection(CollectionTypeId(0)), true),
+            local(
+                1,
+                "found",
+                if nullable { Type::NullableString } else { int },
+                nullable,
+            ),
+        ];
+        let value = if nullable {
+            Rvalue::NullableString(NullableStringExpression::Intrinsic(Box::new(call)))
+        } else {
+            Rvalue::Value(ValueExpression::Integer(IntegerExpression::Use {
+                ty: IntegerType::Int64,
+                operand: Operand::StringIntrinsic(Box::new(call)),
+            }))
+        };
+        program.functions[0].blocks[0].statements = vec![
+            Statement::AssignLocal {
+                target: LocalId(0),
+                value: Rvalue::Collection(CollectionExpression::Literal {
+                    collection: CollectionTypeId(0),
+                    entries: vec![],
+                }),
+            },
+            Statement::AssignLocal {
+                target: LocalId(1),
+                value,
+            },
+        ];
+        program
+    };
+    let byte = Type::Scalar(ScalarType::Integer(IntegerType::UInt8));
+    let int = Type::Scalar(ScalarType::Integer(IntegerType::Int64));
+    let buffer = |transfer| {
+        Rvalue::Collection(CollectionExpression::Local {
+            collection: CollectionTypeId(0),
+            local: LocalId(0),
+            transfer,
+            assume_non_null: false,
+        })
+    };
+    let position = || {
+        Rvalue::Value(ValueExpression::Integer(IntegerExpression::Use {
+            ty: IntegerType::Int64,
+            operand: Operand::Scalar(ScalarValue::Integer(
+                IntegerValue::from_i128(IntegerType::Int64, 0).unwrap(),
+            )),
+        }))
+    };
+    let text = || Rvalue::String(StringExpression::Literal("x".to_string()));
+    for (kind, result) in [
+        (StringIntrinsicKind::TextAt, Type::NullableString),
+        (StringIntrinsicKind::LineEnd, int),
+    ] {
+        let call = |args, result| StringIntrinsicCall {
+            kind,
+            args,
+            result,
+            span: Default::default(),
+            argument_spans: Vec::new(),
+        };
+        let bytes = CollectionKind::Bytes;
+        for (program, expected) in [
+            (
+                program(bytes, byte, call(vec![buffer(false), position()], result)),
+                "expects 3 arguments",
+            ),
+            (
+                program(
+                    bytes,
+                    byte,
+                    call(vec![buffer(false), position(), text()], result),
+                ),
+                "has a position of type string",
+            ),
+            (
+                program(
+                    bytes,
+                    byte,
+                    call(vec![buffer(true), position(), position()], result),
+                ),
+                "borrowed collection",
+            ),
+            (
+                program(
+                    CollectionKind::List,
+                    Type::String,
+                    call(vec![buffer(false), position(), position()], result),
+                ),
+                "wrong shape",
+            ),
+            (
+                program(
+                    bytes,
+                    byte,
+                    call(vec![buffer(false), position(), position()], Type::String),
+                ),
+                "expected",
+            ),
+        ] {
+            let error = doriac::mir_validation::validate_program(&program)
+                .expect_err("a malformed line operation must be rejected");
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+    }
+}
+
 #[test]
 fn shared_validator_rejects_wrong_nullable_string_intrinsic_representation() {
     let mut program = valid_void_program();

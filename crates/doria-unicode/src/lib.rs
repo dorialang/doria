@@ -229,6 +229,11 @@ fn grapheme_index(text: &str, start: Option<usize>) -> Option<usize> {
     start.map(|start| grapheme_count(&text[..start]))
 }
 
+/// The place of the first `byte` in `bytes`.
+pub fn find_byte(bytes: &[u8], byte: u8) -> Option<usize> {
+    search::find_byte(bytes, byte)
+}
+
 pub fn first_index_of(text: &str, needle: &str) -> Option<usize> {
     grapheme_index(text, aligned_matches(text, needle).next())
 }

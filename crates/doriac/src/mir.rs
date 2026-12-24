@@ -2310,6 +2310,12 @@ pub enum StringIntrinsicKind {
     GraphemeBoundaryAfter,
     /// Compiler-private: the text between two cluster boundaries.
     TextBetween,
+    /// Compiler-private: part of a byte buffer as text, or null when it is
+    /// not valid UTF-8.
+    TextAt,
+    /// Compiler-private: the place of the first line feed in part of a byte
+    /// buffer, or the end of that part.
+    LineEnd,
     ByteLength,
     IsEmpty,
     ToBytes,
@@ -2366,6 +2372,8 @@ impl StringIntrinsicKind {
             Kind::DisplayWidth => "displayWidth",
             Kind::GraphemeBoundaryAfter => "<graphemeBoundaryAfter>",
             Kind::TextBetween => "<textBetween>",
+            Kind::TextAt => "<textAt>",
+            Kind::LineEnd => "<lineEnd>",
             Kind::ByteLength => "byteLength",
             Kind::IsEmpty => "isEmpty",
             Kind::ToBytes => "bytes",
@@ -11486,6 +11494,8 @@ impl fmt::Display for StringIntrinsicKind {
             Self::DisplayWidth => "displayWidth",
             Self::GraphemeBoundaryAfter => "graphemeBoundaryAfter",
             Self::TextBetween => "textBetween",
+            Self::TextAt => "textAt",
+            Self::LineEnd => "lineEnd",
             Self::ByteLength => "byteLength",
             Self::IsEmpty => "isEmpty",
             Self::ToBytes => "toBytes",

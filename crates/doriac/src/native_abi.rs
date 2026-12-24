@@ -144,6 +144,8 @@ pub const STRING_REPEAT: &str = "dr_v2_string_repeat";
 pub const STRING_PAD_START: &str = "dr_v2_string_pad_start";
 pub const STRING_PAD_END: &str = "dr_v2_string_pad_end";
 pub const STRING_FROM_BYTES: &str = "dr_v1_string_from_bytes";
+pub const STRING_FROM_BYTES_AT: &str = "dr_v2_string_from_bytes_at";
+pub const BYTES_LINE_END: &str = "dr_v2_bytes_line_end";
 pub const STRING_WRITE_STDOUT: &str = "dr_v2_write_string_stdout";
 pub const STRING_WRITE_STDERR: &str = "dr_v2_write_string_stderr";
 pub const READ_STDIN_LINE: &str = "dr_v2_read_stdin_line";
@@ -697,6 +699,9 @@ pub const COLLECTION_KIND_SORTED_DICTIONARY: u8 = 1;
 pub const COLLECTION_KIND_SORTED_SET: u8 = 2;
 pub const COLLECTION_KIND_PRIORITY_QUEUE: u8 = 3;
 pub const COLLECTION_KIND_DEQUE: u8 = 4;
+
+pub const BYTES_LENGTH_FIELD: u32 = 0;
+pub const BYTES_DATA_FIELD: u32 = 1;
 
 pub const COLLECTION_LENGTH_FIELD: u32 = 0;
 pub const COLLECTION_CAPACITY_FIELD: u32 = 1;
