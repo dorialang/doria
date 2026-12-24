@@ -632,6 +632,16 @@ struct LinkInputs<'a> {
 /// it would write the time, so equal input gives equal bytes.
 const MSVC_REPRODUCIBLE: &str = "/Brepro";
 
+/// The same for Windows links through a driver with Unix-style options. A GNU
+/// linker leaves the time out.
+fn driver_reproducible(msvc_host: bool) -> OsString {
+    OsString::from(if msvc_host {
+        format!("-Wl,{MSVC_REPRODUCIBLE}")
+    } else {
+        "-Wl,--no-insert-timestamp".to_string()
+    })
+}
+
 fn linker_arguments(
     linker: &str,
     cc_is_set: bool,
@@ -726,6 +736,7 @@ fn linker_arguments(
     if windows {
         arguments.push(OsString::from("-lshell32"));
         arguments.push(OsString::from("-lbcrypt"));
+        arguments.push(driver_reproducible(msvc_host));
     } else if cfg!(target_os = "linux") {
         arguments.push(OsString::from("-Wl,--gc-sections"));
     }
@@ -825,6 +836,8 @@ pub(crate) fn link_shared_library(
             } else {
                 format!("-Wl,-soname,{file_name}")
             }));
+        } else {
+            arguments.push(driver_reproducible(msvc_host));
         }
         arguments.extend(plan.driver_arguments(target));
     }
@@ -1136,6 +1149,7 @@ mod tests {
                 OsString::from("main.exe"),
                 OsString::from("-lshell32"),
                 OsString::from("-lbcrypt"),
+                OsString::from("-Wl,/Brepro"),
             ]
         );
     }
@@ -1165,6 +1179,7 @@ mod tests {
                 OsString::from("main.exe"),
                 OsString::from("-lshell32"),
                 OsString::from("-lbcrypt"),
+                OsString::from("-Wl,--no-insert-timestamp"),
             ]
         );
         assert_eq!(default_linker(false), "cc");
