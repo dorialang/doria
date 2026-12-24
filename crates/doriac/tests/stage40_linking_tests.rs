@@ -103,6 +103,46 @@ fn a_companion_calls_the_c_library_it_names() {
     }
 }
 
+/// Linkers may write the output's temporary name or the time of the link into
+/// a file. Neither may reach a program or its companion.
+#[test]
+fn a_program_links_to_the_same_bytes_each_time() {
+    let plain = program("function main(): void { echo \"hello\"; }");
+    let foreign = program(CBRT);
+    let linking = linking(&[("--link-library", format!("math={MATH_LIBRARY}"))]);
+    let build = || {
+        let mut files = Vec::new();
+        for profile in NativeProfile::AVAILABLE {
+            for (name, mir) in [("plain", &plain), ("foreign", &foreign)] {
+                let executable =
+                    doriac::codegen_native::generate_linked_executable(mir, *profile, &linking)
+                        .unwrap_or_else(|error| panic!("{name} {profile:?}: {error:?}"));
+                files.push((format!("{name} {profile:?}"), executable.bytes));
+            }
+            let directory = ExecutionDirectory::new();
+            let published = doriac::native_companion::publish(
+                &foreign,
+                *profile,
+                &linking,
+                directory.path(),
+                "program",
+            )
+            .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
+            files.push((
+                format!("companion {profile:?}"),
+                std::fs::read(published.library).unwrap(),
+            ));
+        }
+        files
+    };
+    let first = build();
+    // Windows files record the time in whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    for ((name, first), (_, second)) in first.iter().zip(build()) {
+        assert!(*first == second, "{name}: the two links differ");
+    }
+}
+
 #[test]
 fn a_native_library_links_from_its_flags_and_publishes_its_runtime_files() {
     let mir = program(CBRT);
