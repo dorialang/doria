@@ -186,32 +186,16 @@ fn link_object_with_metadata(
     hosting: runtime_artifact::RuntimeHosting,
     plan: &LinkPlan,
 ) -> Result<(Vec<u8>, String, Vec<String>), BackendError> {
-    let temp_stem = unique_temp_stem();
-    let object_path = temp_stem.with_extension(object_extension());
-    let executable_path = temp_stem.with_extension(executable_extension());
+    let folder = LinkFolder::create()?;
+    let object_path = folder.file("program", object_extension());
+    let executable_path = folder.file("program", executable_extension());
 
     fs::write(&object_path, object_bytes)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
-
     let (linker, arguments) =
-        match invoke_linker(&object_path, runtime_path, &executable_path, hosting, plan) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                cleanup_temp_artifacts(&object_path, &executable_path);
-                return Err(error);
-            }
-        };
-    let executable_bytes = match fs::read(&executable_path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            cleanup_temp_artifacts(&object_path, &executable_path);
-            return Err(BackendError::new(format!(
-                "backend emission failure: {error}"
-            )));
-        }
-    };
-
-    cleanup_temp_artifacts(&object_path, &executable_path);
+        invoke_linker(&object_path, runtime_path, &executable_path, hosting, plan)?;
+    let executable_bytes = fs::read(&executable_path)
+        .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
     let mut command = Vec::with_capacity(arguments.len() + 1);
     command.push(linker.clone());
     command.extend(arguments);
@@ -568,12 +552,33 @@ fn decode_utf16le(bytes: &[u8]) -> Result<String, String> {
         .map_err(|error| format!("Visual Studio environment output was not valid UTF-16: {error}"))
 }
 
-fn cleanup_temp_artifacts(object_path: &Path, executable_path: &Path) {
-    let _ = fs::remove_file(object_path);
-    let _ = fs::remove_file(executable_path);
+/// A folder of its own for one link, removed when the link ends.
+///
+/// A linker can record the name of the file it writes: a macOS code signature
+/// and a Windows library both do. The folder is what differs between links, so
+/// the files in it have fixed names and equal input gives equal bytes.
+struct LinkFolder(PathBuf);
+
+impl LinkFolder {
+    fn create() -> Result<Self, BackendError> {
+        let path = unique_temporary_path();
+        fs::create_dir(&path)
+            .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+        Ok(Self(path))
+    }
+
+    fn file(&self, name: &str, extension: &str) -> PathBuf {
+        self.0.join(name).with_extension(extension)
+    }
 }
 
-fn unique_temp_stem() -> PathBuf {
+impl Drop for LinkFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn unique_temporary_path() -> PathBuf {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
     let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
@@ -623,6 +628,10 @@ struct LinkInputs<'a> {
     foreign: &'a LinkPlan,
 }
 
+/// Makes Microsoft's linker stamp its output with a hash of the content where
+/// it would write the time, so equal input gives equal bytes.
+const MSVC_REPRODUCIBLE: &str = "/Brepro";
+
 fn linker_arguments(
     linker: &str,
     cc_is_set: bool,
@@ -657,6 +666,7 @@ fn linker_arguments(
             runtime_path.as_os_str().to_os_string(),
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
+            OsString::from(MSVC_REPRODUCIBLE),
             OsString::from(subsystem),
         ];
         // The GUI subsystem's default entry is `WinMainCRTStartup`, which
@@ -693,6 +703,7 @@ fn linker_arguments(
             runtime_path.as_os_str().to_os_string(),
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
+            OsString::from(MSVC_REPRODUCIBLE),
             OsString::from("/ENTRY:main"),
             OsString::from(subsystem),
             OsString::from("kernel32.lib"),
@@ -746,90 +757,80 @@ pub(crate) fn link_shared_library(
     file_name: &str,
     plan: &LinkPlan,
 ) -> Result<Vec<u8>, BackendError> {
-    let temp_stem = unique_temp_stem();
-    let object_path = temp_stem.with_extension(object_extension());
-    let library_path = temp_stem.with_extension(shared_library_extension());
-    let import_path = temp_stem.with_extension("runtime.lib");
-    let definition_path = temp_stem.with_extension("def");
-    let cleanup = || {
-        for path in [&object_path, &library_path, &import_path, &definition_path] {
-            let _ = fs::remove_file(path);
-        }
-        let _ = fs::remove_file(library_path.with_extension("lib"));
-        let _ = fs::remove_file(library_path.with_extension("exp"));
-    };
+    let folder = LinkFolder::create()?;
+    let object_path = folder.file("library", object_extension());
+    let library_path = folder.0.join(file_name);
+    let import_path = folder.file("runtime", "lib");
+    let definition_path = folder.file("runtime", "def");
     fs::write(&object_path, object_bytes)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
-    let result = (|| {
-        let cc_is_set = env::var_os("CC").is_some();
-        let msvc_host = cfg!(all(windows, target_env = "msvc"));
-        let linker = env::var("CC").unwrap_or_else(|_| default_linker(msvc_host).to_string());
-        let msvc_driver =
-            cfg!(windows) && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(&linker));
-        let runtime_folder = runtime.parent().unwrap_or(Path::new("."));
-        let mut arguments = Vec::new();
-        if msvc_driver {
-            // MSVC links a DLL against an import library; the runtime ships
-            // only its DLL, so one is made from the symbols the object
-            // imports from it.
-            write_runtime_import_library(object_bytes, runtime, &definition_path, &import_path)?;
-            arguments.extend([
-                OsString::from("/nologo"),
-                OsString::from("/LD"),
-                object_path.as_os_str().to_os_string(),
-                OsString::from(format!("/Fe:{}", library_path.display())),
-                OsString::from("/link"),
-                import_path.as_os_str().to_os_string(),
-            ]);
-            arguments.extend(
-                [
-                    "libcmt.lib",
-                    "libvcruntime.lib",
-                    "ucrt.lib",
-                    "/NODEFAULTLIB:libucrt.lib",
-                    "kernel32.lib",
-                ]
-                .map(OsString::from),
-            );
-            arguments.extend(plan.msvc_arguments());
+    let cc_is_set = env::var_os("CC").is_some();
+    let msvc_host = cfg!(all(windows, target_env = "msvc"));
+    let linker = env::var("CC").unwrap_or_else(|_| default_linker(msvc_host).to_string());
+    let msvc_driver =
+        cfg!(windows) && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(&linker));
+    let runtime_folder = runtime.parent().unwrap_or(Path::new("."));
+    let mut arguments = Vec::new();
+    if msvc_driver {
+        // MSVC links a DLL against an import library; the runtime ships
+        // only its DLL, so one is made from the symbols the object
+        // imports from it.
+        write_runtime_import_library(object_bytes, runtime, &definition_path, &import_path)?;
+        arguments.extend([
+            OsString::from("/nologo"),
+            OsString::from("/LD"),
+            object_path.as_os_str().to_os_string(),
+            OsString::from(format!("/Fe:{}", library_path.display())),
+            OsString::from("/link"),
+            OsString::from(MSVC_REPRODUCIBLE),
+            import_path.as_os_str().to_os_string(),
+        ]);
+        arguments.extend(
+            [
+                "libcmt.lib",
+                "libvcruntime.lib",
+                "ucrt.lib",
+                "/NODEFAULTLIB:libucrt.lib",
+                "kernel32.lib",
+            ]
+            .map(OsString::from),
+        );
+        arguments.extend(plan.msvc_arguments());
+    } else {
+        let target = crate::c_layout::CTarget::host();
+        arguments.push(object_path.as_os_str().to_os_string());
+        arguments.push(OsString::from(if cfg!(target_os = "macos") {
+            "-dynamiclib"
         } else {
-            let target = crate::c_layout::CTarget::host();
-            arguments.push(object_path.as_os_str().to_os_string());
+            "-shared"
+        }));
+        arguments.push(OsString::from("-o"));
+        arguments.push(library_path.as_os_str().to_os_string());
+        let mut search = OsString::from("-L");
+        search.push(runtime_folder);
+        arguments.push(search);
+        arguments.push(OsString::from("-ldoria_rt"));
+        let origin = if cfg!(target_os = "macos") {
+            "@loader_path"
+        } else {
+            "$ORIGIN"
+        };
+        if !cfg!(windows) {
+            arguments.push(OsString::from(format!(
+                "-Wl,-rpath,{origin}/{}",
+                runtime_directory.display()
+            )));
             arguments.push(OsString::from(if cfg!(target_os = "macos") {
-                "-dynamiclib"
+                format!("-Wl,-install_name,@rpath/{file_name}")
             } else {
-                "-shared"
+                format!("-Wl,-soname,{file_name}")
             }));
-            arguments.push(OsString::from("-o"));
-            arguments.push(library_path.as_os_str().to_os_string());
-            let mut search = OsString::from("-L");
-            search.push(runtime_folder);
-            arguments.push(search);
-            arguments.push(OsString::from("-ldoria_rt"));
-            let origin = if cfg!(target_os = "macos") {
-                "@loader_path"
-            } else {
-                "$ORIGIN"
-            };
-            if !cfg!(windows) {
-                arguments.push(OsString::from(format!(
-                    "-Wl,-rpath,{origin}/{}",
-                    runtime_directory.display()
-                )));
-                arguments.push(OsString::from(if cfg!(target_os = "macos") {
-                    format!("-Wl,-install_name,@rpath/{file_name}")
-                } else {
-                    format!("-Wl,-soname,{file_name}")
-                }));
-            }
-            arguments.extend(plan.driver_arguments(target));
         }
-        run_linker(linker, arguments, cc_is_set, msvc_host)?;
-        fs::read(&library_path)
-            .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))
-    })();
-    cleanup();
-    result
+        arguments.extend(plan.driver_arguments(target));
+    }
+    run_linker(linker, arguments, cc_is_set, msvc_host)?;
+    fs::read(&library_path)
+        .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))
 }
 
 /// Writes an import library for the shared runtime DLL `runtime` that
@@ -908,6 +909,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn links_share_file_names_and_leave_nothing_behind() {
+        let (first, second) = (LinkFolder::create().unwrap(), LinkFolder::create().unwrap());
+        let (one, two) = (first.file("program", "o"), second.file("program", "o"));
+        assert_ne!(one, two);
+        assert_eq!(one.file_name(), two.file_name());
+        fs::write(&one, []).unwrap();
+        let folder = first.0.clone();
+        drop(first);
+        assert!(!folder.exists());
+        assert!(second.0.exists());
+    }
+
+    #[test]
     fn direct_elf_link_names_startup_files_before_and_after_the_program() {
         let toolchain = ElfToolchain {
             linker: "/usr/bin/ld.lld".to_string(),
@@ -964,6 +978,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/ENTRY:main"),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("kernel32.lib"),
@@ -997,6 +1012,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("libcmt.lib"),
                 OsString::from("libvcruntime.lib"),
@@ -1044,6 +1060,7 @@ mod tests {
                 "doria_rt.lib",
                 "/Fe:main.exe",
                 "/link",
+                MSVC_REPRODUCIBLE,
                 "/SUBSYSTEM:WINDOWS",
                 "/ENTRY:mainCRTStartup",
                 "libcmt.lib",
@@ -1084,6 +1101,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/ENTRY:main"),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("kernel32.lib"),
@@ -1174,7 +1192,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn executable_lookup_uses_the_discovered_path_case_insensitively() {
-        let temporary = unique_temp_stem();
+        let temporary = unique_temporary_path();
         fs::create_dir(&temporary).expect("create executable probe directory");
         let executable = temporary.join("doriac-discovery-test.exe");
         fs::write(&executable, []).expect("write executable probe");
