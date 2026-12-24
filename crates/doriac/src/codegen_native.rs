@@ -186,11 +186,9 @@ fn link_object_with_metadata(
     hosting: runtime_artifact::RuntimeHosting,
     plan: &LinkPlan,
 ) -> Result<(Vec<u8>, String, Vec<String>), BackendError> {
-    let directory = LinkDirectory::create()?;
-    let object_path = directory.object();
-    let executable_path = directory
-        .file("program")
-        .with_extension(executable_extension());
+    let folder = LinkFolder::create()?;
+    let object_path = folder.file("program", object_extension());
+    let executable_path = folder.file("program", executable_extension());
 
     fs::write(&object_path, object_bytes)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
@@ -198,7 +196,6 @@ fn link_object_with_metadata(
         invoke_linker(&object_path, runtime_path, &executable_path, hosting, plan)?;
     let executable_bytes = fs::read(&executable_path)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
-
     let mut command = Vec::with_capacity(arguments.len() + 1);
     command.push(linker.clone());
     command.extend(arguments);
@@ -555,36 +552,33 @@ fn decode_utf16le(bytes: &[u8]) -> Result<String, String> {
         .map_err(|error| format!("Visual Studio environment output was not valid UTF-16: {error}"))
 }
 
-/// A new directory for one link, removed when the link ends. Only the
-/// directory's name is unique: linkers write the output's file name into the
-/// file (Apple's into the code signature), so that name must be the same each
-/// time for a program to compile to the same bytes.
-struct LinkDirectory(PathBuf);
+/// A folder of its own for one link, removed when the link ends.
+///
+/// A linker can record the name of the file it writes: a macOS code signature
+/// and a Windows library both do. The folder is what differs between links, so
+/// the files in it have fixed names and equal input gives equal bytes.
+struct LinkFolder(PathBuf);
 
-impl LinkDirectory {
+impl LinkFolder {
     fn create() -> Result<Self, BackendError> {
-        let path = unique_temp_path();
+        let path = unique_temporary_path();
         fs::create_dir(&path)
             .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
         Ok(Self(path))
     }
 
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn object(&self) -> PathBuf {
-        self.file("program").with_extension(object_extension())
+    fn file(&self, name: &str, extension: &str) -> PathBuf {
+        self.0.join(name).with_extension(extension)
     }
 }
 
-impl Drop for LinkDirectory {
+impl Drop for LinkFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn unique_temp_path() -> PathBuf {
+fn unique_temporary_path() -> PathBuf {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
     let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
@@ -622,19 +616,6 @@ fn default_linker(msvc_host: bool) -> &'static str {
     }
 }
 
-/// Microsoft's linkers write the time of the link into the file. This puts a
-/// hash of the contents there, so a program always compiles to the same bytes.
-const MSVC_NO_TIMESTAMP: &str = "/Brepro";
-
-/// [`MSVC_NO_TIMESTAMP`] through a compiler driver with Unix-style options.
-fn driver_no_timestamp(msvc_host: bool) -> OsString {
-    OsString::from(if msvc_host {
-        format!("-Wl,{MSVC_NO_TIMESTAMP}")
-    } else {
-        "-Wl,--no-insert-timestamp".to_string()
-    })
-}
-
 /// What one executable link combines: the generated object, the selected
 /// runtime archive and the C runtime it is hosted by, the foreign link
 /// inputs, and the output.
@@ -646,6 +627,10 @@ struct LinkInputs<'a> {
     hosting: runtime_artifact::RuntimeHosting,
     foreign: &'a LinkPlan,
 }
+
+/// Makes Microsoft's linker stamp its output with a hash of the content where
+/// it would write the time, so equal input gives equal bytes.
+const MSVC_REPRODUCIBLE: &str = "/Brepro";
 
 fn linker_arguments(
     linker: &str,
@@ -681,7 +666,7 @@ fn linker_arguments(
             runtime_path.as_os_str().to_os_string(),
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
-            OsString::from(MSVC_NO_TIMESTAMP),
+            OsString::from(MSVC_REPRODUCIBLE),
             OsString::from(subsystem),
         ];
         // The GUI subsystem's default entry is `WinMainCRTStartup`, which
@@ -718,7 +703,7 @@ fn linker_arguments(
             runtime_path.as_os_str().to_os_string(),
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
-            OsString::from(MSVC_NO_TIMESTAMP),
+            OsString::from(MSVC_REPRODUCIBLE),
             OsString::from("/ENTRY:main"),
             OsString::from(subsystem),
             OsString::from("kernel32.lib"),
@@ -741,7 +726,6 @@ fn linker_arguments(
     if windows {
         arguments.push(OsString::from("-lshell32"));
         arguments.push(OsString::from("-lbcrypt"));
-        arguments.push(driver_no_timestamp(msvc_host));
     } else if cfg!(target_os = "linux") {
         arguments.push(OsString::from("-Wl,--gc-sections"));
     }
@@ -773,11 +757,11 @@ pub(crate) fn link_shared_library(
     file_name: &str,
     plan: &LinkPlan,
 ) -> Result<Vec<u8>, BackendError> {
-    let directory = LinkDirectory::create()?;
-    let object_path = directory.object();
-    let library_path = directory.file(file_name);
-    let import_path = directory.file("doria_rt_import.lib");
-    let definition_path = directory.file("doria_rt_import.def");
+    let folder = LinkFolder::create()?;
+    let object_path = folder.file("library", object_extension());
+    let library_path = folder.0.join(file_name);
+    let import_path = folder.file("runtime", "lib");
+    let definition_path = folder.file("runtime", "def");
     fs::write(&object_path, object_bytes)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
     let cc_is_set = env::var_os("CC").is_some();
@@ -798,7 +782,7 @@ pub(crate) fn link_shared_library(
             object_path.as_os_str().to_os_string(),
             OsString::from(format!("/Fe:{}", library_path.display())),
             OsString::from("/link"),
-            OsString::from(MSVC_NO_TIMESTAMP),
+            OsString::from(MSVC_REPRODUCIBLE),
             import_path.as_os_str().to_os_string(),
         ]);
         arguments.extend(
@@ -841,8 +825,6 @@ pub(crate) fn link_shared_library(
             } else {
                 format!("-Wl,-soname,{file_name}")
             }));
-        } else {
-            arguments.push(driver_no_timestamp(msvc_host));
         }
         arguments.extend(plan.driver_arguments(target));
     }
@@ -927,6 +909,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn links_share_file_names_and_leave_nothing_behind() {
+        let (first, second) = (LinkFolder::create().unwrap(), LinkFolder::create().unwrap());
+        let (one, two) = (first.file("program", "o"), second.file("program", "o"));
+        assert_ne!(one, two);
+        assert_eq!(one.file_name(), two.file_name());
+        fs::write(&one, []).unwrap();
+        let folder = first.0.clone();
+        drop(first);
+        assert!(!folder.exists());
+        assert!(second.0.exists());
+    }
+
+    #[test]
     fn direct_elf_link_names_startup_files_before_and_after_the_program() {
         let toolchain = ElfToolchain {
             linker: "/usr/bin/ld.lld".to_string(),
@@ -983,7 +978,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
-                OsString::from("/Brepro"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/ENTRY:main"),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("kernel32.lib"),
@@ -1017,7 +1012,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
-                OsString::from("/Brepro"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("libcmt.lib"),
                 OsString::from("libvcruntime.lib"),
@@ -1065,7 +1060,7 @@ mod tests {
                 "doria_rt.lib",
                 "/Fe:main.exe",
                 "/link",
-                "/Brepro",
+                MSVC_REPRODUCIBLE,
                 "/SUBSYSTEM:WINDOWS",
                 "/ENTRY:mainCRTStartup",
                 "libcmt.lib",
@@ -1106,7 +1101,7 @@ mod tests {
                 OsString::from("doria_rt.lib"),
                 OsString::from("/Fe:main.exe"),
                 OsString::from("/link"),
-                OsString::from("/Brepro"),
+                OsString::from(MSVC_REPRODUCIBLE),
                 OsString::from("/ENTRY:main"),
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("kernel32.lib"),
@@ -1141,7 +1136,6 @@ mod tests {
                 OsString::from("main.exe"),
                 OsString::from("-lshell32"),
                 OsString::from("-lbcrypt"),
-                OsString::from("-Wl,/Brepro"),
             ]
         );
     }
@@ -1171,24 +1165,10 @@ mod tests {
                 OsString::from("main.exe"),
                 OsString::from("-lshell32"),
                 OsString::from("-lbcrypt"),
-                OsString::from("-Wl,--no-insert-timestamp"),
             ]
         );
         assert_eq!(default_linker(false), "cc");
         assert_eq!(default_linker(true), "cl.exe");
-    }
-
-    #[test]
-    fn links_differ_only_in_a_directory_that_goes_with_them() {
-        let first = LinkDirectory::create().expect("create a link directory");
-        let second = LinkDirectory::create().expect("create a link directory");
-        assert_ne!(first.0, second.0);
-        assert_eq!(first.object().file_name(), second.object().file_name());
-        fs::write(first.object(), []).expect("write an object");
-        let path = first.0.clone();
-        drop(first);
-        assert!(!path.exists());
-        assert!(second.0.is_dir());
     }
 
     #[cfg(windows)]
@@ -1212,7 +1192,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn executable_lookup_uses_the_discovered_path_case_insensitively() {
-        let temporary = unique_temp_path();
+        let temporary = unique_temporary_path();
         fs::create_dir(&temporary).expect("create executable probe directory");
         let executable = temporary.join("doriac-discovery-test.exe");
         fs::write(&executable, []).expect("write executable probe");
