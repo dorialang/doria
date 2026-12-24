@@ -1490,3 +1490,44 @@ fn a_region_property_read_keeps_its_type_access_and_owner() {
     function.locals[target.0].writable = false;
     reject(&retyped, "property");
 }
+
+/// Language checking refuses a change to storage that a returned enum still
+/// views. Validation must find the same by itself.
+#[test]
+fn a_returned_enum_holding_a_region_keeps_its_loan() {
+    for value in [
+        "own(Slice::Some($bytes->getRegion(0, 1)))",
+        "same(own(Slice::Some($bytes->getRegion(0, 1))))",
+        "new Page(Slice::Some($bytes->getRegion(0, 1)))->slice()",
+    ] {
+        let mut program = lower(&format!(
+            r#"
+enum Slice {{ case Some(ByteRegion $view); case None; }}
+class Page
+{{
+    function __construct(Slice $kept) {{}}
+    function slice(): Slice {{ return $this->kept; }}
+}}
+function own(take Slice $slice): Slice {{ return $slice; }}
+function same<T>(take T $value): T {{ return $value; }}
+function first(Slice $slice): uint8
+{{
+    return match ($slice) {{ Slice::Some($view) => $view[0], Slice::None => 0, }};
+}}
+function main(): void
+{{
+    writable Bytes $bytes = Bytes::allocate(1);
+    let $kept = {value};
+    echo first($kept);
+    $bytes[0] = 9;
+}}
+"#
+        ));
+        doriac::mir_validation::validate_program(&program).unwrap();
+        let function = main(&mut program);
+        let bytes = local(function, "bytes");
+        let kept = local(function, "kept");
+        insert_after_assignment(function, kept, vec![byte_write(bytes)]);
+        reject(&program, "retains it");
+    }
+}
