@@ -88,6 +88,7 @@ use crate::types::{
     RetainedLifetime, ReturnBorrowKind, SemanticFunctionParameter, SemanticFunctionType,
     SharedHandleKind, TypeId, TypeKind, TypeRef, TypeRegistry,
 };
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DictionaryProjection {
@@ -2946,7 +2947,12 @@ struct Checker<'program> {
     test_semantics: crate::testing::TestSemanticFacts,
     assertions: HashMap<Span, AssertionSemanticInfo>,
     assertion_completions: HashMap<Span, AssertionCompletionInfo>,
-    classes: HashMap<String, ClassInfo>,
+    /// Shared, because most lookups read one member and keep the facts for as
+    /// long as they change something else.
+    classes: HashMap<String, Arc<ClassInfo>>,
+    /// Each class as its own members see it, with its type parameters as
+    /// arguments.
+    symbolic_classes: HashMap<String, TypeId>,
     contracts: contracts::ContractFacts,
     composition: crate::trait_composition::CompositionPlan,
     interface_definitions: HashMap<String, contracts::InterfaceDefinition>,
@@ -2977,7 +2983,7 @@ struct Checker<'program> {
     constant_conditions: HashMap<Span, bool>,
     /// The body of each branch whose condition is constant false for the
     /// target: checked, never emitted (Decision 0148 section 17).
-    dead_branches: Vec<Span>,
+    dead_branches: HashSet<Span>,
     /// Each call, construction, hook access and class named as a type by
     /// site, the edges reachability follows.
     reach_sites: Vec<(Span, reachability::ReachTarget)>,
@@ -3005,6 +3011,8 @@ struct Checker<'program> {
     nominal_identity_depth: usize,
     pending_condition_type_checks: Vec<type_formation::ConditionTypeCheck>,
     pending_class_conformance_checks: Vec<type_formation::ClassConformanceCheck>,
+    /// The types whose classes already wait for that check, for each callable.
+    formed_types: HashSet<(Option<Span>, TypeId)>,
     callable_coherence_obligations: HashMap<Span, HashSet<ClassType<TypeId>>>,
     contract_type_depth: usize,
     checking_type_constraints: HashSet<(String, Vec<TypeId>)>,
@@ -3202,6 +3210,22 @@ impl CheckedEffectSet {
     fn extend_set(&mut self, other: &Self) {
         self.extend(other.ordered.iter().copied());
         self.extend_reach(other.reach.iter().copied());
+    }
+}
+
+/// Changes the selected methods of `class`. Facts that others share are copied
+/// only when there is such a method.
+fn change_methods(
+    class: &mut Arc<ClassInfo>,
+    selected: impl Fn(&MethodInfo) -> bool,
+    change: impl Fn(&mut MethodInfo),
+) {
+    if class.methods.values().any(&selected) {
+        for method in Arc::make_mut(class).methods.values_mut() {
+            if selected(method) {
+                change(method);
+            }
+        }
     }
 }
 
@@ -3466,7 +3490,7 @@ fn semantic_layout_shape(
     types: &TypeRegistry,
     ty: TypeId,
     enum_layouts: &HashMap<EnumType<TypeId>, EnumLayout>,
-    classes: &HashMap<String, ClassInfo>,
+    classes: &HashMap<String, Arc<ClassInfo>>,
     aggregates: &HashMap<String, foreign_aggregates::ForeignAggregateInfo>,
 ) -> Option<LayoutShape> {
     const POINTER: u32 = 8;
@@ -3894,6 +3918,7 @@ impl<'program> Checker<'program> {
             assertions: HashMap::default(),
             assertion_completions: HashMap::default(),
             classes: HashMap::default(),
+            symbolic_classes: HashMap::default(),
             contracts: contracts::ContractFacts::default(),
             composition: crate::trait_composition::CompositionPlan::default(),
             interface_definitions: HashMap::default(),
@@ -3920,7 +3945,7 @@ impl<'program> Checker<'program> {
             matches: HashMap::default(),
             whens: HashMap::default(),
             constant_conditions: HashMap::default(),
-            dead_branches: Vec::new(),
+            dead_branches: HashSet::default(),
             reach_sites: Vec::new(),
             given_preludes: HashMap::default(),
             call_targets: HashMap::default(),
@@ -3944,6 +3969,7 @@ impl<'program> Checker<'program> {
             nominal_identity_depth: 0,
             pending_condition_type_checks: Vec::new(),
             pending_class_conformance_checks: Vec::new(),
+            formed_types: HashSet::default(),
             callable_coherence_obligations: HashMap::default(),
             contract_type_depth: 0,
             checking_type_constraints: HashSet::default(),
@@ -4077,11 +4103,11 @@ impl<'program> Checker<'program> {
                         if function.throws.is_none()
                             && self.is_accepted_program_entrypoint(function) =>
                     {
-                        Some(function.clone())
+                        Some(function)
                     }
                     _ => None,
                 });
-        if let Some(entrypoint) = inferred_entrypoint.as_ref() {
+        if let Some(entrypoint) = inferred_entrypoint {
             let diagnostics_before_inference = self.diagnostics.len();
             self.check_function(entrypoint, None);
             self.diagnostics.truncate(diagnostics_before_inference);
@@ -4312,7 +4338,7 @@ impl<'program> Checker<'program> {
         }
         let Some(class_decl) = self.program.items.iter().find_map(|item| match item {
             Item::Class(class_decl) if class_decl.span == attachment.target.target_span => {
-                Some(class_decl.clone())
+                Some(class_decl)
             }
             _ => None,
         }) else {
@@ -4333,7 +4359,7 @@ impl<'program> Checker<'program> {
             );
         }
         let constructor = class_decl.members.iter().find_map(|member| match member {
-            ClassMember::Method(method) if method.name == "__construct" => Some(method.clone()),
+            ClassMember::Method(method) if method.name == "__construct" => Some(method),
             _ => None,
         });
         let parameters = constructor
@@ -4459,7 +4485,7 @@ impl<'program> Checker<'program> {
                     parameters: schema_parameters,
                 },
                 parameters: parameter_drafts,
-                declaring_class: Some(class_decl.name),
+                declaring_class: Some(class_decl.name.clone()),
             },
         );
     }
@@ -5183,7 +5209,7 @@ impl<'program> Checker<'program> {
             }
         }
         for class in self.classes.values_mut() {
-            for method in class.methods.values_mut() {
+            for method in Arc::make_mut(class).methods.values_mut() {
                 if let Some(borrow) = self.return_borrow_seed.get(&method.declaration) {
                     method.return_borrow = *borrow;
                 }
@@ -5204,26 +5230,37 @@ impl<'program> Checker<'program> {
                 }
             }
         }
-        for (declaration, effects) in seeds {
-            let ids = effects
-                .iter()
-                .map(|effect| self.types.intern_resolved(effect))
-                .collect::<Vec<_>>();
-            if let Some(signature) = self.function_signatures.get_mut(&declaration) {
+        let ids = seeds
+            .iter()
+            .map(|(declaration, effects)| {
+                let ids = effects
+                    .iter()
+                    .map(|effect| self.types.intern_resolved(effect))
+                    .collect::<Vec<_>>();
+                (*declaration, ids)
+            })
+            .collect::<HashMap<_, _>>();
+        for (declaration, signature) in &mut self.function_signatures {
+            if let Some(ids) = ids.get(declaration) {
                 extend_type_ids(&mut signature.checked_effects, ids.iter().copied());
             }
-            for signature in self.functions.values_mut() {
-                if signature.declaration == declaration {
-                    extend_type_ids(&mut signature.checked_effects, ids.iter().copied());
-                }
+        }
+        for signature in self.functions.values_mut() {
+            if let Some(ids) = ids.get(&signature.declaration) {
+                extend_type_ids(&mut signature.checked_effects, ids.iter().copied());
             }
-            for class in self.classes.values_mut() {
-                for method in class.methods.values_mut() {
-                    if method.declaration == declaration {
-                        extend_type_ids(&mut method.checked_effects, ids.iter().copied());
-                    }
-                }
-            }
+        }
+        for class in self.classes.values_mut() {
+            change_methods(
+                class,
+                |method| ids.contains_key(&method.declaration),
+                |method| {
+                    let ids = &ids[&method.declaration];
+                    extend_type_ids(&mut method.checked_effects, ids.iter().copied());
+                },
+            );
+        }
+        for (declaration, effects) in seeds {
             let effective = self
                 .callable_effective_checked_effects
                 .entry(declaration)
@@ -5262,8 +5299,8 @@ impl<'program> Checker<'program> {
                 continue;
             }
 
-            self.classes.insert(
-                class_decl.name.clone(),
+            self.set_class(
+                &class_decl.name,
                 ClassInfo {
                     declaration: class_decl.span,
                     is_open: class_decl.is_open,
@@ -5455,7 +5492,7 @@ impl<'program> Checker<'program> {
             self.check_class_interfaces(class_decl, &info);
 
             self.type_parameter_scopes.pop();
-            self.classes.insert(class_decl.name.clone(), info);
+            self.set_class(&class_decl.name, info);
         }
     }
 
@@ -5465,7 +5502,7 @@ impl<'program> Checker<'program> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(declaration) => Some(declaration.clone()),
+                Item::Class(declaration) => Some(declaration),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -5955,7 +5992,7 @@ impl<'program> Checker<'program> {
         if let Some(method) = self
             .classes
             .get_mut(class)
-            .and_then(|class| class.methods.get_mut(method_name))
+            .and_then(|class| Arc::make_mut(class).methods.get_mut(method_name))
         {
             method.virtual_root = Some(virtual_root);
             for (parameter, inherited) in method.params.iter_mut().zip(inherited_params) {
@@ -6006,7 +6043,7 @@ impl<'program> Checker<'program> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(declaration) => Some(declaration.clone()),
+                Item::Class(declaration) => Some(declaration),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -8018,11 +8055,11 @@ impl<'program> Checker<'program> {
         Some(arguments)
     }
 
-    fn return_borrow_graph(
+    fn return_borrow_graph<'tree>(
         &self,
-        function: &FunctionDecl,
+        function: &'tree FunctionDecl,
         terminal_assertions: &HashSet<Span>,
-    ) -> Option<crate::control_flow::ControlFlowGraph> {
+    ) -> Option<crate::control_flow::ControlFlowGraph<'tree>> {
         Some(
             crate::control_flow::build_function_cfg_with_checked_effects(
                 function.body.as_block()?,
@@ -8345,7 +8382,7 @@ impl<'program> Checker<'program> {
             if let Some(signature) = self
                 .classes
                 .get_mut(class_name)
-                .and_then(|class| class.methods.get_mut(&function.name))
+                .and_then(|class| Arc::make_mut(class).methods.get_mut(&function.name))
             {
                 signature.return_borrow = borrow;
             }
@@ -8939,7 +8976,7 @@ impl<'program> Checker<'program> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(class) => Some(class.clone()),
+                Item::Class(class) => Some(class),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -11805,8 +11842,8 @@ impl<'program> Checker<'program> {
         branch: Span,
         check: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if dead && !self.dead_branches.contains(&branch) {
-            self.dead_branches.push(branch);
+        if dead {
+            self.dead_branches.insert(branch);
         }
         check(self)
     }
@@ -23083,29 +23120,38 @@ impl<'program> Checker<'program> {
         }
     }
 
+    fn set_class(&mut self, name: &str, info: ClassInfo) {
+        self.symbolic_classes.remove(name);
+        self.classes.insert(name.to_string(), Arc::new(info));
+    }
+
     fn symbolic_class_type(&mut self, class_name: &str) -> TypeId {
+        if let Some(ty) = self.symbolic_classes.get(class_name) {
+            return *ty;
+        }
         if self.trait_declaration(class_name).is_some() {
             return self
                 .types
                 .intern(TypeKind::TraitSelf(class_name.to_string()));
         }
-        let parameter_names = self
-            .classes
-            .get(class_name)
-            .map(|class| {
-                class
-                    .type_params
-                    .iter()
-                    .map(|param| param.name.clone())
-                    .collect::<Vec<_>>()
+        let Some(class) = self.classes.get(class_name).cloned() else {
+            return self
+                .types
+                .intern(TypeKind::Class(ClassType::new(class_name, Vec::new())));
+        };
+        let arguments = class
+            .type_params
+            .iter()
+            .map(|param| {
+                self.types
+                    .intern(TypeKind::TypeParameter(param.name.clone()))
             })
-            .unwrap_or_default();
-        let arguments = parameter_names
-            .into_iter()
-            .map(|name| self.types.intern(TypeKind::TypeParameter(name)))
             .collect();
-        self.types
-            .intern(TypeKind::Class(ClassType::new(class_name, arguments)))
+        let ty = self
+            .types
+            .intern(TypeKind::Class(ClassType::new(class_name, arguments)));
+        self.symbolic_classes.insert(class_name.to_string(), ty);
+        ty
     }
 
     fn check_stage23_hashable_type(&mut self, ty: TypeId, span: Span, role: &str) {

@@ -28,23 +28,23 @@ pub enum NodeKind {
     FallthroughExit,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)]
-pub enum NodeAction {
+/// What a node evaluates, borrowed from the source tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NodeAction<'a> {
     None,
-    Statement(Stmt),
-    Expression(Expr),
-    Assume { condition: Expr, truth: bool },
-    ForInitializer(ForInitializer),
-    ForIncrement(ForIncrement),
+    Statement(&'a Stmt),
+    Expression(&'a Expr),
+    Assume { condition: &'a Expr, truth: bool },
+    ForInitializer(&'a ForInitializer),
+    ForIncrement(&'a ForIncrement),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Node {
+pub struct Node<'a> {
     pub id: NodeId,
     pub kind: NodeKind,
     pub span: Span,
-    pub action: NodeAction,
+    pub action: NodeAction<'a>,
     pub repeatable: bool,
     pub predecessors: Vec<NodeId>,
     pub successors: Vec<NodeId>,
@@ -55,26 +55,26 @@ pub struct Node {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct MatchBindingSource {
+pub struct MatchBindingSource<'a> {
     pub bindings: Vec<Span>,
-    pub scrutinee: Expr,
+    pub scrutinee: &'a Expr,
     pub borrowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ControlFlowGraph {
-    pub nodes: Vec<Node>,
+pub struct ControlFlowGraph<'a> {
+    pub nodes: Vec<Node<'a>>,
     pub entry: NodeId,
     pub fallthrough_exit: NodeId,
     /// Values selected before a conditional region's finalizers execute.
-    pub value_yields: HashMap<NodeId, (Span, Expr)>,
+    pub value_yields: HashMap<NodeId, (Span, &'a Expr)>,
     /// Normal completion after selection and all attached finalizers.
     pub value_results: HashMap<Span, NodeId>,
     /// Pattern bindings become available before their guard and arm evaluation.
-    pub match_bindings: HashMap<NodeId, MatchBindingSource>,
+    pub match_bindings: HashMap<NodeId, MatchBindingSource<'a>>,
 }
 
-impl ControlFlowGraph {
+impl<'a> ControlFlowGraph<'a> {
     fn new(span: Span) -> Self {
         let entry = NodeId(0);
         Self {
@@ -100,7 +100,7 @@ impl ControlFlowGraph {
         &mut self,
         kind: NodeKind,
         span: Span,
-        action: NodeAction,
+        action: NodeAction<'a>,
         repeatable: bool,
     ) -> NodeId {
         let id = NodeId(self.nodes.len());
@@ -176,29 +176,29 @@ struct ValueRegion {
     yields: Vec<NodeId>,
 }
 
-struct Builder<'a> {
-    graph: ControlFlowGraph,
+struct Builder<'a, 'facts> {
+    graph: ControlFlowGraph<'a>,
     loops: Vec<LoopContext>,
-    finalizers: Vec<Block>,
-    given_preludes: &'a GivenSemanticInfoMap,
-    checked_effect_sites: &'a EffectSiteMap,
-    catch_error_types: &'a CatchTypeMap,
-    catch_coverage: &'a CatchCoverageMap,
-    terminal_expression_spans: &'a HashSet<Span>,
+    finalizers: Vec<&'a Block>,
+    given_preludes: &'facts GivenSemanticInfoMap,
+    checked_effect_sites: &'facts EffectSiteMap,
+    catch_error_types: &'facts CatchTypeMap,
+    catch_coverage: &'facts CatchCoverageMap,
+    terminal_expression_spans: &'facts HashSet<Span>,
     exception_handlers: Vec<ExceptionHandler>,
     value_regions: Vec<ValueRegion>,
     action_exceptions: Vec<Vec<NodeId>>,
 }
 
-pub fn build_function_cfg(body: &Block, function_span: Span) -> ControlFlowGraph {
+pub fn build_function_cfg(body: &Block, function_span: Span) -> ControlFlowGraph<'_> {
     build_function_cfg_with_given(body, function_span, &GivenSemanticInfoMap::default())
 }
 
-pub fn build_function_cfg_with_given(
-    body: &Block,
+pub fn build_function_cfg_with_given<'a>(
+    body: &'a Block,
     function_span: Span,
     given_preludes: &GivenSemanticInfoMap,
-) -> ControlFlowGraph {
+) -> ControlFlowGraph<'a> {
     let checked_effect_sites = EffectSiteMap::default();
     let catch_error_types = CatchTypeMap::default();
     let terminal_expression_spans = HashSet::default();
@@ -213,12 +213,12 @@ pub fn build_function_cfg_with_given(
     )
 }
 
-pub fn build_function_cfg_with_given_and_terminals(
-    body: &Block,
+pub fn build_function_cfg_with_given_and_terminals<'a>(
+    body: &'a Block,
     function_span: Span,
     given_preludes: &GivenSemanticInfoMap,
     terminal_expression_spans: &HashSet<Span>,
-) -> ControlFlowGraph {
+) -> ControlFlowGraph<'a> {
     let checked_effect_sites = EffectSiteMap::default();
     let catch_error_types = CatchTypeMap::default();
     build_function_cfg_with_checked_effects(
@@ -232,15 +232,15 @@ pub fn build_function_cfg_with_given_and_terminals(
     )
 }
 
-pub(crate) fn build_function_cfg_with_checked_effects(
-    body: &Block,
+pub(crate) fn build_function_cfg_with_checked_effects<'a>(
+    body: &'a Block,
     function_span: Span,
     given_preludes: &GivenSemanticInfoMap,
     checked_effect_sites: &EffectSiteMap,
     catch_error_types: &CatchTypeMap,
     catch_coverage: &CatchCoverageMap,
     terminal_expression_spans: &HashSet<Span>,
-) -> ControlFlowGraph {
+) -> ControlFlowGraph<'a> {
     let graph = ControlFlowGraph::new(function_span);
     let entry = graph.entry;
     let mut builder = Builder {
@@ -268,9 +268,9 @@ pub(crate) fn build_function_cfg_with_checked_effects(
     builder.graph
 }
 
-struct GivenFlow {
+struct GivenFlow<'a> {
     setup_outgoing: Vec<NodeId>,
-    predicates: Vec<Expr>,
+    predicates: Vec<&'a Expr>,
 }
 
 struct GateFlow {
@@ -279,15 +279,19 @@ struct GateFlow {
     failed: Vec<NodeId>,
 }
 
-impl Builder<'_> {
-    fn build_statements(&mut self, statements: &[Stmt], mut incoming: Vec<NodeId>) -> Vec<NodeId> {
+impl<'a> Builder<'a, '_> {
+    fn build_statements(
+        &mut self,
+        statements: &'a [Stmt],
+        mut incoming: Vec<NodeId>,
+    ) -> Vec<NodeId> {
         for statement in statements {
             incoming = self.build_statement(statement, incoming);
         }
         incoming
     }
 
-    fn build_statement(&mut self, statement: &Stmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
+    fn build_statement(&mut self, statement: &'a Stmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
         // Structured statements have several action nodes, none of which
         // represents their whole source span. Name their entry explicitly so
         // binding liveness before the construct includes all reachable paths
@@ -325,7 +329,7 @@ impl Builder<'_> {
                     let action = match statement {
                         Stmt::Return {
                             expr: Some(expr), ..
-                        } => NodeAction::Expression(expr.clone()),
+                        } => NodeAction::Expression(expr),
                         _ => NodeAction::None,
                     };
                     let value = self.normal(NodeKind::Statement, *span, action, incoming);
@@ -338,9 +342,7 @@ impl Builder<'_> {
                             .last()
                             .expect("active value region")
                             .result;
-                        self.graph
-                            .value_yields
-                            .insert(value, (result, expr.clone()));
+                        self.graph.value_yields.insert(value, (result, expr));
                     }
                     let routed = self.route_finalizers(vec![value], finalizer_depth);
                     self.value_regions
@@ -353,46 +355,41 @@ impl Builder<'_> {
                 let value = self.normal(
                     NodeKind::Statement,
                     *span,
-                    NodeAction::Statement(statement.clone()),
+                    NodeAction::Statement(statement),
                     incoming,
                 );
                 let routed = self.route_finalizers(vec![value], 0);
                 self.terminal(NodeKind::ReturnExit, *span, NodeAction::None, routed);
                 Vec::new()
             }
-            Stmt::Throw(statement) => {
+            Stmt::Throw(throw) => {
                 let entry_sources = incoming.clone();
                 let first_evaluation_node = self.graph.nodes.len();
                 self.action_exceptions.push(Vec::new());
-                let action = NodeAction::Expression(statement.expr.clone());
-                let exclusions = action_evaluation_exclusions(&action);
-                let incoming = self.prepare_action_evaluation(&action, incoming);
+                let action = NodeAction::Expression(&throw.expr);
+                let exclusions = action_evaluation_exclusions(action);
+                let incoming = self.prepare_action_evaluation(action, incoming);
                 let value = self.normal_without_checked_effects(
                     NodeKind::Statement,
-                    statement.span,
-                    NodeAction::Statement(Stmt::Throw(statement.clone())),
+                    throw.span,
+                    NodeAction::Statement(statement),
                     &incoming,
                 );
                 let has_checked_effect = crate::checked_effects::effect_sites_within(
                     self.checked_effect_sites,
-                    statement.span,
+                    throw.span,
                 )
                 .any(|(_, effects)| !effects.is_empty());
                 if has_checked_effect {
                     self.connect_checked_effects_except(
-                        statement.span,
+                        throw.span,
                         &incoming,
                         Some(value),
                         &exclusions,
                     );
                 } else {
                     let routed = self.route_finalizers(vec![value], 0);
-                    self.terminal(
-                        NodeKind::DivergeExit,
-                        statement.span,
-                        NodeAction::None,
-                        routed,
-                    );
+                    self.terminal(NodeKind::DivergeExit, throw.span, NodeAction::None, routed);
                 }
                 self.finish_action_entries(value, &entry_sources, first_evaluation_node);
                 Vec::new()
@@ -419,7 +416,7 @@ impl Builder<'_> {
                     Vec::new()
                 };
                 if let Some(finally) = &statement.finally {
-                    self.finalizers.push(finally.body.clone());
+                    self.finalizers.push(&finally.body);
                 }
                 let before = incoming.clone();
                 if precise_catches {
@@ -461,14 +458,14 @@ impl Builder<'_> {
                 self.terminal(
                     NodeKind::DivergeExit,
                     *span,
-                    NodeAction::Statement(statement.clone()),
+                    NodeAction::Statement(statement),
                     incoming,
                 );
                 Vec::new()
             }
             Stmt::If(if_stmt) => {
                 if let Some(finally) = &if_stmt.finally {
-                    self.finalizers.push(finally.block.clone());
+                    self.finalizers.push(&finally.block);
                 }
                 let outgoing = if let Some(given) = &if_stmt.given {
                     let given = self.build_given(given, incoming);
@@ -486,7 +483,7 @@ impl Builder<'_> {
             }
             Stmt::While(while_stmt) => {
                 if let Some(finally) = &while_stmt.finally {
-                    self.finalizers.push(finally.block.clone());
+                    self.finalizers.push(&finally.block);
                 }
                 let gate = if let Some(given) = &while_stmt.given {
                     let given = self.build_given(given, incoming);
@@ -508,7 +505,7 @@ impl Builder<'_> {
                 let predicate = self.normal(
                     NodeKind::Branch,
                     while_stmt.condition.span(),
-                    NodeAction::Expression(while_stmt.condition.clone()),
+                    NodeAction::Expression(&while_stmt.condition),
                     vec![header],
                 );
                 let condition = constant_condition(&while_stmt.condition);
@@ -542,7 +539,7 @@ impl Builder<'_> {
             }
             Stmt::DoWhile(do_while) => {
                 if let Some(finally) = &do_while.finally {
-                    self.finalizers.push(finally.block.clone());
+                    self.finalizers.push(&finally.block);
                 }
                 let body_entry = self.graph.add_node(
                     NodeKind::LoopHeader,
@@ -568,7 +565,7 @@ impl Builder<'_> {
                 let predicate = self.normal(
                     NodeKind::Branch,
                     do_while.condition.span(),
-                    NodeAction::Expression(do_while.condition.clone()),
+                    NodeAction::Expression(&do_while.condition),
                     vec![condition_node],
                 );
                 let condition = constant_condition(&do_while.condition);
@@ -593,7 +590,7 @@ impl Builder<'_> {
                 let iterable = self.normal(
                     NodeKind::Statement,
                     foreach.iterable.span(),
-                    NodeAction::Expression(foreach.iterable.clone()),
+                    NodeAction::Expression(&foreach.iterable),
                     incoming,
                 );
                 let header = self.graph.add_node(
@@ -643,7 +640,7 @@ impl Builder<'_> {
             _ => vec![self.normal(
                 NodeKind::Statement,
                 statement_span(statement),
-                NodeAction::Statement(statement.clone()),
+                NodeAction::Statement(statement),
                 incoming,
             )],
         }
@@ -651,9 +648,9 @@ impl Builder<'_> {
 
     fn build_given(
         &mut self,
-        given: &crate::ast::GivenPrelude,
+        given: &'a crate::ast::GivenPrelude,
         incoming: Vec<NodeId>,
-    ) -> GivenFlow {
+    ) -> GivenFlow<'a> {
         let predicate_indices = self
             .given_preludes
             .get(&given.span)
@@ -667,7 +664,7 @@ impl Builder<'_> {
                 let Stmt::Expr { expr, .. } = statement else {
                     unreachable!("checked given predicate must be an expression statement")
                 };
-                predicates.push(expr.clone());
+                predicates.push(expr);
             } else {
                 setup_outgoing = self.build_statement(statement, setup_outgoing);
             }
@@ -680,7 +677,7 @@ impl Builder<'_> {
 
     fn build_gate(
         &mut self,
-        predicates: Vec<Expr>,
+        predicates: Vec<&'a Expr>,
         incoming: Vec<NodeId>,
         repeatable: bool,
     ) -> GateFlow {
@@ -698,21 +695,20 @@ impl Builder<'_> {
             let branch = self.normal(
                 NodeKind::Branch,
                 predicate.span(),
-                NodeAction::Expression(predicate.clone()),
+                NodeAction::Expression(predicate),
                 vec![start],
             );
             self.graph.nodes[branch.0].repeatable = repeatable;
             entry.get_or_insert(start);
-            let condition = constant_condition(&predicate);
+            let condition = constant_condition(predicate);
             passed = if condition == ConstantCondition::AlwaysFalse {
                 Vec::new()
             } else {
-                vec![self.assumption_with_repeatability(&predicate, true, branch, repeatable)]
+                vec![self.assumption_with_repeatability(predicate, true, branch, repeatable)]
             };
             if condition != ConstantCondition::AlwaysTrue {
-                failed.push(
-                    self.assumption_with_repeatability(&predicate, false, branch, repeatable),
-                );
+                failed
+                    .push(self.assumption_with_repeatability(predicate, false, branch, repeatable));
             }
         }
         GateFlow {
@@ -722,20 +718,20 @@ impl Builder<'_> {
         }
     }
 
-    fn build_if(&mut self, if_stmt: &crate::ast::IfStmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
+    fn build_if(&mut self, if_stmt: &'a crate::ast::IfStmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
         self.build_if_with_gate(if_stmt, incoming, Vec::new())
     }
 
     fn build_if_with_gate(
         &mut self,
-        if_stmt: &crate::ast::IfStmt,
+        if_stmt: &'a crate::ast::IfStmt,
         incoming: Vec<NodeId>,
         gate_failed: Vec<NodeId>,
     ) -> Vec<NodeId> {
         let branch = self.normal(
             NodeKind::Branch,
             if_stmt.condition.span(),
-            NodeAction::Expression(if_stmt.condition.clone()),
+            NodeAction::Expression(&if_stmt.condition),
             incoming,
         );
         let condition = constant_condition(&if_stmt.condition);
@@ -768,13 +764,13 @@ impl Builder<'_> {
         deduplicate(outgoing)
     }
 
-    fn build_for(&mut self, for_stmt: &ForStmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
+    fn build_for(&mut self, for_stmt: &'a ForStmt, incoming: Vec<NodeId>) -> Vec<NodeId> {
         let mut incoming = incoming;
         if let Some(initializer) = &for_stmt.initializer {
             incoming = vec![self.normal(
                 NodeKind::Statement,
                 for_initializer_span(initializer),
-                NodeAction::ForInitializer(initializer.clone()),
+                NodeAction::ForInitializer(initializer),
                 incoming,
             )];
         }
@@ -792,7 +788,7 @@ impl Builder<'_> {
             self.normal(
                 NodeKind::Branch,
                 condition.span(),
-                NodeAction::Expression(condition.clone()),
+                NodeAction::Expression(condition),
                 vec![header],
             )
         });
@@ -829,7 +825,7 @@ impl Builder<'_> {
             let completed = self.normal(
                 NodeKind::Statement,
                 for_increment_span(action),
-                NodeAction::ForIncrement(action.clone()),
+                NodeAction::ForIncrement(action),
                 vec![entry],
             );
             self.graph.add_edge(completed, header);
@@ -870,7 +866,7 @@ impl Builder<'_> {
     /// must be represented before the enclosing action commits its result.
     fn prepare_action_evaluation(
         &mut self,
-        action: &NodeAction,
+        action: NodeAction<'a>,
         incoming: Vec<NodeId>,
     ) -> Vec<NodeId> {
         let expressions = action_expressions(action);
@@ -896,7 +892,7 @@ impl Builder<'_> {
 
     fn build_expression_evaluation(
         &mut self,
-        expression: &Expr,
+        expression: &'a Expr,
         incoming: Vec<NodeId>,
     ) -> Vec<NodeId> {
         let outgoing = match expression {
@@ -979,7 +975,7 @@ impl Builder<'_> {
                     );
                     self.graph
                         .value_yields
-                        .insert(value, (expression.span(), arm.value.clone()));
+                        .insert(value, (expression.span(), &arm.value));
                     outgoing.push(value);
                 }
                 let result = self.normal_without_checked_effects(
@@ -1009,7 +1005,7 @@ impl Builder<'_> {
 
     fn build_match_bindings(
         &mut self,
-        scrutinee: &Expr,
+        scrutinee: &'a Expr,
         pattern: &ast::MatchPattern,
         borrowed: bool,
         incoming: Vec<NodeId>,
@@ -1032,14 +1028,14 @@ impl Builder<'_> {
             node,
             MatchBindingSource {
                 bindings,
-                scrutinee: scrutinee.clone(),
+                scrutinee,
                 borrowed,
             },
         );
         vec![node]
     }
 
-    fn connect_expression_effects(&mut self, expression: &Expr, incoming: &[NodeId]) {
+    fn connect_expression_effects(&mut self, expression: &'a Expr, incoming: &[NodeId]) {
         let effects = self.checked_effect_sites.get(&expression.span()).cloned();
         if let Some(effects) = effects {
             for effect in effects {
@@ -1050,7 +1046,7 @@ impl Builder<'_> {
 
     fn build_when(
         &mut self,
-        when: &crate::ast::WhenExpression,
+        when: &'a crate::ast::WhenExpression,
         incoming: Vec<NodeId>,
     ) -> Vec<NodeId> {
         let finalizer_depth = self.finalizers.len();
@@ -1060,7 +1056,7 @@ impl Builder<'_> {
             yields: Vec::new(),
         });
         if let Some(finally) = &when.finally {
-            self.finalizers.push(finally.block.clone());
+            self.finalizers.push(&finally.block);
         }
         let gate = if let Some(given) = &when.given {
             let given = self.build_given(given, incoming);
@@ -1084,7 +1080,7 @@ impl Builder<'_> {
                 let node = self.normal(
                     NodeKind::Branch,
                     condition.span(),
-                    NodeAction::Expression(condition.clone()),
+                    NodeAction::Expression(condition),
                     remaining,
                 );
                 let value = constant_condition(condition);
@@ -1126,14 +1122,14 @@ impl Builder<'_> {
         &mut self,
         kind: NodeKind,
         span: Span,
-        action: NodeAction,
+        action: NodeAction<'a>,
         incoming: Vec<NodeId>,
     ) -> NodeId {
         let entry_sources = incoming.clone();
         let first_evaluation_node = self.graph.nodes.len();
         self.action_exceptions.push(Vec::new());
-        let exclusions = action_evaluation_exclusions(&action);
-        let incoming = self.prepare_action_evaluation(&action, incoming);
+        let exclusions = action_evaluation_exclusions(action);
+        let incoming = self.prepare_action_evaluation(action, incoming);
         let node = self.normal_without_checked_effects(kind, span, action, &incoming);
         self.connect_checked_effects_except(span, &incoming, None, &exclusions);
         self.finish_action_entries(node, &entry_sources, first_evaluation_node);
@@ -1166,7 +1162,7 @@ impl Builder<'_> {
         &mut self,
         kind: NodeKind,
         span: Span,
-        action: NodeAction,
+        action: NodeAction<'a>,
         incoming: &[NodeId],
     ) -> NodeId {
         let node = self
@@ -1239,13 +1235,13 @@ impl Builder<'_> {
         }
     }
 
-    fn assumption(&mut self, condition: &Expr, truth: bool, incoming: NodeId) -> NodeId {
+    fn assumption(&mut self, condition: &'a Expr, truth: bool, incoming: NodeId) -> NodeId {
         self.assumption_with_repeatability(condition, truth, incoming, !self.loops.is_empty())
     }
 
     fn assumption_with_repeatability(
         &mut self,
-        condition: &Expr,
+        condition: &'a Expr,
         truth: bool,
         incoming: NodeId,
         repeatable: bool,
@@ -1253,17 +1249,20 @@ impl Builder<'_> {
         let node = self.graph.add_node(
             NodeKind::Branch,
             condition.span(),
-            NodeAction::Assume {
-                condition: condition.clone(),
-                truth,
-            },
+            NodeAction::Assume { condition, truth },
             repeatable,
         );
         self.graph.add_edge(incoming, node);
         node
     }
 
-    fn terminal(&mut self, kind: NodeKind, span: Span, action: NodeAction, incoming: Vec<NodeId>) {
+    fn terminal(
+        &mut self,
+        kind: NodeKind,
+        span: Span,
+        action: NodeAction<'a>,
+        incoming: Vec<NodeId>,
+    ) {
         self.normal_without_checked_effects(kind, span, action, &incoming);
     }
 }
@@ -1281,7 +1280,7 @@ fn is_panic_call(expr: &Expr) -> bool {
     matches!(expr, Expr::FunctionCall { name, .. } if name == "panic")
 }
 
-fn action_assignment(action: &NodeAction) -> Option<&crate::ast::Assignment> {
+fn action_assignment(action: NodeAction<'_>) -> Option<&crate::ast::Assignment> {
     match action {
         NodeAction::Statement(Stmt::Assignment(assignment))
         | NodeAction::ForInitializer(ForInitializer::Assignment(assignment)) => Some(assignment),
@@ -1290,7 +1289,7 @@ fn action_assignment(action: &NodeAction) -> Option<&crate::ast::Assignment> {
     }
 }
 
-fn action_expressions(action: &NodeAction) -> Vec<&Expr> {
+fn action_expressions(action: NodeAction<'_>) -> Vec<&Expr> {
     if let Some(assignment) = action_assignment(action) {
         return vec![&assignment.target, &assignment.value];
     }
@@ -1309,7 +1308,7 @@ fn action_expressions(action: &NodeAction) -> Vec<&Expr> {
     }
 }
 
-fn action_evaluation_exclusions(action: &NodeAction) -> Vec<Span> {
+fn action_evaluation_exclusions(action: NodeAction<'_>) -> Vec<Span> {
     let expressions = action_expressions(action);
     if expressions.iter().any(|expr| contains_value_region(expr)) {
         expressions.into_iter().map(Expr::span).collect()

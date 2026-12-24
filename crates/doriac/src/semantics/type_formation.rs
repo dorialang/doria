@@ -142,6 +142,7 @@ impl Checker<'_> {
         // Every use of a class forms it again; without premises from its caller
         // the check depends on the class alone.
         let mut formed = HashSet::default();
+        self.formed_types.clear();
         for mut check in std::mem::take(&mut self.pending_class_conformance_checks) {
             if check.caller.has_no_premises() && !formed.insert(check.class.clone()) {
                 continue;
@@ -196,7 +197,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn defer_formed_type_conformances(&mut self, ty: TypeId) {
-        if self.nominal_identity_depth > 0 {
+        if self.nominal_identity_depth > 0 || self.names_no_class(ty) {
+            return;
+        }
+        // Without premises to assume, forming a type again in the same callable
+        // asks for the same checks.
+        let no_premises = self.type_parameter_scopes.iter().all(HashMap::is_empty)
+            && self.nominal_condition_scopes.iter().all(Vec::is_empty);
+        if no_premises && !self.formed_types.insert((self.current_callable, ty)) {
             return;
         }
         let mut classes = Vec::new();
@@ -355,13 +363,9 @@ impl Checker<'_> {
         }));
     }
 
-    pub(super) fn formed_nominal_types(
-        &self,
-        ty: TypeId,
-        visited: &mut HashSet<TypeId>,
-        instances: &mut Vec<instantiation::NominalInstance>,
-    ) {
-        if matches!(
+    /// Whether `ty` is a type with no parts that could name a class.
+    fn names_no_class(&self, ty: TypeId) -> bool {
+        matches!(
             self.types.kind(ty),
             TypeKind::Integer(_)
                 | TypeKind::Float(_)
@@ -371,10 +375,16 @@ impl Checker<'_> {
                 | TypeKind::Null
                 | TypeKind::Unknown
                 | TypeKind::TypeParameter(_)
-        ) {
-            return;
-        }
-        if !visited.insert(ty) {
+        )
+    }
+
+    pub(super) fn formed_nominal_types(
+        &self,
+        ty: TypeId,
+        visited: &mut HashSet<TypeId>,
+        instances: &mut Vec<instantiation::NominalInstance>,
+    ) {
+        if self.names_no_class(ty) || !visited.insert(ty) {
             return;
         }
         let children = match self.types.kind(ty).clone() {

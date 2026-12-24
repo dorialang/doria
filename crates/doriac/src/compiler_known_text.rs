@@ -124,6 +124,6 @@ fn declarations() -> &'static Program {
 
 pub fn augment_program(program: &Program) -> Program {
     let mut augmented = program.clone();
-    augmented.items.extend(declarations().items.iter().cloned());
+    augmented.items.share(&declarations().items);
     augmented
 }

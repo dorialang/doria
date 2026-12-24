@@ -91,13 +91,14 @@ impl CompositionPlan {
 
     pub(crate) fn apply(&self, program: &Program) -> Program {
         let mut program = program.clone();
-        for item in &mut program.items {
-            if let Item::Class(class) = item {
-                if let Some(composed) = self.classes.get(&class.name) {
-                    *class = composed.clone();
-                }
-            }
-        }
+        program.items.update(|item| match item {
+            Item::Class(class) => self
+                .classes
+                .get(&class.name)
+                .filter(|composed| *composed != class)
+                .map(|composed| Item::Class(composed.clone())),
+            _ => None,
+        });
         program
     }
 }

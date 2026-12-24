@@ -28,7 +28,6 @@ pub(crate) struct InstanceChecker<'a> {
     selected_closures: HashSet<Span>,
     /// Calls whose possible targets are known closures and functions.
     callback_calls: crate::source::SpanIndex<()>,
-    whole_program: bool,
 }
 
 impl<'a> InstanceChecker<'a> {
@@ -92,10 +91,7 @@ impl<'a> InstanceChecker<'a> {
             components,
             with_closures: HashMap::default(),
             closures: crate::source::SpanIndex::new(
-                context
-                    .closures
-                    .keys()
-                    .map(|id| (closure_position(*id), ())),
+                context.closures.keys().map(|id| (id.span(), ())),
             ),
             callback_calls: crate::source::SpanIndex::new(
                 context
@@ -103,9 +99,6 @@ impl<'a> InstanceChecker<'a> {
                     .keys()
                     .map(|site| (*site, ())),
             ),
-            // Composed trait bodies share authored identities between
-            // receivers, so their instances still analyze the program.
-            whole_program: !context.composition.callable_templates.is_empty(),
         }
     }
 
@@ -119,7 +112,7 @@ impl<'a> InstanceChecker<'a> {
         let selected = self
             .callables
             .get(&declaration)
-            .filter(|callable| !self.whole_program && callable.function.body.as_block().is_some());
+            .filter(|callable| callable.function.body.as_block().is_some());
         let Some(selected) = selected else {
             return check_in_whole_program(self.program, context, declaration);
         };
@@ -402,21 +395,14 @@ fn recursive_edges(
         .collect()
 }
 
-fn closure_position(id: ClosureId) -> Span {
-    Span {
-        source: id.source,
-        expansion: id.expansion,
-        start: id.start,
-        end: id.end,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COMPARED: AtomicUsize = AtomicUsize::new(0);
+    /// The compared instances of programs that compose traits.
+    static COMPOSED: AtomicUsize = AtomicUsize::new(0);
 
     /// Every instance a unit test checks is also checked the long way.
     pub(super) fn assert_same_as_whole_program(
@@ -441,6 +427,9 @@ mod tests {
             );
         }
         COMPARED.fetch_add(1, Ordering::Relaxed);
+        if !context.composition.callable_templates.is_empty() {
+            COMPOSED.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn facts(
@@ -462,7 +451,7 @@ mod tests {
                 analysis
                     .closures
                     .iter()
-                    .filter(|(id, _)| declaration.contains(closure_position(**id))),
+                    .filter(|(id, _)| declaration.contains(id.span())),
             ),
             sorted(analysis.binding_ownership.iter().filter(|(id, _)| {
                 context
@@ -502,6 +491,53 @@ mod tests {
             }
         }
         assert!(COMPARED.load(Ordering::Relaxed) > 100);
+        assert!(COMPOSED.load(Ordering::Relaxed) > 10);
+    }
+
+    /// A trait's body belongs to every class that composes it, each with its
+    /// own type arguments.
+    #[test]
+    fn an_instance_of_a_composed_body_has_the_facts_of_a_whole_program_check() {
+        let before = COMPOSED.load(Ordering::Relaxed);
+        let source = "
+            class Cursor { function __construct(borrow List<int> $source) {} }
+            function apply<T>(function(take T): T $step, take T $value): T { return $step($value); }
+            trait Passes<T> {
+                function pass(take T $value): T {
+                    return apply(function(take T $item): T { return $item; }, $value);
+                }
+                function down<U>(take U $value, int $depth): U {
+                    if ($depth <= 0) { return $value; }
+                    return $this->down($value, $depth - 1);
+                }
+            }
+            trait Collects<T> {
+                uses Passes<T>;
+                function collect(take T $value): List<T> {
+                    writable List<T> $all = [];
+                    $all->add($this->pass($value));
+                    return $all;
+                }
+            }
+            class Numbers { uses Collects<int>; }
+            class Cursors { uses Passes<Cursor>; }
+            class Any<T> { uses Collects<T>; }
+            function main(): void {
+                let $values = [1];
+                let $numbers = new Numbers();
+                let $one = $numbers->collect(3);
+                let $cursors = new Cursors();
+                let $cursor = $cursors->pass(new Cursor($values));
+                let $any = new Any<Cursor>();
+                let $deep = $any->down($any->pass(new Cursor($values)), 2);
+                let $words = new Any<string>();
+                echo \"{$one[0]} {$cursor->source[0]} {$deep->source[0]} {$words->pass(\"a\")}\\n\";
+            }
+        ";
+        let found = crate::check_source("composed.doria", source);
+        assert!(found.is_ok(), "{found:?}");
+        let compared = COMPOSED.load(Ordering::Relaxed) - before;
+        assert!(compared >= 8, "compared {compared}");
     }
 
     /// Summaries of callees that call a closure of the instance follow that

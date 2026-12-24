@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ownership::cleanup::{Analysis, Source, ValueId};
+use crate::source::SpanIndex;
 
 #[derive(Clone, Default)]
 pub(super) struct Effects {
@@ -21,6 +22,85 @@ impl From<Source> for Value {
             Source::EnumPayload { .. } | Source::CollectionElement { .. } => {
                 Self::Projection(source)
             }
+        }
+    }
+}
+
+/// The concrete specializations of generic bodies recorded by the shared
+/// monomorphization facts. Generic bodies carry conditional cleanup
+/// obligations, so each specialization is checked.
+pub(super) struct Specializations {
+    /// The bindings of every generic class's instances, by declaration.
+    classes: SpanIndex<Vec<HashMap<String, ResolvedType>>>,
+    /// The bindings of the generic calls that reach a callable.
+    calls: HashMap<Span, Vec<HashMap<String, ResolvedType>>>,
+}
+
+impl Specializations {
+    pub(super) fn new(checker: &Checker<'_>) -> Self {
+        let mut instances = HashMap::<&str, Vec<HashMap<String, ResolvedType>>>::default();
+        for instance in &checker.class_instantiations {
+            instances.entry(&instance.name).or_default().push(
+                checker
+                    .class_type_substitutions(instance)
+                    .into_iter()
+                    .map(|(name, ty)| (name, checker.types.resolved(ty)))
+                    .collect(),
+            );
+        }
+        let classes = SpanIndex::new(
+            checker
+                .classes
+                .iter()
+                .filter(|(_, class)| !class.type_params.is_empty())
+                .map(|(name, class)| {
+                    (
+                        class.declaration,
+                        instances.remove(name.as_str()).unwrap_or_default(),
+                    )
+                }),
+        );
+        let mut calls = HashMap::<Span, Vec<HashMap<String, ResolvedType>>>::default();
+        for (site, pending) in &checker.pending_generic_calls {
+            let Some(target) = checker.call_targets.get(site) else {
+                continue;
+            };
+            let bindings = pending
+                .inference
+                .bindings
+                .iter()
+                .map(|(name, ty)| (name.clone(), checker.types.resolved(*ty)))
+                .collect::<HashMap<_, _>>();
+            for target in checker
+                .blocking_target(target)
+                .into_iter()
+                .collect::<HashSet<_>>()
+            {
+                calls.entry(target).or_default().push(bindings.clone());
+            }
+        }
+        Self { classes, calls }
+    }
+
+    /// The bindings `body` is checked with: one empty set where it is not
+    /// generic.
+    pub(super) fn of(&self, body: Span) -> Vec<HashMap<String, ResolvedType>> {
+        match (self.classes.enclosing(body), self.calls.get(&body)) {
+            (None, None) => vec![HashMap::default()],
+            (Some(class), None) => class.clone(),
+            (class, Some(calls)) => match class.map_or(&[][..], Vec::as_slice) {
+                [] => calls.clone(),
+                class => class
+                    .iter()
+                    .flat_map(|class| {
+                        calls.iter().map(|call| {
+                            let mut bindings = class.clone();
+                            bindings.extend(call.clone());
+                            bindings
+                        })
+                    })
+                    .collect(),
+            },
         }
     }
 }
@@ -212,75 +292,6 @@ impl Checker<'_> {
         }
         let source = value.source.into();
         self.drop_effects(&value.ty, source, &mut HashSet::default(), effects);
-    }
-
-    pub(super) fn blocking_specializations(
-        &self,
-        owner: Span,
-    ) -> Vec<HashMap<String, ResolvedType>> {
-        // Generic bodies carry conditional cleanup obligations. Check every
-        // concrete specialization recorded by the shared monomorphization facts.
-        let mut bindings = Vec::new();
-        let mut generic_owner = false;
-        for (name, class) in &self.classes {
-            if !class.type_params.is_empty()
-                && class.declaration.source == owner.source
-                && class.declaration.expansion == owner.expansion
-                && class.declaration.start <= owner.start
-                && class.declaration.end >= owner.end
-            {
-                generic_owner = true;
-                for instance in self
-                    .class_instantiations
-                    .iter()
-                    .filter(|instance| instance.name == *name)
-                {
-                    bindings.push(
-                        self.class_type_substitutions(instance)
-                            .into_iter()
-                            .map(|(name, ty)| (name, self.types.resolved(ty)))
-                            .collect::<HashMap<_, _>>(),
-                    );
-                }
-            }
-        }
-        let mut method_instances = Vec::new();
-        for (site, pending) in &self.pending_generic_calls {
-            if self
-                .call_targets
-                .get(site)
-                .is_some_and(|target| self.blocking_target(target).contains(&owner))
-            {
-                generic_owner = true;
-                let method_bindings = pending
-                    .inference
-                    .bindings
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), self.types.resolved(*ty)))
-                    .collect::<HashMap<_, _>>();
-                method_instances.push(method_bindings);
-            }
-        }
-        if !method_instances.is_empty() {
-            bindings = if bindings.is_empty() {
-                method_instances
-            } else {
-                bindings
-                    .iter()
-                    .flat_map(|class| {
-                        method_instances.iter().map(|method| {
-                            let mut binding = class.clone();
-                            binding.extend(method.clone());
-                            binding
-                        })
-                    })
-                    .collect()
-            };
-        }
-        if !generic_owner {
-            return vec![HashMap::default()];
-        }
-        bindings
     }
 
     pub(super) fn drop_effects(

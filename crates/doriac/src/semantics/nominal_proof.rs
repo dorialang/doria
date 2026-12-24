@@ -341,36 +341,34 @@ impl Checker<'_> {
             }
             TypeKind::Class(class) => {
                 let Some(declaration) = self.items_named(&class.name).find_map(|item| match item {
-                    Item::Class(declaration) if declaration.name == class.name => {
-                        Some(declaration.clone())
-                    }
+                    Item::Class(declaration) if declaration.name == class.name => Some(declaration),
                     _ => None,
                 }) else {
                     return Edges::default();
                 };
                 let mut edges = declaration
                     .implements
-                    .into_iter()
-                    .zip(declaration.syntax.inheritance_type_spans)
+                    .iter()
+                    .zip(&declaration.syntax.inheritance_type_spans)
                     .map(|(entry, span)| {
                         (
-                            entry.ty,
-                            span,
-                            entry.condition.map(|condition| condition.span),
+                            entry.ty.clone(),
+                            *span,
+                            entry.condition.as_ref().map(|condition| condition.span),
                             EdgeKind::Conformance,
                         )
                     })
                     .collect::<Vec<_>>();
-                if let Some(parent) = declaration.parent {
+                if let Some(parent) = &declaration.parent {
                     edges.push((
-                        parent,
+                        parent.clone(),
                         declaration.parent_span.unwrap_or(declaration.span),
                         None,
                         EdgeKind::ClassParent,
                     ));
                 }
                 (
-                    declaration.type_params,
+                    declaration.type_params.clone(),
                     class.arguments,
                     Some(class.name),
                     edges,

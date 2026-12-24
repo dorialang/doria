@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::semantics::callable_contracts::BodyInstance;
+use crate::source::SpanIndex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ScopedValue(Option<usize>, Value);
@@ -72,10 +73,112 @@ struct Instance {
     bindings: Vec<(String, ResolvedType)>,
 }
 
+/// The graph's facts by the body they belong to, so a context takes its own
+/// body's facts without a look at every other one.
+struct BodyFacts<'a> {
+    graph: &'a Graph,
+    /// Every body's source region, for an expression no owner was recorded for.
+    regions: SpanIndex<Span>,
+    by_body: HashMap<Span, Facts<'a>>,
+    /// Flows between values no body owns.
+    shared_flows: Vec<(Value, Value)>,
+}
+
+#[derive(Default)]
+struct Facts<'a> {
+    flows: Vec<(Value, Value)>,
+    packed_fields: Vec<&'a (Value, Value, StoredField)>,
+    unpacked_fields: Vec<&'a (Value, Value, StoredField)>,
+    origins: Vec<(Value, &'a HashSet<Span>)>,
+    cleanups: Vec<(Span, Value)>,
+    generic_cleanups: Vec<(Span, &'a ResolvedType, Value)>,
+    calls: Vec<&'a Call>,
+}
+
+impl<'a> BodyFacts<'a> {
+    fn new(graph: &'a Graph) -> Self {
+        let mut facts = Self {
+            graph,
+            regions: SpanIndex::new(graph.bodies.keys().map(|body| (*body, *body))),
+            by_body: HashMap::default(),
+            shared_flows: Vec::new(),
+        };
+        for &(source, target) in &graph.flows {
+            match facts.flow_owner(source, target) {
+                Some(body) => facts.of(body).flows.push((source, target)),
+                None => facts.shared_flows.push((source, target)),
+            }
+        }
+        for fact in &graph.packed_fields {
+            if let Some(body) = facts.flow_owner(fact.0, fact.1) {
+                facts.of(body).packed_fields.push(fact);
+            }
+        }
+        for fact in &graph.unpacked_fields {
+            if let Some(body) = facts.flow_owner(fact.0, fact.1) {
+                facts.of(body).unpacked_fields.push(fact);
+            }
+        }
+        for (value, origins) in &graph.origins {
+            if let Some(body) = facts.owner(*value) {
+                facts.of(body).origins.push((*value, origins));
+            }
+        }
+        for (body, site, value) in &graph.cleanups {
+            facts.of(*body).cleanups.push((*site, *value));
+        }
+        for (body, site, ty, value) in &graph.generic_cleanups {
+            facts.of(*body).generic_cleanups.push((*site, ty, *value));
+        }
+        for call in &graph.calls {
+            facts.of(call.owner).calls.push(call);
+        }
+        facts
+    }
+
+    fn of(&mut self, body: Span) -> &mut Facts<'a> {
+        self.by_body.entry(body).or_default()
+    }
+
+    fn flow_owner(&self, source: Value, target: Value) -> Option<Span> {
+        self.owner(source).or_else(|| self.owner(target))
+    }
+
+    fn owner(&self, value: Value) -> Option<Span> {
+        match value {
+            Value::Property(_) => None,
+            Value::Returned(owner) => Some(owner),
+            Value::Binding(_) => self.graph.owners.get(&value).copied(),
+            Value::CallbackReturned(span) => self.owner(Value::Expression(span)),
+            Value::Projection(source) => {
+                use crate::ownership::cleanup::Source;
+                match source {
+                    Source::EnumPayload { scrutinee, .. } => {
+                        self.owner(Value::Expression(scrutinee))
+                    }
+                    Source::CollectionElement { collection, .. } => {
+                        self.owner(Value::Expression(collection))
+                    }
+                    _ => self.owner(source.into()),
+                }
+            }
+            Value::Expression(span) => self
+                .graph
+                .owners
+                .get(&value)
+                .or_else(|| self.regions.enclosing(span))
+                .copied(),
+        }
+    }
+}
+
 struct Solver<'a, 'program> {
     checker: &'a Checker<'program>,
     graph: &'a Graph,
+    facts: BodyFacts<'a>,
     contexts: Vec<Context>,
+    /// The callables that have a context.
+    effective_bodies: HashSet<Span>,
     instances: HashMap<Instance, usize>,
     parameters: HashMap<Span, Vec<Option<BindingId>>>,
     flows: Flows,
@@ -87,6 +190,15 @@ struct Solver<'a, 'program> {
     packed_fields: HashSet<(ScopedValue, ScopedValue, StoredField)>,
     unpacked_fields: HashSet<(ScopedValue, ScopedValue, StoredField)>,
     roots: Roots,
+    specializations: Option<cleanup_effects::Specializations>,
+    /// How many contexts have had each of their calls resolved.
+    resolved: usize,
+    /// The calls of a callable value, with the caller context, in the order
+    /// their contexts were made. A call is resolved again for each callable
+    /// that reaches it later.
+    callback_calls: Vec<(usize, &'a Call)>,
+    /// By position in `callback_calls`.
+    resolved_callbacks: HashSet<(usize, Origin)>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,7 +226,9 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
     let mut solver = Solver {
         checker,
         graph,
+        facts: BodyFacts::new(graph),
         contexts: Vec::new(),
+        effective_bodies: HashSet::default(),
         instances: HashMap::default(),
         parameters: HashMap::default(),
         flows: Flows::default(),
@@ -125,29 +239,33 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
         packed_fields: HashSet::default(),
         unpacked_fields: HashSet::default(),
         roots,
+        specializations: None,
+        resolved: 0,
+        callback_calls: Vec::new(),
+        resolved_callbacks: HashSet::default(),
     };
+    let mut parameters = HashMap::<(Span, &str), BindingId>::default();
+    for binding in checker.binding_resolution.declarations_by_id.values() {
+        if !matches!(
+            binding.kind,
+            BindingKind::FunctionParameter
+                | BindingKind::MethodParameter
+                | BindingKind::ClosureParameter
+        ) {
+            continue;
+        }
+        if let Some(owner) = graph.owners.get(&Value::Binding(binding.id)) {
+            parameters
+                .entry((*owner, binding.name.as_str()))
+                .or_insert(binding.id);
+        }
+    }
     for (owner, body) in &graph.bodies {
         solver.parameters.insert(
             *owner,
             body.parameters
                 .iter()
-                .map(|name| {
-                    checker
-                        .binding_resolution
-                        .declarations_by_id
-                        .values()
-                        .find(|binding| {
-                            binding.name == *name
-                                && graph.owners.get(&Value::Binding(binding.id)) == Some(owner)
-                                && matches!(
-                                    binding.kind,
-                                    BindingKind::FunctionParameter
-                                        | BindingKind::MethodParameter
-                                        | BindingKind::ClosureParameter
-                                )
-                        })
-                        .map(|binding| binding.id)
-                })
+                .map(|name| parameters.get(&(*owner, name.as_str())).copied())
                 .collect(),
         );
     }
@@ -195,7 +313,8 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
     let mut unknown_calls = HashSet::default();
     for context in 0..solver.contexts.len() {
         let owner = solver.contexts[context].body;
-        for call in graph.calls.iter().filter(|call| call.owner == owner) {
+        let calls = solver.facts.by_body.get(&owner).map(|facts| &facts.calls);
+        for call in calls.cloned().into_iter().flatten() {
             if let Some(callee) = call.callee {
                 let callee = solver.scoped(context, callee);
                 if solver.unknown.contains(&callee)
@@ -265,6 +384,13 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
     let mut callback_values =
         HashMap::<Span, Vec<crate::ownership::CallbackCaptureTarget>>::default();
     let mut unknown_values = HashSet::default();
+    let mut contexts_of = HashMap::<Span, Vec<usize>>::default();
+    for (context, definition) in solver.contexts.iter().enumerate() {
+        contexts_of
+            .entry(definition.body)
+            .or_default()
+            .push(context);
+    }
     // Expose the same solved origins for function-valued arguments, not only
     // their eventual invocation sites. Formal inputs stay symbolic in ownership.
     for (value, owner) in &graph.owners {
@@ -272,12 +398,7 @@ fn resolve_with_roots(checker: &Checker<'_>, graph: &Graph, roots: Roots) -> Res
             continue;
         };
         if !checker.expression_types.get(span).is_some_and(|ty| matches!(ty, ResolvedType::Function(_)) || matches!(ty, ResolvedType::Nullable(inner) if matches!(inner.as_ref(), ResolvedType::Function(_)))) { continue; }
-        for (context, _) in solver
-            .contexts
-            .iter()
-            .enumerate()
-            .filter(|(_, definition)| definition.body == *owner)
-        {
+        for &context in contexts_of.get(owner).into_iter().flatten() {
             let value = solver.scoped(context, *value);
             if solver.unknown.contains(&value)
                 || solver.origins.get(&value).is_none_or(HashSet::is_empty)
@@ -437,11 +558,7 @@ impl Solver<'_, '_> {
         declarations.sort();
         let before = self.contexts.len();
         for effective in declarations {
-            if self
-                .contexts
-                .iter()
-                .any(|context| context.effective == effective)
-            {
+            if self.effective_bodies.contains(&effective) {
                 continue;
             }
             let specializations = match self.roots {
@@ -458,7 +575,10 @@ impl Solver<'_, '_> {
                             .collect()
                     })
                     .collect(),
-                Roots::Executable => self.checker.blocking_specializations(effective),
+                Roots::Executable => self
+                    .specializations
+                    .get_or_insert_with(|| cleanup_effects::Specializations::new(self.checker))
+                    .of(effective),
                 Roots::AuthoredContract => vec![HashMap::default()],
             };
             for bindings in specializations {
@@ -478,42 +598,8 @@ impl Solver<'_, '_> {
         self.contexts.len() != before
     }
 
-    fn owner(&self, value: Value) -> Option<Span> {
-        match value {
-            Value::Property(_) => None,
-            Value::Returned(owner) => Some(owner),
-            Value::Binding(_) => self.graph.owners.get(&value).copied(),
-            Value::CallbackReturned(span) => self.owner(Value::Expression(span)),
-            Value::Projection(source) => {
-                use crate::ownership::cleanup::Source;
-                match source {
-                    Source::EnumPayload { scrutinee, .. } => {
-                        self.owner(Value::Expression(scrutinee))
-                    }
-                    Source::CollectionElement { collection, .. } => {
-                        self.owner(Value::Expression(collection))
-                    }
-                    _ => self.owner(source.into()),
-                }
-            }
-            Value::Expression(span) => self.graph.owners.get(&value).copied().or_else(|| {
-                self.graph
-                    .bodies
-                    .keys()
-                    .filter(|owner| {
-                        owner.source == span.source
-                            && owner.expansion == span.expansion
-                            && owner.start <= span.start
-                            && owner.end >= span.end
-                    })
-                    .min_by_key(|owner| owner.end - owner.start)
-                    .copied()
-            }),
-        }
-    }
-
     fn scoped(&self, context: usize, value: Value) -> ScopedValue {
-        let Some(owner) = self.owner(value) else {
+        let Some(owner) = self.facts.owner(value) else {
             return ScopedValue(None, value);
         };
         let mut current = Some(context);
@@ -546,43 +632,43 @@ impl Solver<'_, '_> {
             instance,
             blocking: self.graph.bodies.get(&body).and_then(|body| body.blocking),
         });
-        for (source, target) in &self.graph.flows {
-            if self.owner(*source).or_else(|| self.owner(*target)) == Some(body) {
-                self.flows
-                    .insert((self.scoped(index, *source), self.scoped(index, *target)));
-            } else if self.owner(*source).is_none() && self.owner(*target).is_none() {
+        self.effective_bodies.insert(effective);
+        if index == 0 {
+            for (source, target) in &self.facts.shared_flows {
                 self.flows
                     .insert((ScopedValue(None, *source), ScopedValue(None, *target)));
             }
         }
-        for (source, target, field) in &self.graph.packed_fields {
-            if self.owner(*source).or_else(|| self.owner(*target)) == Some(body) {
-                self.packed_fields.insert((
-                    self.scoped(index, *source),
-                    self.scoped(index, *target),
-                    field.clone(),
-                ));
-            }
+        let facts = self.facts.by_body.remove(&body).unwrap_or_default();
+        for (source, target) in &facts.flows {
+            let flow = (self.scoped(index, *source), self.scoped(index, *target));
+            self.flows.insert(flow);
         }
-        for (source, target, field) in &self.graph.unpacked_fields {
-            if self.owner(*source).or_else(|| self.owner(*target)) == Some(body) {
-                self.unpacked_fields.insert((
-                    self.scoped(index, *source),
-                    self.scoped(index, *target),
-                    field.clone(),
-                ));
-            }
+        for (source, target, field) in &facts.packed_fields {
+            let packed = (
+                self.scoped(index, *source),
+                self.scoped(index, *target),
+                field.clone(),
+            );
+            self.packed_fields.insert(packed);
         }
-        for (value, origins) in &self.graph.origins {
-            if self.owner(*value) == Some(body) {
-                self.origins
-                    .entry(self.scoped(index, *value))
-                    .or_default()
-                    .extend(origins.iter().map(|body| Origin {
-                        body: *body,
-                        environment: index,
-                    }));
-            }
+        for (source, target, field) in &facts.unpacked_fields {
+            let unpacked = (
+                self.scoped(index, *source),
+                self.scoped(index, *target),
+                field.clone(),
+            );
+            self.unpacked_fields.insert(unpacked);
+        }
+        for (value, origins) in &facts.origins {
+            let value = self.scoped(index, *value);
+            self.origins
+                .entry(value)
+                .or_default()
+                .extend(origins.iter().map(|body| Origin {
+                    body: *body,
+                    environment: index,
+                }));
         }
         if let Some(environment) = environment {
             if let Some(closure) = self.checker.closures.get(&ClosureId::from_span(body)) {
@@ -598,19 +684,17 @@ impl Solver<'_, '_> {
                 }
             }
         }
-        for (owner, site, value) in &self.graph.cleanups {
-            if *owner == body {
-                self.cleanups.insert((index, index, *site, *value));
-            }
+        for (site, value) in &facts.cleanups {
+            self.cleanups.insert((index, index, *site, *value));
         }
-        for (owner, site, ty, value) in &self.graph.generic_cleanups {
-            if *owner == body {
-                let ty = self.contexts[index].instance.substitute(ty);
-                let mut effects = cleanup_effects::Effects::default();
-                self.checker
-                    .drop_effects(&ty, *value, &mut HashSet::default(), &mut effects);
-                self.cleanup_effects(index, index, *site, &effects);
-            }
+        let generic_cleanups = facts.generic_cleanups.clone();
+        self.facts.by_body.insert(body, facts);
+        for (site, ty, value) in generic_cleanups {
+            let ty = self.contexts[index].instance.substitute(ty);
+            let mut effects = cleanup_effects::Effects::default();
+            self.checker
+                .drop_effects(&ty, value, &mut HashSet::default(), &mut effects);
+            self.cleanup_effects(index, index, site, &effects);
         }
         index
     }
@@ -884,13 +968,77 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn propagate(&mut self) {
-        // Each pass visits only the calls owned by a context's body.
-        let graph = self.graph;
-        let mut calls_by_owner = HashMap::<Span, Vec<&Call>>::default();
-        for call in &graph.calls {
-            calls_by_owner.entry(call.owner).or_default().push(call);
+    /// Resolves a call of a callable value for each callable that newly
+    /// reached it.
+    fn callback_call(&mut self, position: usize) {
+        let (caller, call) = self.callback_calls[position];
+        let Some(callee) = call.callee else {
+            return;
+        };
+        let origins = self
+            .origins
+            .get(&self.scoped(caller, callee))
+            .cloned()
+            .unwrap_or_default();
+        for origin in origins {
+            if self.resolved_callbacks.insert((position, origin)) {
+                self.call(caller, call, origin.body, Some(origin.environment));
+            }
         }
+    }
+
+    /// Resolves the calls of a new context's body.
+    fn context_calls(&mut self, caller: usize) {
+        let owner = self.contexts[caller].body;
+        let calls = self
+            .facts
+            .by_body
+            .get(&owner)
+            .map(|facts| facts.calls.clone())
+            .unwrap_or_default();
+        for call in calls {
+            if call.callee.is_some() {
+                self.callback_calls.push((caller, call));
+                self.callback_call(self.callback_calls.len() - 1);
+                continue;
+            }
+            if !call.targets.iter().any(|target| {
+                self.graph.bodies.contains_key(
+                    &BodyInstance::new(
+                        self.checker.callable_body_program,
+                        *target,
+                        HashMap::default(),
+                        &self.checker.composition,
+                    )
+                    .declaration,
+                ) || self.graph.nonblocking_contracts.contains(target)
+            }) {
+                self.contexts[caller].blocking.get_or_insert(call.site);
+            }
+            for target in &call.targets {
+                self.call(caller, call, *target, None);
+            }
+        }
+        if let Some(body) = self.graph.bodies.get(&owner) {
+            for target in &body.calls {
+                self.call(
+                    caller,
+                    &Call {
+                        owner,
+                        site: *target,
+                        targets: vec![*target],
+                        callee: None,
+                        arguments: Vec::new(),
+                        bindings: self.contexts[caller].instance.substitutions.clone(),
+                    },
+                    *target,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn propagate(&mut self) {
         loop {
             let before = (
                 self.contexts.len(),
@@ -901,54 +1049,14 @@ impl Solver<'_, '_> {
             );
             self.propagate_values();
             self.propagate_fields();
-            for caller in 0..self.contexts.len() {
-                let owner = self.contexts[caller].body;
-                for call in calls_by_owner.get(&owner).into_iter().flatten().copied() {
-                    if let Some(callee) = call.callee {
-                        let origins = self
-                            .origins
-                            .get(&self.scoped(caller, callee))
-                            .cloned()
-                            .unwrap_or_default();
-                        for origin in origins {
-                            self.call(caller, call, origin.body, Some(origin.environment));
-                        }
-                    } else {
-                        if !call.targets.iter().any(|target| {
-                            self.graph.bodies.contains_key(
-                                &BodyInstance::new(
-                                    self.checker.callable_body_program,
-                                    *target,
-                                    HashMap::default(),
-                                    &self.checker.composition,
-                                )
-                                .declaration,
-                            ) || self.graph.nonblocking_contracts.contains(target)
-                        }) {
-                            self.contexts[caller].blocking.get_or_insert(call.site);
-                        }
-                        for target in &call.targets {
-                            self.call(caller, call, *target, None);
-                        }
-                    }
-                }
-                if let Some(body) = self.graph.bodies.get(&owner) {
-                    for target in &body.calls {
-                        self.call(
-                            caller,
-                            &Call {
-                                owner,
-                                site: *target,
-                                targets: vec![*target],
-                                callee: None,
-                                arguments: Vec::new(),
-                                bindings: self.contexts[caller].instance.substitutions.clone(),
-                            },
-                            *target,
-                            None,
-                        );
-                    }
-                }
+            // Resolving a call again changes nothing, so only new contexts
+            // and callables that newly reached a call have work left.
+            for position in 0..self.callback_calls.len() {
+                self.callback_call(position);
+            }
+            for caller in self.resolved..self.contexts.len() {
+                self.context_calls(caller);
+                self.resolved = caller + 1;
             }
             for (caller, environment, site, value) in self.cleanups.clone() {
                 let origins = self

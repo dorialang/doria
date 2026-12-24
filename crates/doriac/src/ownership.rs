@@ -2539,7 +2539,7 @@ pub(crate) fn function_return_borrow_with_bindings(
     borrowed_parameters: Vec<usize>,
     resolve_call: &mut dyn FnMut(&Expr) -> ReturnBorrowLookup,
     bindings: &BindingResolution,
-    graph: &crate::control_flow::ControlFlowGraph,
+    graph: &crate::control_flow::ControlFlowGraph<'_>,
 ) -> Option<ReturnBorrow> {
     infer_return_borrows_with_bindings(function, borrowed_parameters, resolve_call, bindings, graph)
         .returned
@@ -2616,7 +2616,7 @@ fn infer_return_borrows_with_bindings(
     borrowed_parameters: Vec<usize>,
     resolve_call: &mut dyn FnMut(&Expr) -> ReturnBorrowLookup,
     bindings: &BindingResolution,
-    graph: &crate::control_flow::ControlFlowGraph,
+    graph: &crate::control_flow::ControlFlowGraph<'_>,
 ) -> ReturnBorrowInference {
     use crate::control_flow::NodeAction;
     let mut entry = HashMap::default();
@@ -2733,9 +2733,9 @@ struct ReturnBorrowAliases<'a> {
     bindings: &'a BindingResolution,
     entry: HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
     resolve_call: std::cell::RefCell<&'a mut dyn FnMut(&Expr) -> ReturnBorrowLookup>,
-    value_yields: &'a HashMap<crate::control_flow::NodeId, (Span, Expr)>,
+    value_yields: &'a HashMap<crate::control_flow::NodeId, (Span, &'a Expr)>,
     match_bindings:
-        &'a HashMap<crate::control_flow::NodeId, crate::control_flow::MatchBindingSource>,
+        &'a HashMap<crate::control_flow::NodeId, crate::control_flow::MatchBindingSource<'a>>,
 }
 
 impl ReturnBorrowAliases<'_> {
@@ -2897,11 +2897,11 @@ impl crate::dataflow::ForwardAnalysis for ReturnBorrowAliases<'_> {
         Some(self.entry.clone())
     }
 
-    fn transfer(&self, node: &crate::control_flow::Node, input: &Self::State) -> Self::State {
+    fn transfer(&self, node: &crate::control_flow::Node<'_>, input: &Self::State) -> Self::State {
         use crate::control_flow::NodeAction;
         let mut output = input.clone()?;
         if let Some(pattern) = self.match_bindings.get(&node.id) {
-            let value = match self.expression(&pattern.scrutinee, &output) {
+            let value = match self.expression(pattern.scrutinee, &output) {
                 ReturnBorrowAlias::Places(mut borrow) if pattern.borrowed => {
                     borrow.writable = false;
                     borrow.borrowed = true;

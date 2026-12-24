@@ -885,12 +885,7 @@ impl Checker<'_> {
             }
         }
         for closure in self.closures.values() {
-            let span = Span {
-                source: closure.closure_id.source,
-                expansion: closure.closure_id.expansion,
-                start: closure.closure_id.start,
-                end: closure.closure_id.end,
-            };
+            let span = closure.closure_id.span();
             self.retained.callables.remove(&span);
             self.retained.analyzed_callables.insert(span);
         }
