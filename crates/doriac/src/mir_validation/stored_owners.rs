@@ -2,19 +2,15 @@
 
 use super::*;
 use crate::Span;
+use local_map::{empty_set_entries, LocalEntry, LocalMap};
 use retained::CallInputs;
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Storage {
-    contents: Vec<Contents>,
-    selectors: Vec<HashSet<mir::RetainedStorageSelector>>,
+    contents: LocalMap<Contents>,
+    selectors: LocalMap<HashSet<mir::RetainedStorageSelector>>,
     removals: HashSet<mir::RetainedStorageSelection>,
     forwarding_site: Option<Span>,
-    /// The region locals formed in this function.
-    regions: HashSet<mir::LocalId>,
-    writable: HashSet<mir::LocalId>,
-    /// The locals of a type that can borrow.
-    carriers: HashSet<mir::LocalId>,
     signature: std::rc::Rc<Signature>,
     /// The locals that carry an enum payload's contents. A payload has no place
     /// of its own to find them at.
@@ -33,10 +29,18 @@ pub(super) struct ElementCopy {
     changed: Option<HashSet<Source>>,
 }
 
-/// What a store through a region needs to know about the function it is in.
+empty_set_entries!(mir::RetainedStorageSelector);
+
+/// What the function says about its locals and its stores.
 #[derive(Default, PartialEq, Eq)]
 struct Signature {
     types: Vec<mir::Type>,
+    region_locals: Vec<mir::LocalId>,
+    /// The region locals formed in this function.
+    regions: HashSet<mir::LocalId>,
+    writable: HashSet<mir::LocalId>,
+    /// The locals of a type that can borrow.
+    carriers: HashSet<mir::LocalId>,
     borrowed_params: HashSet<mir::LocalId>,
     stores: Vec<mir::RetainedStore>,
     exceptional_stores: Vec<mir::RetainedStore>,
@@ -93,6 +97,26 @@ impl Assignment {
 
     pub(super) fn normalized_sources(&self) -> Option<HashSet<Source>> {
         self.contents.direct.as_ref().map(|_| self.sources())
+    }
+}
+
+impl LocalEntry for Contents {
+    fn is_idle(&self, _: usize) -> bool {
+        self.direct.as_ref().is_none_or(HashSet::is_empty)
+            && self.members.is_empty()
+            && self.inputs.is_empty()
+            && self.selections.is_empty()
+    }
+
+    /// A join settles which sources no part is known to hold, and it adds the
+    /// sources of a later entry for a member to the member's first entry.
+    fn is_settled(&self) -> bool {
+        let mut seen = HashSet::default();
+        self.direct.is_some()
+            && self
+                .members
+                .iter()
+                .all(|member| seen.insert((&member.identity, &member.path)))
     }
 }
 
@@ -175,22 +199,15 @@ impl Contents {
             .chain(self.selections.iter_mut().map(|(_, sources)| sources))
     }
 
-    pub(super) fn sources(&self) -> HashSet<Source> {
+    fn held(&self) -> impl Iterator<Item = &HashSet<Source>> {
         self.direct
             .iter()
-            .flatten()
-            .cloned()
-            .chain(
-                self.members
-                    .iter()
-                    .flat_map(|member| member.sources.iter().cloned()),
-            )
-            .chain(
-                self.selections
-                    .iter()
-                    .flat_map(|(_, sources)| sources.iter().cloned()),
-            )
-            .collect()
+            .chain(self.members.iter().map(|member| &member.sources))
+            .chain(self.selections.iter().map(|(_, sources)| sources))
+    }
+
+    pub(super) fn sources(&self) -> HashSet<Source> {
+        self.held().flatten().cloned().collect()
     }
 
     fn select(&mut self, selection: mir::RetainedStorageSelection, sources: HashSet<Source>) {
@@ -273,8 +290,8 @@ impl Storage {
         program: &mir::Program,
         values: &[&mir::Rvalue],
         locals: &[mir::LocalId],
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Assignment, BackendError> {
         let mut contents = Contents {
             direct: Some(HashSet::default()),
@@ -305,14 +322,26 @@ impl Storage {
     }
 
     pub(super) fn retain_sources(&mut self, local: mir::LocalId, keep: impl Fn(&Source) -> bool) {
-        self.contents[local.0].retain(keep);
+        if !self.contents[local.0].held().flatten().all(&keep) {
+            self.contents[local.0].retain(keep);
+        }
+    }
+
+    /// The locals whose contents hold something.
+    pub(super) fn holders(&self) -> impl Iterator<Item = mir::LocalId> + '_ {
+        self.contents.active().map(|(local, _)| mir::LocalId(local))
+    }
+
+    /// Every local that is a region, inputs included.
+    pub(super) fn region_locals(&self) -> &[mir::LocalId] {
+        &self.signature.region_locals
     }
 
     pub(super) fn collection_value(
         &self,
         source: mir::LocalId,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Assignment {
         Assignment {
             contents: self.held(source, roots, loans),
@@ -323,13 +352,8 @@ impl Storage {
     /// What `local` holds. A view owns nothing: it holds what the places it
     /// views hold. Of a view a call returned, only the owner is known, so it
     /// holds what the call returned, and whatever was stored through it since.
-    fn held(
-        &self,
-        local: mir::LocalId,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
-    ) -> Contents {
-        if !self.carriers.contains(&local)
+    fn held(&self, local: mir::LocalId, roots: &Roots, loans: &Loans) -> Contents {
+        if !self.signature.carriers.contains(&local)
             || self.payloads.contains(&local)
             || roots[local.0].is_empty()
             || roots[local.0].contains(&Place::local(local))
@@ -344,7 +368,7 @@ impl Storage {
         returned
             .direct
             .get_or_insert_with(|| loans[local.0].clone());
-        if self.writable.contains(&local) {
+        if self.signature.writable.contains(&local) {
             let known = returned.sources();
             let direct = returned.direct.as_mut().expect("normalized storage");
             direct.extend(held.sources().difference(&known).cloned());
@@ -358,8 +382,8 @@ impl Storage {
         object: mir::LocalId,
         property: crate::class_layout::PropertyId,
         ty: mir::Type,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Assignment {
         let contents = if roots[object.0].is_empty() {
             // Without a known owner, the property can hold all of the object's
@@ -378,11 +402,7 @@ impl Storage {
         }
     }
 
-    fn held_at<'a>(
-        &self,
-        places: impl Iterator<Item = &'a Place>,
-        loans: &[HashSet<Source>],
-    ) -> Contents {
+    fn held_at<'a>(&self, places: impl Iterator<Item = &'a Place>, loans: &Loans) -> Contents {
         let mut held = Contents {
             direct: Some(HashSet::default()),
             ..Default::default()
@@ -408,9 +428,33 @@ impl Storage {
     pub(super) fn new(program: &mir::Program, function: &mir::Function) -> Self {
         let count = function.locals.len();
         let plan = retained::contract(function);
+        let region_locals = function
+            .locals
+            .iter()
+            .filter(|local| byte_regions::kind(local.ty).is_some())
+            .map(|local| local.id)
+            .collect::<Vec<_>>();
         let mut storage = Self {
             signature: std::rc::Rc::new(Signature {
                 types: function.locals.iter().map(|local| local.ty).collect(),
+                regions: region_locals
+                    .iter()
+                    .copied()
+                    .filter(|local| !function.params.contains(local))
+                    .collect(),
+                region_locals,
+                writable: function
+                    .locals
+                    .iter()
+                    .filter(|local| local.writable)
+                    .map(|local| local.id)
+                    .collect(),
+                carriers: function
+                    .locals
+                    .iter()
+                    .filter(|local| retained::carries_source(program, local.ty))
+                    .map(|local| local.id)
+                    .collect(),
                 borrowed_params: function
                     .params
                     .iter()
@@ -422,8 +466,8 @@ impl Storage {
                     .map(|plan| plan.exceptional_stores.clone())
                     .unwrap_or_default(),
             }),
-            contents: vec![Contents::default(); count],
-            selectors: vec![HashSet::default(); count],
+            contents: LocalMap::new(count, Contents::default()),
+            selectors: LocalMap::new(count, HashSet::default()),
             removals: HashSet::default(),
             payloads: HashSet::default(),
             elements: HashMap::default(),
@@ -432,26 +476,6 @@ impl Storage {
                 .iter()
                 .any(|table| table.methods.contains(&function.id))
                 .then_some(function.source_span),
-            writable: function
-                .locals
-                .iter()
-                .filter(|local| local.writable)
-                .map(|local| local.id)
-                .collect(),
-            carriers: function
-                .locals
-                .iter()
-                .filter(|local| retained::carries_source(program, local.ty))
-                .map(|local| local.id)
-                .collect(),
-            regions: function
-                .locals
-                .iter()
-                .filter(|local| {
-                    byte_regions::kind(local.ty).is_some() && !function.params.contains(&local.id)
-                })
-                .map(|local| local.id)
-                .collect(),
         };
         for local in &function.locals {
             if function.params.contains(&local.id)
@@ -507,8 +531,8 @@ impl Storage {
         &self,
         program: &mir::Program,
         values: impl Iterator<Item = &'a mir::Rvalue>,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Contents, BackendError> {
         let empty = HashSet::default();
         let mut contents = Contents {
@@ -528,8 +552,8 @@ impl Storage {
         program: &mir::Program,
         left: &mir::NullablePayloadEnumExpression,
         right: impl FnOnce() -> mir::Rvalue,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Contents, BackendError> {
         match nullable_payload_enum_expression_presence(left) {
             Some(true) => Ok(self
@@ -554,8 +578,8 @@ impl Storage {
         &self,
         program: &mir::Program,
         value: &mir::Rvalue,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Assignment, BackendError> {
         match value {
             mir::Rvalue::Class(mir::ClassExpression::Upcast { value, .. }) => {
@@ -913,8 +937,8 @@ impl Storage {
         callee: &mir::Function,
         args: &[mir::Rvalue],
         span: Span,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Contents, BackendError> {
         let mut contents = Contents {
             direct: Some(HashSet::default()),
@@ -937,8 +961,8 @@ impl Storage {
         callee: &mir::Function,
         args: CallInputs<'_>,
         span: Span,
-        roots: &[HashSet<Place>],
-        loans: &[HashSet<Source>],
+        roots: &Roots,
+        loans: &Loans,
     ) -> Result<Contents, BackendError> {
         let Some(plan) = retained::contract(callee).and_then(|plan| plan.returned_storage.as_ref())
         else {
@@ -1223,7 +1247,7 @@ impl Storage {
     }
 
     pub(super) fn assign(&mut self, target: mir::LocalId, value: &Assignment, owned: bool) {
-        self.contents[target.0] = if owned || !self.regions.contains(&target) {
+        self.contents[target.0] = if owned || !self.signature.regions.contains(&target) {
             value.contents.clone()
         } else {
             Contents::default()
@@ -1237,31 +1261,37 @@ impl Storage {
     }
 
     pub(super) fn reset(&mut self, target: mir::LocalId, ty: mir::Type) {
-        self.contents[target.0] = Contents::default();
+        self.contents.set(target.0, Contents::default());
         self.payloads.remove(&target);
         // A collection that is replaced no longer holds the elements read.
         self.elements
             .retain(|local, element| *local != target && element.collection != target);
-        self.selectors[target.0].clear();
-        if is_key(ty) {
-            self.selectors[target.0].insert(mir::RetainedStorageSelector::Unknown);
-        }
+        self.selectors.set(
+            target.0,
+            is_key(ty)
+                .then_some(mir::RetainedStorageSelector::Unknown)
+                .into_iter()
+                .collect(),
+        );
     }
 
-    pub(super) fn join(
-        &mut self,
-        incoming: &Self,
-        sources: &[HashSet<Source>],
-        incoming_sources: &[HashSet<Source>],
-    ) {
-        for (index, (contents, incoming)) in
-            self.contents.iter_mut().zip(&incoming.contents).enumerate()
-        {
-            contents.join(incoming, &sources[index], &incoming_sources[index]);
-        }
-        for (selectors, incoming) in self.selectors.iter_mut().zip(&incoming.selectors) {
-            selectors.extend(incoming.iter().cloned());
-        }
+    pub(super) fn join(&mut self, incoming: &Self, sources: &Loans, incoming_sources: &Loans) {
+        self.contents.join(
+            &incoming.contents,
+            // Once settled, contents gain nothing from themselves or from a
+            // local that holds nothing.
+            |own, incoming| {
+                own.is_settled()
+                    && (own.is_same(&incoming)
+                        || incoming.is_idle() && incoming_sources.run(incoming.at).is_idle())
+            },
+            |index, own, incoming| {
+                let mut contents = own.clone();
+                contents.join(incoming, &sources[index], &incoming_sources[index]);
+                (contents != *own).then_some(contents)
+            },
+        );
+        self.selectors.extend(&incoming.selectors);
         self.removals
             .retain(|selection| incoming.removals.contains(selection));
         self.payloads.extend(&incoming.payloads);
@@ -1573,7 +1603,7 @@ impl State {
         identity: mir::RetainedStorageIdentity,
         sources: HashSet<Source>,
     ) {
-        let sources = if self.storage.regions.contains(&place.local) {
+        let sources = if self.storage.signature.regions.contains(&place.local) {
             retained::last_use_only(sources)
         } else {
             sources
@@ -2370,8 +2400,8 @@ fn map_call_sources(
     callee: &mir::Function,
     inputs: CallInputs<'_>,
     sources: &[mir::RetainedSource],
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     let mut result = HashSet::default();
     for source in sources {
@@ -2500,22 +2530,19 @@ mod tests {
 
     fn state(contents: Contents, loans: HashSet<Source>) -> State {
         State {
-            roots: vec![HashSet::from_iter([Place::local(mir::LocalId(0))])],
-            loans: vec![loans],
+            roots: LocalMap::new(1, HashSet::from_iter([Place::local(mir::LocalId(0))])),
+            loans: LocalMap::new(1, loans),
             payload_loans: HashMap::default(),
-            parents: vec![HashSet::default()],
-            view_parents: vec![HashSet::default()],
-            view_access: vec![None],
+            parents: LocalMap::new(1, HashSet::default()),
+            view_parents: LocalMap::new(1, HashSet::default()),
+            view_access: LocalMap::new(1, None),
             carrier_fields: HashMap::default(),
-            ended: HashSet::default(),
+            ended: LocalSet::new(1, |_| false),
             storage: Storage {
-                contents: vec![contents],
-                selectors: vec![HashSet::default()],
+                contents: LocalMap::new(1, contents),
+                selectors: LocalMap::new(1, HashSet::default()),
                 removals: HashSet::default(),
                 forwarding_site: None,
-                regions: HashSet::default(),
-                writable: HashSet::default(),
-                carriers: HashSet::default(),
                 signature: Default::default(),
                 payloads: HashSet::default(),
                 elements: HashMap::default(),
@@ -2662,6 +2689,35 @@ mod tests {
                 "{value:?}"
             );
         }
+    }
+
+    /// Reading a part shortens paths, so two entries can name one member. A
+    /// join with the same contents still brings their sources together.
+    #[test]
+    fn a_join_with_itself_brings_entries_for_one_member_together() {
+        let member = |input: usize| Member {
+            identity: mir::RetainedStorageIdentity {
+                origin: Span::new(10, 11),
+                callers: Vec::new(),
+            },
+            path: Vec::new(),
+            sources: HashSet::from_iter([Source::input(
+                mir::LocalId(input),
+                false,
+                mir::RetainedLifetime::Cleanup,
+            )]),
+            repeated: false,
+        };
+        let contents = Contents {
+            direct: Some(HashSet::default()),
+            members: vec![member(1), member(2)],
+            ..Default::default()
+        };
+        let both = contents.sources();
+        let mut joined = state(contents, HashSet::default());
+        let same = joined.clone();
+        joined.join(same);
+        assert_eq!(joined.storage.contents[0].members[0].sources, both);
     }
 
     #[test]

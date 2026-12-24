@@ -1,7 +1,8 @@
 //! Preserve the owner or access lease behind borrowed nominal views, including
 //! views materialized in separate locals for interface dispatch and narrowing.
 use super::*;
-use retained::{Place, Source};
+use local_map::{empty_set_entries, LocalEntry, LocalMap, LocalSet};
+use retained::{Loans, Place, Roots, Source};
 
 #[path = "stored_owners.rs"]
 mod stored_owners;
@@ -175,17 +176,25 @@ fn is_child_pipe_receiver(
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
-    roots: Vec<HashSet<Place>>,
-    loans: Vec<HashSet<Source>>,
+    roots: Roots,
+    loans: Loans,
     payload_loans: HashMap<mir::LocalId, PayloadLoans>,
-    parents: Vec<HashSet<byte_regions::ParentLoan>>,
-    view_parents: Vec<HashSet<mir::LocalId>>,
-    view_access: Vec<Option<bool>>,
+    parents: byte_regions::Parents,
+    view_parents: LocalMap<HashSet<mir::LocalId>>,
+    view_access: LocalMap<Option<bool>>,
     /// Field-only claims of live synthetic carriers at the current point; a
     /// live view absent here claims its whole object.
     carrier_fields: HashMap<mir::LocalId, HashMap<crate::class_layout::PropertyId, FieldUse>>,
-    ended: HashSet<mir::LocalId>,
+    ended: LocalSet,
     storage: stored_owners::Storage,
+}
+
+empty_set_entries!(mir::LocalId);
+
+impl LocalEntry for Option<bool> {
+    fn is_idle(&self, _: usize) -> bool {
+        self.is_none()
+    }
 }
 
 impl State {
@@ -193,11 +202,7 @@ impl State {
         Self {
             storage: stored_owners::Storage::new(program, function),
             payload_loans: HashMap::default(),
-            roots: function
-                .locals
-                .iter()
-                .map(|local| HashSet::from_iter([Place::local(local.id)]))
-                .collect(),
+            roots: retained::own_places(function.locals.len()),
             loans: function
                 .locals
                 .iter()
@@ -218,22 +223,18 @@ impl State {
                     }
                 })
                 .collect(),
-            parents: vec![HashSet::default(); function.locals.len()],
-            view_parents: vec![HashSet::default(); function.locals.len()],
-            view_access: vec![None; function.locals.len()],
+            parents: LocalMap::new(function.locals.len(), HashSet::default()),
+            view_parents: LocalMap::new(function.locals.len(), HashSet::default()),
+            view_access: LocalMap::new(function.locals.len(), None),
             carrier_fields: HashMap::default(),
-            ended: function
-                .locals
-                .iter()
-                .filter(|local| {
-                    byte_regions::kind(local.ty).is_some()
-                        && !function.params.contains(&local.id)
-                        && !function.closure.as_ref().is_some_and(|closure| {
-                            closure.capture_locals.iter().any(|(_, id)| *id == local.id)
-                        })
-                })
-                .map(|local| local.id)
-                .collect(),
+            ended: LocalSet::new(function.locals.len(), |index| {
+                let local = &function.locals[index];
+                byte_regions::kind(local.ty).is_some()
+                    && !function.params.contains(&local.id)
+                    && !function.closure.as_ref().is_some_and(|closure| {
+                        closure.capture_locals.iter().any(|(_, id)| *id == local.id)
+                    })
+            }),
         }
     }
 
@@ -249,10 +250,14 @@ impl State {
         function: &mir::Function,
         holds: &Holds,
     ) {
-        for local in &function.locals {
-            if !holds.contains_key(&local.id) {
-                self.view_access[local.id.0] = None;
-            }
+        let unused = self
+            .view_access
+            .active()
+            .map(|(local, _)| local)
+            .filter(|local| !holds.contains_key(&mir::LocalId(*local)))
+            .collect::<Vec<_>>();
+        for local in unused {
+            self.view_access[local] = None;
         }
         self.carrier_fields = holds
             .iter()
@@ -272,49 +277,68 @@ impl State {
                 .copied()
                 .filter(|id| !function.locals[id.0].owned),
         );
-        loop {
-            let before = live.len();
-            for local in &function.locals {
-                if self.ended.contains(&local.id) {
-                    continue;
-                }
-                let used = live.contains(&local.id);
-                if used {
-                    live.extend(self.roots[local.id.0].iter().map(|place| place.local));
-                    live.extend(self.parents[local.id.0].iter().map(|source| source.local));
-                }
-                live.extend(self.loans[local.id.0].iter().filter_map(|source| {
-                    ((used || source.lifetime == mir::RetainedLifetime::Cleanup)
-                        && source.local != local.id)
+        // What a cleanup still needs is live whether or not its holder is.
+        for (local, loans) in self.loans.active() {
+            if !self.ended.contains(&mir::LocalId(local)) {
+                live.extend(loans.iter().filter_map(|source| {
+                    (source.lifetime == mir::RetainedLifetime::Cleanup && source.local.0 != local)
                         .then_some(source.local)
                 }));
             }
-            if before == live.len() {
-                break;
-            }
         }
-        for local in &function.locals {
-            if LastUseLiveness::tracks(program, local.ty) && !live.contains(&local.id) {
-                self.loans[local.id.0]
-                    .retain(|source| source.lifetime == mir::RetainedLifetime::Cleanup);
-                if let Some(fields) = self.payload_loans.get_mut(&local.id) {
+        let mut pending = live.iter().copied().collect::<Vec<_>>();
+        while let Some(local) = pending.pop() {
+            if self.ended.contains(&local) {
+                continue;
+            }
+            pending.extend(
+                self.roots[local.0]
+                    .iter()
+                    .map(|place| place.local)
+                    .chain(self.parents[local.0].iter().map(|source| source.local))
+                    .chain(self.loans[local.0].iter().map(|source| source.local))
+                    .filter(|used| live.insert(*used)),
+            );
+        }
+        // Only these locals hold something that can expire.
+        let mut holders = self
+            .loans
+            .active()
+            .map(|(local, _)| mir::LocalId(local))
+            .chain(self.storage.holders())
+            .collect::<HashSet<_>>();
+        holders.extend(self.payload_loans.keys());
+        for local in holders {
+            let ty = function.locals[local.0].ty;
+            if LastUseLiveness::tracks(program, ty) && !live.contains(&local) {
+                let cleanup = |source: &Source| source.lifetime == mir::RetainedLifetime::Cleanup;
+                if !self.loans[local.0].iter().all(cleanup) {
+                    self.loans[local.0].retain(cleanup);
+                }
+                if let Some(fields) = self.payload_loans.get_mut(&local) {
                     retain_payload_cleanup_loans(fields);
                 }
-                self.storage.retain_cleanup_sources(local.id);
-                if byte_regions::kind(local.ty).is_some() && self.loans[local.id.0].is_empty() {
-                    self.end_carrier(local.id);
-                }
+                self.storage.retain_cleanup_sources(local);
+            }
+        }
+        for local in self.storage.region_locals() {
+            if !live.contains(local) && self.loans[local.0].is_empty() {
+                self.ended.insert(*local);
             }
         }
     }
 
     fn end(&mut self, local: mir::LocalId) {
         self.ended.insert(local);
-        for (index, roots) in self.roots.iter().enumerate() {
-            if roots.iter().any(|place| place.local == local)
-                || self.loans[index]
-                    .iter()
-                    .any(|loan| !loan.inherited && loan.local == local)
+        for (index, roots) in self.roots.active() {
+            if roots.iter().any(|place| place.local == local) {
+                self.ended.insert(mir::LocalId(index));
+            }
+        }
+        for (index, loans) in self.loans.active() {
+            if loans
+                .iter()
+                .any(|loan| !loan.inherited && loan.local == local)
             {
                 self.ended.insert(mir::LocalId(index));
             }
@@ -323,11 +347,11 @@ impl State {
 
     fn assign(&mut self, function: &mir::Function, local: mir::LocalId, roots: HashSet<Place>) {
         self.end(local);
-        self.loans[local.0].clear();
+        self.loans.set(local.0, HashSet::default());
         self.payload_loans.remove(&local);
-        self.parents[local.0].clear();
-        self.view_parents[local.0].clear();
-        self.view_access[local.0] = None;
+        self.parents.set(local.0, HashSet::default());
+        self.view_parents.set(local.0, HashSet::default());
+        self.view_access.set(local.0, None);
         self.storage.reset(local, function.locals[local.0].ty);
         // Owned and Copy locals have independent storage, including absent
         // nullable values and region descriptors. A borrowed Move carrier can
@@ -571,7 +595,7 @@ impl State {
         exclusive: bool,
         through: &HashSet<mir::LocalId>,
     ) -> Result<(), BackendError> {
-        if let Some((index, _)) = self.view_access.iter().enumerate().find(|(index, access)| {
+        if let Some((index, _)) = self.view_access.active().find(|(index, access)| {
             let local = mir::LocalId(*index);
             !through.contains(&local)
                 && !self.ended.contains(&local)
@@ -582,7 +606,7 @@ impl State {
                 "source access conflicts with a live borrowed view: source {place:?}, view local{index}"
             )));
         }
-        if self.parents.iter().enumerate().any(|(index, parents)| {
+        if self.parents.active().any(|(index, parents)| {
             !self.ended.contains(&mir::LocalId(index))
                 && parents.iter().any(|parent| {
                     place.overlaps(&Place::local(parent.local)) && (exclusive || parent.writable)
@@ -592,7 +616,7 @@ impl State {
                 "byte region parent is accessed while its reborrow is live",
             ));
         }
-        if self.loans.iter().enumerate().any(|(index, loans)| {
+        if self.loans.active().any(|(index, loans)| {
             !self.ended.contains(&mir::LocalId(index))
                 && loans.iter().any(|loan| {
                     !loan.inherited && place.overlaps(&loan.place) && (exclusive || loan.writable)
@@ -759,7 +783,13 @@ impl State {
                     // A writable argument may replace storage below it, ending
                     // views into that storage. Views of the argument's own
                     // object or its ancestors keep their object (Decision 0136).
-                    for local in &function.locals {
+                    let mut viewers = std::collections::BTreeSet::new();
+                    if !mutated.is_empty() {
+                        viewers.extend(self.roots.active().map(|(local, _)| local));
+                        // Any other local is only its own place.
+                        viewers.extend(mutated.iter().map(|place| place.local.0));
+                    }
+                    for local in viewers.into_iter().map(|local| &function.locals[local]) {
                         if local.owned
                             || function.params.contains(&local.id)
                             || direct_inputs.contains(&local.id)
@@ -1804,41 +1834,37 @@ impl State {
             merge_payload_loans(fields, other);
             true
         });
-        for (roots, incoming) in self.roots.iter_mut().zip(incoming.roots) {
-            roots.extend(incoming);
-        }
-        for (loans, incoming) in self.loans.iter_mut().zip(incoming.loans) {
-            loans.extend(incoming);
-        }
-        for (parents, incoming) in self.parents.iter_mut().zip(incoming.parents) {
-            parents.extend(incoming);
-        }
-        for (parents, incoming) in self.view_parents.iter_mut().zip(incoming.view_parents) {
-            parents.extend(incoming);
-        }
-        for (access, incoming) in self.view_access.iter_mut().zip(incoming.view_access) {
-            *access = match (*access, incoming) {
-                (Some(left), Some(right)) => Some(left || right),
-                (left, right) => left.or(right),
-            };
-        }
-        self.ended.extend(incoming.ended);
+        self.roots.extend(&incoming.roots);
+        self.loans.extend(&incoming.loans);
+        self.parents.extend(&incoming.parents);
+        self.view_parents.extend(&incoming.view_parents);
+        self.view_access
+            .join_settled(&incoming.view_access, |_, access, incoming| {
+                let joined = match (*access, *incoming) {
+                    (Some(left), Some(right)) => Some(left || right),
+                    (left, right) => left.or(right),
+                };
+                (joined != *access).then_some(joined)
+            });
+        self.ended.extend(&incoming.ended);
         *self != before
     }
 
     pub(super) fn join_edge(&mut self, mut incoming: Self, cyclic: bool) -> bool {
         if cyclic {
-            for (old, next) in self.roots.iter().zip(&mut incoming.roots) {
-                *next = next
-                    .drain()
-                    .map(|mut place| {
-                        place.widen_on_cycle(old.iter());
-                        place
-                    })
-                    .collect();
+            // An idle entry has no path that could grow.
+            for (local, next) in incoming.roots.clone().active() {
+                let old = &self.roots[local];
+                let widened = next.iter().cloned().map(|mut place| {
+                    place.widen_on_cycle(old.iter());
+                    place
+                });
+                incoming.roots.set(local, widened.collect());
             }
-            for (old, next) in self.loans.iter().zip(&mut incoming.loans) {
-                widen_sources_on_cycle(old, next);
+            for (local, next) in incoming.loans.clone().active() {
+                let mut next = next.clone();
+                widen_sources_on_cycle(&self.loans[local], &mut next);
+                incoming.loans.set(local, next);
             }
             for (local, fields) in &mut incoming.payload_loans {
                 widen_payload_loans_on_cycle(&self.loans[local.0], fields);

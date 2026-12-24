@@ -1,6 +1,7 @@
 //! Validate retained source contracts independently of source ownership analysis.
 
 use super::*;
+use local_map::{empty_set_entries, LocalEntry, LocalMap};
 
 /// A physical place is distinct from the input that supplies its lifetime.
 /// Only resolved stored owning properties subdivide that place. An opaque
@@ -11,6 +12,32 @@ pub(super) struct Place {
     pub fields: Vec<crate::class_layout::PropertyId>,
     pub opaque: bool,
 }
+
+/// The places each local's value is or views. An owned local starts as its own
+/// place.
+pub(super) type Roots = LocalMap<HashSet<Place>>;
+
+/// Each of `count` locals as its own place.
+pub(super) fn own_places(count: usize) -> Roots {
+    (0..count)
+        .map(|local| HashSet::from_iter([Place::local(mir::LocalId(local))]))
+        .collect()
+}
+
+impl LocalEntry for HashSet<Place> {
+    const IDLE_ADDS_NOTHING: bool = false;
+
+    fn is_idle(&self, local: usize) -> bool {
+        self.len() == 1
+            && self
+                .iter()
+                .all(|place| place.local.0 == local && place.fields.is_empty() && !place.opaque)
+    }
+}
+
+/// The sources each local's value retains.
+pub(super) type Loans = LocalMap<HashSet<Source>>;
+empty_set_entries!(Source);
 
 impl Place {
     pub(super) fn local(local: mir::LocalId) -> Self {
@@ -511,8 +538,8 @@ pub(super) fn indirect_sources(
     program: &mir::Program,
     callee: &mir::IndirectCallee,
     args: &[mir::Rvalue],
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
     origin: Option<&call_origins::CallbackOrigin>,
 ) -> Result<HashSet<Source>, BackendError> {
     if let mir::IndirectCallee::Closure(value) = callee {
@@ -668,8 +695,8 @@ pub(super) fn call_sources(
     callee: mir::FunctionId,
     args: &[mir::Rvalue],
     constructing: bool,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     let mut result = HashSet::default();
     let inputs = if constructing {
@@ -765,8 +792,8 @@ pub(super) fn direct_call_sources(
     callee: &mir::Function,
     args: CallInputs<'_>,
     constructing: bool,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     let Some(plan) = contract(callee) else {
         return Ok(HashSet::default());
@@ -827,7 +854,7 @@ pub(super) fn direct_call_sources(
 pub(super) fn source_roots(
     program: &mir::Program,
     value: &mir::Rvalue,
-    roots: &[HashSet<Place>],
+    roots: &Roots,
 ) -> Result<HashSet<Place>, BackendError> {
     match value {
         mir::Rvalue::Class(mir::ClassExpression::Upcast { value, .. }) => {
@@ -1036,10 +1063,7 @@ pub(super) fn static_places(
     let Some(last) = locals.iter().map(|local| local.0).max() else {
         return Ok(HashSet::default());
     };
-    let roots = (0..=last)
-        .map(|index| HashSet::from_iter([Place::local(mir::LocalId(index))]))
-        .collect::<Vec<_>>();
-    source_roots(program, value, &roots)
+    source_roots(program, value, &own_places(last + 1))
 }
 
 pub(super) fn source_property_place(
@@ -1119,8 +1143,8 @@ pub(super) fn borrowed_sources(
     value: &mir::Rvalue,
     writable: bool,
     lifetime: mir::RetainedLifetime,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     if byte_regions::kind(value.ty()).is_some() {
         // A reborrow preserves the original loan, including its exclusivity.
@@ -1183,8 +1207,8 @@ fn element_sources(element: mir::Type, sources: &HashSet<Source>) -> HashSet<Sou
 fn region_sources(
     program: &mir::Program,
     value: &mir::RegionExpression,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::RegionExpression as E;
     match value {
@@ -1232,8 +1256,8 @@ fn region_sources(
 fn nullable_region_sources(
     program: &mir::Program,
     value: &mir::NullableRegionExpression,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::NullableRegionExpression as E;
     match value {
@@ -1368,8 +1392,8 @@ fn nullable_region_collection_element_place(
 pub(super) fn value_sources(
     program: &mir::Program,
     value: &mir::Rvalue,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     match value {
         mir::Rvalue::Class(mir::ClassExpression::Upcast { value, .. }) => {
@@ -1666,8 +1690,8 @@ pub(super) fn value_sources(
 fn payload_enum_sources(
     program: &mir::Program,
     value: &mir::PayloadEnumExpression,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::PayloadEnumExpression as E;
     match value {
@@ -1698,8 +1722,8 @@ fn payload_enum_sources(
 fn nullable_payload_enum_sources(
     program: &mir::Program,
     value: &mir::NullablePayloadEnumExpression,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<HashSet<Source>, BackendError> {
     use mir::NullablePayloadEnumExpression as E;
     match value {
@@ -1723,10 +1747,7 @@ fn nullable_payload_enum_sources(
     }
 }
 
-fn payload_enum_place_sources(
-    place: &mir::PayloadEnumPlace,
-    loans: &[HashSet<Source>],
-) -> HashSet<Source> {
+fn payload_enum_place_sources(place: &mir::PayloadEnumPlace, loans: &Loans) -> HashSet<Source> {
     match place {
         mir::PayloadEnumPlace::Local(local)
         | mir::PayloadEnumPlace::NullableLocalAssumeNonNull(local) => loans[local.0].clone(),
@@ -1816,8 +1837,8 @@ pub(super) fn validate_call_inputs(
     function: &mir::Function,
     target: CallTarget,
     args: &[mir::Rvalue],
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<(), BackendError> {
     let CallTarget::Direct {
         function: callee,
@@ -1872,8 +1893,8 @@ pub(super) fn validate_indirect_inputs(
     program: &mir::Program,
     function: &mir::Function,
     terminator: &mir::Terminator,
-    roots: &[HashSet<Place>],
-    loans: &[HashSet<Source>],
+    roots: &Roots,
+    loans: &Loans,
 ) -> Result<(), BackendError> {
     let (callee, args) = match terminator {
         mir::Terminator::IndirectCall { callee, args, .. }

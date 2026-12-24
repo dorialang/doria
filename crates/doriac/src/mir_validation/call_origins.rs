@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::class_layout::PropertyId;
+use local_map::{LocalEntry, LocalMap};
 use retained::possible_callees;
 
 #[path = "writeback.rs"]
@@ -24,23 +25,23 @@ mod scheduling_tests {
 
     #[test]
     fn copies_of_local_values_share_what_neither_changed() {
-        let mut values = LocalValues::new(3);
+        let mut values = LocalValues::new(3, Value::default());
         values[1] = Value::owner(Root::Group);
         let mut copy = values.clone();
         copy[2].unknown_callable = true;
-        assert!(std::rc::Rc::ptr_eq(&values.0[0], &copy.0[0]));
-        assert!(std::rc::Rc::ptr_eq(&values.0[1], &copy.0[1]));
-        assert!(!std::rc::Rc::ptr_eq(&values.0[2], &copy.0[2]));
+        assert!(values.shares(&copy, 0));
+        assert!(values.shares(&copy, 1));
+        assert!(!values.shares(&copy, 2));
 
         // The copy already holds everything the original does.
-        assert!(!copy.join(&values, false));
-        assert!(!copy.join(&values, true));
-        assert!(std::rc::Rc::ptr_eq(&values.0[1], &copy.0[1]));
+        assert!(!copy.join_values(&values, false));
+        assert!(!copy.join_values(&values, true));
+        assert!(values.shares(&copy, 1));
 
         // The original gains the one value the copy changed and nothing else.
-        assert!(values.join(&copy, false));
+        assert!(values.join_values(&copy, false));
         assert!(values == copy);
-        assert!(std::rc::Rc::ptr_eq(&values.0[0], &copy.0[0]));
+        assert!(values.shares(&copy, 0));
     }
 
     #[test]
@@ -49,12 +50,12 @@ mod scheduling_tests {
         let nested = root
             .projected(Projection::Element(None))
             .projected(Projection::Element(None));
-        let mut values = LocalValues::new(1);
+        let mut values = LocalValues::new(1, Value::default());
         values[0].owners = HashSet::from_iter([root.clone(), nested.clone()]);
         let shared = values.clone();
 
         // An ordinary join of a value with itself changes nothing.
-        assert!(!values.join(&shared, false));
+        assert!(!values.join_values(&shared, false));
         // Across a back edge the longer owner widens against the shorter one,
         // exactly as it does when the two copies do not share the value.
         let mut expected = Value {
@@ -63,7 +64,7 @@ mod scheduling_tests {
         };
         let incoming = expected.clone();
         let changed = expected.join_on_cycle(&incoming, true);
-        assert_eq!(values.join(&shared, true), changed);
+        assert_eq!(values.join_values(&shared, true), changed);
         assert!(values[0] == expected);
     }
 
@@ -113,7 +114,7 @@ mod scheduling_tests {
                 (Root::Local(0, Some(mir::LocalId(0))), false),
             ] {
                 let mut flow = Flow {
-                    values: vec![Value::owner(source)].into(),
+                    values: LocalMap::new(1, Value::owner(source)),
                     fields: HashMap::default().into(),
                     selected: HashSet::default().into(),
                     writes: HashMap::default().into(),
@@ -304,7 +305,7 @@ function main(): void {
             call: 0,
         };
         let flow = Flow {
-            values: LocalValues::new(0),
+            values: LocalValues::new(0, Value::default()),
             fields: HashMap::default().into(),
             selected: HashSet::default().into(),
             writes: HashMap::default().into(),
@@ -472,7 +473,7 @@ mod join_tests {
             ..Value::default()
         };
         let mut flow = Flow {
-            values: vec![Value::owner(root.root)].into(),
+            values: LocalMap::new(1, Value::owner(root.root)),
             fields: HashMap::from_iter([(home, stored.clone())]).into(),
             selected: HashSet::default().into(),
             writes: HashMap::default().into(),
@@ -520,14 +521,15 @@ mod join_tests {
             .clone();
         let child_summary = object.owners.iter().find(|owner| owner.opaque).unwrap();
         assert!(!flow.field(child_summary).unwrap().unknown_callable);
-        flow.values.push(Value {
-            owners: HashSet::from_iter([descendant.project(callback)]),
-            ..Value::default()
-        });
-        flow.values.push(Value {
-            owners: HashSet::from_iter([descendant]),
-            ..Value::default()
-        });
+        flow.values = [flow.values[0].clone()]
+            .into_iter()
+            .chain(
+                [descendant.project(callback), descendant].map(|owner| Value {
+                    owners: HashSet::from_iter([owner]),
+                    ..Value::default()
+                }),
+            )
+            .collect();
         flow.write(
             &Value {
                 owners: HashSet::from_iter([summarized.clone()]),
@@ -728,7 +730,7 @@ function main(): void {
 
     fn flow() -> Flow {
         Flow {
-            values: LocalValues::new(0),
+            values: LocalValues::new(0, Value::default()),
             fields: HashMap::default().into(),
             selected: HashSet::default().into(),
             writes: HashMap::default().into(),
@@ -961,7 +963,7 @@ function main(): void {
         let proof = solved(&program);
         let function = &program.functions[program.selected_entry.unwrap().0];
         let mut flow = flow();
-        flow.values = LocalValues::new(function.locals.len());
+        flow.values = LocalValues::new(function.locals.len(), Value::default());
         let mut lists = 0;
         for local in &function.locals {
             if matches!(local.ty, mir::Type::Collection(_)) {
@@ -1389,72 +1391,49 @@ impl Selection {
 }
 
 /// One origin value for each local of the function being proved.
-///
-/// The proof keeps one copy of this state for every block it has reached and
-/// makes another for every edge it follows. A block changes a handful of
-/// locals, so the copies share every value they have not changed: copying
-/// costs a reference count for each local, and joining two copies skips the
-/// values they still share.
-#[derive(Clone, PartialEq, Eq)]
-struct LocalValues(Vec<std::rc::Rc<Value>>);
+type LocalValues = LocalMap<Value>;
+
+impl LocalEntry for Value {
+    fn is_idle(&self, _: usize) -> bool {
+        *self == Self::default()
+    }
+
+    /// A join across a back edge first widens each owner against the others
+    /// and each closure home against the other homes. One owner and one
+    /// closure have nothing to widen against.
+    fn is_settled(&self) -> bool {
+        self.owners.len() <= 1 && self.closures.len() <= 1
+    }
+}
 
 impl LocalValues {
-    fn new(count: usize) -> Self {
-        // Every local starts as the same empty value, held once.
-        let empty = std::rc::Rc::new(Value::default());
-        Self((0..count).map(|_| std::rc::Rc::clone(&empty)).collect())
-    }
-
-    #[cfg(test)]
-    fn push(&mut self, value: Value) {
-        self.0.push(std::rc::Rc::new(value));
-    }
-
-    fn join(&mut self, incoming: &Self, cyclic: bool) -> bool {
+    fn join_values(&mut self, incoming: &Self, cyclic: bool) -> bool {
         let mut changed = false;
-        for (value, incoming) in self.0.iter_mut().zip(&incoming.0) {
-            // Joining a value with itself changes nothing, except that a join
-            // across a back edge first widens each owner against the others
-            // and each closure home against the other homes. One owner and
-            // one closure have nothing to widen against.
-            if std::rc::Rc::ptr_eq(value, incoming)
-                && (!cyclic || value.owners.len() <= 1 && value.closures.len() <= 1)
-            {
-                continue;
-            }
-            changed |= std::rc::Rc::make_mut(value).join_on_cycle(incoming, cyclic);
-        }
+        self.join(
+            incoming,
+            |own, incoming| {
+                incoming.is_idle() || own.is_same(&incoming) && (!cyclic || own.is_settled())
+            },
+            |_, own, incoming| {
+                let mut value = own.clone();
+                changed |= value.join_on_cycle(incoming, cyclic);
+                (value != *own).then_some(value)
+            },
+        );
         changed
     }
 
-    /// Applies `change` to every value `matches` selects and leaves the
-    /// others shared.
+    /// Applies `change` to every value `matches` selects. A value that says
+    /// nothing is not asked about.
     fn change_where(&mut self, matches: impl Fn(&Value) -> bool, change: impl Fn(&mut Value)) {
-        for value in &mut self.0 {
-            if matches(value) {
-                change(std::rc::Rc::make_mut(value));
-            }
+        let selected = self
+            .active()
+            .filter(|(_, value)| matches(value))
+            .map(|(local, _)| local)
+            .collect::<Vec<_>>();
+        for local in selected {
+            change(&mut self[local]);
         }
-    }
-}
-
-impl From<Vec<Value>> for LocalValues {
-    fn from(values: Vec<Value>) -> Self {
-        Self(values.into_iter().map(std::rc::Rc::new).collect())
-    }
-}
-
-impl std::ops::Index<usize> for LocalValues {
-    type Output = Value;
-
-    fn index(&self, local: usize) -> &Value {
-        &self.0[local]
-    }
-}
-
-impl std::ops::IndexMut<usize> for LocalValues {
-    fn index_mut(&mut self, local: usize) -> &mut Value {
-        std::rc::Rc::make_mut(&mut self.0[local])
     }
 }
 
@@ -1523,7 +1502,7 @@ impl Flow {
     }
 
     fn join(&mut self, incoming: Self, cyclic: bool) -> bool {
-        let mut changed = self.values.join(&incoming.values, cyclic);
+        let mut changed = self.values.join_values(&incoming.values, cyclic);
         changed |= join_shared_storage(&mut self.fields, &incoming.fields, cyclic);
         changed |= join_shared_storage(&mut self.writes, &incoming.writes, cyclic);
         if incoming.selected.is_empty() || self.selected.same(&incoming.selected) {
@@ -2518,7 +2497,7 @@ impl Proof<'_> {
         let finalizers = super::FinalizerExits::of(function);
         let mut pending = borrowed_views::NodeWorklist::new(function)?;
         let mut initial = Flow {
-            values: LocalValues::new(function.locals.len()),
+            values: LocalValues::new(function.locals.len(), Value::default()),
             fields: self.contexts[context].fields.clone().into(),
             selected: self.contexts[context].selected.clone().into(),
             writes: Shared::default(),

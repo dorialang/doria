@@ -20,6 +20,7 @@ mod foreign_aggregates;
 mod inline_values;
 mod iteration;
 mod iterator_storage;
+mod local_map;
 mod optimization;
 mod pending_calls;
 mod retained;
@@ -11666,11 +11667,7 @@ fn infer_call_source_return_borrow(
         // Retaining a Copy input's home is distinct from returning a Move
         // value loan. Keep the ordinary owner and escape checks on that home.
         let mut inferred = None;
-        let roots = function
-            .locals
-            .iter()
-            .map(|local| HashSet::from_iter([retained::Place::local(local.id)]))
-            .collect::<Vec<_>>();
+        let roots = retained::own_places(function.locals.len());
         for place in retained::source_roots(program, source, &roots)? {
             merge_function_value_borrow(
                 &mut inferred,

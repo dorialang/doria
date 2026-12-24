@@ -1,0 +1,610 @@
+//! One entry for each local of a function, for proofs that keep a copy of
+//! their state at every block.
+//!
+//! A block changes a handful of locals. Copies share everything they have not
+//! changed, so a copy costs one reference count, and a join or a comparison
+//! visits only the parts that differ. A scan visits only locals that hold
+//! something. The work of a proof then follows what a function does instead of
+//! its blocks times its locals.
+
+use crate::collections::HashSet;
+use crate::mir;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Entries of a leaf and children of a branch.
+const WIDTH: usize = 8;
+
+/// What a proof knows about one local.
+pub(super) trait LocalEntry: Clone + PartialEq {
+    /// Whether joining an idle entry into another one adds nothing to it.
+    const IDLE_ADDS_NOTHING: bool = true;
+
+    /// Whether the entry holds nothing: a scan of what locals hold can pass it.
+    fn is_idle(&self, local: usize) -> bool;
+
+    /// Whether joining the entry with itself leaves it as it is.
+    fn is_settled(&self) -> bool {
+        true
+    }
+}
+
+enum Slots<T> {
+    Entries(Vec<Rc<T>>),
+    Nodes(Vec<Rc<Node<T>>>),
+}
+
+impl<T> Clone for Slots<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Entries(entries) => Self::Entries(entries.clone()),
+            Self::Nodes(nodes) => Self::Nodes(nodes.clone()),
+        }
+    }
+}
+
+/// A run of locals. The two summaries are found when first asked for and
+/// forgotten when the node changes.
+pub(super) struct Node<T> {
+    slots: Slots<T>,
+    idle: Cell<Option<bool>>,
+    settled: Cell<Option<bool>>,
+}
+
+impl<T> Clone for Node<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.slots.clone())
+    }
+}
+
+impl<T> Node<T> {
+    fn new(slots: Slots<T>) -> Self {
+        Self {
+            slots,
+            idle: Cell::new(None),
+            settled: Cell::new(None),
+        }
+    }
+}
+
+impl<T: LocalEntry> Node<T> {
+    /// Whether every local from `base` on in this node is idle.
+    fn is_idle(&self, base: usize, span: usize) -> bool {
+        summary(&self.idle, || match &self.slots {
+            Slots::Entries(entries) => entries
+                .iter()
+                .enumerate()
+                .all(|(index, entry)| entry.is_idle(base + index)),
+            Slots::Nodes(nodes) => nodes
+                .iter()
+                .enumerate()
+                .all(|(index, node)| node.is_idle(base + index * (span / WIDTH), span / WIDTH)),
+        })
+    }
+
+    fn is_settled(&self) -> bool {
+        summary(&self.settled, || match &self.slots {
+            Slots::Entries(entries) => entries.iter().all(|entry| entry.is_settled()),
+            Slots::Nodes(nodes) => nodes.iter().all(|node| node.is_settled()),
+        })
+    }
+}
+
+fn summary(cell: &Cell<Option<bool>>, find: impl FnOnce() -> bool) -> bool {
+    cell.get().unwrap_or_else(|| {
+        let found = find();
+        cell.set(Some(found));
+        found
+    })
+}
+
+pub(super) struct LocalMap<T> {
+    root: Rc<Node<T>>,
+    /// The locals the root has room for.
+    span: usize,
+}
+
+impl<T> Clone for LocalMap<T> {
+    fn clone(&self) -> Self {
+        Self {
+            root: Rc::clone(&self.root),
+            span: self.span,
+        }
+    }
+}
+
+impl<T: LocalEntry> LocalMap<T> {
+    /// `count` locals that start with the same entry.
+    pub(super) fn new(count: usize, entry: T) -> Self {
+        let entry = Rc::new(entry);
+        (0..count).map(|_| Rc::clone(&entry)).collect()
+    }
+
+    /// The locals that hold something, in order.
+    pub(super) fn active(&self) -> Active<'_, T> {
+        Active {
+            pending: vec![(&self.root, 0, self.span)],
+            entries: None,
+        }
+    }
+
+    /// Replaces the entry of `local` with `entry` unless it is that already.
+    pub(super) fn set(&mut self, local: usize, entry: T) {
+        if self[local] != entry {
+            self[local] = entry;
+        }
+    }
+
+    /// Joins `other` into this map. `join` gives the joined entry of one
+    /// local, or nothing when the entry stays as it is. It is not asked about
+    /// a run of locals for which `skip` holds.
+    pub(super) fn join(
+        &mut self,
+        other: &Self,
+        skip: impl Fn(Run<'_, T>, Run<'_, T>) -> bool,
+        mut join: impl FnMut(usize, &T, &T) -> Option<T>,
+    ) -> bool {
+        debug_assert_eq!(self.span, other.span);
+        let joined = join_nodes(&self.root, &other.root, 0, self.span, &skip, &mut join);
+        let changed = joined.is_some();
+        if let Some(root) = joined {
+            self.root = root;
+        }
+        changed
+    }
+
+    /// [`Self::join`] for entries that a join with themselves leaves as they
+    /// are.
+    pub(super) fn join_settled(
+        &mut self,
+        other: &Self,
+        join: impl FnMut(usize, &T, &T) -> Option<T>,
+    ) -> bool {
+        self.join(
+            other,
+            |own, other| {
+                own.is_same(&other) || other.is_idle() && (T::IDLE_ADDS_NOTHING || own.is_idle())
+            },
+            join,
+        )
+    }
+
+    /// The run of locals `at` names.
+    pub(super) fn run(&self, at: Position) -> Run<'_, T> {
+        let mut node = &self.root;
+        let mut span = self.span;
+        while span > at.span {
+            span /= WIDTH;
+            let slot = at.base / span % WIDTH;
+            match &node.slots {
+                Slots::Nodes(nodes) => node = &nodes[slot],
+                Slots::Entries(entries) => {
+                    return Run {
+                        part: Part::Entry(&entries[slot]),
+                        at,
+                    }
+                }
+            }
+        }
+        Run {
+            part: Part::Node(node),
+            at,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shares(&self, other: &Self, local: usize) -> bool {
+        std::ptr::eq(&self[local], &other[local])
+    }
+}
+
+/// Where a run of locals stands in a map. It names the same locals in every
+/// map of one function.
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    base: usize,
+    span: usize,
+}
+
+/// One local, or neighbouring locals, that a join can skip together.
+pub(super) struct Run<'a, T> {
+    part: Part<'a, T>,
+    pub(super) at: Position,
+}
+
+enum Part<'a, T> {
+    Entry(&'a Rc<T>),
+    Node(&'a Rc<Node<T>>),
+}
+
+impl<T: LocalEntry> Run<'_, T> {
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        match (&self.part, &other.part) {
+            (Part::Entry(entry), Part::Entry(other)) => Rc::ptr_eq(entry, other),
+            (Part::Node(node), Part::Node(other)) => Rc::ptr_eq(node, other),
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        match self.part {
+            Part::Entry(entry) => entry.is_idle(self.at.base),
+            Part::Node(node) => node.is_idle(self.at.base, self.at.span),
+        }
+    }
+
+    pub(super) fn is_settled(&self) -> bool {
+        match self.part {
+            Part::Entry(entry) => entry.is_settled(),
+            Part::Node(node) => node.is_settled(),
+        }
+    }
+}
+
+fn join_nodes<T: LocalEntry>(
+    node: &Rc<Node<T>>,
+    other: &Rc<Node<T>>,
+    base: usize,
+    span: usize,
+    skip: &impl Fn(Run<'_, T>, Run<'_, T>) -> bool,
+    join: &mut impl FnMut(usize, &T, &T) -> Option<T>,
+) -> Option<Rc<Node<T>>> {
+    let at = Position { base, span };
+    let run = |node| Run {
+        part: Part::Node(node),
+        at,
+    };
+    if skip(run(node), run(other)) {
+        return None;
+    }
+    let slots = match (&node.slots, &other.slots) {
+        (Slots::Entries(entries), Slots::Entries(others)) => {
+            Slots::Entries(joined(entries, others, |index, entry, other| {
+                let at = Position {
+                    base: base + index,
+                    span: 1,
+                };
+                let run = |entry| Run {
+                    part: Part::Entry(entry),
+                    at,
+                };
+                if skip(run(entry), run(other)) {
+                    return None;
+                }
+                join(at.base, entry, other).map(Rc::new)
+            })?)
+        }
+        (Slots::Nodes(nodes), Slots::Nodes(others)) => {
+            let span = span / WIDTH;
+            Slots::Nodes(joined(nodes, others, |index, node, other| {
+                join_nodes(node, other, base + index * span, span, skip, join)
+            })?)
+        }
+        _ => unreachable!("maps of one function have one shape"),
+    };
+    Some(Rc::new(Node::new(slots)))
+}
+
+/// `slots` with what `join` gives for each, or nothing when it gives nothing.
+fn joined<S: Clone>(
+    slots: &[S],
+    others: &[S],
+    mut join: impl FnMut(usize, &S, &S) -> Option<S>,
+) -> Option<Vec<S>> {
+    let mut changed = None::<Vec<S>>;
+    for (index, (slot, other)) in slots.iter().zip(others).enumerate() {
+        if let Some(joined) = join(index, slot, other) {
+            changed.get_or_insert_with(|| slots.to_vec())[index] = joined;
+        }
+    }
+    changed
+}
+
+/// The locals of a map that hold something.
+pub(super) struct Active<'a, T> {
+    pending: Vec<(&'a Rc<Node<T>>, usize, usize)>,
+    entries: Option<(std::slice::Iter<'a, Rc<T>>, usize)>,
+}
+
+impl<'a, T: LocalEntry> Iterator for Active<'a, T> {
+    type Item = (usize, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some((entries, local)) = &mut self.entries {
+                for entry in entries {
+                    let index = *local;
+                    *local += 1;
+                    if !entry.is_idle(index) {
+                        return Some((index, entry));
+                    }
+                }
+                self.entries = None;
+            }
+            let (node, base, span) = self.pending.pop()?;
+            if node.is_idle(base, span) {
+                continue;
+            }
+            match &node.slots {
+                Slots::Entries(entries) => self.entries = Some((entries.iter(), base)),
+                Slots::Nodes(nodes) => {
+                    let span = span / WIDTH;
+                    self.pending.extend(
+                        nodes
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(index, node)| (node, base + index * span, span)),
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl<T> FromIterator<Rc<T>> for LocalMap<T> {
+    fn from_iter<I: IntoIterator<Item = Rc<T>>>(entries: I) -> Self {
+        fn level<S, T>(slots: Vec<S>, node: impl Fn(Vec<S>) -> Slots<T>) -> Vec<Rc<Node<T>>> {
+            let mut slots = slots.into_iter().peekable();
+            let mut nodes = Vec::new();
+            while slots.peek().is_some() || nodes.is_empty() {
+                nodes.push(Rc::new(Node::new(node(
+                    slots.by_ref().take(WIDTH).collect(),
+                ))));
+            }
+            nodes
+        }
+        let mut span = WIDTH;
+        let mut nodes = level(entries.into_iter().collect(), Slots::Entries);
+        while nodes.len() > 1 {
+            nodes = level(nodes, Slots::Nodes);
+            span *= WIDTH;
+        }
+        Self {
+            root: nodes.pop().expect("a map has a root"),
+            span,
+        }
+    }
+}
+
+impl<T> FromIterator<T> for LocalMap<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(entries: I) -> Self {
+        entries.into_iter().map(Rc::new).collect()
+    }
+}
+
+impl<T> std::ops::Index<usize> for LocalMap<T> {
+    type Output = T;
+
+    fn index(&self, local: usize) -> &T {
+        let mut node = &self.root;
+        let mut span = self.span;
+        loop {
+            match &node.slots {
+                Slots::Entries(entries) => return &entries[local % WIDTH],
+                Slots::Nodes(nodes) => {
+                    span /= WIDTH;
+                    node = &nodes[local / span % WIDTH];
+                }
+            }
+        }
+    }
+}
+
+impl<T: Clone> std::ops::IndexMut<usize> for LocalMap<T> {
+    fn index_mut(&mut self, local: usize) -> &mut T {
+        let mut node = &mut self.root;
+        let mut span = self.span;
+        loop {
+            let changed = Rc::make_mut(node);
+            changed.idle.set(None);
+            changed.settled.set(None);
+            match &mut changed.slots {
+                Slots::Entries(entries) => return Rc::make_mut(&mut entries[local % WIDTH]),
+                Slots::Nodes(nodes) => {
+                    span /= WIDTH;
+                    node = &mut nodes[local / span % WIDTH];
+                }
+            }
+        }
+    }
+}
+
+impl<T: LocalEntry> PartialEq for LocalMap<T> {
+    fn eq(&self, other: &Self) -> bool {
+        fn same<T: PartialEq>(node: &Rc<Node<T>>, other: &Rc<Node<T>>) -> bool {
+            Rc::ptr_eq(node, other)
+                || match (&node.slots, &other.slots) {
+                    (Slots::Entries(entries), Slots::Entries(others)) => {
+                        entries.len() == others.len()
+                            && entries
+                                .iter()
+                                .zip(others)
+                                .all(|(entry, other)| Rc::ptr_eq(entry, other) || entry == other)
+                    }
+                    (Slots::Nodes(nodes), Slots::Nodes(others)) => {
+                        nodes.len() == others.len()
+                            && nodes
+                                .iter()
+                                .zip(others)
+                                .all(|(node, other)| same(node, other))
+                    }
+                    _ => false,
+                }
+        }
+        self.span == other.span && same(&self.root, &other.root)
+    }
+}
+
+impl<T: LocalEntry + Eq> Eq for LocalMap<T> {}
+
+/// The sets that proofs keep for a local start empty.
+macro_rules! empty_set_entries {
+    ($($item:ty),* $(,)?) => {$(
+        impl $crate::mir_validation::local_map::LocalEntry for HashSet<$item> {
+            fn is_idle(&self, _: usize) -> bool {
+                self.is_empty()
+            }
+        }
+    )*};
+}
+pub(super) use empty_set_entries;
+
+impl<T: Clone + Eq + std::hash::Hash> LocalMap<HashSet<T>>
+where
+    HashSet<T>: LocalEntry,
+{
+    /// Adds what each local's set in `other` holds.
+    pub(super) fn extend(&mut self, other: &Self) {
+        self.join_settled(other, |_, own, other| {
+            (!other.is_subset(own)).then(|| own.union(other).cloned().collect())
+        });
+    }
+}
+
+/// A set of locals.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct LocalSet(LocalMap<bool>);
+
+impl LocalEntry for bool {
+    fn is_idle(&self, _: usize) -> bool {
+        !*self
+    }
+}
+
+impl LocalSet {
+    pub(super) fn new(count: usize, contains: impl Fn(usize) -> bool) -> Self {
+        Self((0..count).map(contains).collect())
+    }
+
+    pub(super) fn contains(&self, local: &mir::LocalId) -> bool {
+        self.0[local.0]
+    }
+
+    pub(super) fn insert(&mut self, local: mir::LocalId) {
+        self.0.set(local.0, true);
+    }
+
+    pub(super) fn remove(&mut self, local: &mir::LocalId) {
+        self.0.set(local.0, false);
+    }
+
+    pub(super) fn extend(&mut self, other: &Self) {
+        self.0
+            .join_settled(&other.0, |_, own, other| (*other && !*own).then_some(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Even numbers join with themselves unchanged. An odd number gains one.
+    impl LocalEntry for u32 {
+        fn is_idle(&self, _: usize) -> bool {
+            *self == 0
+        }
+
+        fn is_settled(&self) -> bool {
+            self.is_multiple_of(2)
+        }
+    }
+
+    fn joined(left: u32, right: u32) -> u32 {
+        let greatest = left.max(right);
+        greatest + greatest % 2
+    }
+
+    fn entries(map: &LocalMap<u32>, count: usize) -> Vec<u32> {
+        (0..count).map(|local| map[local]).collect()
+    }
+
+    /// Every operation agrees with the same one on plain vectors.
+    #[test]
+    fn a_map_acts_as_a_vector_of_entries() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % limit
+        };
+        for count in [0, 1, 7, 8, 9, 63, 64, 65, 520] {
+            let mut maps = vec![LocalMap::new(count, 0_u32)];
+            let mut vectors = vec![vec![0_u32; count]];
+            for _ in 0..400 {
+                let at = random(maps.len());
+                match random(4) {
+                    0 if maps.len() < 6 => {
+                        maps.push(maps[at].clone());
+                        vectors.push(vectors[at].clone());
+                    }
+                    1 | 2 if count > 0 => {
+                        let (local, value) = (random(count), random(5) as u32);
+                        if random(2) == 0 {
+                            maps[at][local] = value;
+                        } else {
+                            maps[at].set(local, value);
+                        }
+                        vectors[at][local] = value;
+                    }
+                    _ => {
+                        let from = random(maps.len());
+                        let (other, others) = (maps[from].clone(), vectors[from].clone());
+                        let before = vectors[at].clone();
+                        for (left, right) in vectors[at].iter_mut().zip(&others) {
+                            *left = joined(*left, *right);
+                        }
+                        let changed = maps[at].join(
+                            &other,
+                            |left, right| {
+                                left.is_settled() && (left.is_same(&right) || right.is_idle())
+                            },
+                            |local, left, right| {
+                                assert_eq!((*left, *right), (before[local], others[local]));
+                                Some(joined(*left, *right)).filter(|joined| joined != left)
+                            },
+                        );
+                        assert_eq!(changed, vectors[at] != before);
+                    }
+                }
+                assert_eq!(entries(&maps[at], count), vectors[at]);
+                assert_eq!(
+                    maps[at]
+                        .active()
+                        .map(|(local, value)| (local, *value))
+                        .collect::<Vec<_>>(),
+                    vectors[at]
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, value)| *value != 0)
+                        .collect::<Vec<_>>()
+                );
+                for (map, vector) in maps.iter().zip(&vectors) {
+                    assert_eq!(maps[at] == *map, vectors[at] == *vector);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_join_visits_only_what_differs() {
+        let mut map = LocalMap::new(4_096, 0_u32);
+        map[7] = 2;
+        let mut copy = map.clone();
+        copy[4_000] = 4;
+        let mut visited = Vec::new();
+        assert!(map.join(
+            &copy,
+            |left, right| left.is_same(&right),
+            |local, left, right| {
+                visited.push(local);
+                (left != right).then_some(*right)
+            },
+        ));
+        assert_eq!(visited, [4_000]);
+        assert!(map == copy);
+        assert!(map.shares(&copy, 7));
+    }
+}

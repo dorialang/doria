@@ -1,6 +1,7 @@
 //! Byte-region shape and capability checks. Lifetime checking remains in the
 //! shared retained-source dataflow, independently of descriptor ownership.
 use super::*;
+use local_map::{empty_set_entries, LocalMap};
 
 const INT: mir::Type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::Int64));
 pub(super) const BYTE: mir::Type = mir::Type::Scalar(mir::ScalarType::Integer(IntegerType::UInt8));
@@ -543,11 +544,15 @@ pub(super) struct ParentLoan {
     pub writable: bool,
 }
 
+/// The carriers each local's region reborrows from.
+pub(super) type Parents = LocalMap<HashSet<ParentLoan>>;
+empty_set_entries!(ParentLoan);
+
 pub(super) fn value_parents(
     program: &mir::Program,
     function: &mir::Function,
     value: &mir::Rvalue,
-    parents: &[HashSet<ParentLoan>],
+    parents: &Parents,
 ) -> Result<HashSet<ParentLoan>, BackendError> {
     if let Some(local) = value.direct_place_local() {
         return Ok(parents[local.0].clone());
@@ -660,7 +665,7 @@ pub(super) fn reborrow_parents(
     function: &mir::Function,
     value: &mir::Rvalue,
     writable: bool,
-    parents: &[HashSet<ParentLoan>],
+    parents: &Parents,
 ) -> Result<HashSet<ParentLoan>, BackendError> {
     let mut result = value_parents(program, function, value, parents)?;
     // Readonly descriptors are copied. Preserve their storage and ancestor
@@ -883,7 +888,7 @@ pub(super) fn call_parents(
     function: &mir::Function,
     callee: mir::FunctionId,
     args: &[mir::Rvalue],
-    parents: &[HashSet<ParentLoan>],
+    parents: &Parents,
 ) -> Result<HashSet<ParentLoan>, BackendError> {
     let callee = function_in(program, callee)?;
     let Some(plan) = retained::contract(callee) else {
