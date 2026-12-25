@@ -10,6 +10,8 @@ use crate::class_layout::PropertyId;
 use local_map::{LocalEntry, LocalMap};
 use retained::possible_callees;
 
+#[path = "storage_path.rs"]
+mod storage_path;
 #[path = "writeback.rs"]
 mod writeback;
 
@@ -695,7 +697,7 @@ mod join_tests {
         for opaque in [false, true] {
             for position in 0..=steps.len() {
                 let mut path = root.clone();
-                path.fields = steps.to_vec();
+                path.fields = steps.to_vec().into();
                 path.opaque = opaque;
                 path.member = opaque.then_some(Projection::Key);
                 let mut value = Value {
@@ -706,7 +708,9 @@ mod join_tests {
                 let mut rounds = 0;
                 loop {
                     let step = Projection::Element(None);
-                    grown.fields.insert(position, step);
+                    let mut steps = grown.fields.to_vec();
+                    steps.insert(position, step);
+                    grown.fields = steps.into();
                     let incoming = Value {
                         owners: HashSet::from_iter([grown.clone()]),
                         ..Value::default()
@@ -1195,7 +1199,7 @@ fn literal_collection_key(value: &mir::Rvalue) -> Option<crate::ownership::clean
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Owner {
     root: Root,
-    fields: Vec<Projection>,
+    fields: storage_path::Path,
     opaque: bool,
     // Recursive descendants still distinguish the final typed storage member.
     member: Option<Projection>,
@@ -1205,7 +1209,7 @@ impl Owner {
     fn new(root: Root) -> Self {
         Self {
             root,
-            fields: Vec::new(),
+            fields: storage_path::Path::default(),
             opaque: false,
             member: None,
         }
@@ -1216,7 +1220,7 @@ impl Owner {
             && self
                 .fields
                 .iter()
-                .zip(&other.fields)
+                .zip(other.fields.iter())
                 .all(|(left, right)| match (left, right) {
                     (Projection::Element(left), Projection::Element(right)) => {
                         left.is_none() || right.is_none() || left == right
@@ -1258,7 +1262,7 @@ impl Owner {
             && self
                 .fields
                 .iter()
-                .zip(&other.fields)
+                .zip(other.fields.iter())
                 .all(|(left, right)| left.covers(right))
     }
 
@@ -1295,8 +1299,7 @@ impl Owner {
             if destination.opaque {
                 self.fields.clone_from(&destination.fields);
             } else {
-                self.fields
-                    .splice(..source.fields.len(), destination.fields.clone());
+                self.fields.rebase(source.fields.len(), &destination.fields);
             }
             self.opaque |= source.opaque || destination.opaque;
             if self.opaque {
@@ -1323,7 +1326,7 @@ impl Owner {
                 let shared = self
                     .fields
                     .iter()
-                    .zip(&owner.fields)
+                    .zip(owner.fields.iter())
                     .take_while(|(step, earlier)| step == earlier)
                     .count();
                 let mut steps = self.fields.iter();
@@ -1772,6 +1775,9 @@ fn join_fields(destination: &mut Stored, incoming: &Stored) -> bool {
 fn join_storage(destination: &mut Stored, incoming: &Stored, cyclic: bool) -> bool {
     let before = destination.len();
     let mut changed = false;
+    // Only a shortened path covers others. There are few of them, so they are
+    // looked up once instead of scanning everything stored for every field.
+    let mut shortened: Option<Vec<Owner>> = None;
     for (field, value) in incoming {
         if let Some(stored) = destination.get_mut(field) {
             changed |= stored.join_on_cycle(value, cyclic);
@@ -1781,7 +1787,14 @@ fn join_storage(destination: &mut Stored, incoming: &Stored, cyclic: bool) -> bo
         if cyclic {
             field.widen_on_cycle(destination.keys());
         }
-        let field = field.summarized(destination.keys());
+        let shortened = shortened.get_or_insert_with(|| {
+            let paths = destination.keys().filter(|path| path.opaque);
+            paths.cloned().collect()
+        });
+        let field = field.summarized(shortened.iter());
+        if field.opaque && !destination.contains_key(&field) {
+            shortened.push(field.clone());
+        }
         match destination.entry(field) {
             std::collections::hash_map::Entry::Occupied(mut stored) => {
                 changed |= stored.get_mut().join_on_cycle(value, cyclic);
