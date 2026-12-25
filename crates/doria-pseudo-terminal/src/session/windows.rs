@@ -58,7 +58,8 @@ struct ProcessInformation {
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
-const STILL_ACTIVE: u32 = 259;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_TIMEOUT: u32 = 258;
 const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const INVALID_HANDLE: Handle = -1_isize as Handle;
 
@@ -122,6 +123,7 @@ unsafe extern "system" {
         startup: *const StartupInfo,
         information: *mut ProcessInformation,
     ) -> i32;
+    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn GetLastError() -> u32;
@@ -372,12 +374,19 @@ impl Session {
         }
     }
 
+    /// The exit code is readable while a process is still shutting down and
+    /// still holds its files. Only the process itself says that it is over.
     pub(super) fn exited(&mut self) -> Option<Exit> {
+        match unsafe { WaitForSingleObject(self.process, 0) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return None,
+            _ => failed("WaitForSingleObject"),
+        }
         let mut code = 0;
         if unsafe { GetExitCodeProcess(self.process, &mut code) } == 0 {
             failed("GetExitCodeProcess");
         }
-        (code != STILL_ACTIVE).then_some(Exit {
+        Some(Exit {
             code: Some(code as i32),
             signal: None,
         })
