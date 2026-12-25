@@ -164,3 +164,80 @@ fn retire_transfers(accesses: &ClassLocalAccesses<'_>, live: &mut HashSet<mir::L
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid function that calls a callback once, the callback's local and
+    /// the block of the call.
+    fn once_call() -> (mir::Function, mir::LocalId, usize) {
+        let source = r#"
+function size(): int { return 2; }
+function run(take function once(int): int $callback): int { return $callback(size()); }
+function main(): void { echo run(fn(int $value) => $value + 1); }
+"#;
+        let program = crate::lower_source_to_mir("once.doria", source).unwrap();
+        validate(&program).unwrap();
+        program
+            .functions
+            .iter()
+            .find_map(|function| {
+                function.blocks.iter().enumerate().find_map(|(at, block)| {
+                    let (mir::Terminator::IndirectCall {
+                        callee,
+                        invocation_mode: mir::FunctionInvocationMode::Once,
+                        ..
+                    }
+                    | mir::Terminator::CheckedIndirectCall {
+                        callee,
+                        invocation_mode: mir::FunctionInvocationMode::Once,
+                        ..
+                    }) = &block.terminator
+                    else {
+                        return None;
+                    };
+                    let mir::IndirectCallee::Closure(mir::FunctionExpression::Local {
+                        local,
+                        transfer: true,
+                        ..
+                    }) = callee
+                    else {
+                        return None;
+                    };
+                    Some((function.clone(), *local, at))
+                })
+            })
+            .expect("a transferred callback is called once")
+    }
+
+    #[test]
+    fn a_callback_is_consumed_before_the_function_exits() {
+        let (mut function, local, call) = once_call();
+        let pending = HashSet::from_iter([local]);
+        validate_function(&function, &pending).unwrap();
+
+        function.blocks[call].terminator = mir::Terminator::ReturnVoid;
+        let error = validate_function(&function, &pending).unwrap_err();
+        assert!(error.message.contains(&format!(
+            "pending once-call carrier is not consumed or released before exit from {}",
+            function.name
+        )));
+    }
+
+    #[test]
+    fn a_callback_is_not_overwritten_before_its_call() {
+        let (mut function, local, call) = once_call();
+        let pending = HashSet::from_iter([local]);
+        let assignment = mir::Statement::AssignLocal {
+            target: local,
+            value: mir::Rvalue::String(mir::StringExpression::Literal(String::new())),
+        };
+        let statements = &mut function.blocks[call].statements;
+        statements.extend([assignment.clone(), assignment]);
+        let error = validate_function(&function, &pending).unwrap_err();
+        assert!(error
+            .message
+            .contains("pending once-call carrier is overwritten before its ownership handoff"));
+    }
+}
