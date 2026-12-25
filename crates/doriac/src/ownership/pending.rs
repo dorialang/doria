@@ -23,7 +23,7 @@ pub struct Selection {
     pub site: Span,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Loan {
     pub request: BorrowRoot,
     pub storage: RetainedLoan,

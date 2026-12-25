@@ -141,7 +141,7 @@ pub(super) fn append_stores(
 }
 
 /// One of the places that keep a stored value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Keeper<T> {
     place: T,
     /// The loop that writes the value back into the place. A `foreach` over
@@ -166,7 +166,7 @@ impl<T> Keeper<T> {
 }
 
 /// Where a stored value is kept.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Destinations {
     /// The candidates for each owner in this function.
     owners: Vec<Keeper<Vec<BorrowPlace>>>,
@@ -202,7 +202,7 @@ impl Destinations {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Contents {
     direct: Option<Vec<RetainedLoan>>,
     members: Vec<Member>,
@@ -211,7 +211,7 @@ pub(super) struct Contents {
     selections: Vec<(Selection, Vec<RetainedLoan>)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Member {
     identity: Identity,
     path: Vec<crate::class_layout::PropertyId>,

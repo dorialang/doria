@@ -622,6 +622,8 @@ fn long_chains_and_deep_nesting_check_in_reasonable_time() {
     let items = "[0]".repeat(24);
     let nested = format!("{}1{}", "[".repeat(24), "]".repeat(24));
     let lists = format!("{}int{}", "List<".repeat(24), ">".repeat(24));
+    let loops = ["while ($count < 1) {", "foreach ($items as int $item) {"].concat();
+    let loops = format!("{}$count++;{}", loops.repeat(12), "}".repeat(24));
     let source = format!(
         r#"
 class Counter {{
@@ -635,8 +637,11 @@ function main(): void {{
     ?int $none = null;
     int $first = {fallbacks}1;
     {lists} $lists = {nested};
-    int $item = $lists{items};
-    echo $end->value + $first + $item;
+    int $deepest = $lists{items};
+    echo $end->value + $first + $deepest;
+    let $items = [1];
+    let writable $count = 0;
+    {loops}
 }}
 "#
     );
