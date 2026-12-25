@@ -7,10 +7,10 @@
 
 use doriac::mir::Program;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
-enum Change {
+enum Change<'a> {
     /// Remove the statement.
     Remove,
     /// Add a copy after the list entry.
@@ -19,18 +19,23 @@ enum Change {
     Move,
     /// Replace the local with each other one.
     OtherLocal,
+    /// Swap the list entry with the next one.
+    Swap,
+    /// Replace the number with each one that could name another entry.
+    OtherNumber,
     /// Replace the value.
-    Set(&'static str),
+    Set(&'a str),
 }
 
 /// A change to an example's functions of one name, or to its tables.
 struct Case<'a> {
-    example: &'static str,
-    function: Option<&'static str>,
+    example: &'a str,
+    function: Option<&'a str>,
     /// The places to change, where `*` is every index.
     place: &'a str,
-    change: Change,
-    message: &'static str,
+    change: Change<'a>,
+    /// The message, where `{}` is any text.
+    message: &'a str,
 }
 
 fn places(value: &Value, pattern: &[&str], at: String, found: &mut Vec<String>) {
@@ -60,51 +65,75 @@ fn without_statement(function: &Value, place: &str) -> (Value, Value) {
     (rest, statement)
 }
 
-/// Every version of `value` that differs by one `change` at `place`.
-fn variants(value: &Value, place: &str, change: Change) -> Vec<Value> {
-    let pattern = place.split('/').skip(1).collect::<Vec<_>>();
+/// The places in `value` that `pattern` names.
+fn matching_places(value: &Value, pattern: &str) -> Vec<String> {
+    let pattern = pattern.split('/').skip(1).collect::<Vec<_>>();
     let mut found = Vec::new();
     places(value, &pattern, String::new(), &mut found);
+    found
+}
+
+/// Every version of `value` that differs by one `change` at `place`.
+fn variants(value: &Value, place: &str, change: Change<'_>) -> Vec<Value> {
     let mut variants = Vec::new();
-    for place in found {
-        let mut replace = |new: Value| {
+    let mut replace = |new: Value| {
+        let mut variant = value.clone();
+        *variant.pointer_mut(place).unwrap() = new;
+        variants.push(variant);
+    };
+    let entry = || {
+        let (list, index) = place.rsplit_once('/').unwrap();
+        (list, index.parse::<usize>().unwrap())
+    };
+    match change {
+        Change::Set(new) => replace(serde_json::from_str(new).unwrap()),
+        Change::OtherLocal => {
+            for local in 0..value["locals"].as_array().unwrap().len() {
+                replace(local.into());
+            }
+        }
+        Change::OtherNumber => {
+            for number in (0..24).chain([1000]) {
+                replace(number.into());
+            }
+        }
+        Change::Repeat | Change::Swap => {
+            let (list, index) = entry();
             let mut variant = value.clone();
-            *variant.pointer_mut(&place).unwrap() = new;
-            variants.push(variant);
-        };
-        match change {
-            Change::Set(new) => replace(serde_json::from_str(new).unwrap()),
-            Change::OtherLocal => {
-                for local in 0..value["locals"].as_array().unwrap().len() {
-                    replace(local.into());
-                }
-            }
-            Change::Repeat => {
-                let (list, index) = place.rsplit_once('/').unwrap();
-                let mut variant = value.clone();
-                let list = variant
-                    .pointer_mut(list)
-                    .and_then(Value::as_array_mut)
-                    .unwrap();
-                let index = index.parse::<usize>().unwrap();
+            let list = variant
+                .pointer_mut(list)
+                .and_then(Value::as_array_mut)
+                .unwrap();
+            if matches!(change, Change::Repeat) {
                 list.insert(index + 1, list[index].clone());
-                variants.push(variant);
+            } else if index + 1 < list.len() {
+                list.swap(index, index + 1);
             }
-            Change::Remove => variants.push(without_statement(value, &place).0),
-            Change::Move => {
-                let (rest, statement) = without_statement(value, &place);
-                for block in 0..rest["blocks"].as_array().unwrap().len() {
-                    let statements = format!("/blocks/{block}/statements");
-                    let length = rest.pointer(&statements).unwrap().as_array().unwrap().len();
-                    for position in 0..=length {
-                        let mut variant = rest.clone();
-                        variant
-                            .pointer_mut(&statements)
-                            .and_then(Value::as_array_mut)
-                            .unwrap()
-                            .insert(position, statement.clone());
-                        variants.push(variant);
-                    }
+            variants.push(variant);
+        }
+        Change::Remove => {
+            let (list, index) = entry();
+            let mut variant = value.clone();
+            variant
+                .pointer_mut(list)
+                .and_then(Value::as_array_mut)
+                .unwrap()
+                .remove(index);
+            variants.push(variant);
+        }
+        Change::Move => {
+            let (rest, statement) = without_statement(value, place);
+            for block in 0..rest["blocks"].as_array().unwrap().len() {
+                let statements = format!("/blocks/{block}/statements");
+                let length = rest.pointer(&statements).unwrap().as_array().unwrap().len();
+                for position in 0..=length {
+                    let mut variant = rest.clone();
+                    variant
+                        .pointer_mut(&statements)
+                        .and_then(Value::as_array_mut)
+                        .unwrap()
+                        .insert(position, statement.clone());
+                    variants.push(variant);
                 }
             }
         }
@@ -113,41 +142,76 @@ fn variants(value: &Value, place: &str, change: Change) -> Vec<Value> {
     variants
 }
 
-fn check(case: &Case<'_>) {
+/// The valid program of an example.
+fn lowered(example: &str) -> Program {
     let path = format!(
-        "{}/../../examples/native/{}.doria",
-        env!("CARGO_MANIFEST_DIR"),
-        case.example
+        "{}/../../examples/native/{example}.doria",
+        env!("CARGO_MANIFEST_DIR")
     );
     let source = std::fs::read_to_string(path).unwrap();
     let program = doriac::lower_source_to_mir("rejected.doria", &source).unwrap();
     doriac::mir_validation::validate_program(&program).unwrap();
-    let mut answers = BTreeSet::new();
+    program
+}
+
+/// Whether `answer` contains `message`, where `{}` is any text.
+fn says(answer: &str, message: &str) -> bool {
+    let mut rest = answer;
+    message.split("{}").all(|part| match rest.find(part) {
+        Some(at) => {
+            rest = &rest[at + part.len()..];
+            true
+        }
+        None => false,
+    })
+}
+
+/// Gives `seen` the validator's answer to each variant until it returns true.
+fn answers(case: &Case<'_>, program: &Program, mut seen: impl FnMut(String) -> bool) -> bool {
     let mut answer = |mutant: Program| {
         let answer = doriac::mir_validation::validate_program(&mutant);
-        answers.insert(answer.map_or_else(|error| error.message, |()| "accepted".to_string()));
+        seen(answer.map_or_else(|error| error.message, |()| "accepted".to_string()))
     };
-    if let Some(name) = case.function {
-        for (index, function) in program.functions.iter().enumerate() {
+    let Some(name) = case.function else {
+        let tables = serde_json::to_value(program).unwrap();
+        return matching_places(&tables, case.place).iter().any(|place| {
+            variants(&tables, place, case.change)
+                .into_iter()
+                .filter_map(|variant| serde_json::from_value(variant).ok())
+                .any(&mut answer)
+        });
+    };
+    program
+        .functions
+        .iter()
+        .enumerate()
+        .any(|(index, function)| {
             if function.name != name {
-                continue;
+                return false;
             }
             let function = serde_json::to_value(function).unwrap();
-            for variant in variants(&function, case.place, case.change) {
-                let mut mutant = program.clone();
-                mutant.functions[index] = serde_json::from_value(variant).unwrap();
-                answer(mutant);
-            }
-        }
-    } else {
-        let tables = serde_json::to_value(&program).unwrap();
-        for variant in variants(&tables, case.place, case.change) {
-            answer(serde_json::from_value(variant).unwrap());
-        }
-    }
+            matching_places(&function, case.place).iter().any(|place| {
+                variants(&function, place, case.change)
+                    .into_iter()
+                    .filter_map(|variant| serde_json::from_value(variant).ok())
+                    .any(|function| {
+                        let mut mutant = program.clone();
+                        mutant.functions[index] = function;
+                        answer(mutant)
+                    })
+            })
+        })
+}
+
+fn check(case: &Case<'_>) {
+    let mut found = BTreeSet::new();
+    answers(case, &lowered(case.example), |answer| {
+        found.insert(answer);
+        false
+    });
     assert!(
-        answers.iter().any(|answer| answer.contains(case.message)),
-        "{} at {}: expected `{}`, found {answers:#?}",
+        found.iter().any(|answer| says(answer, case.message)),
+        "{} at {}: expected `{}`, found {found:#?}",
         case.example,
         case.place,
         case.message
@@ -249,7 +313,7 @@ fn a_function_declares_the_storage_it_returns() {
         Case {
             example: "main_stage35_interface_exact_self",
             function: Some("Factory::duplicate::<interface-entry#2>"),
-            place: "/blocks/*/statements/*/AssignLocal",
+            place: "/blocks/*/statements/*",
             change: Change::Remove,
             message: "does not prove exact dynamic class#",
         },
@@ -617,4 +681,70 @@ fn a_missing_part_is_rejected_before_a_proof_needs_it() {
             message: "has an invalid key-type shape",
         },
     ]);
+}
+
+/// One line of `mir_rejections.tsv`: example, function (`-` for the program's
+/// tables), place, change and message.
+fn table_case(line: &str) -> Case<'_> {
+    let [example, function, place, change, message] = line.split('\t').collect::<Vec<_>>()[..]
+    else {
+        panic!("a case has five columns: {line}");
+    };
+    Case {
+        example,
+        function: (function != "-").then_some(function),
+        place,
+        change: match change {
+            "remove" => Change::Remove,
+            "repeat" => Change::Repeat,
+            "swap" => Change::Swap,
+            "other-number" => Change::OtherNumber,
+            change => Change::Set(
+                change
+                    .strip_prefix("set ")
+                    .unwrap_or_else(|| panic!("unknown change `{change}`")),
+            ),
+        },
+        message,
+    }
+}
+
+/// Checks every fourth example of the table, starting at `part`.
+fn check_table(part: usize) {
+    let table = include_str!("fixtures/mir_rejections.tsv");
+    let mut examples = BTreeMap::<&str, Vec<Case<'_>>>::new();
+    for line in table.lines().filter(|line| !line.starts_with('#')) {
+        let case = table_case(line);
+        examples.entry(case.example).or_default().push(case);
+    }
+    let mut missing = Vec::new();
+    for (example, cases) in examples.iter().skip(part).step_by(4) {
+        let program = lowered(example);
+        for case in cases {
+            if !answers(case, &program, |answer| says(&answer, case.message)) {
+                missing.push(format!("{example} at {}: {}", case.place, case.message));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not rejected as expected: {missing:#?}");
+}
+
+#[test]
+fn the_first_part_of_the_table_is_rejected() {
+    check_table(0);
+}
+
+#[test]
+fn the_second_part_of_the_table_is_rejected() {
+    check_table(1);
+}
+
+#[test]
+fn the_third_part_of_the_table_is_rejected() {
+    check_table(2);
+}
+
+#[test]
+fn the_fourth_part_of_the_table_is_rejected() {
+    check_table(3);
 }
