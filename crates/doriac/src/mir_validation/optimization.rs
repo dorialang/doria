@@ -16,9 +16,11 @@ pub struct ParameterFacts {
 pub struct FunctionOptimizationFacts {
     pub parameters: Vec<ParameterFacts>,
     pub stack_classes: HashMap<mir::LocalId, ClassId>,
-    /// Temporaries that hold no reference to the string they name.
+    /// Locals that hold no reference to the string they name.
     pub borrowed_strings: HashSet<mir::LocalId>,
     pub constructed_closures: HashSet<mir::ClosureDescriptorId>,
+    /// Where each local can hold a value, and which start out empty.
+    pub local_values: mir::local_values::LocalValues,
     pub recursion: Recursion,
 }
 
@@ -129,6 +131,11 @@ pub(crate) fn optimization_facts_with_metrics(
             break;
         }
     }
+    let constructors: HashSet<mir::FunctionId> = program
+        .classes
+        .iter()
+        .filter_map(|class| class.constructor)
+        .collect();
     let functions = program
         .functions
         .iter()
@@ -270,16 +277,46 @@ pub(crate) fn optimization_facts_with_metrics(
                     })
                     .count();
             }
+            let uses = mir::local_values::Uses::of(function, &|callee, position| {
+                program.functions[callee.0]
+                    .parameter_modes
+                    .get(position)
+                    .copied()
+            });
+            let borrowed_strings = borrowed_strings::borrowed_strings(
+                function,
+                &uses.parameters(function),
+                constructors.contains(&function.id),
+            );
+            let local_values =
+                mir::local_values::LocalValues::of(function, &uses, &borrowed_strings, |ty| {
+                    points_into_strings(program, ty)
+                });
             FunctionOptimizationFacts {
                 parameters,
                 stack_classes,
-                borrowed_strings: borrowed_strings::borrowed_strings(function),
+                borrowed_strings,
                 constructed_closures,
+                local_values,
                 recursion,
             }
         })
         .collect();
     OptimizationFacts { functions }
+}
+
+/// Whether a value of type `ty` can hold an address inside a string without a
+/// claim on the string: a view, a closure over a borrowed local, or a pointer.
+fn points_into_strings(program: &mir::Program, ty: mir::Type) -> bool {
+    use crate::inline_value::InlineValueType;
+    matches!(
+        ty,
+        mir::Type::Scalar(mir::ScalarType::Inline(InlineValueType::Pointer))
+            | mir::Type::NullableScalar(mir::ScalarType::Inline(InlineValueType::Pointer))
+            | mir::Type::ForeignAggregate(_)
+            | mir::Type::NullableForeignAggregate(_)
+            | mir::Type::ClosureEnvironment(_)
+    ) || program.carries_retained_sources(ty)
 }
 
 /// Whether every path from the object's construction back to that same

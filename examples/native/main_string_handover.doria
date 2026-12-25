@@ -1,0 +1,145 @@
+class Label
+{
+    function __construct(string $text) {}
+}
+
+class Trimmed
+{
+    writable string $text = "";
+
+    function __construct(parameter string $raw)
+    {
+        let $ended = $raw . ".";
+        $this->text = $ended;
+    }
+}
+
+class Refused implements Error
+{
+    function __construct(string $message) {}
+}
+
+// The parameter keeps the caller's text until the function returns.
+function twice(string $text): string
+{
+    return $text . $text;
+}
+
+function same(string $text): string
+{
+    return $text;
+}
+
+// The local takes other texts while the caller still holds the first one.
+function padded(string $text, int $count): string
+{
+    let writable $longer = $text;
+    for (let writable $index = 0; $index < $count; $index++) {
+        $longer = $longer . "-";
+    }
+    return $longer;
+}
+
+// The caller's own text changes.
+function finish(writable string $text): void
+{
+    $text = $text . "+";
+}
+
+function either(string $first, ?string $second, bool $useFirst): string
+{
+    if ($useFirst) {
+        return $first;
+    }
+    return $second ?? "none";
+}
+
+// Every way out hands over a different text and leaves others behind.
+function describe(int $size): string
+{
+    let $small = "small {$size}";
+    if ($size < 10) {
+        return $small;
+    }
+    let $medium = "medium {$size}";
+    if ($size < 100) {
+        return $medium;
+    }
+    let writable $large = "large {$size}";
+    while ($large->byteLength < 12) {
+        $large = $large . "!";
+        if ($size > 1000) {
+            return $large;
+        }
+    }
+    return $large;
+}
+
+function maybe(int $size): ?string
+{
+    let writable $found = "found {$size}";
+    if ($size == 0) {
+        return null;
+    }
+    if ($size == 1) {
+        $found = same($found);
+    }
+    return $found;
+}
+
+function checked(string $text, bool $fails): string throws Refused
+{
+    let $kept = "kept {$text}";
+    if ($fails) {
+        throw new Refused("refused {$text}");
+    }
+    return $kept;
+}
+
+function attempt(string $text, bool $fails): string
+{
+    let writable $result = "start {$text}";
+    try {
+        $result = checked($result, $fails);
+    } catch (Refused $refused) {
+        $result = $refused->message;
+    }
+    return $result;
+}
+
+function collect(List<string> $names): List<string>
+{
+    writable List<string> $collected = [];
+    foreach ($names as string $name) {
+        let $line = padded($name, 2);
+        if ($line->byteLength > 5) {
+            continue;
+        }
+        $collected->add($line);
+        $collected->add($name);
+    }
+    return $collected;
+}
+
+function main(): void
+{
+    let writable $name = "name {1 + 1}";
+    let $held = twice($name);
+    $name = padded($name, 3);
+    finish($name);
+    echo "{$held} {$name} {same($name)}\n";
+    echo "{either($name, null, true)} {either($name, null, false)} {either($name, $held, false)}\n";
+    foreach ([1, 20, 300, 4000] as int $size) {
+        echo "{describe($size)}\n";
+    }
+    echo "{maybe(0) ?? "nothing"} {maybe(1) ?? "nothing"} {maybe(2) ?? "nothing"}\n";
+    echo "{attempt($name, false)} {attempt($name, true)}\n";
+    let $label = new Label($name);
+    let $trimmed = new Trimmed($name);
+    $name = "gone";
+    echo "{$label->text} {$trimmed->text} {$name}\n";
+    foreach (collect(["ab", "abcd", "abc"]) as string $line) {
+        echo "{$line} ";
+    }
+    echo "\n";
+}

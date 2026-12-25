@@ -1,0 +1,854 @@
+//! Which locals can hold a value of their own at each point of a function, and
+//! which must start out empty.
+//!
+//! A frame gives up what a local holds when another value replaces it and when
+//! the function ends. Most locals are temporaries that hold something for a few
+//! statements. Everywhere else they are empty, so there is nothing to give up,
+//! and a backend emits no release. A local that nothing reads before it gets a
+//! value needs no empty value at the start of the function either.
+//!
+//! Nothing can tell when a string is given up, so a string local gives up its
+//! value as soon as nothing reads it again. A long function then holds a few
+//! strings at a time where it would otherwise hold them all until it ends.
+//!
+//! An answer errs toward holding and toward starting empty: a local holds
+//! nothing only when no path from its last drop, or from the function's start,
+//! gives it a value.
+
+use super::local_access::{
+    statement_uses, terminator_uses, DescriptorUse, DescriptorValue, LocalAccess, ParameterModes,
+};
+use super::*;
+use crate::collections::HashSet;
+
+/// The facts of one function, and the point a backend has reached in it.
+#[derive(Debug, Clone, Default)]
+pub struct LocalValues {
+    /// By `LocalId`, whether assignments and results are the only things that
+    /// give the local a value. A parameter arrives with one, and a local that
+    /// a callee, a closure or the runtime can write may have one at any time.
+    tracked: Vec<bool>,
+    /// By `LocalId`, whether something may read the local before it has a
+    /// value.
+    starts_empty: Vec<bool>,
+    /// By `BlockId`, the strings to give up, each after how many of the
+    /// block's statements.
+    due: Vec<Vec<(usize, LocalId)>>,
+    /// What may be held where each block starts.
+    held: BlockSets,
+    now: Vec<u64>,
+    /// The block, the statements passed in it and the strings given up in it.
+    place: (usize, usize, usize),
+}
+
+/// What a function's body does with a parameter's own copy of its argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterUse {
+    Unused,
+    /// The parameter names the caller's argument until the function returns.
+    Read,
+    /// The body gives the parameter another value or gives its value away.
+    Changed,
+}
+
+impl LocalValues {
+    /// `borrowed` are the strings that only name what something else holds.
+    /// `holds_views` says whether a value of a type can point into a string
+    /// that it holds no claim on.
+    pub fn of(
+        function: &Function,
+        uses: &Uses,
+        borrowed: &HashSet<LocalId>,
+        holds_views: impl Fn(Type) -> bool,
+    ) -> Self {
+        let tracked = uses.tracked(function);
+        let releasable = Releasable::of(function, uses, &tracked, borrowed, holds_views);
+        let LastUses {
+            mut due,
+            meeting,
+            unneeded,
+        } = releasable.last_uses(function, uses);
+        let held = BlockSets::forward(
+            function,
+            |_| false,
+            |now, block, _| {
+                if meeting[block.id.0] {
+                    for (now, unneeded) in now.iter_mut().zip(unneeded.at(block.id)) {
+                        *now &= !unneeded;
+                    }
+                }
+                let mut due = due[block.id.0].iter().peekable();
+                give_up(now, 0, &mut due);
+                for (at, statement) in block.statements.iter().enumerate() {
+                    pass(now, statement);
+                    give_up(now, at + 1, &mut due);
+                }
+                for local in results(&block.terminator).into_iter().flatten() {
+                    set(now, local, true);
+                }
+            },
+        );
+        // A string that never got a value on the way there is not held.
+        for block in &function.blocks {
+            let mut now = held.at(block.id).to_vec();
+            let mut passed = 0;
+            due[block.id.0].retain(|(after, local)| {
+                for statement in &block.statements[passed..*after] {
+                    pass(&mut now, statement);
+                }
+                passed = *after;
+                let holds = has(&now, *local);
+                set(&mut now, *local, false);
+                holds
+            });
+            if meeting[block.id.0] {
+                let held = held.at(block.id).iter().zip(unneeded.at(block.id));
+                let given_up: Vec<u64> = held.map(|(held, unneeded)| held & unneeded).collect();
+                due[block.id.0].splice(0..0, members(&given_up).map(|local| (0, local)));
+            }
+        }
+        let mut values = Self {
+            tracked,
+            starts_empty: Vec::new(),
+            due,
+            now: vec![0; held.words],
+            held,
+            place: (0, 0, 0),
+        };
+        values.starts_empty = values.read_before_written(function, uses);
+        values
+    }
+
+    /// Moves to the start of `block`.
+    pub fn enter(&mut self, block: BlockId) {
+        self.now.copy_from_slice(self.held.at(block));
+        self.place = (block.0, 0, 0);
+    }
+
+    /// Moves past `statement`, the next one of the block.
+    pub fn pass(&mut self, statement: &Statement) {
+        if !self.now.is_empty() {
+            pass(&mut self.now, statement);
+        }
+        self.place.1 += 1;
+    }
+
+    /// The next string local to give up here, before anything else runs. It
+    /// is empty afterwards.
+    pub fn next_due(&mut self) -> Option<LocalId> {
+        let (block, passed, given_up) = self.place;
+        let (after, local) = *self.due.get(block)?.get(given_up)?;
+        if after != passed {
+            return None;
+        }
+        self.place.2 += 1;
+        set(&mut self.now, local, false);
+        Some(local)
+    }
+
+    /// Whether `local` may hold a value where the next statement starts. In a
+    /// function without facts every local may.
+    pub fn may_hold(&self, local: LocalId) -> bool {
+        !self.tracked.get(local.0).is_some_and(|tracked| *tracked) || has(&self.now, local)
+    }
+
+    /// Whether `local` needs the empty value of its type before the first
+    /// statement runs.
+    pub fn starts_empty(&self, local: LocalId) -> bool {
+        self.starts_empty.get(local.0).is_none_or(|starts| *starts)
+    }
+
+    /// The local whose string `returned` hands to the caller. The function
+    /// ends there, so the string changes hands with the claim the local has on
+    /// it: no claim is taken and none is given up.
+    pub fn handed_over(&self, returned: &Rvalue) -> Option<LocalId> {
+        let local = match returned {
+            Rvalue::String(value)
+            | Rvalue::NullableString(NullableStringExpression::String(value)) => match value {
+                StringExpression::Local(local)
+                | StringExpression::NullableLocalAssumeNonNull(local) => *local,
+                _ => return None,
+            },
+            Rvalue::NullableString(NullableStringExpression::Local(local)) => *local,
+            _ => return None,
+        };
+        self.tracked
+            .get(local.0)
+            .is_some_and(|tracked| *tracked)
+            .then_some(local)
+    }
+
+    /// Giving up a string reads the local, which `unwritten` ones have to
+    /// start empty for.
+    fn give_up_due(&mut self, unwritten: &[u64], early: &mut [bool]) {
+        while let Some(local) = self.next_due() {
+            early[local.0] |= has(unwritten, local);
+        }
+    }
+
+    fn read_before_written(&mut self, function: &Function, uses: &Uses) -> Vec<bool> {
+        // An owned value, and any string, is given up when it is replaced and
+        // when the function ends.
+        let given_up = |local: LocalId| {
+            let local = &function.locals[local.0];
+            local.owned || local.claims_string()
+        };
+        let parameter = |local: usize| function.params.iter().any(|given| given.0 == local);
+        // What may still be without a value where each block starts.
+        let unwritten = BlockSets::forward(
+            function,
+            |local| !parameter(local),
+            |now, block, target| {
+                for local in block.statements.iter().flat_map(assigned) {
+                    set(now, *local, false);
+                }
+                if let Some(local) = target.and_then(|target| result_at(&block.terminator, target))
+                {
+                    set(now, local, false);
+                }
+            },
+        );
+        let mut early = vec![false; function.locals.len()];
+        for block in &function.blocks {
+            let mut now = unwritten.at(block.id).to_vec();
+            self.enter(block.id);
+            self.give_up_due(&now, &mut early);
+            for (statement, uses) in block.statements.iter().zip(&uses.statements[block.id.0]) {
+                for local in uses.iter().map(|(local, _)| local) {
+                    early[local.0] |= has(&now, *local);
+                }
+                for local in assigned(statement) {
+                    // The assignment gives up what the local holds.
+                    early[local.0] |=
+                        has(&now, *local) && given_up(*local) && self.may_hold(*local);
+                    set(&mut now, *local, false);
+                }
+                self.pass(statement);
+                self.give_up_due(&now, &mut early);
+            }
+            for (local, _) in &uses.terminators[block.id.0] {
+                early[local.0] |= has(&now, *local);
+            }
+            if block.terminator.targets().is_empty() {
+                // The end of the function gives up what every local holds.
+                for local in (0..function.locals.len()).map(LocalId) {
+                    early[local.0] |= has(&now, local) && given_up(local) && self.may_hold(local);
+                }
+            } else {
+                for local in results(&block.terminator).into_iter().flatten() {
+                    early[local.0] |= has(&now, local) && given_up(local) && self.may_hold(local);
+                }
+            }
+        }
+        early
+    }
+}
+
+/// A set of locals for each block of a function: what may be true of them where
+/// the block starts, by any path that leads there.
+#[derive(Debug, Clone, Default)]
+struct BlockSets {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl BlockSets {
+    /// `start` says what is true where the function starts. `step` takes a set
+    /// through a block to one of its targets, or to all of them alike.
+    fn forward(
+        function: &Function,
+        start: impl Fn(usize) -> bool,
+        step: impl Fn(&mut [u64], &BasicBlock, Option<BlockId>),
+    ) -> Self {
+        let words = function.locals.len().div_ceil(64);
+        let mut sets = Self {
+            words,
+            bits: vec![0; words * function.blocks.len()],
+        };
+        let entry = &mut sets.bits[function.entry_block.0 * words..][..words];
+        for local in (0..function.locals.len()).filter(|local| start(*local)) {
+            set(entry, LocalId(local), true);
+        }
+        let mut reached = vec![false; function.blocks.len()];
+        let mut waiting = vec![false; function.blocks.len()];
+        let mut work = std::collections::VecDeque::from([function.entry_block]);
+        reached[function.entry_block.0] = true;
+        let mut now = vec![0; words];
+        while let Some(id) = work.pop_front() {
+            waiting[id.0] = false;
+            let block = &function.blocks[id.0];
+            let split = results(&block.terminator).iter().any(Option::is_some);
+            let targets = block.terminator.targets();
+            for (index, next) in targets.iter().enumerate() {
+                if index == 0 || split {
+                    now.copy_from_slice(sets.at(id));
+                    step(&mut now, block, Some(*next));
+                }
+                let mut grew = !std::mem::replace(&mut reached[next.0], true);
+                for (known, now) in sets.bits[next.0 * words..].iter_mut().zip(&now) {
+                    grew |= *now & !*known != 0;
+                    *known |= *now;
+                }
+                if grew && !std::mem::replace(&mut waiting[next.0], true) {
+                    work.push_back(*next);
+                }
+            }
+        }
+        // A backend also emits the blocks nothing reaches.
+        for (block, _) in reached.iter().enumerate().filter(|(_, reached)| !**reached) {
+            sets.bits[block * words..][..words].fill(u64::MAX);
+        }
+        sets
+    }
+
+    /// What may be true after each block starts, by any path that leads on
+    /// from it. `step` takes what is true where a block ends back to where it
+    /// starts, and `arrives` what is true at a target back to the block.
+    fn backward(
+        function: &Function,
+        step: impl Fn(&mut [u64], &BasicBlock),
+        arrives: impl Fn(&mut [u64], &BasicBlock, BlockId),
+    ) -> Self {
+        let words = function.locals.len().div_ceil(64);
+        let mut sets = Self {
+            words,
+            bits: vec![0; words * function.blocks.len()],
+        };
+        let mut sources = vec![Vec::new(); function.blocks.len()];
+        for block in &function.blocks {
+            for target in block.terminator.targets() {
+                sources[target.0].push(block.id);
+            }
+        }
+        let mut work: std::collections::VecDeque<BlockId> =
+            function.blocks.iter().rev().map(|block| block.id).collect();
+        let mut waiting = vec![true; function.blocks.len()];
+        let (mut now, mut arriving) = (vec![0; words], vec![0; words]);
+        while let Some(id) = work.pop_front() {
+            waiting[id.0] = false;
+            let block = &function.blocks[id.0];
+            now.fill(0);
+            for target in block.terminator.targets() {
+                arriving.copy_from_slice(sets.at(target));
+                arrives(&mut arriving, block, target);
+                for (now, arriving) in now.iter_mut().zip(&arriving) {
+                    *now |= arriving;
+                }
+            }
+            step(&mut now, block);
+            if now != sets.at(id) {
+                sets.bits[id.0 * words..][..words].copy_from_slice(&now);
+                for source in &sources[id.0] {
+                    if !std::mem::replace(&mut waiting[source.0], true) {
+                        work.push_back(*source);
+                    }
+                }
+            }
+        }
+        sets
+    }
+
+    fn at(&self, block: BlockId) -> &[u64] {
+        &self.bits[block.0 * self.words..][..self.words]
+    }
+}
+
+/// The string locals that can give up their value once nothing reads it again.
+struct Releasable {
+    /// By `LocalId`.
+    strings: Vec<bool>,
+    /// By `LocalId`, the string local that holds what a borrowed string names.
+    holder: Vec<Option<LocalId>>,
+}
+
+impl Releasable {
+    fn of(
+        function: &Function,
+        uses: &Uses,
+        tracked: &[bool],
+        borrowed: &HashSet<LocalId>,
+        holds_views: impl Fn(Type) -> bool,
+    ) -> Self {
+        let mut strings: Vec<bool> = function
+            .locals
+            .iter()
+            .zip(tracked)
+            .map(|(local, tracked)| {
+                *tracked && local.claims_string() && !borrowed.contains(&local.id)
+            })
+            .collect();
+        let mut holder = vec![None; function.locals.len()];
+        for block in &function.blocks {
+            for statement in &block.statements {
+                if let Statement::AssignLocal { target, value } = statement {
+                    if borrowed.contains(target) {
+                        holder[target.0] = named_local(value);
+                    }
+                }
+            }
+        }
+        let views: Vec<bool> = function
+            .locals
+            .iter()
+            .map(|local| holds_views(local.ty))
+            .collect();
+        let mut releasable = Self {
+            strings: Vec::new(),
+            holder,
+        };
+        // Whatever can hold a view may have taken one of any string beside it.
+        let mut keep = |region: bool, uses: &[(LocalId, LocalAccess)], written: Vec<LocalId>| {
+            if region
+                || uses.iter().any(|(local, _)| views[local.0])
+                || written.iter().any(|local| views[local.0])
+            {
+                for (local, _) in uses {
+                    strings[releasable.held_by(*local).0] = false;
+                }
+            }
+        };
+        for block in &function.blocks {
+            let regions = &uses.regions[block.id.0];
+            let statements = block.statements.iter().zip(&uses.statements[block.id.0]);
+            for ((statement, uses), region) in statements.zip(regions) {
+                keep(*region, uses, assigned(statement).to_vec());
+            }
+            keep(
+                regions[block.statements.len()],
+                &uses.terminators[block.id.0],
+                results(&block.terminator).into_iter().flatten().collect(),
+            );
+        }
+        releasable.strings = strings;
+        releasable
+    }
+
+    /// The local whose value a use of `local` needs.
+    fn held_by(&self, mut local: LocalId) -> LocalId {
+        while let Some(holder) = self.holder[local.0] {
+            local = holder;
+        }
+        local
+    }
+
+    /// By `BlockId`, the strings that nothing reads again, each after how many
+    /// of the block's statements.
+    ///
+    /// A string that only some of the ways out of a block still need stays
+    /// where the others go, until they meet again outside a loop or the
+    /// function ends. Every way would otherwise need code to give it up.
+    fn last_uses(&self, function: &Function, uses: &Uses) -> LastUses {
+        let mut due = vec![Vec::new(); function.blocks.len()];
+        if !self.strings.contains(&true) {
+            return LastUses {
+                due,
+                meeting: vec![false; function.blocks.len()],
+                unneeded: BlockSets::default(),
+            };
+        }
+        let read = |now: &mut [u64], uses: &[(LocalId, LocalAccess)]| {
+            for (local, _) in uses {
+                set(now, self.held_by(*local), true);
+            }
+        };
+        let arrives = |now: &mut [u64], block: &BasicBlock, target: BlockId| {
+            if let Some(result) = result_at(&block.terminator, target) {
+                set(now, result, false);
+            }
+        };
+        let needed = BlockSets::backward(
+            function,
+            |now, block| {
+                read(now, &uses.terminators[block.id.0]);
+                let statements = block.statements.iter().zip(&uses.statements[block.id.0]);
+                for (statement, uses) in statements.rev() {
+                    for local in assigned(statement) {
+                        set(now, *local, false);
+                    }
+                    read(now, uses);
+                }
+            },
+            arrives,
+        );
+        let repeated = repeated_blocks(function);
+        let mut sources = vec![Vec::new(); function.blocks.len()];
+        for block in &function.blocks {
+            for target in block.terminator.targets() {
+                // One source or several is all that matters.
+                if sources[target.0].len() < 2 && !sources[target.0].contains(&block.id) {
+                    sources[target.0].push(block.id);
+                }
+            }
+        }
+        let mut now = vec![0; needed.words];
+        let mut arriving = vec![0; needed.words];
+        for block in &function.blocks {
+            let due = &mut due[block.id.0];
+            now.fill(0);
+            for target in block.terminator.targets() {
+                arriving.copy_from_slice(needed.at(target));
+                arrives(&mut arriving, block, target);
+                for (now, arriving) in now.iter_mut().zip(&arriving) {
+                    *now |= arriving;
+                }
+            }
+            read(&mut now, &uses.terminators[block.id.0]);
+            let statements = block.statements.iter().zip(&uses.statements[block.id.0]);
+            for (at, (statement, uses)) in statements.enumerate().rev() {
+                let used = uses.iter().map(|(local, _)| self.held_by(*local));
+                let mut last: Vec<LocalId> = used
+                    .chain(assigned(statement).iter().copied())
+                    .filter(|local| self.strings[local.0] && !has(&now, *local))
+                    .collect();
+                last.sort_by_key(|local| local.0);
+                last.dedup();
+                due.extend(last.into_iter().rev().map(|local| (at + 1, local)));
+                for local in assigned(statement) {
+                    set(&mut now, *local, false);
+                }
+                read(&mut now, uses);
+            }
+            if let [source] = sources[block.id.0].as_slice() {
+                let terminator = &function.blocks[source.0].terminator;
+                let mut last: Vec<LocalId> = uses.terminators[source.0]
+                    .iter()
+                    .map(|(local, _)| self.held_by(*local))
+                    .chain(result_at(terminator, block.id))
+                    .filter(|local| self.strings[local.0] && !has(&now, *local))
+                    .collect();
+                last.sort_by_key(|local| local.0);
+                last.dedup();
+                due.extend(last.into_iter().rev().map(|local| (0, local)));
+            }
+            due.reverse();
+        }
+        let mut strings = vec![0; needed.words];
+        for (local, _) in self
+            .strings
+            .iter()
+            .enumerate()
+            .filter(|(_, string)| **string)
+        {
+            set(&mut strings, LocalId(local), true);
+        }
+        let mut unneeded = needed;
+        for (needed, strings) in unneeded.bits.iter_mut().zip(strings.iter().cycle()) {
+            *needed = strings & !*needed;
+        }
+        LastUses {
+            due,
+            meeting: sources
+                .iter()
+                .zip(&repeated)
+                .map(|(sources, repeated)| sources.len() > 1 && !repeated)
+                .collect(),
+            unneeded,
+        }
+    }
+}
+
+/// Where string locals are read for the last time.
+struct LastUses {
+    /// By `BlockId`, the strings to give up if they are held, each after how
+    /// many of the block's statements.
+    due: Vec<Vec<(usize, LocalId)>>,
+    /// By `BlockId`, whether ways that parted meet there for good.
+    meeting: Vec<bool>,
+    /// The strings nothing reads from the start of each block on.
+    unneeded: BlockSets,
+}
+
+/// The string local whose value `value` is.
+fn named_local(value: &Rvalue) -> Option<LocalId> {
+    match value {
+        Rvalue::String(
+            StringExpression::Local(local) | StringExpression::NullableLocalAssumeNonNull(local),
+        ) => Some(*local),
+        _ => None,
+    }
+}
+
+/// By `BlockId`, whether the block may run more than once: it lies on a way
+/// back to a block that led to it.
+fn repeated_blocks(function: &Function) -> Vec<bool> {
+    let count = function.blocks.len();
+    // The blocks that jump back to each block.
+    let mut returns = vec![Vec::new(); count];
+    let mut sources = vec![Vec::new(); count];
+    let (mut seen, mut open) = (vec![false; count], vec![false; count]);
+    let mut path = vec![(
+        function.entry_block,
+        function.blocks[function.entry_block.0].terminator.targets(),
+        0,
+    )];
+    seen[function.entry_block.0] = true;
+    open[function.entry_block.0] = true;
+    while let Some((block, targets, next)) = path.last_mut() {
+        let Some(target) = targets.get(*next).copied() else {
+            open[block.0] = false;
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        sources[target.0].push(*block);
+        if open[target.0] {
+            returns[target.0].push(*block);
+        }
+        if !std::mem::replace(&mut seen[target.0], true) {
+            open[target.0] = true;
+            path.push((target, function.blocks[target.0].terminator.targets(), 0));
+        }
+    }
+    let mut repeated = vec![false; count];
+    let mut reached = vec![usize::MAX; count];
+    for (header, returns) in returns.into_iter().enumerate() {
+        if returns.is_empty() {
+            continue;
+        }
+        repeated[header] = true;
+        reached[header] = header;
+        let mut waiting = returns;
+        while let Some(block) = waiting.pop() {
+            if std::mem::replace(&mut reached[block.0], header) != header {
+                repeated[block.0] = true;
+                waiting.extend(&sources[block.0]);
+            }
+        }
+    }
+    repeated
+}
+
+/// Takes the strings due after `passed` statements out of what is held.
+fn give_up(
+    held: &mut [u64],
+    passed: usize,
+    due: &mut std::iter::Peekable<std::slice::Iter<'_, (usize, LocalId)>>,
+) {
+    while let Some((_, local)) = due.next_if(|(after, _)| *after == passed) {
+        set(held, *local, false);
+    }
+}
+
+fn has(set: &[u64], local: LocalId) -> bool {
+    set[local.0 / 64] & (1 << (local.0 % 64)) != 0
+}
+
+fn members(set: &[u64]) -> impl Iterator<Item = LocalId> + '_ {
+    set.iter().enumerate().flat_map(|(word, bits)| {
+        std::iter::successors(Some(*bits), |bits| Some(bits & (bits.wrapping_sub(1))))
+            .take_while(|bits| *bits != 0)
+            .map(move |bits| LocalId(word * 64 + bits.trailing_zeros() as usize))
+    })
+}
+
+fn set(set: &mut [u64], local: LocalId, member: bool) {
+    let bit = 1 << (local.0 % 64);
+    if member {
+        set[local.0 / 64] |= bit;
+    } else {
+        set[local.0 / 64] &= !bit;
+    }
+}
+
+/// Takes the set of locals that hold a value past `statement`.
+fn pass(held: &mut [u64], statement: &Statement) {
+    for local in assigned(statement) {
+        set(held, *local, true);
+    }
+    if let Some(local) = dropped(statement) {
+        set(held, local, false);
+    }
+}
+
+/// Every access to a local except the one that assigns it, by block and
+/// statement.
+pub struct Uses {
+    statements: Vec<Vec<Vec<(LocalId, LocalAccess)>>>,
+    terminators: Vec<Vec<(LocalId, LocalAccess)>>,
+    /// By block and statement, with the terminator last, whether a region is
+    /// formed there.
+    regions: Vec<Vec<bool>>,
+}
+
+impl Uses {
+    pub fn of(function: &Function, modes: ParameterModes<'_>) -> Self {
+        let mut uses = Self {
+            statements: Vec::with_capacity(function.blocks.len()),
+            terminators: Vec::with_capacity(function.blocks.len()),
+            regions: Vec::with_capacity(function.blocks.len()),
+        };
+        let is_region = |used: DescriptorUse<'_>| {
+            matches!(
+                used,
+                DescriptorUse::Value(
+                    DescriptorValue::Region(_) | DescriptorValue::NullableRegion(_),
+                    _
+                )
+            )
+        };
+        for block in &function.blocks {
+            let mut regions = vec![false; block.statements.len() + 1];
+            uses.statements.push(
+                block
+                    .statements
+                    .iter()
+                    .zip(&mut regions)
+                    .map(|(statement, region)| {
+                        let mut found = Vec::new();
+                        let mut find = |local, access| found.push((local, access));
+                        statement_uses(statement, modes, &mut find, &mut |used| {
+                            *region |= is_region(used);
+                        });
+                        leave_out(&mut found, assigned(statement).iter().copied());
+                        found
+                    })
+                    .collect(),
+            );
+            let mut found = Vec::new();
+            let mut find = |local, access| found.push((local, access));
+            terminator_uses(&block.terminator, modes, &mut find, &mut |used| {
+                regions[block.statements.len()] |= is_region(used);
+            });
+            uses.regions.push(regions);
+            leave_out(&mut found, results(&block.terminator).into_iter().flatten());
+            uses.terminators.push(found);
+        }
+        uses
+    }
+
+    fn tracked(&self, function: &Function) -> Vec<bool> {
+        let mut tracked = vec![true; function.locals.len()];
+        let captures = function
+            .closure
+            .iter()
+            .flat_map(|closure| closure.capture_locals.iter().map(|(_, local)| *local));
+        for local in function.params.iter().copied().chain(captures) {
+            tracked[local.0] = false;
+        }
+        let uses = self.statements.iter().flatten().chain(&self.terminators);
+        for (local, access) in uses.flatten() {
+            tracked[local.0] &= *access != LocalAccess::Write;
+        }
+        tracked
+    }
+
+    /// What the body does with each parameter.
+    pub fn parameters(&self, function: &Function) -> Vec<ParameterUse> {
+        let mut parameters = vec![ParameterUse::Unused; function.locals.len()];
+        let uses = self.statements.iter().flatten().chain(&self.terminators);
+        for (local, access) in uses.flatten() {
+            let found = &mut parameters[local.0];
+            *found = match (*found, access) {
+                (ParameterUse::Unused | ParameterUse::Read, LocalAccess::Read) => {
+                    ParameterUse::Read
+                }
+                _ => ParameterUse::Changed,
+            };
+        }
+        for block in &function.blocks {
+            let results = results(&block.terminator).into_iter().flatten();
+            let written = block.statements.iter().flat_map(assigned).copied();
+            for local in written.chain(results) {
+                parameters[local.0] = ParameterUse::Changed;
+            }
+        }
+        function
+            .params
+            .iter()
+            .map(|local| parameters[local.0])
+            .collect()
+    }
+}
+
+/// Removes the write that gives each local in `assigned` its value.
+fn leave_out(accesses: &mut Vec<(LocalId, LocalAccess)>, assigned: impl Iterator<Item = LocalId>) {
+    for local in assigned {
+        if let Some(at) = accesses
+            .iter()
+            .rposition(|access| *access == (local, LocalAccess::Write))
+        {
+            accesses.swap_remove(at);
+        }
+    }
+}
+
+/// The locals a statement gives a whole new value.
+fn assigned(statement: &Statement) -> &[LocalId] {
+    match statement {
+        Statement::AssignLocal { target, .. } => std::slice::from_ref(target),
+        Statement::AssignLocalGroup { targets, .. } => targets,
+        _ => &[],
+    }
+}
+
+/// The local that receives `terminator`'s result or error where it continues
+/// at `target`.
+fn result_at(terminator: &Terminator, target: BlockId) -> Option<LocalId> {
+    let [result, error] = results(terminator);
+    match terminator {
+        Terminator::CheckedCall {
+            success, failure, ..
+        }
+        | Terminator::CheckedIndirectCall {
+            success, failure, ..
+        }
+        | Terminator::CheckedConstruct {
+            success, failure, ..
+        }
+        | Terminator::CheckedIo {
+            success, failure, ..
+        }
+        | Terminator::CheckedDeadlineFromNow {
+            success, failure, ..
+        }
+        | Terminator::CheckedCancellationRequest {
+            success, failure, ..
+        } => match (target == *success, target == *failure) {
+            (true, false) => result,
+            (false, true) => error,
+            _ => None,
+        },
+        _ => result,
+    }
+}
+
+/// The local a statement drops, which it leaves empty.
+fn dropped(statement: &Statement) -> Option<LocalId> {
+    match statement {
+        Statement::DropClass { local, .. }
+        | Statement::DropSharedReference { local, .. }
+        | Statement::DropWeakReference { local, .. }
+        | Statement::DropWritableSharedReference { local, .. }
+        | Statement::DropWritableWeakReference { local, .. }
+        | Statement::DropSharedReferenceAccess { local, .. }
+        | Statement::DropString { local }
+        | Statement::DropMixed { local }
+        | Statement::DropError { local }
+        | Statement::DropCollection { local, .. }
+        | Statement::DropPayloadEnum { local, .. }
+        | Statement::DropInlineValue { local, .. }
+        | Statement::DropFunction { local, .. } => Some(*local),
+        _ => None,
+    }
+}
+
+/// The locals that receive a terminator's result and its error.
+fn results(terminator: &Terminator) -> [Option<LocalId>; 2] {
+    match terminator {
+        Terminator::CheckedCall { result, error, .. }
+        | Terminator::CheckedIndirectCall { result, error, .. }
+        | Terminator::CheckedIo { result, error, .. }
+        | Terminator::CheckedDeadlineFromNow { result, error, .. }
+        | Terminator::CheckedCancellationRequest { result, error, .. } => [*result, Some(*error)],
+        Terminator::CheckedConstruct { result, error, .. } => [Some(*result), Some(*error)],
+        Terminator::IndirectCall { result, .. } => [*result, None],
+        Terminator::Return(_)
+        | Terminator::ReturnVoid
+        | Terminator::Panic { .. }
+        | Terminator::Unreachable
+        | Terminator::Jump(_)
+        | Terminator::Branch { .. }
+        | Terminator::ErrorSwitch { .. }
+        | Terminator::PropagateError { .. } => [None, None],
+    }
+}

@@ -66,14 +66,14 @@ pub(crate) fn generate_validated_executable(
     linking: &NativeLinking,
 ) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
-    let object_bytes = match profile {
-        NativeProfile::Fast => codegen_cranelift::lower_validated_mir_to_object(program)?,
-        NativeProfile::Release => lower_release_object(program)?,
+    let objects = match profile {
+        NativeProfile::Fast => vec![codegen_cranelift::lower_validated_mir_to_object(program)?],
+        NativeProfile::Release => lower_release_objects(program, None)?,
     };
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
     let runtime = runtime_artifact::locate(profile, hosting)?;
     let runtime_path = runtime.path;
-    let (bytes, _, _) = link_object_with_metadata(&object_bytes, &runtime_path, hosting, &plan)?;
+    let (bytes, _, _) = link_objects_with_metadata(&objects, &runtime_path, hosting, &plan)?;
     Ok(LinkedExecutable {
         bytes,
         runtime_files: plan.runtime_files,
@@ -100,24 +100,30 @@ pub(crate) fn generate_executable_with_performance(
 
     let started = Instant::now();
     let mut optimization = crate::mir_validation::OptimizationMetrics::default();
-    let object_bytes = match profile {
-        NativeProfile::Fast => codegen_cranelift::lower_validated_mir_to_object_with_metrics(
-            program,
-            Some(&mut optimization),
-        )?,
-        NativeProfile::Release => lower_validated_release_object(program, &mut optimization)?,
+    let objects = match profile {
+        NativeProfile::Fast => vec![
+            codegen_cranelift::lower_validated_mir_to_object_with_metrics(
+                program,
+                Some(&mut optimization),
+            )?,
+        ],
+        NativeProfile::Release => lower_release_objects(program, Some(&mut optimization))?,
     };
     let code_generation = started.elapsed();
     // Reuse Cranelift's cross-platform object parser; never guess file offsets
     // or equate a linked runtime's size with generated Doria machine code.
     use cranelift_object::object::{Object, ObjectSection, SectionKind};
-    let object = cranelift_object::object::File::parse(object_bytes.as_slice())
-        .map_err(|error| BackendError::new(format!("cannot measure generated object: {error}")))?;
-    let native_code_bytes = object
-        .sections()
-        .filter(|section| section.kind() == SectionKind::Text)
-        .map(|section| section.size())
-        .sum();
+    let mut native_code_bytes = 0;
+    for object in &objects {
+        let object = cranelift_object::object::File::parse(object.as_slice()).map_err(|error| {
+            BackendError::new(format!("cannot measure generated object: {error}"))
+        })?;
+        native_code_bytes += object
+            .sections()
+            .filter(|section| section.kind() == SectionKind::Text)
+            .map(|section| section.size())
+            .sum::<u64>();
+    }
 
     let started = Instant::now();
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
@@ -127,7 +133,7 @@ pub(crate) fn generate_executable_with_performance(
 
     let started = Instant::now();
     let (bytes, linker, link_command) =
-        link_object_with_metadata(&object_bytes, &runtime_path, hosting, &plan)?;
+        link_objects_with_metadata(&objects, &runtime_path, hosting, &plan)?;
     let linking = started.elapsed();
     Ok((
         LinkedExecutable {
@@ -143,7 +149,7 @@ pub(crate) fn generate_executable_with_performance(
             linker,
             link_command,
             linking,
-            object_bytes: object_bytes.len(),
+            object_bytes: objects.iter().map(Vec::len).sum(),
             native_code_bytes,
             optimization,
         },
@@ -151,49 +157,41 @@ pub(crate) fn generate_executable_with_performance(
 }
 
 #[cfg(feature = "llvm-backend")]
-fn lower_release_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
-    crate::codegen_llvm::lower_validated_mir_to_object(program)
-}
-
-#[cfg(feature = "llvm-backend")]
-fn lower_validated_release_object(
+fn lower_release_objects(
     program: &mir::Program,
-    metrics: &mut crate::mir_validation::OptimizationMetrics,
-) -> Result<Vec<u8>, BackendError> {
-    crate::codegen_llvm::lower_validated_mir_to_object_with_metrics(program, Some(metrics))
+    metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
+) -> Result<Vec<Vec<u8>>, BackendError> {
+    crate::codegen_llvm::lower_validated_mir_to_objects(program, metrics)
 }
 
 #[cfg(not(feature = "llvm-backend"))]
-fn lower_validated_release_object(
+fn lower_release_objects(
     _program: &mir::Program,
-    _metrics: &mut crate::mir_validation::OptimizationMetrics,
-) -> Result<Vec<u8>, BackendError> {
+    _metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
+) -> Result<Vec<Vec<u8>>, BackendError> {
     Err(BackendError::new(
         "LLVM release support is not available in this doriac build\nhelp: rebuild doriac with the llvm-backend feature",
     ))
 }
 
-#[cfg(not(feature = "llvm-backend"))]
-fn lower_release_object(_program: &mir::Program) -> Result<Vec<u8>, BackendError> {
-    Err(BackendError::new(
-        "LLVM release support is not available in this doriac build\nhelp: rebuild doriac with the llvm-backend feature",
-    ))
-}
-
-fn link_object_with_metadata(
-    object_bytes: &[u8],
+fn link_objects_with_metadata(
+    objects: &[Vec<u8>],
     runtime_path: &Path,
     hosting: runtime_artifact::RuntimeHosting,
     plan: &LinkPlan,
 ) -> Result<(Vec<u8>, String, Vec<String>), BackendError> {
     let folder = LinkFolder::create()?;
-    let object_path = folder.file("program", object_extension());
     let executable_path = folder.file("program", executable_extension());
 
-    fs::write(&object_path, object_bytes)
-        .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+    let mut object_paths = Vec::with_capacity(objects.len());
+    for (index, object) in objects.iter().enumerate() {
+        let path = folder.file(&format!("program{index}"), object_extension());
+        fs::write(&path, object)
+            .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+        object_paths.push(path);
+    }
     let (linker, arguments) =
-        invoke_linker(&object_path, runtime_path, &executable_path, hosting, plan)?;
+        invoke_linker(&object_paths, runtime_path, &executable_path, hosting, plan)?;
     let executable_bytes = fs::read(&executable_path)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
     let mut command = Vec::with_capacity(arguments.len() + 1);
@@ -203,7 +201,7 @@ fn link_object_with_metadata(
 }
 
 fn invoke_linker(
-    object_path: &Path,
+    objects: &[PathBuf],
     runtime_path: &Path,
     executable_path: &Path,
     hosting: runtime_artifact::RuntimeHosting,
@@ -215,7 +213,7 @@ fn invoke_linker(
     let msvc_host = cfg!(all(windows, target_env = "msvc"));
     if !cc_is_set && plan.items.is_empty() {
         if let Some(toolchain) = ElfToolchain::find() {
-            let arguments = toolchain.arguments(object_path, runtime_path, executable_path);
+            let arguments = toolchain.arguments(objects, runtime_path, executable_path);
             return run_linker(toolchain.linker, arguments, cc_is_set, msvc_host);
         }
     }
@@ -226,7 +224,7 @@ fn invoke_linker(
         cfg!(windows),
         msvc_host,
         LinkInputs {
-            object: object_path,
+            objects,
             runtime: runtime_path,
             executable: executable_path,
             hosting,
@@ -277,7 +275,7 @@ impl ElfToolchain {
         Some(Self { linker, libraries })
     }
 
-    fn arguments(&self, object: &Path, runtime: &Path, executable: &Path) -> Vec<OsString> {
+    fn arguments(&self, objects: &[PathBuf], runtime: &Path, executable: &Path) -> Vec<OsString> {
         let [entry, before, after] = ELF_STARTUP.map(|file| self.libraries.join(file));
         let mut search = OsString::from("-L");
         search.push(&self.libraries);
@@ -298,7 +296,8 @@ impl ElfToolchain {
         .map(OsString::from)
         .to_vec();
         arguments.extend([executable.into(), entry.into(), before.into()]);
-        arguments.extend([object.into(), runtime.into(), search]);
+        arguments.extend(objects.iter().map(OsString::from));
+        arguments.extend([runtime.into(), search]);
         arguments.extend(["-lc".into(), "-lm".into(), after.into()]);
         arguments
     }
@@ -621,7 +620,7 @@ fn default_linker(msvc_host: bool) -> &'static str {
 /// inputs, and the output.
 #[derive(Debug, Clone, Copy)]
 struct LinkInputs<'a> {
-    object: &'a Path,
+    objects: &'a [PathBuf],
     runtime: &'a Path,
     executable: &'a Path,
     hosting: runtime_artifact::RuntimeHosting,
@@ -650,7 +649,7 @@ fn linker_arguments(
     inputs: LinkInputs<'_>,
 ) -> Vec<OsString> {
     let LinkInputs {
-        object: object_path,
+        objects,
         runtime: runtime_path,
         executable: executable_path,
         hosting,
@@ -660,6 +659,11 @@ fn linker_arguments(
         WindowsSubsystem::Console => "/SUBSYSTEM:CONSOLE",
         WindowsSubsystem::Gui => "/SUBSYSTEM:WINDOWS",
     };
+    let program = objects
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([runtime_path])
+        .map(OsString::from);
     let msvc_driver =
         windows && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(linker));
     if msvc_driver && hosting == runtime_artifact::RuntimeHosting::CrtHosted {
@@ -670,15 +674,14 @@ fn linker_arguments(
         // `libcmt.lib` names), so clean machines need no redistributable,
         // and the startup code and vcruntime statically. The runtime archive
         // is the CRT-hosted one, which defines none of the CRT's symbols.
-        let mut arguments = vec![
-            OsString::from("/nologo"),
-            object_path.as_os_str().to_os_string(),
-            runtime_path.as_os_str().to_os_string(),
+        let mut arguments = vec![OsString::from("/nologo")];
+        arguments.extend(program);
+        arguments.extend([
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
             OsString::from(MSVC_REPRODUCIBLE),
             OsString::from(subsystem),
-        ];
+        ]);
         // The GUI subsystem's default entry is `WinMainCRTStartup`, which
         // calls `WinMain`; Doria's entry is `main` on either subsystem.
         if foreign.windows_subsystem == WindowsSubsystem::Gui {
@@ -707,10 +710,9 @@ fn linker_arguments(
         // behavior to preserve the Doria process status.
         // doria-rt owns the small MSVC support surface used by generated code,
         // including LLVM's x86-64 stack-probe helper, so no C runtime is linked.
-        return vec![
-            OsString::from("/nologo"),
-            object_path.as_os_str().to_os_string(),
-            runtime_path.as_os_str().to_os_string(),
+        let mut arguments = vec![OsString::from("/nologo")];
+        arguments.extend(program);
+        arguments.extend([
             OsString::from(format!("/Fe:{}", executable_path.display())),
             OsString::from("/link"),
             OsString::from(MSVC_REPRODUCIBLE),
@@ -723,15 +725,12 @@ fn linker_arguments(
             // here; shell32 is not in the default library set.
             OsString::from("shell32.lib"),
             OsString::from("bcrypt.lib"),
-        ];
+        ]);
+        return arguments;
     }
 
-    let mut arguments = vec![
-        object_path.as_os_str().to_os_string(),
-        runtime_path.as_os_str().to_os_string(),
-        OsString::from("-o"),
-        executable_path.as_os_str().to_os_string(),
-    ];
+    let mut arguments = program.collect::<Vec<_>>();
+    arguments.extend([OsString::from("-o"), OsString::from(executable_path)]);
     arguments.extend(foreign.driver_arguments(crate::c_layout::CTarget::host()));
     if windows {
         arguments.push(OsString::from("-lshell32"));
@@ -941,7 +940,7 @@ mod tests {
             libraries: PathBuf::from("/usr/lib64"),
         };
         let arguments = toolchain.arguments(
-            Path::new("main.o"),
+            &[PathBuf::from("main.o")],
             Path::new("libdoria_rt.a"),
             Path::new("main"),
         );
@@ -968,6 +967,49 @@ mod tests {
     }
 
     #[test]
+    fn every_object_of_a_program_is_linked_before_the_runtime() {
+        let objects = [PathBuf::from("program0.o"), PathBuf::from("program1.o")];
+        let (runtime, executable) = (Path::new("doria_rt.lib"), Path::new("main"));
+        let direct = ElfToolchain {
+            linker: "/usr/bin/ld.lld".to_string(),
+            libraries: PathBuf::from("/usr/lib64"),
+        }
+        .arguments(&objects, runtime, executable);
+        let driver = |name, clang_cl, windows| {
+            linker_arguments(
+                name,
+                clang_cl,
+                windows,
+                windows,
+                LinkInputs {
+                    objects: &objects,
+                    runtime,
+                    executable,
+                    hosting: runtime_artifact::RuntimeHosting::CrtHosted,
+                    foreign: &LinkPlan::default(),
+                },
+            )
+        };
+        for arguments in [
+            direct,
+            driver("cc", false, false),
+            driver("cl.exe", false, true),
+            driver("clang-cl.exe", true, true),
+        ] {
+            let inputs: Vec<&str> = arguments
+                .iter()
+                .map(|argument| argument.to_str().unwrap())
+                .filter(|argument| argument.starts_with("program") || *argument == "doria_rt.lib")
+                .collect();
+            assert_eq!(
+                inputs,
+                ["program0.o", "program1.o", "doria_rt.lib"],
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
     fn windows_default_uses_msvc_compiler_driver_arguments() {
         let args = linker_arguments(
             "cl.exe",
@@ -975,7 +1017,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1009,7 +1051,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::CrtHosted,
@@ -1057,7 +1099,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::CrtHosted,
@@ -1098,7 +1140,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1132,7 +1174,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1162,7 +1204,7 @@ mod tests {
             true,
             false,
             LinkInputs {
-                object: Path::new("main.obj"),
+                objects: &[PathBuf::from("main.obj")],
                 runtime: Path::new("libdoria_rt.a"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,

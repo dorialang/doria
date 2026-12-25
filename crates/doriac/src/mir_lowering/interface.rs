@@ -350,19 +350,42 @@ pub(super) fn register_methods(
     classes: &ClassIds,
     registry: &mut NativeTypeRegistry,
 ) -> DiagnosticResult<()> {
+    let called: HashSet<&str> = semantic
+        .call_targets
+        .values()
+        .filter_map(|target| match target {
+            CallableTarget::InterfaceMethod { interface, .. } => Some(interface.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let iterates = semantic.foreach_loops.values().any(|plan| {
+        plan.iterable_family == crate::semantics::ForeachIterableFamily::PublicIterable
+    });
+    let iterated = |fact: &crate::semantics::contracts::InterfaceSpecializationFacts| {
+        fact.requirements
+            .iter()
+            .flat_map(|requirement| &requirement.origins)
+            .any(|origin| {
+                crate::compiler_known_contracts::IterationOperation::from_requirement(
+                    origin.declaration,
+                )
+                .is_some()
+            })
+    };
     for fact in &semantic.contracts.interface_specializations {
         let Some(interface) = registry.interface_ids.get(&fact.specialization).copied() else {
             continue;
         };
         // Compiler-known declarations exist in every analysis graph. Only a
-        // reachable call or a concrete implementation needs executable entries.
+        // use or a concrete implementation needs executable entries. A use
+        // needs them even when nothing implements the interface: its receiver
+        // can be null, or come from a program that uses this library.
         if semantic.contracts.interfaces.iter().any(|declaration| {
             declaration.name == fact.specialization.name
                 && declaration.declaration.source == crate::compiler_known_contracts::SOURCE_ID
         }) && semantic.display_conversion_sites.is_empty()
-            && !calls
-                .iter()
-                .any(|call| call.interface == fact.specialization)
+            && !called.contains(fact.specialization.name.as_str())
+            && !(iterates && iterated(fact))
             && !registry
                 .interface_vtables
                 .iter()
@@ -1578,6 +1601,23 @@ function main(): void { Base $first = new Child(); Base $second = new Inherited(
         assert!(!crate::codegen_llvm::lower_mir_to_object(&program)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn calls_of_built_in_interfaces_need_no_implementation() {
+        let program = lower_checked_source(
+            "function text(?Displayable $value): string { return $value?->toString() ?? \"none\"; } \
+             function same(?Equatable<int> $value): bool { return $value?->equals(3) ?? false; } \
+             function show<T>(?Equatable<T> $value, T $other): void { echo $value?->equals($other) ?? true; } \
+             function total(?Iterable<int> $values): int { \
+                 let writable $sum = 0; \
+                 if ($values != null) { foreach ($values as int $value) { $sum += $value; } } \
+                 return $sum; } \
+             function main(): void { \
+                 echo text(null); echo same(null); show<string>(null, \"a\"); echo total(null); }",
+        );
+        let output = crate::mir_interpreter::interpret(&program).unwrap();
+        assert_eq!(output.stdout, b"nonefalsetrue0");
     }
 
     #[test]

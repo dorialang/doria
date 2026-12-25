@@ -9,7 +9,7 @@ use inkwell::context::Context;
 use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{
-    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
+    CodeModel, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
 };
 use inkwell::types::{
     AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType, StructType,
@@ -92,6 +92,8 @@ use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerVa
 mod c_entry;
 mod collection_access;
 mod companion;
+mod inlining;
+mod machine_code;
 mod nested_calls;
 mod process;
 mod readiness_set;
@@ -102,7 +104,10 @@ mod terminal;
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
     mir_validation::validate_program(program)?;
-    lower_validated_mir_to_object(program)
+    let machine = host_target_machine()?;
+    let context = Context::create();
+    let module = optimized_module(&context, &machine, program, None)?;
+    machine_code::object(&module, &machine)
 }
 
 /// Emits the LLVM IR this backend produces for `program`, before any
@@ -125,8 +130,7 @@ pub fn lower_mir_to_optimized_llvm_ir(program: &mir::Program) -> Result<String, 
     mir_validation::validate_program(program)?;
     let target_machine = host_target_machine()?;
     let context = Context::create();
-    let module = build_module(&context, &target_machine, program, None, None)?;
-    optimize_module(&module, &target_machine)?;
+    let module = optimized_module(&context, &target_machine, program, None)?;
     Ok(module.print_to_string().to_string())
 }
 
@@ -152,26 +156,27 @@ fn target_machine(triple: &inkwell::targets::TargetTriple) -> Result<TargetMachi
         .ok_or_else(|| backend_failure("failed to create the LLVM target machine"))
 }
 
-pub(crate) fn lower_validated_mir_to_object(
-    program: &mir::Program,
-) -> Result<Vec<u8>, BackendError> {
-    lower_validated_mir_to_object_with_metrics(program, None)
-}
-
-pub(crate) fn lower_validated_mir_to_object_with_metrics(
+/// The objects of a program that has passed MIR validation, which the linker
+/// joins into one executable.
+pub(crate) fn lower_validated_mir_to_objects(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
-) -> Result<Vec<u8>, BackendError> {
-    let target_machine = host_target_machine()?;
+) -> Result<Vec<Vec<u8>>, BackendError> {
+    let machine = host_target_machine()?;
     let context = Context::create();
-    let module = build_module(&context, &target_machine, program, metrics, None)?;
+    let module = optimized_module(&context, &machine, program, metrics)?;
+    machine_code::emit(&module, &machine)
+}
 
-    optimize_module(&module, &target_machine)?;
-
-    let object = target_machine
-        .write_to_memory_buffer(&module, FileType::Object)
-        .map_err(|error| backend_failure(format!("LLVM object emission failed: {error}")))?;
-    Ok(object.as_slice().to_vec())
+fn optimized_module<'ctx>(
+    context: &'ctx Context,
+    machine: &TargetMachine,
+    program: &mir::Program,
+    metrics: Option<&mut mir_validation::OptimizationMetrics>,
+) -> Result<Module<'ctx>, BackendError> {
+    let module = build_module(context, machine, program, metrics, None)?;
+    optimize_module(&module, machine)?;
+    Ok(module)
 }
 
 /// The object of the native companion library `library` (Decision 0148
@@ -196,16 +201,14 @@ fn lower_companion_object_for(
         Some(library),
     )?;
     optimize_module(&module, target_machine)?;
-    let object = target_machine
-        .write_to_memory_buffer(&module, FileType::Object)
-        .map_err(|error| backend_failure(format!("LLVM object emission failed: {error}")))?;
-    Ok(object.as_slice().to_vec())
+    machine_code::object(&module, target_machine)
 }
 
 fn optimize_module(
     module: &Module<'_>,
     target_machine: &TargetMachine,
 ) -> Result<(), BackendError> {
+    inlining::limit_merging(module);
     let pass_options = PassBuilderOptions::create();
     // `build_module` verified the module, and the result is verified below.
     // Checking it after every pass as well finds which LLVM pass broke it. That
@@ -1412,7 +1415,12 @@ fn define_body<'ctx>(
                     backend_failure(format!("failed to align in-memory local: {error}"))
                 })?;
         }
-        build(builder.build_store(slot, ty.const_zero()))?;
+        // A parameter's slot takes the argument below.
+        let written_first = function.params.contains(&local.id)
+            || !optimization.local_values.starts_empty(local.id);
+        if !written_first || native_closure_abi::memory_value_layout(local.ty).is_some() {
+            build(builder.build_store(slot, ty.const_zero()))?;
+        }
         local_slots.push(Some(slot));
     }
     let closure_environment_slots = program
@@ -1612,6 +1620,8 @@ fn define_body<'ctx>(
         stack_collection_iterators: HashMap::default(),
         stack_classes: HashMap::default(),
         borrowed_strings: HashSet::default(),
+        handed_over: None,
+        local_values: Default::default(),
         region_views: HashMap::default(),
         borrow_home_addresses,
         evaluated_borrow_homes: HashMap::default(),
@@ -1638,10 +1648,11 @@ fn define_body<'ctx>(
             lowerer.borrow_home_addresses.insert(local.id, descriptor);
         }
     }
-    lowerer.retain_string_parameters()?;
     lowerer
         .borrowed_strings
         .clone_from(&optimization.borrowed_strings);
+    lowerer.local_values.clone_from(&optimization.local_values);
+    lowerer.retain_string_parameters()?;
     for local in &function.locals {
         if let Some(class) = optimization.stack_classes.get(&local.id) {
             let layout = &program.classes[class.0].layout;
@@ -1744,6 +1755,8 @@ fn define_class_drop_functions<'ctx>(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -1823,6 +1836,8 @@ fn define_collection_drop_functions<'ctx>(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -1891,6 +1906,8 @@ fn define_closure_drop_functions<'ctx>(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
             writable_parameter_addresses: HashMap::default(),
@@ -2446,6 +2463,11 @@ struct FunctionLowerer<'ctx, 'program> {
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, PointerValue<'ctx>)>,
     stack_classes: HashMap<mir::LocalId, PointerValue<'ctx>>,
     borrowed_strings: HashSet<mir::LocalId>,
+    /// The local whose string the return being lowered hands to the caller.
+    handed_over: Option<mir::LocalId>,
+    /// What each local may hold where lowering stands. Without facts, as in a
+    /// drop function, every local may hold a value.
+    local_values: mir::local_values::LocalValues,
     borrow_home_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
     evaluated_borrow_homes: HashMap<BasicValueEnum<'ctx>, BorrowHome<'ctx>>,
     writable_parameter_addresses: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -5485,10 +5507,15 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     }
 
     fn lower_block(&mut self, block: &mir::BasicBlock) -> Result<(), BackendError> {
+        self.handed_over = None;
+        self.local_values.enter(block.id);
+        self.drop_due_strings()?;
         for statement in &block.statements {
             // Evaluated homes are instruction-local; stable local homes live in descriptors.
             self.evaluated_borrow_homes.clear();
             self.lower_statement(statement)?;
+            self.local_values.pass(statement);
+            self.drop_due_strings()?;
         }
         self.evaluated_borrow_homes.clear();
         self.lower_terminator(&block.terminator)
@@ -6289,8 +6316,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 if self.function.is_writable_borrowed_place(*target) {
                     self.refresh_borrowed_local(*target)?;
                 }
+                let replaces = self.local_values.may_hold(*target);
                 let owns_replaced_value =
-                    local.owned || self.function.is_writable_borrowed_place(*target);
+                    replaces && (local.owned || self.function.is_writable_borrowed_place(*target));
                 let old_class = match local.ty {
                     mir::Type::Class(class) | mir::Type::NullableClass(class)
                         if owns_replaced_value =>
@@ -6336,7 +6364,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .transpose()?;
                 let old: Option<(PointerValue<'ctx>, Option<crate::class_layout::ClassId>)> =
                     match local.ty {
-                        mir::Type::String if borrows_string => None,
+                        mir::Type::String | mir::Type::NullableString
+                            if borrows_string || !replaces =>
+                        {
+                            None
+                        }
                         mir::Type::String => Some((
                             build(self.builder.build_load(
                                 self.context.ptr_type(AddressSpace::default()),
@@ -6895,27 +6927,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
             }
             mir::Statement::DropString { local } if !self.owns_string_local(*local) => {}
-            mir::Statement::DropString { local } => {
-                let slot = local_slot(&self.local_slots, *local)?;
-                let ty = local_in(self.function, *local)?.ty;
-                let value = build(self.builder.build_load(
-                    llvm_type(self.context, self.target_data, self.program, ty),
-                    slot,
-                    "string.drop",
-                ))?;
-                let value = if matches!(ty, mir::Type::NullableString) {
-                    self.nullable_parts(value.into_struct_value())?
-                        .1
-                        .into_pointer_value()
-                } else {
-                    value.into_pointer_value()
-                };
-                build(self.builder.build_store(
-                    slot,
-                    llvm_type(self.context, self.target_data, self.program, ty).const_zero(),
-                ))?;
-                self.release_string(value)?;
-            }
+            mir::Statement::DropString { local } => self.drop_string_local(*local)?,
             mir::Statement::CollectionAdd {
                 collection,
                 value,
@@ -7226,6 +7238,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Terminator::Return(expression) => {
                 debug_assert!(self.deferred_class_temporary_drops.is_empty());
                 self.defer_class_temporary_drops = true;
+                self.handed_over = self
+                    .local_values
+                    .handed_over(expression)
+                    .filter(|local| self.owns_string_local(*local));
                 let value = self.lower_rvalue(expression)?;
                 if let Some(destination) = self.result_borrow_home_address {
                     let home = self.evaluated_borrow_home(expression, value)?;
@@ -19098,6 +19114,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     "nullable-string.local",
                 ))?
                 .into_struct_value();
+                if self.handed_over.is_some() {
+                    return Ok(value);
+                }
                 let (present, payload) = self.nullable_parts(value)?;
                 self.nullable_value(
                     present,
@@ -22133,8 +22152,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .iter()
             .rev()
             .filter_map(|local| {
-                (local.owned && matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed))
-                    .then_some(local.id)
+                (local.owned
+                    && matches!(local.ty, mir::Type::Mixed | mir::Type::NullableMixed)
+                    && self.local_values.may_hold(local.id))
+                .then_some(local.id)
             })
             .collect::<Vec<_>>();
         for local in mixed_locals {
@@ -22154,9 +22175,36 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             && !self.borrowed_strings.contains(&local)
     }
 
+    /// Gives up the strings that nothing reads from here on.
+    fn drop_due_strings(&mut self) -> Result<(), BackendError> {
+        while let Some(local) = self.local_values.next_due() {
+            self.drop_string_local(local)?;
+        }
+        Ok(())
+    }
+
+    fn drop_string_local(&self, local: mir::LocalId) -> Result<(), BackendError> {
+        let slot = local_slot(&self.local_slots, local)?;
+        let ty = local_in(self.function, local)?.ty;
+        let llvm_ty = llvm_type(self.context, self.target_data, self.program, ty);
+        let value = build(self.builder.build_load(llvm_ty, slot, "string.drop"))?;
+        let value = if matches!(ty, mir::Type::NullableString) {
+            self.nullable_parts(value.into_struct_value())?
+                .1
+                .into_pointer_value()
+        } else {
+            value.into_pointer_value()
+        };
+        build(self.builder.build_store(slot, llvm_ty.const_zero()))?;
+        self.release_string(value)
+    }
+
     fn cleanup_string_locals(&self) -> Result<(), BackendError> {
         for local in &self.function.locals {
-            if !self.owns_string_local(local.id) {
+            if !self.owns_string_local(local.id)
+                || !self.local_values.may_hold(local.id)
+                || self.handed_over == Some(local.id)
+            {
                 continue;
             }
             if let Some(value) = self.claimed_string(local.id)? {
@@ -22197,6 +22245,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .locals
             .iter()
             .rev()
+            .filter(|local| self.local_values.may_hold(local.id))
             .filter_map(|local| match (local.owned, local.ty) {
                 (true, mir::Type::Class(class) | mir::Type::NullableClass(class)) => {
                     Some((local.id, class))
@@ -22617,9 +22666,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
 
     fn retain_string_parameters(&self) -> Result<(), BackendError> {
         for parameter in &self.function.params {
-            if self.writable_parameter_addresses.contains_key(parameter) {
-                // Caller storage owns writable parameter strings and every
-                // replacement, just as it owns other writable carriers.
+            // Caller storage owns writable parameter strings and every
+            // replacement, just as it owns other writable carriers.
+            if !self.owns_string_local(*parameter) {
                 continue;
             }
             if matches!(
@@ -22758,6 +22807,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             | mir::StringExpression::Static(_)
             | mir::StringExpression::Property { .. } => {
                 let value = self.load_stored_string(expression)?;
+                if self.handed_over.is_some() {
+                    return Ok(value);
+                }
                 self.retain_string(value)
             }
             mir::StringExpression::MixedPayload(local) => {
@@ -28452,7 +28504,7 @@ mod tests {
         let context = Context::create();
         let module = build_module(&context, &machine, &program, None, None).unwrap();
         let executable = machine
-            .write_to_memory_buffer(&module, FileType::Object)
+            .write_to_memory_buffer(&module, inkwell::targets::FileType::Object)
             .unwrap();
         let imports = undefined_external_symbols(executable.as_slice());
         assert!(

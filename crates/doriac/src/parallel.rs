@@ -120,6 +120,34 @@ pub(crate) fn check_all<T: Sync, E: Send>(
     }
 }
 
+/// The result of `work` for each index below `count`, in order.
+#[cfg(feature = "llvm-backend")]
+pub(crate) fn map_each<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let run = || {
+        std::iter::from_fn(|| {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            (index < count).then(|| (index, work(index)))
+        })
+        .collect::<Vec<_>>()
+    };
+    let mut results = std::thread::scope(|scope| {
+        let others = (1..worker_count(count))
+            .map_while(|_| start(scope, run))
+            .collect::<Vec<_>>();
+        let mut results = run();
+        for worker in others {
+            match worker.join() {
+                Ok(done) => results.extend(done),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        results
+    });
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +207,19 @@ mod tests {
             assert_eq!(outcome, Err(996));
         }
         assert_eq!(check_all(&items, |_, _| Ok::<_, ()>(())), Ok(()));
+    }
+
+    #[cfg(feature = "llvm-backend")]
+    #[test]
+    fn maps_every_index_in_order() {
+        for count in [0, 1, 2, 100] {
+            let expected = (0..count).map(|index| index * 2).collect::<Vec<_>>();
+            assert_eq!(map_each(count, |index| index * 2), expected);
+            assert_eq!(
+                without_threads(|| map_each(count, |index| index * 2)),
+                expected
+            );
+        }
     }
 
     #[test]

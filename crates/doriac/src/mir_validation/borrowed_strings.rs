@@ -1,13 +1,40 @@
-//! Temporaries that only name a stored string for as long as they live.
+//! Locals that only name a string that something else holds for as long as they
+//! live. They need no reference of their own, so a backend acquires none, and
+//! releases none at a drop or at the end of the function.
+//!
+//! A caller holds each string argument until the call returns. A parameter that
+//! the body only reads therefore names the caller's string. A constructor's
+//! argument can go to a property that the body replaces, so a constructor's
+//! parameter counts only when the body does not use it.
 //!
 //! Lowering gives an argument a temporary so that a later argument cannot
 //! change it. When nothing that runs before the temporary is dropped can
-//! replace the string, the temporary needs no reference of its own. A backend
-//! then acquires none, and releases none at a drop or at the end of the function.
+//! replace the string, the temporary only names it.
 
 use super::*;
 
-pub(super) fn borrowed_strings(function: &mir::Function) -> HashSet<mir::LocalId> {
+use crate::mir::local_values::ParameterUse;
+
+pub(super) fn borrowed_strings(
+    function: &mir::Function,
+    parameters: &[ParameterUse],
+    constructor: bool,
+) -> HashSet<mir::LocalId> {
+    let mut borrowed = borrowed_temporaries(function);
+    for (parameter, used) in function.params.iter().zip(parameters) {
+        let names_argument = match used {
+            ParameterUse::Unused => true,
+            ParameterUse::Read => !constructor,
+            ParameterUse::Changed => false,
+        };
+        if names_argument && function.locals[parameter.0].claims_string() {
+            borrowed.insert(*parameter);
+        }
+    }
+    borrowed
+}
+
+fn borrowed_temporaries(function: &mir::Function) -> HashSet<mir::LocalId> {
     let mut assigned: HashMap<mir::LocalId, (mir::BlockId, usize)> = HashMap::default();
     let mut drops: HashMap<mir::LocalId, usize> = HashMap::default();
     for block in &function.blocks {

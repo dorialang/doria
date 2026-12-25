@@ -953,7 +953,7 @@ mod tests {
         }
         module.verify().unwrap();
         assert!(!machine
-            .write_to_memory_buffer(&module, FileType::Object)
+            .write_to_memory_buffer(&module, inkwell::targets::FileType::Object)
             .unwrap()
             .as_slice()
             .is_empty());
