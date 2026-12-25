@@ -3060,6 +3060,12 @@ struct Checker<'program> {
     closure_reach_effects: HashMap<ClosureId, Vec<TypeId>>,
     callable_declared_checked_effects: HashMap<Span, Vec<ResolvedType>>,
     callable_dependencies: HashMap<Span, Vec<callable_contracts::EffectDependency>>,
+    /// The callables each closure's own body calls.
+    closure_dependencies: HashMap<Span, Vec<callable_contracts::EffectDependency>>,
+    /// Whether this pass only discovers what callables raise. Function-value
+    /// calls then wait in `open_function_value_calls` for their closures.
+    discovers_contracts: bool,
+    open_function_value_calls: HashMap<Span, OpenFunctionValueCall>,
     exact_method_calls: HashSet<(Span, Span)>,
     ambient_effect_seed: callable_contracts::AmbientProfiles,
     /// Ambient authored reach of named callables from the preceding pass. A
@@ -3117,6 +3123,14 @@ struct AttributeSchemaParameterDraft {
     declaration: Param,
     ty: TypeId,
     default_value: Option<crate::attributes::AttributeValue>,
+}
+
+/// A function-value call whose closures are not known yet.
+struct OpenFunctionValueCall {
+    /// The callable or closure whose body makes the call.
+    body: Span,
+    /// The automatic effects it may raise if they stay unknown.
+    unproven: Vec<ResolvedType>,
 }
 
 #[derive(Debug, Clone)]
@@ -3227,6 +3241,17 @@ fn change_methods(
             }
         }
     }
+}
+
+/// Adds the automatic ones of `effects` to `target`, and says whether any is new.
+fn extend_automatic_effects(target: &mut Vec<ResolvedType>, effects: &[ResolvedType]) -> bool {
+    let before = target.len();
+    for effect in effects {
+        if crate::checked_effects::is_automatic_effect(effect) && !target.contains(effect) {
+            target.push(effect.clone());
+        }
+    }
+    target.len() != before
 }
 
 fn extend_type_ids(target: &mut Vec<TypeId>, effects: impl IntoIterator<Item = TypeId>) {
@@ -4008,6 +4033,9 @@ impl<'program> Checker<'program> {
             closure_reach_effects: HashMap::default(),
             callable_declared_checked_effects: HashMap::default(),
             callable_dependencies: HashMap::default(),
+            closure_dependencies: HashMap::default(),
+            discovers_contracts: false,
+            open_function_value_calls: HashMap::default(),
             exact_method_calls: HashSet::default(),
             ambient_effect_seed: callable_contracts::AmbientProfiles::default(),
             ambient_reach_seed: callable_contracts::AmbientProfiles::default(),
@@ -5003,43 +5031,84 @@ impl<'program> Checker<'program> {
         None
     }
 
-    fn inferred_ambient_effects(&self) -> callable_contracts::AmbientProfiles {
+    /// What each callable, and each proven function-value call, may raise when
+    /// no catch stops an effect.
+    ///
+    /// Bodies and the closures they invoke are solved together. A call through
+    /// a closure can lead back to the body that makes it, so facts taken from
+    /// separate passes would trade places on every pass and never agree.
+    fn discovered_ambient_effects(
+        &self,
+        targets: &HashMap<Span, Vec<Span>>,
+    ) -> (
+        callable_contracts::AmbientProfiles,
+        HashMap<Span, Vec<ResolvedType>>,
+    ) {
         let mut ambient = HashMap::<Span, Vec<ResolvedType>>::default();
+        let closures = self
+            .closures
+            .iter()
+            .map(|(id, closure)| (id.span(), &closure.inferred_checked_effects))
+            .collect::<HashMap<_, _>>();
         for (callable, effects) in self
             .callable_declared_checked_effects
             .iter()
             .chain(self.callable_observed_checked_effects.iter())
+            .chain(closures.iter().map(|(span, effects)| (span, *effects)))
         {
-            let target = ambient.entry(*callable).or_default();
-            for effect in effects {
-                if crate::checked_effects::is_automatic_effect(effect) && !target.contains(effect) {
-                    target.push(effect.clone());
-                }
+            extend_automatic_effects(ambient.entry(*callable).or_default(), effects);
+        }
+        let proven = targets
+            .iter()
+            .filter(|(_, targets)| {
+                !targets.is_empty() && targets.iter().all(|target| ambient.contains_key(target))
+            })
+            .collect::<HashMap<_, _>>();
+        for (site, call) in &self.open_function_value_calls {
+            if !proven.contains_key(site) {
+                extend_automatic_effects(ambient.entry(call.body).or_default(), &call.unproven);
             }
         }
 
         loop {
             let mut changed = self.project_composed_ambient_effects(&mut ambient);
             let profiles = self.ambient_profiles(ambient.clone());
-            for (caller, callees) in &self.callable_dependencies {
-                let inherited = callees
-                    .iter()
-                    .flat_map(|callee| profiles.effects(*callee))
-                    .cloned()
-                    .collect::<Vec<_>>();
+            for (caller, callees) in self
+                .callable_dependencies
+                .iter()
+                .chain(self.closure_dependencies.iter())
+            {
                 let target = ambient.entry(*caller).or_default();
-                for effect in inherited {
-                    if !target.contains(&effect) {
-                        target.push(effect);
-                        changed = true;
-                    }
+                for callee in callees {
+                    changed |= extend_automatic_effects(target, profiles.effects(*callee));
+                }
+            }
+            for (site, targets) in &proven {
+                let Some(call) = self.open_function_value_calls.get(site) else {
+                    continue;
+                };
+                for target in *targets {
+                    let effects = ambient[target].clone();
+                    changed |=
+                        extend_automatic_effects(ambient.entry(call.body).or_default(), &effects);
                 }
             }
             if !changed {
                 break;
             }
         }
-        self.ambient_profiles(ambient)
+        let callbacks = proven
+            .into_iter()
+            .map(|(site, targets)| {
+                let mut effects = Vec::new();
+                for target in targets {
+                    extend_automatic_effects(&mut effects, &ambient[target]);
+                }
+                (*site, effects)
+            })
+            .collect();
+        ambient.retain(|callable, _| !closures.contains_key(callable));
+        (self.ambient_profiles(ambient), callbacks)
     }
 
     fn escaping_ambient_effects(&self) -> callable_contracts::AmbientProfiles {
@@ -5061,7 +5130,7 @@ impl<'program> Checker<'program> {
     }
 
     /// Discovery over-approximation of authored reach, the counterpart of
-    /// `inferred_ambient_effects` over the reach each body observed.
+    /// `discovered_ambient_effects` over the reach each body observed.
     fn inferred_ambient_reach(&self) -> callable_contracts::AmbientProfiles {
         let mut ambient = self.authored_reach_basis();
         loop {
@@ -9893,12 +9962,18 @@ impl<'program> Checker<'program> {
     }
 
     fn record_effect_dependency(&mut self, callee: callable_contracts::EffectDependency) {
-        let Some(caller) = self.current_callable else {
-            return;
-        };
-        let dependencies = self.callable_dependencies.entry(caller).or_default();
-        if !dependencies.contains(&callee) {
-            dependencies.push(callee);
+        let callable = self
+            .current_callable
+            .map(|caller| self.callable_dependencies.entry(caller).or_default());
+        let closure = self.active_closures.last().map(|closure| {
+            self.closure_dependencies
+                .entry(closure.id.span())
+                .or_default()
+        });
+        for dependencies in callable.into_iter().chain(closure) {
+            if !dependencies.contains(&callee) {
+                dependencies.push(callee);
+            }
         }
     }
 
@@ -9953,6 +10028,19 @@ impl<'program> Checker<'program> {
             }
             None => self.complete_function_value_effects(required, span),
         };
+        let body = self
+            .active_closures
+            .last()
+            .map(|closure| closure.id.span())
+            .or(self.current_callable);
+        if let Some(body) = body.filter(|_| self.discovers_contracts) {
+            let complete = self.complete_function_value_effects(&[], span);
+            let unproven = self.resolved_effects(&complete);
+            self.open_function_value_calls
+                .insert(span, OpenFunctionValueCall { body, unproven });
+            self.record_effect_profiles(required.to_vec(), reach, span);
+            return required.to_vec();
+        }
         // Without proven provenance, transport is the complete contract and
         // reach, which always contains transport, equals it.
         let Some(ambient) = self.callback_ambient_effect_seed.get(&span).cloned() else {

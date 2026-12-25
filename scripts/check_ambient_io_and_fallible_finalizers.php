@@ -95,7 +95,7 @@ function check_ambient_io_and_fallible_finalizers(string $root): array
     $require($paths['semantics'], $files['semantics'], [
         'ambient_effect_seed',
         'callable_observed_checked_effects',
-        'fn inferred_ambient_effects(',
+        'fn discovered_ambient_effects(',
         'fn apply_ambient_effect_seed(',
         'required_checked_effects:',
         'ambient_checked_effects:',

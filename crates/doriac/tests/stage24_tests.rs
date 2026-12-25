@@ -141,6 +141,41 @@ function main(): void { let $value = first([]); }
 }
 
 #[test]
+fn a_callback_that_calls_its_own_caller_settles() {
+    // The callee invokes the outer closure, whose body calls the callee again.
+    for (body, effects) in [("new Node(3)", 0), ("read()", 1)] {
+        let source = format!(
+            r#"
+class Node {{ function __construct(int $value) {{}} }}
+function read(): Node {{ echo "read"; return new Node(3); }}
+function made(function(): Node $make): Node {{ return $make(); }}
+function main(): void {{
+    let $node = made(function(): Node {{ return made(function(): Node {{ return {body}; }}); }});
+}}
+"#
+        );
+        let (program, analysis) = doriac::analyze_source_for_ide("callbacks.doria", source)
+            .expect("nested callbacks should check");
+        assert_eq!(analysis.diagnostics, []);
+        let made = program
+            .items
+            .iter()
+            .find_map(|item| match item {
+                doriac::ast::Item::Function(function) if function.name == "made" => {
+                    Some(function.span)
+                }
+                _ => None,
+            })
+            .expect("made is declared");
+        assert_eq!(
+            analysis.info.callable_effective_checked_effects[&made].len(),
+            effects,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn expected_results_preserve_argument_inference_and_allow_ordinary_upcasts() {
     let source = r#"
 interface Named { function getValue(): int; }
