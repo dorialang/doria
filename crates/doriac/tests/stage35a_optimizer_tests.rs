@@ -482,36 +482,144 @@ function main(): void {
     assert_eq!(borrowed_strings(source, "called"), 0);
 }
 
-/// The values each backend is told a function gives up, by the names of the
-/// locals that still may hold one where the function returns.
-fn held_at_returns(program: &mir::Program, name: &str) -> Vec<Vec<String>> {
-    let facts = mir_validation::optimization_facts(program);
-    let function = function(program, name);
+/// The named string locals a function gives up before it ends, in order, each
+/// as often as the code to give it up occurs, and those it still may hold where
+/// it returns.
+fn given_up(source: &str, name: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let program = program(source);
+    let facts = mir_validation::optimization_facts(&program);
+    let function = function(&program, name);
     let mut values = facts.functions[function.id.0].local_values.clone();
-    let mut held = Vec::new();
+    let named = |local: mir::LocalId| {
+        let local = &function.locals[local.0];
+        (local.binding.is_some() && local.claims_string()).then(|| local.name.clone())
+    };
+    let (mut early, mut held) = (Vec::new(), Vec::new());
     for block in &function.blocks {
         values.enter(block.id);
+        early.extend(std::iter::from_fn(|| values.next_due()).filter_map(named));
         for statement in &block.statements {
             values.pass(statement);
+            early.extend(std::iter::from_fn(|| values.next_due()).filter_map(named));
         }
         if matches!(block.terminator, mir::Terminator::Return(_)) {
-            held.push(
-                function
-                    .locals
-                    .iter()
-                    .filter(|local| values.may_hold(local.id))
-                    .map(|local| local.name.clone())
-                    .filter(|name| ["early", "late", "other"].contains(&name.as_str()))
-                    .collect(),
-            );
+            let locals = function.locals.iter().map(|local| local.id);
+            let locals = locals.filter(|local| values.may_hold(*local));
+            held.push(locals.filter_map(named).collect());
         }
     }
-    held
+    (early, held)
 }
 
 #[test]
+fn a_string_is_given_up_after_its_last_use() {
+    let (early, held) = given_up(
+        r#"
+function work(int $size): int {
+    let $first = "a{$size}";
+    let $second = $first . "b";
+    let $unused = "c{$size}";
+    let $length = $second->byteLength;
+    let $third = "d{$size}";
+    if ($third == "d1") { return 1; }
+    return $length;
+}
+function main(): void { echo work(1); }
+"#,
+        "work",
+    );
+    // `$third` is read by the branch, so both ways give it up.
+    assert_eq!(early, ["first", "unused", "second", "third", "third"]);
+    assert!(held.iter().all(Vec::is_empty), "{held:?}");
+}
+
+#[test]
+fn a_string_only_one_way_needs_is_given_up_where_the_ways_meet() {
+    let (early, held) = given_up(
+        r#"
+function work(int $size): int {
+    let $text = "a{$size}";
+    let writable $length = 0;
+    if ($size == 1) { $length = $text->byteLength; }
+    else if ($size == 2) { $length = 2; }
+    else if ($size == 3) { $length = 3; }
+    $length += 1;
+    return $length;
+}
+function main(): void { echo work(1); }
+"#,
+        "work",
+    );
+    assert_eq!(early, ["text", "text"]);
+    assert!(held.iter().all(Vec::is_empty), "{held:?}");
+}
+
+#[test]
+fn a_loop_does_not_look_for_a_string_it_never_uses() {
+    let (early, held) = given_up(
+        r#"
+function work(int $size): int {
+    let $text = "a{$size}";
+    let writable $total = 0;
+    if ($size > 100) { return $text->byteLength; }
+    for (let writable $index = 0; $index < $size; $index++) {
+        if ($index % 2 == 0) { $total += $index; }
+    }
+    return $total;
+}
+function main(): void { echo work(1); }
+"#,
+        "work",
+    );
+    assert!(early.is_empty(), "{early:?}");
+    assert_eq!(held, [["text"], ["text"]]);
+}
+
+/// A region, a closure or an object can use a string that no name reads again.
+#[test]
+fn a_string_stays_while_something_can_point_into_it() {
+    for (use_text, needs) in [
+        ("let $bytes = $text->byteRegion;", "$bytes->length"),
+        ("let $bytes = view($text);", "$bytes->length"),
+        (
+            "let $kept = new Kept($text->byteRegion);",
+            "$kept->bytes->length",
+        ),
+        (
+            "let $read = fn() with ($text) => $text->byteLength;",
+            "$read()",
+        ),
+    ] {
+        let source = format!(
+            r#"
+use Doria\Std\Io\ByteRegion;
+class Kept {{ function __construct(ByteRegion $bytes) {{}} }}
+function view(string $text): ByteRegion {{ return $text->byteRegion; }}
+function work(int $size): int {{
+    let $text = "a{{$size}}";
+    {use_text}
+    let $other = "b{{$size}}";
+    return $other->byteLength + {needs};
+}}
+function main(): void {{ echo work(1); }}
+"#
+        );
+        let (early, held) = given_up(&source, "work");
+        assert!(
+            !early.contains(&"text".to_string()),
+            "{use_text}: {early:?}"
+        );
+        assert!(
+            held[0].contains(&"text".to_string()),
+            "{use_text}: {held:?}"
+        );
+    }
+}
+
+/// A return hands its string to the caller, and the others are gone by then.
+#[test]
 fn a_return_gives_up_only_the_locals_that_can_hold_a_value() {
-    let program = program(
+    let (_, mut held) = given_up(
         r#"
 function pick(int $size): string {
     let $early = "a{$size}";
@@ -526,15 +634,16 @@ function pick(int $size): string {
 }
 function main(): void { echo pick(1); }
 "#,
+        "pick",
     );
-    let mut held = held_at_returns(&program, "pick");
     held.sort();
+    let names = |held: &[&str]| held.iter().map(|name| name.to_string()).collect::<Vec<_>>();
     assert_eq!(
         held,
         [
-            vec!["early"],
-            vec!["early", "late", "other"],
-            vec!["early", "late", "other"]
+            names(&["early"]),
+            names(&["early", "late"]),
+            names(&["early", "other"])
         ]
     );
 }

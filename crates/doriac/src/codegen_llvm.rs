@@ -5509,11 +5509,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     fn lower_block(&mut self, block: &mir::BasicBlock) -> Result<(), BackendError> {
         self.handed_over = None;
         self.local_values.enter(block.id);
+        self.drop_due_strings()?;
         for statement in &block.statements {
             // Evaluated homes are instruction-local; stable local homes live in descriptors.
             self.evaluated_borrow_homes.clear();
             self.lower_statement(statement)?;
             self.local_values.pass(statement);
+            self.drop_due_strings()?;
         }
         self.evaluated_borrow_homes.clear();
         self.lower_terminator(&block.terminator)
@@ -6925,27 +6927,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
             }
             mir::Statement::DropString { local } if !self.owns_string_local(*local) => {}
-            mir::Statement::DropString { local } => {
-                let slot = local_slot(&self.local_slots, *local)?;
-                let ty = local_in(self.function, *local)?.ty;
-                let value = build(self.builder.build_load(
-                    llvm_type(self.context, self.target_data, self.program, ty),
-                    slot,
-                    "string.drop",
-                ))?;
-                let value = if matches!(ty, mir::Type::NullableString) {
-                    self.nullable_parts(value.into_struct_value())?
-                        .1
-                        .into_pointer_value()
-                } else {
-                    value.into_pointer_value()
-                };
-                build(self.builder.build_store(
-                    slot,
-                    llvm_type(self.context, self.target_data, self.program, ty).const_zero(),
-                ))?;
-                self.release_string(value)?;
-            }
+            mir::Statement::DropString { local } => self.drop_string_local(*local)?,
             mir::Statement::CollectionAdd {
                 collection,
                 value,
@@ -22191,6 +22173,30 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     fn owns_string_local(&self, local: mir::LocalId) -> bool {
         !self.writable_parameter_addresses.contains_key(&local)
             && !self.borrowed_strings.contains(&local)
+    }
+
+    /// Gives up the strings that nothing reads from here on.
+    fn drop_due_strings(&mut self) -> Result<(), BackendError> {
+        while let Some(local) = self.local_values.next_due() {
+            self.drop_string_local(local)?;
+        }
+        Ok(())
+    }
+
+    fn drop_string_local(&self, local: mir::LocalId) -> Result<(), BackendError> {
+        let slot = local_slot(&self.local_slots, local)?;
+        let ty = local_in(self.function, local)?.ty;
+        let llvm_ty = llvm_type(self.context, self.target_data, self.program, ty);
+        let value = build(self.builder.build_load(llvm_ty, slot, "string.drop"))?;
+        let value = if matches!(ty, mir::Type::NullableString) {
+            self.nullable_parts(value.into_struct_value())?
+                .1
+                .into_pointer_value()
+        } else {
+            value.into_pointer_value()
+        };
+        build(self.builder.build_store(slot, llvm_ty.const_zero()))?;
+        self.release_string(value)
     }
 
     fn cleanup_string_locals(&self) -> Result<(), BackendError> {

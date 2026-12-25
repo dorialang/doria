@@ -3560,11 +3560,43 @@ fn lower_block(
 ) -> Result<(), BackendError> {
     resources.handed_over = None;
     resources.local_values.enter(block.id);
+    drop_due_strings(builder, resources)?;
     for statement in &block.statements {
         lower_statement(builder, statement, resources)?;
         resources.local_values.pass(statement);
+        drop_due_strings(builder, resources)?;
     }
     lower_terminator(builder, &block.terminator, blocks, resources)
+}
+
+/// Gives up the strings that nothing reads from here on.
+fn drop_due_strings(
+    builder: &mut FunctionBuilder,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    while let Some(local) = resources.local_values.next_due() {
+        drop_string_local(builder, local, resources)?;
+    }
+    Ok(())
+}
+
+fn drop_string_local(
+    builder: &mut FunctionBuilder,
+    local: mir::LocalId,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    let pointer = resources.module.target_config().pointer_type();
+    let slot = local_slot(resources.local_slots, local)?;
+    let ty = local_definition(resources.program, resources.function_id, local)?.ty;
+    let offset = if matches!(ty, mir::Type::NullableString) {
+        pointer.bytes() as i32
+    } else {
+        0
+    };
+    let value = builder.ins().stack_load(pointer, pointer, slot, offset);
+    let zero = builder.ins().iconst(pointer, 0);
+    builder.ins().stack_store(pointer, zero, slot, offset);
+    release_string(builder, value, resources)
 }
 
 fn with_borrow_home_type(
@@ -5364,20 +5396,7 @@ fn lower_statement(
             }
         }
         mir::Statement::DropString { local } if !resources.owns_string_local(*local) => {}
-        mir::Statement::DropString { local } => {
-            let pointer = resources.module.target_config().pointer_type();
-            let slot = local_slot(resources.local_slots, *local)?;
-            let ty = local_definition(resources.program, resources.function_id, *local)?.ty;
-            let offset = if matches!(ty, mir::Type::NullableString) {
-                pointer.bytes() as i32
-            } else {
-                0
-            };
-            let value = builder.ins().stack_load(pointer, pointer, slot, offset);
-            let zero = builder.ins().iconst(pointer, 0);
-            builder.ins().stack_store(pointer, zero, slot, offset);
-            release_string(builder, value, resources)?;
-        }
+        mir::Statement::DropString { local } => drop_string_local(builder, *local, resources)?,
         mir::Statement::DropMixed { local } => {
             let pointer = resources.module.target_config().pointer_type();
             let slot = local_slot(resources.local_slots, *local)?;

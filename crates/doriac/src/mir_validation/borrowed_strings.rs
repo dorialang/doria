@@ -13,15 +13,15 @@
 
 use super::*;
 
-use crate::mir::local_values::{LocalValues, ParameterUse};
+use crate::mir::local_values::ParameterUse;
 
 pub(super) fn borrowed_strings(
     function: &mir::Function,
-    values: &LocalValues,
+    parameters: &[ParameterUse],
     constructor: bool,
 ) -> HashSet<mir::LocalId> {
     let mut borrowed = borrowed_temporaries(function);
-    for (parameter, used) in function.params.iter().zip(values.parameters()) {
+    for (parameter, used) in function.params.iter().zip(parameters) {
         let names_argument = match used {
             ParameterUse::Unused => true,
             ParameterUse::Read => !constructor,

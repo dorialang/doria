@@ -137,6 +137,9 @@ method, an interface, an enum payload, a checked error and a callback.
 `main_string_handover.doria` returns strings from parameters and locals on every
 way out of a function: early returns, loops, null, checked errors and
 constructors, with other strings left behind.
+`main_string_last_use.doria` reads strings for the last time in branches, loops
+and `try`, and keeps regions, an object and a closure that still use a string
+after its name is last mentioned.
 `performance_report_tests.rs` covers opt-in code-size/optimizer evidence for
 standalone and multi-file builds. Specialized/erased workloads and specialization
 growth belong to the pinned benchmarks repository, not a second runner here.

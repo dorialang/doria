@@ -1,0 +1,152 @@
+use Doria\Std\Io\ByteRegion;
+
+class Packet
+{
+    function __construct(ByteRegion $bytes) {}
+
+    function first(): int
+    {
+        return Int::from($this->bytes[0]);
+    }
+}
+
+class Refused implements Error
+{
+    function __construct(string $message) {}
+}
+
+function build(int $number): string
+{
+    return "text {$number}";
+}
+
+function sum(ByteRegion $bytes): int
+{
+    let writable $sum = 0;
+    for (let writable $index = 0; $index < $bytes->length; $index++) {
+        $sum += Int::from($bytes[$index]);
+    }
+    return $sum;
+}
+
+function view(string $text): ByteRegion
+{
+    return $text->byteRegion;
+}
+
+// Nothing names the string again, and the region still reads its bytes.
+function viewed(int $number): int
+{
+    let $text = build($number);
+    let $bytes = $text->byteRegion;
+    let $other = build($number + 1);
+    return sum($bytes) + $other->byteLength;
+}
+
+function viewedThroughACall(int $number): int
+{
+    let $text = build($number);
+    let $bytes = view($text);
+    let $other = build($number + 1);
+    return sum($bytes) + $other->byteLength;
+}
+
+function viewedByAnObject(int $number): int
+{
+    let $text = build($number);
+    let $packet = new Packet($text->byteRegion);
+    let $other = build($number + 1);
+    return $packet->first() + $other->byteLength;
+}
+
+function captured(int $number): string
+{
+    let $text = build($number);
+    let $read = fn(int $times) with ($text) => String::repeat($text, $times);
+    let $other = build($number + 1);
+    return $read(2) . $other;
+}
+
+// Each string is read for the last time on another way through.
+function branches(int $size): string
+{
+    let $first = build($size);
+    let $second = "second {$size}";
+    let writable $result = "";
+    if ($size > 2) {
+        $result = $first . "!";
+    } else if ($size > 1) {
+        $result = $second;
+    }
+    let $third = $second . "?";
+    if ($third == "second 1?") {
+        return $third;
+    }
+    return "{$result} {$third->byteLength}";
+}
+
+function loops(List<string> $names): string
+{
+    let $prefix = build(0);
+    let $unused = build(9);
+    let writable $last = "none";
+    let writable $lines = "";
+    foreach ($names as string $name) {
+        let $line = "{$prefix} {$name}";
+        if ($name == "skip") {
+            continue;
+        }
+        let $kept = $last;
+        $last = $line;
+        if ($name == "stop") {
+            break;
+        }
+        $lines = $lines . $kept . "," . $line . ";";
+    }
+    return "{$lines}{$last}";
+}
+
+function refuse(string $text, bool $fails): string throws Refused
+{
+    if ($fails) {
+        throw new Refused("no {$text}");
+    }
+    return "yes {$text}";
+}
+
+function attempts(bool $fails): string
+{
+    let $text = build(5);
+    let writable $outcome = "";
+    try {
+        let $answer = refuse($text, $fails);
+        $outcome = $answer . ".";
+    } catch (Refused $refused) {
+        $outcome = $refused->message . ".";
+    } finally {
+        let $closing = $outcome . ">";
+        $outcome = $closing;
+    }
+    return $outcome;
+}
+
+function optional(?string $given): string
+{
+    let $copy = $given;
+    let writable $length = 0;
+    if ($copy != null) {
+        $length = $copy->byteLength;
+    }
+    let $filled = $copy ?? build($length);
+    return "{$filled} {$length}";
+}
+
+function main(): void
+{
+    echo "{viewed(1)} {viewedThroughACall(1)} {viewedByAnObject(1)}\n";
+    echo "{captured(3)}\n";
+    echo "{branches(1)} {branches(2)} {branches(3)}\n";
+    echo "{loops(["a", "skip", "b", "stop", "c"])}\n";
+    echo "{attempts(false)} {attempts(true)}\n";
+    echo "{optional(null)} {optional(build(7))}\n";
+}

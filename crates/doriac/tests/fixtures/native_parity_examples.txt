@@ -466,4 +466,5 @@ examples/native/main_literals_of_converted_values.doria
 examples/native/main_total_through_many_loops.doria
 examples/native/main_recursive_construction.doria
 examples/native/main_string_handover.doria
+examples/native/main_string_last_use.doria
 examples/native/main_generic_callbacks.doria
