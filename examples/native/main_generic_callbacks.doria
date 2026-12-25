@@ -1,0 +1,114 @@
+class Entry
+{
+    function __construct(string $name)
+    {
+    }
+}
+
+class Broken implements Error
+{
+    function __construct(string $message)
+    {
+    }
+}
+
+class Holder<T>
+{
+    T $held;
+
+    function __construct(parameter function(int): T $make)
+    {
+        $this->held = $make(2);
+    }
+
+    function describe<U>(function(T): U $step): U
+    {
+        return $step($this->held);
+    }
+}
+
+class Steps
+{
+    static function twice<U>(function(take U): U $step, take U $value): U
+    {
+        return $step($step($value));
+    }
+}
+
+function map<T, U>(List<T> $items, function(T): U $step): List<U>
+{
+    writable List<U> $mapped = [];
+    foreach ($items as T $item) {
+        $mapped->add($step($item));
+    }
+
+    return $mapped;
+}
+
+function made<T>(function(): T $make): List<T>
+{
+    writable List<T> $all = [];
+    $all->add($make());
+    $all->add($make());
+
+    return $all;
+}
+
+function attempt<T>(function(): T throws Broken $work, take T $otherwise): T
+{
+    try {
+        return $work();
+    } catch (Broken) {
+        return $otherwise;
+    }
+}
+
+function risky(int $value): int throws Broken
+{
+    if ($value > 1) {
+        throw new Broken("too large");
+    }
+
+    return $value;
+}
+
+function each<T>(List<T> $items, writable function writable(T): void $visit): void
+{
+    foreach ($items as T $item) {
+        $visit($item);
+    }
+}
+
+function forwarded<T>(take T $value): T
+{
+    let $lengths = map(["one", "three"], fn(string $word) => $word->length);
+
+    return $lengths[1] == 5 ? $value : $value;
+}
+
+function main(): void
+{
+    let $suffix = "!";
+    let $words = map([1, 2, 3], fn(int $value) with ($suffix) => "n{$value}{$suffix}");
+    let $chained = map(map([1, 2], fn(int $value) => $value * 10), fn(int $value) => $value + 1);
+    let $entries = map(step: fn(string $name) => new Entry($name), items: ["first", "second"]);
+    echo "{$words[2]} {$chained[1]} {$entries[1]->name}\n";
+
+    let $nested = made(fn() => made(fn() => new Entry("inner")));
+    echo "{$nested->count} {$nested[1][0]->name}\n";
+
+    let $holder = new Holder<Entry>(fn(int $number) => new Entry("held{$number}"));
+    echo "{$holder->describe(fn(Entry $entry) => $entry->name->length)} ";
+    echo "{Steps::twice(fn(take int $value) => $value * 3, 2)}\n";
+
+    List<List<string>> $empty = map([1, 2], fn(int $value) => []);
+    List<?string> $missing = map([1, 2], fn(int $value) => null);
+    echo "{$empty[1]->count} {$missing[0] ?? "none"}\n";
+
+    let writable $total = 0;
+    each([1, 2, 3], function(int $value): void with (writable $total) { $total += $value; });
+    each(["a", "b"], function(string $word): void { echo $word; });
+    echo " {$total}\n";
+
+    echo "{attempt(fn() => risky(1), 9)} {attempt(fn() => risky(2), 9)} {forwarded("kept")}\n";
+}

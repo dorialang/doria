@@ -141,6 +141,52 @@ function main(): void { let $value = first([]); }
 }
 
 #[test]
+fn a_closure_result_decides_or_contradicts_the_type_arguments_of_its_call() {
+    const TURN: &str =
+        "function turn<T, U>(function(T): U $step, T $value): U { return $step($value); }";
+    let found = |body: &str| {
+        diagnostics(&format!("{TURN} function main(): void {{ {body} }}"))
+            .into_iter()
+            .map(|diagnostic| (diagnostic.code, diagnostic.message.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    // Nothing gives an empty list an element type: one message says so, and
+    // none compares it with a type argument that was never found.
+    assert_eq!(
+        found("let $value = turn(fn(int $item) => [], 2);"),
+        [(
+            "E0531",
+            "cannot infer type parameter `U` for function `turn`".to_string()
+        )]
+    );
+    assert_eq!(
+        found("turn<int, int>(fn(int $item) => \"text\", 2);"),
+        [(
+            "E0648",
+            "closure returns `string` but its expected return type is `int`".to_string()
+        )]
+    );
+    assert_eq!(
+        found("turn(fn(string $item) => 1, 2);").first(),
+        Some(&(
+            "E0532",
+            "type parameter `T` of function `turn` was inferred as both `string` and `int`"
+                .to_string()
+        ))
+    );
+    let wrong_count = found("turn<int>(fn(int $item) => 1, 2);");
+    assert_eq!(
+        wrong_count
+            .iter()
+            .filter(|(code, _)| *code == "E0812")
+            .count(),
+        1,
+        "{wrong_count:?}"
+    );
+}
+
+#[test]
 fn a_callback_that_calls_its_own_caller_settles() {
     // The callee invokes the outer closure, whose body calls the callee again.
     for (body, effects) in [("new Node(3)", 0), ("read()", 1)] {

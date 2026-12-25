@@ -2,6 +2,7 @@ use crate::collections::{HashMap, HashSet};
 
 mod call_type_arguments;
 mod callable_contracts;
+mod callback_inference;
 mod collection_keys;
 pub mod composition;
 mod composition_availability;
@@ -3042,6 +3043,9 @@ struct Checker<'program> {
     foreach_loops: HashMap<Span, ForeachSemanticInfo>,
     flow_facts: std::sync::Arc<crate::narrowing::FactsByUse>,
     contextual_expression_types: HashMap<Span, TypeId>,
+    /// What a generic call expects of a closure argument, by closure, where
+    /// the closure itself decides some of the call's type arguments.
+    callback_patterns: HashMap<Span, callback_inference::CallbackPattern>,
     when_contexts: Vec<WhenCheckContext>,
     active_loop_depth: usize,
     finalizer_boundaries: Vec<FinalizerBoundary>,
@@ -3252,6 +3256,30 @@ fn extend_automatic_effects(target: &mut Vec<ResolvedType>, effects: &[ResolvedT
         }
     }
     target.len() != before
+}
+
+/// Each parameter with the argument a call binds to it.
+fn bound_arguments<'a>(
+    params: &'a [ParamInfo],
+    args: &'a [Argument],
+) -> impl Iterator<Item = (&'a ParamInfo, &'a Argument)> {
+    let param_names = params
+        .iter()
+        .map(|param| param.name.as_str())
+        .collect::<Vec<_>>();
+    let param_has_default = params
+        .iter()
+        .map(|param| param.has_default)
+        .collect::<Vec<_>>();
+    let arg_names = args
+        .iter()
+        .map(|arg| arg.name.as_ref().map(|name| name.text.as_str()))
+        .collect::<Vec<_>>();
+    crate::arg_binding::bind_arguments(&param_names, &param_has_default, &arg_names)
+        .param_to_arg
+        .into_iter()
+        .zip(params)
+        .filter_map(|(arg, param)| Some((param, &args[arg?])))
 }
 
 fn extend_type_ids(target: &mut Vec<TypeId>, effects: impl IntoIterator<Item = TypeId>) {
@@ -4020,6 +4048,7 @@ impl<'program> Checker<'program> {
             foreach_loops: HashMap::default(),
             flow_facts,
             contextual_expression_types: HashMap::default(),
+            callback_patterns: HashMap::default(),
             when_contexts: Vec::new(),
             active_loop_depth: 0,
             finalizer_boundaries: Vec::new(),
@@ -12405,37 +12434,14 @@ impl<'program> Checker<'program> {
     }
 
     fn record_expected_argument_types(&mut self, params: &[ParamInfo], args: &[Argument]) {
-        let param_names = params
-            .iter()
-            .map(|param| param.name.as_str())
-            .collect::<Vec<_>>();
-        let param_has_default = params
-            .iter()
-            .map(|param| param.has_default)
-            .collect::<Vec<_>>();
-        let arg_names = args
-            .iter()
-            .map(|arg| arg.name.as_ref().map(|name| name.text.as_str()))
-            .collect::<Vec<_>>();
-        let bound =
-            crate::arg_binding::bind_arguments(&param_names, &param_has_default, &arg_names);
-        for (param_index, arg_index) in bound.param_to_arg.into_iter().enumerate() {
-            if let Some(arg_index) = arg_index {
-                self.record_expected_expression_type(
-                    &args[arg_index].value,
-                    params[param_index].ty,
-                );
-            }
+        for (param, arg) in bound_arguments(params, args) {
+            self.record_expected_expression_type(&arg.value, param.ty);
         }
     }
 
-    fn record_function_argument_types(&mut self, name: &str, args: &[Argument]) {
-        let params = self
-            .functions
-            .get(name)
-            .map(|function| function.params.clone());
-        if let Some(params) = params {
-            self.record_expected_argument_types(&params, args);
+    fn record_function_argument_types(&mut self, name: &str, args: &[Argument], span: Span) {
+        if let Some(function) = self.functions.get(name).cloned() {
+            self.record_call_argument_types(&function, &HashMap::default(), args, span);
         }
     }
 
@@ -12498,7 +12504,7 @@ impl<'program> Checker<'program> {
             .cloned();
         if let Some(method_info) = method_info {
             let method_info = self.specialize_method_for_class(&method_info, &class_type);
-            self.record_expected_argument_types(&method_info.params, args);
+            self.record_method_call_argument_types(&method_info, args, span);
         }
     }
 
@@ -12598,6 +12604,7 @@ impl<'program> Checker<'program> {
         qualifier: &StaticQualifier,
         method: &str,
         args: &[Argument],
+        span: Span,
         method_context: Option<&MethodContext>,
     ) {
         let Some(class_name) = self.static_qualifier_class_name(qualifier, method_context) else {
@@ -12606,24 +12613,29 @@ impl<'program> Checker<'program> {
         if self.record_foreign_companion_argument_types(&class_name, method, args) {
             return;
         }
-        let params = self
+        let method = self
             .classes
             .get(&class_name)
             .and_then(|class| class.methods.get(method))
-            .map(|method| method.params.clone());
-        if let Some(params) = params {
-            self.record_expected_argument_types(&params, args);
+            .cloned();
+        if let Some(method) = method {
+            self.record_method_call_argument_types(&method, args, span);
         }
     }
 
-    fn record_constructor_argument_types(&mut self, class_type: &TypeRef, args: &[Argument]) {
-        let params = self
+    fn record_constructor_argument_types(
+        &mut self,
+        class_type: &ClassType<TypeId>,
+        args: &[Argument],
+    ) {
+        let constructor = self
             .classes
             .get(&class_type.name)
             .and_then(|class| class.methods.get("__construct"))
-            .map(|constructor| constructor.params.clone());
-        if let Some(params) = params {
-            self.record_expected_argument_types(&params, args);
+            .cloned();
+        if let Some(constructor) = constructor {
+            let constructor = self.specialize_method_for_class(&constructor, class_type);
+            self.record_expected_argument_types(&constructor.params, args);
         }
     }
 
@@ -14077,7 +14089,7 @@ impl<'program> Checker<'program> {
                 if crate::compiler_known_test::is_future_member(name) {
                     return;
                 }
-                self.record_function_argument_types(name, args);
+                self.record_function_argument_types(name, args, *span);
                 for arg in args {
                     self.check_expr(&arg.value, scopes, method_context);
                 }
@@ -14093,7 +14105,7 @@ impl<'program> Checker<'program> {
                 span,
                 ..
             } => {
-                self.record_static_argument_types(qualifier, method, args, method_context);
+                self.record_static_argument_types(qualifier, method, args, *span, method_context);
                 for arg in args {
                     self.check_expr(&arg.value, scopes, method_context);
                 }
@@ -14173,7 +14185,6 @@ impl<'program> Checker<'program> {
                     }
                     return;
                 }
-                self.record_constructor_argument_types(class_type, args);
                 if let Some(kind) = SharedHandleKind::from_source_name(class_name) {
                     for arg in args {
                         self.check_expr(&arg.value, scopes, method_context);
@@ -14206,24 +14217,23 @@ impl<'program> Checker<'program> {
                         *span,
                     ));
                 }
+                let constructed = class_exists
+                    .then(|| {
+                        self.resolve_type_ref_with_class(
+                            class_type,
+                            *span,
+                            method_context.map(|context| context.class_name.as_str()),
+                        )
+                    })
+                    .and_then(|resolved| self.class_type(resolved));
+                if let Some(class_type) = &constructed {
+                    self.record_constructor_argument_types(class_type, args);
+                }
                 for arg in args {
                     self.check_expr(&arg.value, scopes, method_context);
                 }
-                if class_exists {
-                    let resolved = self.resolve_type_ref_with_class(
-                        class_type,
-                        *span,
-                        method_context.map(|context| context.class_name.as_str()),
-                    );
-                    if let Some(class_type) = self.class_type(resolved) {
-                        self.check_constructor_call(
-                            &class_type,
-                            args,
-                            *span,
-                            scopes,
-                            method_context,
-                        );
-                    }
+                if let Some(class_type) = constructed {
+                    self.check_constructor_call(&class_type, args, *span, scopes, method_context);
                 }
             }
             Expr::Grouped { expr, .. } => {
@@ -15003,7 +15013,12 @@ impl<'program> Checker<'program> {
         });
         let closure_method_context = closure_method_context.as_ref();
 
-        let expected_function = self
+        let mut callback = self
+            .callback_patterns
+            .get(&key)
+            .cloned()
+            .map(|pattern| self.bind_callback_parameters(pattern, &parameters));
+        let mut expected_function = self
             .contextual_expression_types
             .get(&key)
             .copied()
@@ -15020,6 +15035,7 @@ impl<'program> Checker<'program> {
             expected_function
                 .as_ref()
                 .map(|function| function.return_type)
+                .or_else(|| self.callback_return_type(callback.as_ref()?))
         });
 
         // Closure bodies own their returns, loops, and finalizers independently
@@ -15036,6 +15052,12 @@ impl<'program> Checker<'program> {
                 self.check_expr(expression, &closure_scopes, closure_method_context);
                 let inferred =
                     self.infer_expr_type(expression, &closure_scopes, closure_method_context);
+                let expected_return = expected_return.or_else(|| {
+                    let expected =
+                        self.callback_return_from_context(callback.as_ref()?, inferred)?;
+                    self.record_expected_expression_type(expression, expected);
+                    Some(expected)
+                });
                 if let Some(expected) = expected_return {
                     if !self.is_expr_assignable(
                         expected,
@@ -15147,6 +15169,10 @@ impl<'program> Checker<'program> {
             .collect::<Vec<_>>();
         normalized_effects.sort_by_key(|effect| self.types.display(*effect));
         normalized_effects.dedup();
+        if let Some(callback) = callback.take() {
+            let ty = self.complete_callback(callback, inferred_return);
+            expected_function = self.non_null_function_type(ty).cloned();
+        }
         let region =
             crate::types::ByteRegionKind::from_resolved(&self.types.resolved(inferred_return));
         let return_borrow = (self.type_is_move_type(inferred_return) || region.is_some())
@@ -18218,41 +18244,72 @@ impl<'program> Checker<'program> {
     }
 
     fn type_is_symbolic(&self, ty: TypeId) -> bool {
-        match self.types.kind(ty) {
-            TypeKind::TypeParameter(_) | TypeKind::TraitSelf(_) | TypeKind::InterfaceSelf(_) => {
-                true
-            }
+        self.type_contains(ty, &|kind| {
+            matches!(
+                kind,
+                TypeKind::TypeParameter(_) | TypeKind::TraitSelf(_) | TypeKind::InterfaceSelf(_)
+            )
+        })
+    }
+
+    /// Whether `ty`, or a type it is made of, satisfies `wanted`.
+    fn type_contains(&self, ty: TypeId, wanted: &dyn Fn(&TypeKind) -> bool) -> bool {
+        let kind = self.types.kind(ty);
+        if wanted(kind) {
+            return true;
+        }
+        match kind {
             TypeKind::Nullable(inner)
             | TypeKind::TypedArray(inner)
+            | TypeKind::ArrayRegion(_, inner)
             | TypeKind::List(inner)
             | TypeKind::Set(inner)
             | TypeKind::SortedSet(inner)
             | TypeKind::PriorityQueue(inner)
             | TypeKind::Deque(inner)
-            | TypeKind::SharedHandle(_, inner) => self.type_is_symbolic(*inner),
+            | TypeKind::SharedHandle(_, inner) => self.type_contains(*inner, wanted),
             TypeKind::Dictionary(key, value) | TypeKind::SortedDictionary(key, value) => {
-                self.type_is_symbolic(*key) || self.type_is_symbolic(*value)
+                self.type_contains(*key, wanted) || self.type_contains(*value, wanted)
             }
             TypeKind::Class(class) | TypeKind::Interface(class) => class
                 .arguments
                 .iter()
-                .any(|argument| self.type_is_symbolic(*argument)),
+                .any(|argument| self.type_contains(*argument, wanted)),
             TypeKind::Enum(enum_type) => enum_type
                 .arguments
                 .iter()
-                .any(|argument| self.type_is_symbolic(*argument)),
+                .any(|argument| self.type_contains(*argument, wanted)),
             TypeKind::Function(function) => {
                 function
                     .parameters
                     .iter()
-                    .any(|parameter| self.type_is_symbolic(parameter.ty))
-                    || self.type_is_symbolic(function.return_type)
+                    .any(|parameter| self.type_contains(parameter.ty, wanted))
+                    || self.type_contains(function.return_type, wanted)
                     || function
                         .checked_effects
                         .iter()
-                        .any(|effect| self.type_is_symbolic(*effect))
+                        .any(|effect| self.type_contains(*effect, wanted))
             }
-            _ => false,
+            TypeKind::Foreign(foreign) => foreign
+                .components()
+                .into_iter()
+                .any(|component| self.type_contains(*component, wanted)),
+            TypeKind::Void
+            | TypeKind::Integer(_)
+            | TypeKind::Float(_)
+            | TypeKind::String
+            | TypeKind::Bytes
+            | TypeKind::ByteRegion(_)
+            | TypeKind::Bool
+            | TypeKind::Null
+            | TypeKind::Mixed
+            | TypeKind::Error
+            | TypeKind::Unknown
+            | TypeKind::Heterogeneous
+            | TypeKind::EmptyCollection
+            | TypeKind::TypeParameter(_)
+            | TypeKind::InterfaceSelf(_)
+            | TypeKind::TraitSelf(_) => false,
         }
     }
 
@@ -21560,6 +21617,7 @@ impl<'program> Checker<'program> {
             self.check_specialized_shared_payloads(param.ty, span);
         }
         self.check_specialized_shared_payloads(specialized.return_ty, span);
+        self.record_expected_argument_types(&specialized.params, args);
         specialized
     }
 
@@ -21624,6 +21682,7 @@ impl<'program> Checker<'program> {
             self.check_specialized_shared_payloads(param.ty, span);
         }
         self.check_specialized_shared_payloads(specialized.return_ty, span);
+        self.record_expected_argument_types(&specialized.params, args);
         specialized
     }
 
@@ -21992,6 +22051,10 @@ impl<'program> Checker<'program> {
                     ),
                 );
             }
+            return;
+        }
+
+        if self.callback_leaves_type_argument_open(param.ty, got) {
             return;
         }
 
