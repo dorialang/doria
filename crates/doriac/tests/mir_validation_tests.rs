@@ -4663,15 +4663,16 @@ fn shared_validator_rejects_confused_string_intrinsic_collection_shapes() {
     program.functions[0].blocks[0].statements = vec![
         Statement::AssignLocal {
             target: LocalId(0),
-            value: Rvalue::Collection(CollectionExpression::StringIntrinsic(Box::new(
-                StringIntrinsicCall {
+            value: Rvalue::Collection(CollectionExpression::StringIntrinsic {
+                collection: CollectionTypeId(0),
+                call: Box::new(StringIntrinsicCall {
                     kind: StringIntrinsicKind::ToBytes,
                     args: vec![Rvalue::String(StringExpression::Literal("x".to_string()))],
                     result: Type::Collection(CollectionTypeId(0)),
                     span: Default::default(),
                     argument_spans: Vec::new(),
-                },
-            ))),
+                }),
+            }),
         },
         Statement::DropCollection {
             local: LocalId(0),

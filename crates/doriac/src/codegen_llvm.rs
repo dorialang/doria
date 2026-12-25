@@ -14186,7 +14186,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     Ok(payload)
                 }
             }
-            mir::CollectionExpression::StringIntrinsic(call) => {
+            mir::CollectionExpression::StringIntrinsic { call, .. } => {
                 Ok(self.lower_string_intrinsic_call(call)?.into_pointer_value())
             }
             mir::CollectionExpression::Local {
@@ -19339,7 +19339,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
                 Ok(result)
             }
-            mir::NullableScalarExpression::StringIntrinsic(call) => {
+            mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
                 Ok(self.lower_string_intrinsic_call(call)?.into_struct_value())
             }
             mir::NullableScalarExpression::TransferGroupKey { group, key } => {

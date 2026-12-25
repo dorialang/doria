@@ -279,7 +279,7 @@ impl<'a> Walk<'_, 'a> {
                 text,
                 span,
             } => self.foreign_string(*collection, text, Some(*span)),
-            E::StringIntrinsic(call) => self.string_intrinsic(call),
+            E::StringIntrinsic { call, .. } => self.string_intrinsic(call),
         }
     }
 

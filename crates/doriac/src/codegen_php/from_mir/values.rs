@@ -1403,7 +1403,7 @@ impl Walk<'_, '_> {
                 self.local(*group)?,
                 super::runtime::transfer_kind(*key)?
             )),
-            NullableScalarExpression::StringIntrinsic(call) => self.string_intrinsic(call),
+            NullableScalarExpression::StringIntrinsic { call, .. } => self.string_intrinsic(call),
         }
     }
 
