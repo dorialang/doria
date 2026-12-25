@@ -9,9 +9,12 @@ use super::*;
 use crate::class_layout::PropertyId;
 use local_map::{LocalEntry, LocalMap};
 use retained::possible_callees;
+use stored::Stored;
 
 #[path = "storage_path.rs"]
 mod storage_path;
+#[path = "stored.rs"]
+mod stored;
 #[path = "writeback.rs"]
 mod writeback;
 
@@ -117,9 +120,9 @@ mod scheduling_tests {
             ] {
                 let mut flow = Flow {
                     values: LocalMap::new(1, Value::owner(source)),
-                    fields: HashMap::default().into(),
+                    fields: Stored::default().into(),
                     selected: HashSet::default().into(),
-                    writes: HashMap::default().into(),
+                    writes: Stored::default().into(),
                 };
                 let mut result = proof.aggregate_value(0, site, &mut flow, &value).unwrap();
                 let owner = Owner::new(Root::Temporary(0, site));
@@ -371,14 +374,21 @@ function main(): void {
         };
         let flow = Flow {
             values: LocalValues::new(0, Value::default()),
-            fields: HashMap::default().into(),
+            fields: Stored::default().into(),
             selected: HashSet::default().into(),
-            writes: HashMap::default().into(),
+            writes: Stored::default().into(),
         };
         // The creator executes the callback across a component boundary, and
         // the callback re-entering itself folds into the definition proof.
         let Call::Record(record) = proof
-            .context(creator, site, function, Some(closure.clone()), &[], &flow)
+            .context(
+                creator,
+                site,
+                function,
+                Some(closure.clone()),
+                &[],
+                &mut flow.clone(),
+            )
             .unwrap()
         else {
             panic!("a component-crossing callback call is summarized");
@@ -391,7 +401,7 @@ function main(): void {
                     function,
                     Some(closure.clone()),
                     &[],
-                    &flow
+                    &mut flow.clone()
                 )
                 .unwrap(),
             Call::Context(definition)
@@ -412,7 +422,14 @@ function main(): void {
             .any(|value| value.unknown_contents));
         // Revisiting the executable call re-binds it to the changed environment.
         proof
-            .context(creator, site, function, Some(closure), &[], &flow)
+            .context(
+                creator,
+                site,
+                function,
+                Some(closure),
+                &[],
+                &mut flow.clone(),
+            )
             .unwrap();
         let summary = proof.records[record].summary.unwrap();
         assert!(proof.contexts[summary]
@@ -437,12 +454,13 @@ function main(): void {
             .get_mut(&key)
             .unwrap()
             .fields
-            .entry(field.clone())
-            .or_default()
+            .slot(field.clone())
             .unknown_contents = true;
         proof.refresh_environment(creator, descriptor).unwrap();
         assert!(proof.contexts[definition].dirty);
-        assert!(proof.contexts[definition].fields[&field].unknown_contents);
+        let unknown =
+            |(owner, value): (&Owner, &Shared<Value>)| *owner == field && value.unknown_contents;
+        assert!(proof.contexts[definition].fields.iter().any(unknown));
         assert!(proof.changed);
     }
 }
@@ -501,7 +519,7 @@ mod join_tests {
         let owner = Owner::new(Root::Local(0, Some(mir::LocalId(0))));
         let incoming = Stored::from_iter([(owner.clone(), Value::default().into())]);
         for join in [join_fields, join_writes] {
-            let mut fields = HashMap::default();
+            let mut fields = Stored::default();
             assert!(join(&mut fields, &incoming));
             assert!(!join(&mut fields, &incoming));
             assert_eq!(fields, incoming);
@@ -561,8 +579,9 @@ mod join_tests {
                     expected.join_on_cycle(incoming, cyclic);
                     let mut storage = Stored::default();
                     let stored = Stored::from_iter([(root.clone(), incoming.clone().into())]);
-                    assert!(join_storage(&mut storage, &stored, cyclic));
-                    assert_eq!(*storage[&root], expected);
+                    assert!(storage.join(&stored, cyclic));
+                    let (_, joined) = storage.below(root.root).next().unwrap();
+                    assert_eq!(**joined, expected);
                 }
             }
         }
@@ -597,14 +616,14 @@ mod join_tests {
             values: LocalMap::new(1, Value::owner(root.root)),
             fields: Stored::from_iter([(home, stored.clone().into())]).into(),
             selected: HashSet::default().into(),
-            writes: HashMap::default().into(),
+            writes: Stored::default().into(),
         };
         let wrap = |flow: &mut Flow| {
             let mut incoming = flow.clone();
             let mut previous = incoming.values[0].clone();
             let selected = temporary.project(child);
             incoming.rehome(&mut previous, selected.clone());
-            incoming.fields.entry(selected).or_default().join(&previous);
+            incoming.fields.slot(selected).join(&previous);
             let mut constructed = Value::owner(temporary.root);
             incoming.rehome(&mut constructed, root.clone());
             incoming.values[0] = constructed;
@@ -854,9 +873,9 @@ function main(): void {
     fn flow() -> Flow {
         Flow {
             values: LocalValues::new(0, Value::default()),
-            fields: HashMap::default().into(),
+            fields: Stored::default().into(),
             selected: HashSet::default().into(),
-            writes: HashMap::default().into(),
+            writes: Stored::default().into(),
         }
     }
 
@@ -946,7 +965,7 @@ function main(): void {
         let mut proof = solved(&program);
         for callee in [main, next] {
             rejects(
-                proof.context(0, SITE, callee, None, &[Value::default()], &flow()),
+                proof.context(0, SITE, callee, None, &[Value::default()], &mut flow()),
                 "pending proof call argument does not match its callee",
             );
         }
@@ -956,7 +975,7 @@ function main(): void {
             home: Owner::new(Root::Group),
         };
         rejects(
-            proof.context(0, SITE, next, Some(closure), &[], &flow()),
+            proof.context(0, SITE, next, Some(closure), &[], &mut flow()),
             "pending callback has no environment input",
         );
     }
@@ -983,7 +1002,7 @@ function main(): void {
                     &closure,
                     OWN,
                     false,
-                    &mut HashMap::default(),
+                    &mut Stored::default(),
                     &mut HashMap::default(),
                 )
                 .map(|_| ())
@@ -1601,9 +1620,6 @@ impl<T: Clone> std::ops::DerefMut for Shared<T> {
     }
 }
 
-/// What storage holds. Copies share each value until one of them changes it.
-type Stored = HashMap<Owner, Shared<Value>>;
-
 impl Shared<Value> {
     /// [`Value::join_on_cycle`], which leaves a value another copy shares
     /// alone unless the join adds something to it.
@@ -1635,7 +1651,7 @@ fn join_shared_storage(
     if incoming.is_empty() || !cyclic && destination.same(incoming) {
         return false;
     }
-    join_storage(destination, incoming, cyclic)
+    destination.join(incoming, cyclic)
 }
 
 // Function-local loan safety is checked before this call-context proof;
@@ -1653,9 +1669,9 @@ impl Flow {
         if relocate {
             let mut stored = value.clone();
             self.rehome(&mut stored, destination.clone());
-            self.fields.entry(destination).or_default().join(&stored);
+            self.fields.slot(destination).join(&stored);
         } else {
-            self.fields.entry(destination).or_default().join(value);
+            self.fields.slot(destination).join(value);
         }
     }
 
@@ -1673,7 +1689,7 @@ impl Flow {
 
     fn field(&self, selected: &Owner) -> Option<Value> {
         let mut value = None::<Value>;
-        for (field, stored) in self.fields.iter() {
+        for (field, stored) in self.fields.below(selected.root) {
             if field.storage_overlaps(selected) {
                 value.get_or_insert_with(Value::default).join(stored);
             }
@@ -1687,10 +1703,10 @@ impl Flow {
 
     fn rehome_fields(existing: &mut Stored, value: &mut Value, destination: Owner) -> bool {
         let sources = value.owners.clone();
-        let mut fields = HashMap::default();
-        for (owner, field) in existing.iter() {
-            for source in &sources {
-                if owner.root == source.root && owner.fields.starts_with(&source.fields) {
+        let mut fields = Stored::default();
+        for source in &sources {
+            for (owner, field) in existing.below(source.root) {
+                if owner.fields.starts_with(&source.fields) {
                     let mut moved = owner.clone();
                     moved.relocate(source, &destination);
                     let mut field = Value::clone(field);
@@ -1710,10 +1726,7 @@ impl Flow {
                             closure
                         })
                         .collect();
-                    fields
-                        .entry(moved)
-                        .or_insert_with(Shared::<Value>::default)
-                        .join(&field);
+                    fields.slot(moved).join(&field);
                 }
             }
         }
@@ -1724,40 +1737,28 @@ impl Flow {
 
     fn write(&mut self, previous: &Value, replacement: &Value) {
         for owner in &previous.owners {
-            self.writes
-                .entry(owner.clone())
-                .or_default()
-                .join(replacement);
-            self.values.change_where(
-                |alias| {
-                    alias
-                        .owners
-                        .iter()
-                        .any(|alias| alias.storage_overlaps(owner))
-                },
-                |alias| {
-                    alias.types.extend(replacement.types.iter().copied());
-                    alias.closures.extend(replacement.closures.iter().cloned());
-                    alias
-                        .boxed_homes
-                        .extend(replacement.boxed_homes.iter().copied());
-                    alias.unknown_callable |= replacement.unknown_callable;
-                    alias.unknown_contents |= replacement.unknown_contents;
-                },
-            );
-            for alias in self.fields.values_mut() {
-                if alias
+            let denotes = |alias: &Value| {
+                alias
                     .owners
                     .iter()
                     .any(|alias| alias.storage_overlaps(owner))
-                {
-                    alias.types.extend(replacement.types.iter().copied());
-                    alias.closures.extend(replacement.closures.iter().cloned());
-                    alias
-                        .boxed_homes
-                        .extend(replacement.boxed_homes.iter().copied());
-                    alias.unknown_callable |= replacement.unknown_callable;
-                    alias.unknown_contents |= replacement.unknown_contents;
+            };
+            let replace = |alias: &mut Value| {
+                alias.types.extend(replacement.types.iter().copied());
+                alias.closures.extend(replacement.closures.iter().cloned());
+                alias
+                    .boxed_homes
+                    .extend(replacement.boxed_homes.iter().copied());
+                alias.unknown_callable |= replacement.unknown_callable;
+                alias.unknown_contents |= replacement.unknown_contents;
+            };
+            self.writes.slot(owner.clone()).join(replacement);
+            self.values.change_where(denotes, replace);
+            for root in self.fields.roots_where(denotes) {
+                for alias in self.fields.values_below_mut(root) {
+                    if denotes(alias) {
+                        replace(alias);
+                    }
                 }
             }
         }
@@ -1765,50 +1766,11 @@ impl Flow {
 }
 
 fn join_writes(destination: &mut Stored, incoming: &Stored) -> bool {
-    join_storage(destination, incoming, false)
+    destination.join(incoming, false)
 }
 
 fn join_fields(destination: &mut Stored, incoming: &Stored) -> bool {
-    join_storage(destination, incoming, false)
-}
-
-fn join_storage(destination: &mut Stored, incoming: &Stored, cyclic: bool) -> bool {
-    let before = destination.len();
-    let mut changed = false;
-    // Only a shortened path covers others. There are few of them, so they are
-    // looked up once instead of scanning everything stored for every field.
-    let mut shortened: Option<Vec<Owner>> = None;
-    for (field, value) in incoming {
-        if let Some(stored) = destination.get_mut(field) {
-            changed |= stored.join_on_cycle(value, cyclic);
-            continue;
-        }
-        let mut field = field.clone();
-        if cyclic {
-            field.widen_on_cycle(destination.keys());
-        }
-        let shortened = shortened.get_or_insert_with(|| {
-            let paths = destination.keys().filter(|path| path.opaque);
-            paths.cloned().collect()
-        });
-        let field = field.summarized(shortened.iter());
-        if field.opaque && !destination.contains_key(&field) {
-            shortened.push(field.clone());
-        }
-        match destination.entry(field) {
-            std::collections::hash_map::Entry::Occupied(mut stored) => {
-                changed |= stored.get_mut().join_on_cycle(value, cyclic);
-            }
-            // One owner and one closure have nothing to combine with.
-            std::collections::hash_map::Entry::Vacant(slot) if value.is_settled() => {
-                slot.insert(value.clone());
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                changed |= slot.insert(Shared::default()).join_on_cycle(value, cyclic);
-            }
-        }
-    }
-    changed || destination.len() != before
+    destination.join(incoming, false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1962,14 +1924,14 @@ impl Context {
             dirty: true,
             inputs,
             captures: HashMap::default(),
-            fields: HashMap::default(),
+            fields: Stored::default(),
             selected: HashSet::default(),
             entry: None,
             returned: Value::default(),
             normal_return: false,
             outgoing: HashSet::default(),
-            outgoing_fields: HashMap::default(),
-            outgoing_values: HashMap::default(),
+            outgoing_fields: Stored::default(),
+            outgoing_values: Stored::default(),
             version: 0,
             recursive: false,
         }
@@ -2256,17 +2218,10 @@ fn map_value<R: Rename + ?Sized>(value: &Value, rename: &mut R) -> Result<Value,
 }
 
 fn map_storage<R: Rename + ?Sized>(storage: &Stored, rename: &mut R) -> Result<Stored, R::Missing> {
-    let mut mapped = Stored::with_capacity_and_hasher(storage.len(), Default::default());
-    for (owner, value) in storage {
+    let mut mapped = Stored::default();
+    for (owner, value) in storage.iter() {
         let value = map_value(value, rename)?;
-        match mapped.entry(map_owner(owner, rename)?) {
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(value.into());
-            }
-            std::collections::hash_map::Entry::Occupied(mut slot) => {
-                slot.get_mut().join(&value);
-            }
-        }
+        mapped.merge(map_owner(owner, rename)?, value);
     }
     Ok(mapped)
 }
@@ -2299,7 +2254,7 @@ fn apply_exit(
     }
     flow.selected.extend(outgoing.iter().cloned());
     join_fields(&mut flow.fields, fields);
-    for (owner, value) in values {
+    for (owner, value) in values.iter() {
         flow.write(
             &Value {
                 owners: HashSet::from_iter([owner.clone()]),
@@ -2708,7 +2663,7 @@ impl Proof<'_> {
         let mut normal_return = false;
         let mut outgoing = HashSet::<Selection>::default();
         let mut fields = Stored::default();
-        let mut writes = HashMap::default();
+        let mut writes = Stored::default();
         while let Some(node) = pending.pop() {
             let id = node.0;
             let block = block_in(function, id)?;
@@ -2964,8 +2919,8 @@ impl Proof<'_> {
         let before = self.contexts[context].outgoing.len();
         self.contexts[context].outgoing.extend(outgoing);
         changed |= self.contexts[context].outgoing.len() != before;
-        changed |= join_storage(&mut self.contexts[context].outgoing_fields, &fields, cyclic);
-        changed |= join_storage(&mut self.contexts[context].outgoing_values, &writes, cyclic);
+        changed |= self.contexts[context].outgoing_fields.join(&fields, cyclic);
+        changed |= self.contexts[context].outgoing_values.join(&writes, cyclic);
         if changed {
             self.changed = true;
             self.contexts[context].version += 1;
@@ -3055,14 +3010,10 @@ impl Proof<'_> {
         fields: &mut Stored,
         writes: &mut Stored,
     ) -> Result<(), BackendError> {
-        let mut by_root = HashMap::<Root, Vec<Owner>>::default();
-        for owner in fields.keys().chain(writes.keys()) {
-            by_root.entry(owner.root).or_default().push(owner.clone());
-        }
         let mut values = vec![returned.clone()];
-        let mut roots = by_root
-            .keys()
-            .copied()
+        let mut roots = fields
+            .roots()
+            .chain(writes.roots())
             .filter(|root| matches!(root, Root::Foreign(_)) || !root_is_scoped(*root))
             .collect::<Vec<_>>();
         let mut closures = Vec::new();
@@ -3070,7 +3021,7 @@ impl Proof<'_> {
             values.extend(entry.inputs.iter().cloned());
             values.extend(entry.captures.values().cloned());
             values.extend(entry.fields.values().map(|value| Value::clone(value)));
-            roots.extend(entry.fields.keys().map(|owner| owner.root));
+            roots.extend(entry.fields.roots());
             closures.extend(entry.closure.clone());
         }
         let mut reached = HashSet::default();
@@ -3092,17 +3043,15 @@ impl Proof<'_> {
                 }
             } else if let Some(root) = roots.pop() {
                 if reached.insert(root) {
-                    for owner in by_root.get(&root).into_iter().flatten() {
-                        values.extend(fields.get(owner).map(|value| Value::clone(value)));
-                        values.extend(writes.get(owner).map(|value| Value::clone(value)));
-                    }
+                    let stored = fields.below(root).chain(writes.below(root));
+                    values.extend(stored.map(|(_, value)| Value::clone(value)));
                 }
             } else {
                 break;
             }
         }
-        fields.retain(|owner, _| reached.contains(&owner.root));
-        writes.retain(|owner, _| reached.contains(&owner.root));
+        fields.retain_roots(|root| reached.contains(&root));
+        writes.retain_roots(|root| reached.contains(&root));
         Ok(())
     }
 
@@ -3591,7 +3540,7 @@ impl Proof<'_> {
         function: mir::FunctionId,
         closure: Option<Closure>,
         inputs: &[Value],
-        flow: &Flow,
+        flow: &mut Flow,
     ) -> Result<Call, BackendError> {
         let key = (caller, site, function, closure.clone());
         // A recursive cycle keeps one context per call path, folded into the
@@ -3645,11 +3594,9 @@ impl Proof<'_> {
             .selected
             .extend(flow.selected.iter().cloned());
         changed |= self.contexts[id].selected.len() != before;
-        changed |= join_storage(
-            &mut self.contexts[id].fields,
-            &flow.fields,
-            recursive.is_some(),
-        );
+        changed |= self.contexts[id]
+            .fields
+            .join(&flow.fields, recursive.is_some());
         if let Some(closure) = closure {
             changed |= self.contexts[id].inputs[0].join_on_cycle(
                 &Value {
@@ -3672,7 +3619,7 @@ impl Proof<'_> {
         &mut self,
         key: (usize, Site, mir::FunctionId, Option<Closure>),
         inputs: &[Value],
-        flow: &Flow,
+        flow: &mut Flow,
     ) -> Result<Call, BackendError> {
         let (caller, site, function, closure) = key.clone();
         let id = if let Some(Call::Record(id)) = self.calls.get(&key) {
@@ -3691,7 +3638,7 @@ impl Proof<'_> {
                 frame,
                 inputs: vec![Value::default(); parameters],
                 captures: HashMap::default(),
-                fields: HashMap::default(),
+                fields: Stored::default(),
                 selected: HashSet::default(),
                 summary: None,
                 settled: false,
@@ -3721,7 +3668,7 @@ impl Proof<'_> {
                 changed = true;
             }
         }
-        changed |= join_storage(&mut record.fields, &flow.fields, false);
+        changed |= record.fields.record(&mut flow.fields);
         if let Some(closure) = &closure {
             changed = true;
             record
@@ -3850,10 +3797,6 @@ impl Proof<'_> {
             closures: HashSet::default(),
             pending: std::collections::VecDeque::new(),
         };
-        let mut by_root = HashMap::<Root, Vec<&Owner>>::default();
-        for owner in fields.keys() {
-            by_root.entry(owner.root).or_default().push(owner);
-        }
         for input in &inputs {
             self.discover(&mut state, input);
         }
@@ -3863,9 +3806,8 @@ impl Proof<'_> {
             self.discover(&mut state, &captures[local]);
         }
         // Statics and other global roots are visible to every callee.
-        let mut globals = by_root
-            .keys()
-            .copied()
+        let mut globals = fields
+            .roots()
             .filter(|root| !root_is_scoped(*root))
             .collect::<Vec<_>>();
         globals.sort_by_cached_key(|root| owner_shape(&Owner::new(*root)));
@@ -3885,10 +3827,10 @@ impl Proof<'_> {
             } else if let Some(root) = state.frontier.pop_front() {
                 // Each root enters the frontier once, and only the storage
                 // the callee reaches needs an order.
-                let mut owners = by_root.remove(&root).unwrap_or_default();
-                owners.sort_by_cached_key(|owner| owner_shape(owner));
-                for owner in owners {
-                    self.discover(&mut state, &fields[owner]);
+                let mut stored = fields.below(root).collect::<Vec<_>>();
+                stored.sort_by_cached_key(|(owner, _)| owner_shape(owner));
+                for (_, value) in stored {
+                    self.discover(&mut state, value);
                 }
             } else {
                 break;
@@ -3900,7 +3842,7 @@ impl Proof<'_> {
             closure: None,
             inputs: Vec::new(),
             captures: HashMap::default(),
-            fields: HashMap::default(),
+            fields: Stored::default(),
             selected: HashSet::default(),
             environments: HashMap::default(),
         };
@@ -3934,10 +3876,8 @@ impl Proof<'_> {
             );
             entry.captures.insert(local, value);
         }
-        for (owner, value) in &fields {
-            if !state.reached.contains(&owner.root) {
-                continue;
-            }
+        let reached = state.reached.iter().copied().collect::<Vec<_>>();
+        for (owner, value) in reached.iter().flat_map(|root| fields.below(*root)) {
             let mut rename = Canonicalize {
                 proof: self,
                 state: &mut state,
@@ -5033,7 +4973,7 @@ impl Proof<'_> {
                         .entry((context, *descriptor))
                         .or_insert_with(|| CallableDefinition {
                             closure: closure.clone(),
-                            fields: HashMap::default(),
+                            fields: Stored::default(),
                             context: None,
                         });
                     changed |= join_fields(&mut definition.fields, &flow.fields);
