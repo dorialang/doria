@@ -69,6 +69,7 @@ impl Checker<'_> {
         let return_ty = self
             .types
             .intern(TypeKind::Enum(definition.source_type.clone()));
+        self.forget_inferred_types();
         self.pending_enum_constructions.insert(
             span,
             GenericInference {
@@ -105,6 +106,7 @@ impl Checker<'_> {
             &mut inference.bindings,
             true,
         );
+        self.forget_inferred_types();
         self.pending_enum_constructions.insert(span, inference);
         self.publish_enum_construction(span);
         true

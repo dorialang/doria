@@ -3007,13 +3007,13 @@ struct Checker<'program> {
     declared_class_conformance_cache:
         HashMap<ClassType<TypeId>, contracts::DeclaredClassConformances>,
     declared_conformance_types: HashMap<Span, Option<crate::types::InterfaceType<TypeId>>>,
-    type_parameter_scopes: Vec<HashMap<String, Vec<TypeRef>>>,
-    nominal_condition_scopes: Vec<Vec<nominal_proof::Step>>,
+    type_parameter_scopes: type_formation::Premises<HashMap<String, Vec<TypeRef>>>,
+    nominal_condition_scopes: type_formation::Premises<Vec<nominal_proof::Step>>,
     nominal_identity_depth: usize,
     pending_condition_type_checks: Vec<type_formation::ConditionTypeCheck>,
     pending_class_conformance_checks: Vec<type_formation::ClassConformanceCheck>,
     /// The types whose classes already wait for that check, for each callable.
-    formed_types: HashSet<(Option<Span>, TypeId)>,
+    formed_types: HashSet<(Option<Span>, [u32; 2], TypeId)>,
     callable_coherence_obligations: HashMap<Span, HashSet<ClassType<TypeId>>>,
     contract_type_depth: usize,
     checking_type_constraints: HashSet<(String, Vec<TypeId>)>,
@@ -3110,6 +3110,7 @@ struct Checker<'program> {
     writable_object_paths: HashSet<Span>,
     member_receiver_access: HashMap<Span, ObjectPathAccess>,
     allow_terminal_assertion: bool,
+    inferred: InferredTypes,
     attributes: AttributeSemanticInfo,
     active_closures: Vec<ActiveClosure>,
     initializing_bindings: Vec<HashMap<String, Span>>,
@@ -3128,6 +3129,19 @@ struct AttributeSchemaParameterDraft {
     ty: TypeId,
     default_value: Option<crate::attributes::AttributeValue>,
 }
+
+/// The types found so far by the inference that is running. Working out what a
+/// call returns asks for its receiver's type several times, so without them
+/// each link of a call chain would multiply the work.
+#[derive(Default)]
+struct InferredTypes {
+    depth: usize,
+    types: HashMap<InferredExpression, TypeId>,
+}
+
+/// One place in the syntax tree. An expression the compiler adds can share the
+/// source position of the one it stands for.
+type InferredExpression = (Span, usize, std::mem::Discriminant<Expr>);
 
 /// A function-value call whose closures are not known yet.
 struct OpenFunctionValueCall {
@@ -4017,8 +4031,8 @@ impl<'program> Checker<'program> {
             pending_relational_comparisons: Vec::new(),
             declared_class_conformance_cache: HashMap::default(),
             declared_conformance_types: HashMap::default(),
-            type_parameter_scopes: Vec::new(),
-            nominal_condition_scopes: Vec::new(),
+            type_parameter_scopes: Default::default(),
+            nominal_condition_scopes: Default::default(),
             nominal_identity_depth: 0,
             pending_condition_type_checks: Vec::new(),
             pending_class_conformance_checks: Vec::new(),
@@ -4095,6 +4109,7 @@ impl<'program> Checker<'program> {
             writable_object_paths: HashSet::default(),
             member_receiver_access: HashMap::default(),
             allow_terminal_assertion: false,
+            inferred: InferredTypes::default(),
             attributes: AttributeSemanticInfo::default(),
             active_closures: Vec::new(),
             initializing_bindings: Vec::new(),
@@ -12252,10 +12267,12 @@ impl<'program> Checker<'program> {
             return;
         };
 
-        let value = self.infer_expr_type(expr, scopes, method_context);
-        if self.is_expr_assignable(expected, expr, scopes, method_context)
-            || self.is_assignable(expected, value)
-        {
+        let (value, assignable) = self.with_inferred_types(|checker| {
+            let value = checker.infer_expr_type(expr, scopes, method_context);
+            let assignable = checker.is_expr_assignable(expected, expr, scopes, method_context);
+            (value, assignable)
+        });
+        if assignable || self.is_assignable(expected, value) {
             self.check_closure_return_capture(expr, expected, scopes);
             return;
         }
@@ -13785,6 +13802,10 @@ impl<'program> Checker<'program> {
         method_context: Option<&MethodContext>,
         allow_range_expr: bool,
     ) {
+        debug_assert_eq!(
+            self.inferred.depth, 0,
+            "a check settles types that inference may have remembered"
+        );
         self.register_stated_type_arguments(expr, method_context);
         if self.check_assertion_expression(expr, scopes, method_context) {
             return;
@@ -13892,87 +13913,18 @@ impl<'program> Checker<'program> {
                     );
                 }
                 self.check_expr(object, scopes, method_context);
-                self.record_member_receiver_access(object, scopes, method_context);
-                self.check_mixed_operation(object, "property access", scopes, method_context);
-                self.check_nullable_member_access(
-                    object,
-                    *null_safe,
-                    "property access",
-                    scopes,
-                    method_context,
-                );
-                let object_ty = self.infer_expr_type(object, scopes, method_context);
-                if self
-                    .check_foreign_field_read(
+                // Its members are looked up by the object's type, many times.
+                self.with_inferred_types(|checker| {
+                    checker.check_property_access(
                         object,
-                        object_ty,
                         property,
                         *member_span,
-                        *span,
                         *null_safe,
+                        *span,
                         scopes,
                         method_context,
-                    )
-                    .is_some()
-                    || self
-                        .check_pointer_property(object_ty, property, *member_span, *null_safe)
-                        .is_some()
-                {
-                    return;
-                }
-                if property == "referencedValue"
-                    && self
-                        .shared_handle_type(object_ty, *null_safe)
-                        .is_some_and(|(kind, _)| kind == SharedHandleKind::SharedReference)
-                {
-                    // The compiler-known readonly projection; nothing to look up.
-                } else if self.reject_nonforwarding_shared_handle_member_access(
-                    object,
-                    property,
-                    *null_safe,
-                    *span,
-                    scopes,
-                    method_context,
-                ) {
-                } else {
-                    let receiver_ty = self.forwarded_access_payload_type(object_ty);
-                    let enum_receiver = match self.types.kind(receiver_ty) {
-                        TypeKind::Enum(_) => true,
-                        TypeKind::Nullable(inner) => {
-                            matches!(self.types.kind(*inner), TypeKind::Enum(_))
-                        }
-                        _ => false,
-                    };
-                    if enum_receiver
-                        || self
-                            .compiler_known_property_type(
-                                object,
-                                property,
-                                *null_safe,
-                                scopes,
-                                method_context,
-                            )
-                            .is_some()
-                    {
-                        self.check_compiler_known_property(
-                            object,
-                            property,
-                            *member_span,
-                            *span,
-                            scopes,
-                            method_context,
-                        );
-                    } else {
-                        self.check_property_read(
-                            object,
-                            property,
-                            *member_span,
-                            *span,
-                            scopes,
-                            method_context,
-                        );
-                    }
-                }
+                    );
+                });
             }
             Expr::MethodCall {
                 object,
@@ -14274,8 +14226,17 @@ impl<'program> Checker<'program> {
             } => {
                 self.check_expr(left, scopes, method_context);
                 self.check_expr(right, scopes, method_context);
-                self.check_mixed_binary_operands(left, op, right, *span, scopes, method_context);
-                self.check_binary_operands(left, op, right, *span, scopes, method_context);
+                self.with_inferred_types(|checker| {
+                    checker.check_mixed_binary_operands(
+                        left,
+                        op,
+                        right,
+                        *span,
+                        scopes,
+                        method_context,
+                    );
+                    checker.check_binary_operands(left, op, right, *span, scopes, method_context);
+                });
             }
             Expr::Range {
                 start, end, span, ..
@@ -17166,11 +17127,120 @@ impl<'program> Checker<'program> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn check_property_access(
+        &mut self,
+        object: &Expr,
+        property: &str,
+        member_span: Span,
+        null_safe: bool,
+        span: Span,
+        scopes: &ScopeStack,
+        method_context: Option<&MethodContext>,
+    ) {
+        self.record_member_receiver_access(object, scopes, method_context);
+        self.check_mixed_operation(object, "property access", scopes, method_context);
+        self.check_nullable_member_access(
+            object,
+            null_safe,
+            "property access",
+            scopes,
+            method_context,
+        );
+        let object_ty = self.infer_expr_type(object, scopes, method_context);
+        if self
+            .check_foreign_field_read(
+                object,
+                object_ty,
+                property,
+                member_span,
+                span,
+                null_safe,
+                scopes,
+                method_context,
+            )
+            .is_some()
+            || self
+                .check_pointer_property(object_ty, property, member_span, null_safe)
+                .is_some()
+        {
+            return;
+        }
+        if property == "referencedValue"
+            && self
+                .shared_handle_type(object_ty, null_safe)
+                .is_some_and(|(kind, _)| kind == SharedHandleKind::SharedReference)
+        {
+            // The compiler-known readonly projection; nothing to look up.
+        } else if self.reject_nonforwarding_shared_handle_member_access(
+            object,
+            property,
+            null_safe,
+            span,
+            scopes,
+            method_context,
+        ) {
+        } else {
+            let receiver_ty = self.forwarded_access_payload_type(object_ty);
+            let enum_receiver = match self.types.kind(receiver_ty) {
+                TypeKind::Enum(_) => true,
+                TypeKind::Nullable(inner) => {
+                    matches!(self.types.kind(*inner), TypeKind::Enum(_))
+                }
+                _ => false,
+            };
+            if enum_receiver
+                || self
+                    .compiler_known_property_type(
+                        object,
+                        property,
+                        null_safe,
+                        scopes,
+                        method_context,
+                    )
+                    .is_some()
+            {
+                self.check_compiler_known_property(
+                    object,
+                    property,
+                    member_span,
+                    span,
+                    scopes,
+                    method_context,
+                );
+            } else {
+                self.check_property_read(
+                    object,
+                    property,
+                    member_span,
+                    span,
+                    scopes,
+                    method_context,
+                );
+            }
+        }
+    }
+
+    /// Whatever holds a number whose type changed may have another type too.
+    fn set_integer_expression_type(&mut self, span: Span, integer: IntegerType) {
+        if self.integer_expression_types.insert(span, integer) != Some(integer) {
+            self.forget_inferred_types();
+        }
+        self.expression_types
+            .insert(span, ResolvedType::Integer(integer));
+    }
+
+    fn set_float_expression_type(&mut self, span: Span, float: FloatType) {
+        if self.float_expression_types.insert(span, float) != Some(float) {
+            self.forget_inferred_types();
+        }
+        self.expression_types
+            .insert(span, ResolvedType::Float(float));
+    }
+
     /// Gives a number literal the type its context wants.
     fn record_integer_expression_type(&mut self, expr: &Expr, integer: IntegerType) {
-        self.integer_expression_types.insert(expr.span(), integer);
-        self.expression_types
-            .insert(expr.span(), ResolvedType::Integer(integer));
+        self.set_integer_expression_type(expr.span(), integer);
         match expr {
             Expr::Grouped { expr, .. }
             | Expr::Unsafe { expr, .. }
@@ -17248,9 +17318,7 @@ impl<'program> Checker<'program> {
     }
 
     fn record_float_expression_type(&mut self, expr: &Expr, float: FloatType) {
-        self.float_expression_types.insert(expr.span(), float);
-        self.expression_types
-            .insert(expr.span(), ResolvedType::Float(float));
+        self.set_float_expression_type(expr.span(), float);
         self.check_float_literal_range(expr, float);
         if let Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } = expr {
             self.record_float_expression_type(expr, float);
@@ -17303,9 +17371,7 @@ impl<'program> Checker<'program> {
             } => {
                 self.contextualize_float_literals(left, target);
                 self.contextualize_float_literals(right, target);
-                self.float_expression_types.insert(expr.span(), target);
-                self.expression_types
-                    .insert(expr.span(), ResolvedType::Float(target));
+                self.set_float_expression_type(expr.span(), target);
             }
             _ => {}
         }
@@ -21718,6 +21784,7 @@ impl<'program> Checker<'program> {
             method_context,
             &initial,
         );
+        self.forget_inferred_types();
         self.pending_generic_calls.insert(
             span,
             PendingGenericCall {
@@ -21885,6 +21952,7 @@ impl<'program> Checker<'program> {
         if let Some(call) = self.pending_generic_calls.get_mut(key) {
             call.inference.bindings = bindings;
         }
+        self.forget_inferred_types();
         self.publish_generic_specialization(*key);
     }
 
@@ -23887,10 +23955,12 @@ impl<'program> Checker<'program> {
             );
         }
 
-        let value = self.infer_expr_type(value_expr, scopes, method_context);
-        if self.is_expr_assignable(target, value_expr, scopes, method_context)
-            || self.is_assignable(target, value)
-        {
+        let (value, assignable) = self.with_inferred_types(|checker| {
+            let value = checker.infer_expr_type(value_expr, scopes, method_context);
+            let assignable = checker.is_expr_assignable(target, value_expr, scopes, method_context);
+            (value, assignable)
+        });
+        if assignable || self.is_assignable(target, value) {
             return true;
         }
 
@@ -24478,7 +24548,18 @@ impl<'program> Checker<'program> {
         scopes: &ScopeStack,
         method_context: Option<&MethodContext>,
     ) -> TypeId {
+        let place = (
+            expr.span(),
+            std::ptr::from_ref(expr).addr(),
+            std::mem::discriminant(expr),
+        );
+        if let Some(ty) = self.inferred.types.get(&place) {
+            return *ty;
+        }
+        self.inferred.depth += 1;
         let ty = self.infer_expr_type_unrecorded(expr, scopes, method_context);
+        self.inferred.types.insert(place, ty);
+        self.end_inference();
         match self.types.kind(ty) {
             TypeKind::Integer(integer) => {
                 self.integer_expression_types.insert(expr.span(), *integer);
@@ -24492,6 +24573,29 @@ impl<'program> Checker<'program> {
             .insert(expr.span(), self.types.resolved(ty));
         self.defer_formed_type_conformances(ty);
         ty
+    }
+
+    /// Keeps the types that `work` asks for until it ends. It must not check
+    /// expressions, which settles types that were still open.
+    fn with_inferred_types<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+        self.inferred.depth += 1;
+        let result = work(self);
+        self.end_inference();
+        result
+    }
+
+    fn end_inference(&mut self) {
+        self.inferred.depth -= 1;
+        // The next inference may see other scopes and newly checked calls.
+        if self.inferred.depth == 0 {
+            self.forget_inferred_types();
+        }
+    }
+
+    /// Whatever settles a type that was still open calls this, such as the
+    /// context of a literal or of a generic call.
+    pub(super) fn forget_inferred_types(&mut self) {
+        self.inferred.types.clear();
     }
 
     fn infer_expr_type_unrecorded(
@@ -26948,13 +27052,18 @@ impl<'program> Checker<'program> {
             },
             UnaryOp::Negate => {
                 if Self::integer_literal_parts(expr).is_some() {
+                    // Asking for its type keeps the one its context gave it.
+                    let integer = match self.types.kind(ty) {
+                        TypeKind::Integer(integer) if integer.is_signed() => *integer,
+                        _ => IntegerType::Int64,
+                    };
                     self.check_contextual_integer_literal(
                         &Expr::Unary {
                             op: UnaryOp::Negate,
                             expr: Box::new(expr.clone()),
                             span,
                         },
-                        IntegerType::Int64,
+                        integer,
                     );
                 }
                 match self.types.kind(ty) {

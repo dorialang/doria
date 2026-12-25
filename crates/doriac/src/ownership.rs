@@ -8082,8 +8082,15 @@ impl Checker<'_> {
                 let mut selected = before.clone();
                 self.check_branch_access(left, &selected, mode);
                 self.use_expr(left, &mut selected, mode);
-                let mut fallback = before;
-                self.use_expr(left, &mut fallback, UseMode::Read);
+                // Falling back reads the left side. Reading it twice would double
+                // the work for each link of a chain.
+                let mut fallback = if mode == UseMode::Read {
+                    selected.clone()
+                } else {
+                    let mut fallback = before;
+                    self.use_expr(left, &mut fallback, UseMode::Read);
+                    fallback
+                };
                 self.check_branch_access(right, &fallback, mode);
                 self.use_expr(right, &mut fallback, mode);
                 scopes.merge_from(&selected, &fallback);
