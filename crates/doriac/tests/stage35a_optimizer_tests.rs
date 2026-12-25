@@ -482,6 +482,83 @@ function main(): void {
     assert_eq!(borrowed_strings(source, "called"), 0);
 }
 
+/// The values each backend is told a function gives up, by the names of the
+/// locals that still may hold one where the function returns.
+fn held_at_returns(program: &mir::Program, name: &str) -> Vec<Vec<String>> {
+    let facts = mir_validation::optimization_facts(program);
+    let function = function(program, name);
+    let mut values = facts.functions[function.id.0].local_values.clone();
+    let mut held = Vec::new();
+    for block in &function.blocks {
+        values.enter(block.id);
+        for statement in &block.statements {
+            values.pass(statement);
+        }
+        if matches!(block.terminator, mir::Terminator::Return(_)) {
+            held.push(
+                function
+                    .locals
+                    .iter()
+                    .filter(|local| values.may_hold(local.id))
+                    .map(|local| local.name.clone())
+                    .filter(|name| ["early", "late", "other"].contains(&name.as_str()))
+                    .collect(),
+            );
+        }
+    }
+    held
+}
+
+#[test]
+fn a_return_gives_up_only_the_locals_that_can_hold_a_value() {
+    let program = program(
+        r#"
+function pick(int $size): string {
+    let $early = "a{$size}";
+    if ($size > 1) { return $early; }
+    let writable $late = "b{$size}";
+    while ($late->byteLength < $size) {
+        let $other = "{$late}c";
+        if ($size == 0) { return $other; }
+        $late = $other;
+    }
+    return $late;
+}
+function main(): void { echo pick(1); }
+"#,
+    );
+    let mut held = held_at_returns(&program, "pick");
+    held.sort();
+    assert_eq!(
+        held,
+        [
+            vec!["early"],
+            vec!["early", "late", "other"],
+            vec!["early", "late", "other"]
+        ]
+    );
+}
+
+#[test]
+fn a_parameter_holds_a_reference_only_when_the_body_keeps_or_replaces_it() {
+    let source = r#"
+class Kept { function __construct(string $text) {} }
+class Built {
+    writable string $text = "";
+    function __construct(parameter string $raw, parameter string $unused) { $this->text = $raw; }
+}
+function reads(string $text): int { return $text->byteLength; }
+function returns(string $text): string { return $text; }
+function main(): void {
+    let $text = "a{1 + 1}";
+    echo reads($text); echo returns($text);
+    echo new Kept($text)->text; echo new Built($text, $text)->text;
+}
+"#;
+    assert_eq!(borrowed_strings(source, "reads"), 1);
+    assert_eq!(borrowed_strings(source, "returns"), 1);
+}
+
 /// A shared object that nothing keeps needs no allocation and no counts, and
 /// one constructed for its owner shares the owner's allocation.
 #[test]
@@ -497,8 +574,7 @@ fn shared_objects_allocate_once_when_kept_and_never_otherwise() {
     assert!(llvm_body(&built, passes).contains("@dr_v1_shared_allocate("));
     if optimized.contains(&format!("@__doria_fn_{}_", passes.id.0)) {
         let body = llvm_body(&optimized, passes);
-        assert!(!body.contains("allocate("), "{body}");
-        assert!(!body.contains("shared"), "{body}");
+        assert!(!body.contains("@dr_"), "{body}");
     }
     let outlives = llvm_body(&built, function(&program, "outlives"));
     assert_eq!(outlives.matches("allocate(").count(), 1, "{outlives}");

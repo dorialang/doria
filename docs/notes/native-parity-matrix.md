@@ -134,6 +134,9 @@ list each one.
 `main_recursive_construction.doria` stores the result of a recursive call in a new
 object: a linked list, two functions that call each other, a list of children, a
 method, an interface, an enum payload, a checked error and a callback.
+`main_string_handover.doria` returns strings from parameters and locals on every
+way out of a function: early returns, loops, null, checked errors and
+constructors, with other strings left behind.
 `performance_report_tests.rs` covers opt-in code-size/optimizer evidence for
 standalone and multi-file builds. Specialized/erased workloads and specialization
 growth belong to the pinned benchmarks repository, not a second runner here.

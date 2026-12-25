@@ -993,6 +993,81 @@ fn release_compile_and_run_use_the_enabled_llvm_profile() {
     let _ = fs::remove_dir_all(temp_dir);
 }
 
+/// A program large enough that its machine code comes from several objects.
+/// Its functions share texts and a static property, and call each other across
+/// the program.
+#[cfg(feature = "llvm-backend")]
+fn program_of_many_functions(functions: usize) -> String {
+    let mut source = String::from(
+        "class Shared { static writable int $calls = 0; static string $label = \"shared\"; }\n",
+    );
+    for index in 0..functions {
+        source.push_str(&format!(
+            r#"
+function work{index}(List<string> $names, int $depth): int
+{{
+    Shared::calls += 1;
+    let writable $total = {index};
+    foreach ($names as string $name) {{
+        let $line = "{{$name}} {{$total}} {{Shared::label}}";
+        if (String::contains($line, "missing")) {{ return 0; }}
+        $total = ($total * 31 + $line->byteLength) % 1000003;
+    }}
+    if ($depth > 0) {{ $total += work{}($names, $depth - 1); }}
+    return $total;
+}}
+"#,
+            (index * 7 + 3) % functions
+        ));
+    }
+    source.push_str("function main(): void\n{\n    let $names = [\"a\", \"bc\", \"def\"];\n    let writable $sum = 0;\n");
+    for index in 0..functions {
+        source.push_str(&format!(
+            "    $sum = ($sum + work{index}($names, 3)) % 1000003;\n"
+        ));
+    }
+    source.push_str("    echo \"{$sum} {Shared::calls}\\n\";\n}\n");
+    source
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_large_optimized_program_links_from_several_objects_and_runs() {
+    if !host_linker_is_available() {
+        return;
+    }
+    let temp_dir = temp_dir_path("release-large");
+    fs::create_dir_all(&temp_dir).expect("temp directory should be created");
+    let source = program_of_many_functions(80);
+    fs::write(temp_dir.join("main.doria"), &source).expect("source file should be writable");
+    let program = doriac::lower_source_to_mir("main.doria", &*source).unwrap();
+    let expected = doriac::mir_interpreter::interpret(&program).unwrap().stdout;
+
+    let mut executables = Vec::new();
+    for name in ["first", "second"] {
+        let executable = temp_dir.join(name).join(native_output_name("large"));
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let compile = Command::new(doriac_bin())
+            .current_dir(&temp_dir)
+            .args(["compile", "main.doria", "--release", "--out"])
+            .arg(&executable)
+            .output()
+            .expect("doriac binary should run");
+        assert_success("large LLVM release compile", compile);
+        let run = Command::new(&executable)
+            .output()
+            .expect("the program should run");
+        assert_eq!(run.stdout, expected);
+        assert!(run.status.success());
+        executables.push(fs::read(&executable).unwrap());
+    }
+    assert!(
+        executables[0] == executables[1],
+        "the same program gave two different executables"
+    );
+    let _ = fs::remove_dir_all(temp_dir);
+}
+
 #[test]
 fn compile_rejects_inferred_native_output_that_would_overwrite_input() {
     let temp_dir = temp_dir_path("native-overwrite-guard");

@@ -1840,6 +1840,7 @@ fn define_function(
             program,
             function,
             &local_slots,
+            &optimization.local_values,
             module.target_config(),
         )?;
         let mut writable_parameter_addresses = bind_parameters(
@@ -1945,6 +1946,8 @@ fn define_function(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             region_views: HashMap::default(),
             borrow_home_addresses,
             evaluated_borrow_homes: HashMap::default(),
@@ -1964,10 +1967,13 @@ fn define_function(
             deferred_class_temporary_drops: Vec::new(),
             runtime_data: *runtime_data,
         };
-        retain_string_parameters(&mut builder, function, &mut resources)?;
         resources
             .borrowed_strings
             .clone_from(&optimization.borrowed_strings);
+        resources
+            .local_values
+            .clone_from(&optimization.local_values);
+        retain_string_parameters(&mut builder, function, &mut resources)?;
         for local in &function.locals {
             if let Some(class) = optimization.stack_classes.get(&local.id) {
                 let layout = &program.classes[class.0].layout;
@@ -2148,6 +2154,8 @@ fn define_class_drop_function(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2235,6 +2243,8 @@ fn define_collection_drop_function(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2321,6 +2331,8 @@ fn define_closure_drop_function(
             stack_collection_iterators: HashMap::default(),
             stack_classes: HashMap::default(),
             borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
             region_views: HashMap::default(),
             borrow_home_addresses: HashMap::default(),
             evaluated_borrow_homes: HashMap::default(),
@@ -2402,10 +2414,17 @@ fn initialize_locals(
     program: &mir::Program,
     function: &mir::Function,
     slots: &[Option<StackSlot>],
+    values: &mir::local_values::LocalValues,
     frontend_config: TargetFrontendConfig,
 ) -> Result<(), BackendError> {
     let pointer_type = frontend_config.pointer_type();
     for local in &function.locals {
+        // A parameter's slot takes the argument right after.
+        if (function.params.contains(&local.id) || !values.starts_empty(local.id))
+            && native_closure_abi::memory_value_layout(local.ty).is_none()
+        {
+            continue;
+        }
         if let mir::Type::PayloadEnum(ty) | mir::Type::NullablePayloadEnum(ty) = local.ty {
             let nullable = matches!(local.ty, mir::Type::NullablePayloadEnum(_));
             let slot = local_slot(slots, local.id)?;
@@ -2662,12 +2681,9 @@ fn retain_string_parameters(
 ) -> Result<(), BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     for parameter in &function.params {
-        if resources
-            .writable_parameter_addresses
-            .contains_key(parameter)
-        {
-            // Writable closure parameters lend caller storage, including its
-            // string ownership claim; replacements stay owned by that caller.
+        // Writable closure parameters lend caller storage, including its
+        // string ownership claim; replacements stay owned by that caller.
+        if !resources.owns_string_local(*parameter) {
             continue;
         }
         if matches!(
@@ -2703,7 +2719,10 @@ fn cleanup_string_locals(
         .map(|local| local.id)
         .collect::<Vec<_>>();
     for local in string_locals {
-        if !resources.owns_string_local(local) {
+        if !resources.owns_string_local(local)
+            || !resources.local_values.may_hold(local)
+            || resources.handed_over == Some(local)
+        {
             continue;
         }
         if let Some(value) = claimed_string(builder, local, resources)? {
@@ -2745,6 +2764,7 @@ fn cleanup_class_locals(
         .locals
         .iter()
         .rev()
+        .filter(|local| resources.local_values.may_hold(local.id))
         .filter_map(|local| match (local.owned, local.ty) {
             (true, mir::Type::Class(class) | mir::Type::NullableClass(class)) => {
                 Some((local.id, class))
@@ -3390,6 +3410,11 @@ struct LoweringResources<'module, 'program> {
     stack_collection_iterators: HashMap<mir::LocalId, (mir::LocalId, StackSlot)>,
     stack_classes: HashMap<mir::LocalId, StackSlot>,
     borrowed_strings: HashSet<mir::LocalId>,
+    /// The local whose string the return being lowered hands to the caller.
+    handed_over: Option<mir::LocalId>,
+    /// What each local may hold where lowering stands. Without facts, as in a
+    /// drop function, every local may hold a value.
+    local_values: mir::local_values::LocalValues,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, StackSlot>,
     borrow_home_addresses: HashMap<mir::LocalId, Value>,
@@ -3533,8 +3558,11 @@ fn lower_block(
     blocks: &[Block],
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<(), BackendError> {
+    resources.handed_over = None;
+    resources.local_values.enter(block.id);
     for statement in &block.statements {
         lower_statement(builder, statement, resources)?;
+        resources.local_values.pass(statement);
     }
     lower_terminator(builder, &block.terminator, blocks, resources)
 }
@@ -4673,9 +4701,11 @@ fn lower_statement(
             if let Some((descriptor, home)) = alias_home {
                 store_borrow_home_descriptor(builder, descriptor, home, pointer);
             }
-            let owns_replaced_value = definition.owned
-                || resources.program.functions[resources.function_id.0]
-                    .is_writable_borrowed_place(*target);
+            let replaces = resources.local_values.may_hold(*target);
+            let owns_replaced_value = replaces
+                && (definition.owned
+                    || resources.program.functions[resources.function_id.0]
+                        .is_writable_borrowed_place(*target));
             let old_inline = if owns_replaced_value {
                 let address = builder.ins().stack_addr(pointer, slot, 0);
                 load_managed_inline_claim(builder, address, definition.ty, resources)?
@@ -4715,13 +4745,42 @@ fn lower_statement(
                 }
                 _ => None,
             };
-            let old_value: Option<(Value, Option<crate::class_layout::ClassId>)> =
-                match definition.ty {
-                    ty if ty.shared_interface().is_some() && owns_replaced_value => {
-                        Some((builder.ins().stack_load(pointer, pointer, slot, 0), None))
-                    }
-                    mir::Type::String if borrows_string => None,
-                    mir::Type::String => Some((
+            let old_value: Option<(Value, Option<crate::class_layout::ClassId>)> = match definition
+                .ty
+            {
+                ty if ty.shared_interface().is_some() && owns_replaced_value => {
+                    Some((builder.ins().stack_load(pointer, pointer, slot, 0), None))
+                }
+                mir::Type::String | mir::Type::NullableString if borrows_string || !replaces => {
+                    None
+                }
+                mir::Type::String => Some((
+                    load_lowered_from_stack(
+                        builder,
+                        resources.program,
+                        definition.ty,
+                        slot,
+                        pointer,
+                    )
+                    .single()?,
+                    None,
+                )),
+                mir::Type::NullableString => Some((
+                    load_lowered_from_stack(
+                        builder,
+                        resources.program,
+                        definition.ty,
+                        slot,
+                        pointer,
+                    )
+                    .nullable()?
+                    .1,
+                    None,
+                )),
+                mir::Type::SharedReference(_) | mir::Type::NullableSharedReference(_)
+                    if owns_replaced_value =>
+                {
+                    Some((
                         load_lowered_from_stack(
                             builder,
                             resources.program,
@@ -4731,59 +4790,21 @@ fn lower_statement(
                         )
                         .single()?,
                         None,
-                    )),
-                    mir::Type::NullableString => Some((
-                        load_lowered_from_stack(
-                            builder,
-                            resources.program,
-                            definition.ty,
-                            slot,
-                            pointer,
-                        )
-                        .nullable()?
-                        .1,
-                        None,
-                    )),
-                    mir::Type::SharedReference(_) | mir::Type::NullableSharedReference(_)
-                        if owns_replaced_value =>
-                    {
-                        Some((
-                            load_lowered_from_stack(
-                                builder,
-                                resources.program,
-                                definition.ty,
-                                slot,
-                                pointer,
-                            )
-                            .single()?,
-                            None,
-                        ))
-                    }
-                    mir::Type::WeakReference(_)
-                    | mir::Type::NullableWeakReference(_)
-                    | mir::Type::WritableSharedReference(_)
-                    | mir::Type::WritableWeakReference(_)
-                    | mir::Type::NullableWritableSharedReference(_)
-                    | mir::Type::NullableWritableWeakReference(_)
-                    | mir::Type::ReadonlySharedReferenceAccess(_)
-                    | mir::Type::WritableSharedReferenceAccess(_)
-                    | mir::Type::NullableReadonlySharedReferenceAccess(_)
-                    | mir::Type::NullableWritableSharedReferenceAccess(_)
-                        if owns_replaced_value =>
-                    {
-                        Some((
-                            load_lowered_from_stack(
-                                builder,
-                                resources.program,
-                                definition.ty,
-                                slot,
-                                pointer,
-                            )
-                            .single()?,
-                            None,
-                        ))
-                    }
-                    mir::Type::Mixed | mir::Type::NullableMixed if owns_replaced_value => Some((
+                    ))
+                }
+                mir::Type::WeakReference(_)
+                | mir::Type::NullableWeakReference(_)
+                | mir::Type::WritableSharedReference(_)
+                | mir::Type::WritableWeakReference(_)
+                | mir::Type::NullableWritableSharedReference(_)
+                | mir::Type::NullableWritableWeakReference(_)
+                | mir::Type::ReadonlySharedReferenceAccess(_)
+                | mir::Type::WritableSharedReferenceAccess(_)
+                | mir::Type::NullableReadonlySharedReferenceAccess(_)
+                | mir::Type::NullableWritableSharedReferenceAccess(_)
+                    if owns_replaced_value =>
+                {
+                    Some((
                         load_lowered_from_stack(
                             builder,
                             resources.program,
@@ -4793,39 +4814,51 @@ fn lower_statement(
                         )
                         .single()?,
                         None,
-                    )),
-                    mir::Type::Collection(_) | mir::Type::NullableCollection(_)
-                        if owns_replaced_value =>
-                    {
-                        Some((
-                            load_lowered_from_stack(
-                                builder,
-                                resources.program,
-                                definition.ty,
-                                slot,
-                                pointer,
-                            )
-                            .single()?,
-                            None,
-                        ))
-                    }
-                    mir::Type::PayloadEnum(payload) | mir::Type::NullablePayloadEnum(payload)
-                        if owns_replaced_value =>
-                    {
-                        let nullable = matches!(definition.ty, mir::Type::NullablePayloadEnum(_));
-                        let old = create_payload_storage(builder, payload, nullable, resources);
-                        let address = builder.ins().stack_addr(pointer, slot, 0);
-                        copy_inline_bytes(
+                    ))
+                }
+                mir::Type::Mixed | mir::Type::NullableMixed if owns_replaced_value => Some((
+                    load_lowered_from_stack(
+                        builder,
+                        resources.program,
+                        definition.ty,
+                        slot,
+                        pointer,
+                    )
+                    .single()?,
+                    None,
+                )),
+                mir::Type::Collection(_) | mir::Type::NullableCollection(_)
+                    if owns_replaced_value =>
+                {
+                    Some((
+                        load_lowered_from_stack(
                             builder,
-                            old,
-                            address,
-                            payload.storage_size(nullable),
+                            resources.program,
+                            definition.ty,
+                            slot,
                             pointer,
-                        );
-                        Some((old, None))
-                    }
-                    _ => None,
-                };
+                        )
+                        .single()?,
+                        None,
+                    ))
+                }
+                mir::Type::PayloadEnum(payload) | mir::Type::NullablePayloadEnum(payload)
+                    if owns_replaced_value =>
+                {
+                    let nullable = matches!(definition.ty, mir::Type::NullablePayloadEnum(_));
+                    let old = create_payload_storage(builder, payload, nullable, resources);
+                    let address = builder.ins().stack_addr(pointer, slot, 0);
+                    copy_inline_bytes(
+                        builder,
+                        old,
+                        address,
+                        payload.storage_size(nullable),
+                        pointer,
+                    );
+                    Some((old, None))
+                }
+                _ => None,
+            };
             store_lowered_to_stack(
                 builder,
                 resources.program,
@@ -6273,6 +6306,10 @@ fn lower_terminator(
         mir::Terminator::Return(expression) => {
             debug_assert!(resources.deferred_class_temporary_drops.is_empty());
             resources.defer_class_temporary_drops = true;
+            resources.handed_over = resources
+                .local_values
+                .handed_over(expression)
+                .filter(|local| resources.owns_string_local(*local));
             let value = lower_rvalue(builder, expression, resources)?;
             if let Some(destination) = resources.returned_borrow_home_address {
                 let source = evaluated_rvalue_borrow_home(builder, expression, value, resources)?;
@@ -20390,6 +20427,9 @@ fn lower_string_expression(
         | mir::StringExpression::Static(_)
         | mir::StringExpression::Property { .. } => {
             let value = load_stored_string(builder, expression, resources)?;
+            if resources.handed_over.is_some() {
+                return Ok(value);
+            }
             retain_string(builder, value, resources)
         }
         mir::StringExpression::MixedPayload(local) => {
@@ -20644,6 +20684,9 @@ fn lower_nullable_string_expression(
                 local_slot(resources.local_slots, *local)?,
                 pointer,
             );
+            if resources.handed_over.is_some() {
+                return Ok(value);
+            }
             let (present, payload) = value.nullable()?;
             let payload = retain_string(builder, payload, resources)?;
             Ok(LoweredValue::Nullable { present, payload })
