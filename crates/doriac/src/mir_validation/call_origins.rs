@@ -455,16 +455,72 @@ mod join_tests {
     #[test]
     fn storage_joins_report_new_slots_even_before_their_value_is_known() {
         let owner = Owner::new(Root::Local(0, Some(mir::LocalId(0))));
-        let incoming = HashMap::from_iter([(owner.clone(), Value::default())]);
+        let incoming = Stored::from_iter([(owner.clone(), Value::default().into())]);
         for join in [join_fields, join_writes] {
             let mut fields = HashMap::default();
             assert!(join(&mut fields, &incoming));
             assert!(!join(&mut fields, &incoming));
             assert_eq!(fields, incoming);
-            let known = HashMap::from_iter([(owner.clone(), Value::owner(owner.root))]);
+            let known = Stored::from_iter([(owner.clone(), Value::owner(owner.root).into())]);
             assert!(join(&mut fields, &known));
             assert!(!join(&mut fields, &known));
             assert_eq!(fields, known);
+        }
+    }
+
+    #[test]
+    fn shared_storage_joins_as_separate_copies_do() {
+        let root = Owner::new(Root::Local(0, Some(mir::LocalId(0))));
+        let step = |index| {
+            root.project(PropertyId {
+                class: ClassId(0),
+                index,
+            })
+        };
+        let mut all = step(0);
+        all.widen_on_cycle(std::iter::once(&root));
+        let owners = |owners: &[&Owner]| Value {
+            owners: owners.iter().map(|owner| (*owner).clone()).collect(),
+            ..Value::default()
+        };
+        let values = [
+            Value::default(),
+            owners(&[&root]),
+            owners(&[&step(0)]),
+            owners(&[&step(0), &step(1)]),
+            owners(&[&all, &step(0)]),
+            Value {
+                unknown_callable: true,
+                ..owners(&[&step(1)])
+            },
+        ];
+        for own in &values {
+            for incoming in &values {
+                for cyclic in [false, true] {
+                    let mut expected = own.clone();
+                    let grows = expected.join_on_cycle(incoming, cyclic);
+
+                    let kept: Shared<Value> = own.clone().into();
+                    let mut joined = kept.clone();
+                    assert_eq!(
+                        joined.join_on_cycle(&incoming.clone().into(), cyclic),
+                        grows
+                    );
+                    assert_eq!(*joined, expected);
+                    // The other copy never changes, and one that gains
+                    // nothing is still the same value.
+                    assert_eq!(*kept, *own);
+                    assert_eq!(joined.same(&kept), !grows);
+
+                    // A new slot takes what a join into nothing gives.
+                    let mut expected = Value::default();
+                    expected.join_on_cycle(incoming, cyclic);
+                    let mut storage = Stored::default();
+                    let stored = Stored::from_iter([(root.clone(), incoming.clone().into())]);
+                    assert!(join_storage(&mut storage, &stored, cyclic));
+                    assert_eq!(*storage[&root], expected);
+                }
+            }
         }
     }
 
@@ -495,7 +551,7 @@ mod join_tests {
         };
         let mut flow = Flow {
             values: LocalMap::new(1, Value::owner(root.root)),
-            fields: HashMap::from_iter([(home, stored.clone())]).into(),
+            fields: Stored::from_iter([(home, stored.clone().into())]).into(),
             selected: HashSet::default().into(),
             writes: HashMap::default().into(),
         };
@@ -944,6 +1000,7 @@ function main(): void {
                 context
                     .fields
                     .values()
+                    .map(|value| &**value)
                     .chain(&context.inputs)
                     .chain([&context.returned])
                     .flat_map(|value| &value.closures)
@@ -1346,6 +1403,17 @@ impl Value {
                 ]
     }
 
+    /// Whether every fact of `other` is already here.
+    fn holds(&self, other: &Self) -> bool {
+        self.unknown_callable >= other.unknown_callable
+            && self.unknown_contents >= other.unknown_contents
+            && other.owners.is_subset(&self.owners)
+            && other.closures.is_subset(&self.closures)
+            && other.homes.is_subset(&self.homes)
+            && other.types.is_subset(&self.types)
+            && other.boxed_homes.is_subset(&self.boxed_homes)
+    }
+
     fn rehome(&mut self, owner: Owner) {
         self.owners = HashSet::from_iter([owner.clone()]);
         self.closures = self
@@ -1459,7 +1527,7 @@ impl LocalValues {
 }
 
 /// State that copies of a flow share until one of them changes it.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Shared<T>(std::rc::Rc<T>);
 
 impl<T> Shared<T> {
@@ -1488,11 +1556,35 @@ impl<T: Clone> std::ops::DerefMut for Shared<T> {
     }
 }
 
+/// What storage holds. Copies share each value until one of them changes it.
+type Stored = HashMap<Owner, Shared<Value>>;
+
+impl Shared<Value> {
+    /// [`Value::join_on_cycle`], which leaves a value another copy shares
+    /// alone unless the join adds something to it.
+    fn join_on_cycle(&mut self, other: &Self, cyclic: bool) -> bool {
+        if (!cyclic || self.is_settled() && other.is_settled())
+            && (self.same(other) || self.holds(other))
+        {
+            return false;
+        }
+        if let Some(value) = std::rc::Rc::get_mut(&mut self.0) {
+            return value.join_on_cycle(other, cyclic);
+        }
+        let mut value = (**self).clone();
+        let changed = value.join_on_cycle(other, cyclic);
+        if changed {
+            *self = value.into();
+        }
+        changed
+    }
+}
+
 /// Joins two flows' storage. Without a back edge, joining storage with itself
 /// changes nothing.
 fn join_shared_storage(
-    destination: &mut Shared<HashMap<Owner, Value>>,
-    incoming: &Shared<HashMap<Owner, Value>>,
+    destination: &mut Shared<Stored>,
+    incoming: &Shared<Stored>,
     cyclic: bool,
 ) -> bool {
     if incoming.is_empty() || !cyclic && destination.same(incoming) {
@@ -1506,9 +1598,9 @@ fn join_shared_storage(
 #[derive(Clone, PartialEq, Eq)]
 struct Flow {
     values: LocalValues,
-    fields: Shared<HashMap<Owner, Value>>,
+    fields: Shared<Stored>,
     selected: Shared<HashSet<Selection>>,
-    writes: Shared<HashMap<Owner, Value>>,
+    writes: Shared<Stored>,
 }
 
 impl Flow {
@@ -1548,11 +1640,7 @@ impl Flow {
         Self::rehome_fields(&mut self.fields, value, destination);
     }
 
-    fn rehome_fields(
-        existing: &mut HashMap<Owner, Value>,
-        value: &mut Value,
-        destination: Owner,
-    ) -> bool {
+    fn rehome_fields(existing: &mut Stored, value: &mut Value, destination: Owner) -> bool {
         let sources = value.owners.clone();
         let mut fields = HashMap::default();
         for (owner, field) in existing.iter() {
@@ -1560,7 +1648,7 @@ impl Flow {
                 if owner.root == source.root && owner.fields.starts_with(&source.fields) {
                     let mut moved = owner.clone();
                     moved.relocate(source, &destination);
-                    let mut field = field.clone();
+                    let mut field = Value::clone(field);
                     field.owners = field
                         .owners
                         .into_iter()
@@ -1579,7 +1667,7 @@ impl Flow {
                         .collect();
                     fields
                         .entry(moved)
-                        .or_insert_with(Value::default)
+                        .or_insert_with(Shared::<Value>::default)
                         .join(&field);
                 }
             }
@@ -1631,19 +1719,15 @@ impl Flow {
     }
 }
 
-fn join_writes(destination: &mut HashMap<Owner, Value>, incoming: &HashMap<Owner, Value>) -> bool {
+fn join_writes(destination: &mut Stored, incoming: &Stored) -> bool {
     join_storage(destination, incoming, false)
 }
 
-fn join_fields(destination: &mut HashMap<Owner, Value>, incoming: &HashMap<Owner, Value>) -> bool {
+fn join_fields(destination: &mut Stored, incoming: &Stored) -> bool {
     join_storage(destination, incoming, false)
 }
 
-fn join_storage(
-    destination: &mut HashMap<Owner, Value>,
-    incoming: &HashMap<Owner, Value>,
-    cyclic: bool,
-) -> bool {
+fn join_storage(destination: &mut Stored, incoming: &Stored, cyclic: bool) -> bool {
     let before = destination.len();
     let mut changed = false;
     for (field, value) in incoming {
@@ -1656,10 +1740,18 @@ fn join_storage(
             field.widen_on_cycle(destination.keys());
         }
         let field = field.summarized(destination.keys());
-        changed |= destination
-            .entry(field)
-            .or_default()
-            .join_on_cycle(value, cyclic);
+        match destination.entry(field) {
+            std::collections::hash_map::Entry::Occupied(mut stored) => {
+                changed |= stored.get_mut().join_on_cycle(value, cyclic);
+            }
+            // One owner and one closure have nothing to combine with.
+            std::collections::hash_map::Entry::Vacant(slot) if value.is_settled() => {
+                slot.insert(value.clone());
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                changed |= slot.insert(Shared::default()).join_on_cycle(value, cyclic);
+            }
+        }
     }
     changed || destination.len() != before
 }
@@ -1782,15 +1874,15 @@ struct Context {
     dirty: bool,
     inputs: Vec<Value>,
     captures: HashMap<mir::LocalId, Value>,
-    fields: HashMap<Owner, Value>,
+    fields: Stored,
     selected: HashSet<Selection>,
     // A summary's canonical entry, including its caller closures' environments.
     entry: Option<Entry>,
     returned: Value,
     normal_return: bool,
     outgoing: HashSet<Selection>,
-    outgoing_fields: HashMap<Owner, Value>,
-    outgoing_values: HashMap<Owner, Value>,
+    outgoing_fields: Stored,
+    outgoing_values: Stored,
     // Advances whenever the exit above changes, so instantiations stay current.
     version: usize,
     // A recursive call folded into this context, so its exit feeds itself.
@@ -1833,7 +1925,7 @@ impl Context {
 struct CallableDefinition {
     // The creator's facts and the closure, both in the creator's naming.
     closure: Closure,
-    fields: HashMap<Owner, Value>,
+    fields: Stored,
     context: Option<usize>,
 }
 
@@ -1846,7 +1938,7 @@ struct Entry {
     closure: Option<Closure>,
     inputs: Vec<Value>,
     captures: HashMap<mir::LocalId, Value>,
-    fields: HashMap<Owner, Value>,
+    fields: Stored,
     selected: HashSet<Selection>,
     environments: HashMap<(usize, mir::ClosureDescriptorId), Vec<Value>>,
 }
@@ -1868,9 +1960,12 @@ struct Record {
     frame: usize,
     inputs: Vec<Value>,
     captures: HashMap<mir::LocalId, Value>,
-    fields: HashMap<Owner, Value>,
+    fields: Stored,
     selected: HashSet<Selection>,
     summary: Option<usize>,
+    // The summary follows from the facts above alone, and none has changed
+    // since it was chosen.
+    settled: bool,
     // Caller scope and caller storage named by each `Foreign` scope and root.
     sigma: Vec<usize>,
     sigma_roots: Vec<Root>,
@@ -1881,8 +1976,8 @@ struct Record {
 struct Exit {
     returned: Value,
     outgoing: HashSet<Selection>,
-    outgoing_fields: HashMap<Owner, Value>,
-    outgoing_values: HashMap<Owner, Value>,
+    outgoing_fields: Stored,
+    outgoing_values: Stored,
 }
 
 struct Proof<'a> {
@@ -2099,16 +2194,13 @@ fn map_value<R: Rename + ?Sized>(value: &Value, rename: &mut R) -> Result<Value,
     })
 }
 
-fn map_storage<R: Rename + ?Sized>(
-    storage: &HashMap<Owner, Value>,
-    rename: &mut R,
-) -> Result<HashMap<Owner, Value>, R::Missing> {
-    let mut mapped = HashMap::with_capacity_and_hasher(storage.len(), Default::default());
+fn map_storage<R: Rename + ?Sized>(storage: &Stored, rename: &mut R) -> Result<Stored, R::Missing> {
+    let mut mapped = Stored::with_capacity_and_hasher(storage.len(), Default::default());
     for (owner, value) in storage {
         let value = map_value(value, rename)?;
         match mapped.entry(map_owner(owner, rename)?) {
             std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(value);
+                slot.insert(value.into());
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => {
                 slot.get_mut().join(&value);
@@ -2132,8 +2224,8 @@ fn map_selection<R: Rename + ?Sized>(
 fn apply_exit(
     purpose: Purpose,
     outgoing: &HashSet<Selection>,
-    fields: &HashMap<Owner, Value>,
-    values: &HashMap<Owner, Value>,
+    fields: &Stored,
+    values: &Stored,
     flow: &mut Flow,
     checking: bool,
 ) -> Result<(), BackendError> {
@@ -2553,7 +2645,7 @@ impl Proof<'_> {
         let mut returned = Value::default();
         let mut normal_return = false;
         let mut outgoing = HashSet::<Selection>::default();
-        let mut fields = HashMap::<Owner, Value>::default();
+        let mut fields = Stored::default();
         let mut writes = HashMap::default();
         while let Some(node) = pending.pop() {
             let id = node.0;
@@ -2898,8 +2990,8 @@ impl Proof<'_> {
         &mut self,
         context: usize,
         returned: &Value,
-        fields: &mut HashMap<Owner, Value>,
-        writes: &mut HashMap<Owner, Value>,
+        fields: &mut Stored,
+        writes: &mut Stored,
     ) -> Result<(), BackendError> {
         let mut by_root = HashMap::<Root, Vec<Owner>>::default();
         for owner in fields.keys().chain(writes.keys()) {
@@ -2915,7 +3007,7 @@ impl Proof<'_> {
         if let Some(entry) = &self.contexts[context].entry {
             values.extend(entry.inputs.iter().cloned());
             values.extend(entry.captures.values().cloned());
-            values.extend(entry.fields.values().cloned());
+            values.extend(entry.fields.values().map(|value| Value::clone(value)));
             roots.extend(entry.fields.keys().map(|owner| owner.root));
             closures.extend(entry.closure.clone());
         }
@@ -2939,8 +3031,8 @@ impl Proof<'_> {
             } else if let Some(root) = roots.pop() {
                 if reached.insert(root) {
                     for owner in by_root.get(&root).into_iter().flatten() {
-                        values.extend(fields.get(owner).cloned());
-                        values.extend(writes.get(owner).cloned());
+                        values.extend(fields.get(owner).map(|value| Value::clone(value)));
+                        values.extend(writes.get(owner).map(|value| Value::clone(value)));
                     }
                 }
             } else {
@@ -3077,7 +3169,7 @@ impl Proof<'_> {
                     {
                         flow.rehome(&mut value, selected.clone());
                     }
-                    flow.fields.insert(selected, value.clone());
+                    flow.fields.insert(selected, value.clone().into());
                 }
             }
             mir::Statement::DropClass { local, .. }
@@ -3540,6 +3632,7 @@ impl Proof<'_> {
                 fields: HashMap::default(),
                 selected: HashSet::default(),
                 summary: None,
+                settled: false,
                 sigma: Vec::new(),
                 sigma_roots: Vec::new(),
                 rebased: HashMap::default(),
@@ -3550,8 +3643,9 @@ impl Proof<'_> {
         };
         let offset = usize::from(closure.is_some());
         let record = &mut self.records[id];
+        let mut changed = false;
         for (index, value) in inputs.iter().enumerate() {
-            record
+            changed |= record
                 .inputs
                 .get_mut(index + offset)
                 .ok_or_else(|| {
@@ -3559,9 +3653,15 @@ impl Proof<'_> {
                 })?
                 .join(value);
         }
-        record.selected.extend(flow.selected.iter().cloned());
-        join_storage(&mut record.fields, &flow.fields, false);
+        for selection in flow.selected.iter() {
+            if !record.selected.contains(selection) {
+                record.selected.insert(selection.clone());
+                changed = true;
+            }
+        }
+        changed |= join_storage(&mut record.fields, &flow.fields, false);
         if let Some(closure) = &closure {
+            changed = true;
             record
                 .inputs
                 .first_mut()
@@ -3587,12 +3687,14 @@ impl Proof<'_> {
             self.records[id].captures = captures;
             bound?;
         }
-        self.rebind(id)?;
+        if changed || !self.records[id].settled {
+            self.rebind(id)?;
+        }
         Ok(Call::Record(id))
     }
 
     fn rebind(&mut self, id: usize) -> Result<(), BackendError> {
-        let (entry, sigma, sigma_roots) = self.canonicalize(id)?;
+        let (entry, sigma, sigma_roots, settled) = self.canonicalize(id)?;
         let key = (entry.function, entry_fingerprint(&entry));
         let existing = self.summaries.get(&key).and_then(|candidates| {
             candidates
@@ -3622,6 +3724,7 @@ impl Proof<'_> {
             summary
         };
         let record = &mut self.records[id];
+        record.settled = settled;
         if record.summary != Some(summary)
             || record.sigma != sigma
             || record.sigma_roots != sigma_roots
@@ -3650,15 +3753,22 @@ impl Proof<'_> {
     /// frame flowed back from an earlier call and returns to the callee's own
     /// naming. Every other caller root and closure creator is numbered in
     /// discovery order, so entries that differ only in caller naming match.
+    /// The last answer is whether the entry follows from the record alone,
+    /// without an environment that can change separately.
     #[allow(clippy::type_complexity)]
-    fn canonicalize(&mut self, id: usize) -> Result<(Entry, Vec<usize>, Vec<Root>), BackendError> {
-        let caller = self.records[id].caller;
-        let function = self.records[id].function;
-        let closure = self.records[id].closure.clone();
-        let inputs = self.records[id].inputs.clone();
-        let captures = self.records[id].captures.clone();
-        let fields = self.records[id].fields.clone();
-        let selected = self.records[id].selected.clone();
+    fn canonicalize(
+        &mut self,
+        id: usize,
+    ) -> Result<(Entry, Vec<usize>, Vec<Root>, bool), BackendError> {
+        let record = &mut self.records[id];
+        let caller = record.caller;
+        let function = record.function;
+        let closure = record.closure.clone();
+        // Naming reads the scopes and the other records while it walks these.
+        let inputs = std::mem::take(&mut record.inputs);
+        let captures = std::mem::take(&mut record.captures);
+        let fields = std::mem::take(&mut record.fields);
+        let selected = std::mem::take(&mut record.selected);
         let mut state = Canonical {
             frame: self.records[id].frame,
             assigned: HashMap::default(),
@@ -3670,12 +3780,9 @@ impl Proof<'_> {
             closures: HashSet::default(),
             pending: std::collections::VecDeque::new(),
         };
-        let mut by_root = HashMap::<Root, Vec<Owner>>::default();
+        let mut by_root = HashMap::<Root, Vec<&Owner>>::default();
         for owner in fields.keys() {
-            by_root.entry(owner.root).or_default().push(owner.clone());
-        }
-        for owners in by_root.values_mut() {
-            owners.sort_unstable_by_key(owner_shape);
+            by_root.entry(owner.root).or_default().push(owner);
         }
         for input in &inputs {
             self.discover(&mut state, input);
@@ -3691,7 +3798,7 @@ impl Proof<'_> {
             .copied()
             .filter(|root| !root_is_scoped(*root))
             .collect::<Vec<_>>();
-        globals.sort_unstable_by_key(|root| owner_shape(&Owner::new(*root)));
+        globals.sort_by_cached_key(|root| owner_shape(&Owner::new(*root)));
         for root in globals {
             if state.reached.insert(root) {
                 state.frontier.push_back(root);
@@ -3706,13 +3813,18 @@ impl Proof<'_> {
                 }
                 environments.push((closure, values));
             } else if let Some(root) = state.frontier.pop_front() {
-                for owner in by_root.get(&root).into_iter().flatten() {
+                // Each root enters the frontier once, and only the storage
+                // the callee reaches needs an order.
+                let mut owners = by_root.remove(&root).unwrap_or_default();
+                owners.sort_by_cached_key(|owner| owner_shape(owner));
+                for owner in owners {
                     self.discover(&mut state, &fields[owner]);
                 }
             } else {
                 break;
             }
         }
+        let settled = environments.is_empty();
         let mut entry = Entry {
             function,
             closure: None,
@@ -3762,7 +3874,7 @@ impl Proof<'_> {
             };
             let Ok(owner) = map_owner(owner, &mut rename);
             let Ok(value) = map_value(value, &mut rename);
-            entry.fields.insert(owner, value);
+            entry.fields.insert(owner, value.into());
         }
         for selection in &selected {
             if state.reached.contains(&selection.storage.root) {
@@ -3797,17 +3909,22 @@ impl Proof<'_> {
                 .environments
                 .insert((creator, closure.descriptor), values);
         }
-        Ok((entry, state.foreign, state.foreign_roots))
+        let record = &mut self.records[id];
+        record.inputs = inputs;
+        record.captures = captures;
+        record.fields = fields;
+        record.selected = selected;
+        Ok((entry, state.foreign, state.foreign_roots, settled))
     }
 
     fn discover(&mut self, state: &mut Canonical, value: &Value) {
         let mut owners = value.owners.iter().collect::<Vec<_>>();
-        owners.sort_unstable_by_key(|owner| owner_shape(owner));
+        owners.sort_by_cached_key(|owner| owner_shape(owner));
         for owner in owners {
             self.reach(state, owner.root);
         }
         let mut closures = value.closures.iter().collect::<Vec<_>>();
-        closures.sort_unstable_by_key(|closure| closure_shape(closure));
+        closures.sort_by_cached_key(|closure| closure_shape(closure));
         for closure in closures {
             self.reach(state, closure.home.root);
             self.canonical_scope(state, closure.creator);
@@ -4141,7 +4258,7 @@ impl Proof<'_> {
         closure: &Closure,
         frame: usize,
         cyclic: bool,
-        fields: &mut HashMap<Owner, Value>,
+        fields: &mut Stored,
         captures: &mut HashMap<mir::LocalId, Value>,
     ) -> Result<bool, BackendError> {
         let descriptor = closure_descriptor_in(self.program, closure.descriptor)?;
