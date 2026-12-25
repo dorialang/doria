@@ -8108,7 +8108,7 @@ impl<'a> Interpreter<'a> {
                     .push(EvaluationTask::NullableEnumBackingInt(enum_id));
                 frame.tasks.push(EvaluationTask::NullableScalar(*value));
             }
-            mir::NullableScalarExpression::StringIntrinsic(call) => {
+            mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
                 self.queue_string_intrinsic(*call)?;
             }
             mir::NullableScalarExpression::NullSafeProperty {
@@ -11289,7 +11289,7 @@ impl<'a> Interpreter<'a> {
                 self.stdin_cursor = self.stdin.len();
                 self.push_byte_collection(collection, &remaining)?;
             }
-            mir::CollectionExpression::StringIntrinsic(call) => {
+            mir::CollectionExpression::StringIntrinsic { call, .. } => {
                 self.queue_string_intrinsic(*call)?;
             }
             mir::CollectionExpression::Call {

@@ -1356,7 +1356,7 @@ impl Walker<'_, '_> {
             }
             NullableScalarExpression::Parse { value, .. } => self.string(value),
             NullableScalarExpression::TryConvert { value, .. } => self.integer(value),
-            NullableScalarExpression::StringIntrinsic(call) => self.intrinsic(call),
+            NullableScalarExpression::StringIntrinsic { call, .. } => self.intrinsic(call),
         }
     }
 
@@ -1996,7 +1996,7 @@ impl Walker<'_, '_> {
             CollectionExpression::ReadFileBytes { path, .. } => self.string(path),
             CollectionExpression::ReadStdinBytes { .. } => {}
             CollectionExpression::ForeignString { text, .. } => self.string(text),
-            CollectionExpression::StringIntrinsic(call) => self.intrinsic(call),
+            CollectionExpression::StringIntrinsic { call, .. } => self.intrinsic(call),
             CollectionExpression::Call { function, args, .. } => self.call(*function, args),
         }
     }

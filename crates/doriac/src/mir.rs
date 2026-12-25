@@ -5755,7 +5755,10 @@ pub enum CollectionExpression {
         text: Box<StringExpression>,
         span: Span,
     },
-    StringIntrinsic(Box<StringIntrinsicCall>),
+    StringIntrinsic {
+        collection: CollectionTypeId,
+        call: Box<StringIntrinsicCall>,
+    },
     Call {
         collection: CollectionTypeId,
         function: FunctionId,
@@ -5924,11 +5927,8 @@ impl CollectionExpression {
             | Self::ReadFileBytes { collection, .. }
             | Self::ReadStdinBytes { collection }
             | Self::ForeignString { collection, .. }
+            | Self::StringIntrinsic { collection, .. }
             | Self::Call { collection, .. } => *collection,
-            Self::StringIntrinsic(call) => match call.result {
-                Type::Collection(collection) => collection,
-                _ => panic!("validated String intrinsic collection result"),
-            },
         }
     }
 
@@ -5964,11 +5964,8 @@ impl CollectionExpression {
                         ..
                     }),
                 ..
-            } => Some(*collection),
-            Self::StringIntrinsic(call) => match call.result {
-                Type::Collection(collection) => Some(collection),
-                _ => None,
-            },
+            }
+            | Self::StringIntrinsic { collection, .. } => Some(*collection),
             Self::InterfaceReceiver { .. }
             | Self::IteratorSource { .. }
             | Self::Local {
@@ -6338,7 +6335,10 @@ pub enum NullableScalarExpression {
         boundary: crate::foreign::CBoundaryType,
         value: Box<IntegerExpression>,
     },
-    StringIntrinsic(Box<StringIntrinsicCall>),
+    StringIntrinsic {
+        ty: ScalarType,
+        call: Box<StringIntrinsicCall>,
+    },
 }
 
 impl NullableScalarExpression {
@@ -6353,16 +6353,13 @@ impl NullableScalarExpression {
             | Self::NullSafeCall { ty, .. }
             | Self::Coalesce { ty, .. }
             | Self::DictionaryGet { ty, .. }
+            | Self::StringIntrinsic { ty, .. }
             | Self::Parse { ty, .. } => *ty,
             Self::EnumBacking { .. } => ScalarType::Integer(IntegerType::Int64),
             Self::CollectionIndexOf { .. } => ScalarType::Integer(IntegerType::Int64),
             Self::TryConvert { ty, .. } => ScalarType::Integer(*ty),
             Self::TransferGroupKey { key, .. } => ScalarType::Inline(*key),
             Self::InlineClaim { ty, .. } => ScalarType::Inline(*ty),
-            Self::StringIntrinsic(call) => match call.result {
-                Type::NullableScalar(ty) => ty,
-                _ => panic!("validated String intrinsic nullable scalar result"),
-            },
             Self::Value(value) => value.ty(),
         }
     }
@@ -10456,7 +10453,7 @@ impl fmt::Display for CollectionExpression {
                 "foreign_string collection#{}({text})",
                 collection.0
             ),
-            Self::StringIntrinsic(call) => write!(formatter, "{call}"),
+            Self::StringIntrinsic { call, .. } => write!(formatter, "{call}"),
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
         }
     }
@@ -11468,7 +11465,7 @@ impl fmt::Display for NullableScalarExpression {
                 write!(formatter, "local{}.indexOf({value})", collection.0)
             }
             Self::Parse { ty, value } => write!(formatter, "parse::<{ty}>({value})"),
-            Self::StringIntrinsic(call) => write!(formatter, "{call}"),
+            Self::StringIntrinsic { call, .. } => write!(formatter, "{call}"),
         }
     }
 }

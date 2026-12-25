@@ -10086,7 +10086,7 @@ fn validate_collection_expression(
         mir::CollectionExpression::ForeignString { text, .. } => {
             validate_foreign_string_construction(program, function, definition, text)
         }
-        mir::CollectionExpression::StringIntrinsic(call) => validate_string_intrinsic(
+        mir::CollectionExpression::StringIntrinsic { call, .. } => validate_string_intrinsic(
             program,
             function,
             call,
@@ -12154,7 +12154,7 @@ fn infer_collection_expression_return_borrow(
         | mir::CollectionExpression::ReadFileBytes { .. }
         | mir::CollectionExpression::ReadStdinBytes { .. }
         | mir::CollectionExpression::ForeignString { .. }
-        | mir::CollectionExpression::StringIntrinsic(_)
+        | mir::CollectionExpression::StringIntrinsic { .. }
         | mir::CollectionExpression::Call {
             return_borrow: None,
             ..
@@ -14121,7 +14121,7 @@ fn collect_collection_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::CollectionExpression::StringIntrinsic(call) => {
+        mir::CollectionExpression::StringIntrinsic { call, .. } => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses);
         }
         mir::CollectionExpression::Local {
@@ -15271,7 +15271,7 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
             collect_rvalue_class_local_accesses(value, accesses);
             accesses.contents_access(*collection, false);
         }
-        mir::NullableScalarExpression::StringIntrinsic(call) => {
+        mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
             collect_rvalue_args_class_local_accesses(&call.args, accesses)
         }
         mir::NullableScalarExpression::Local { local, .. } => accesses.resource_read(*local),
@@ -19831,7 +19831,7 @@ fn nullable_scalar_expression_presence(
         | mir::NullableScalarExpression::CollectionIndexOf { .. }
         | mir::NullableScalarExpression::Parse { .. }
         | mir::NullableScalarExpression::TryConvert { .. }
-        | mir::NullableScalarExpression::StringIntrinsic(_) => None,
+        | mir::NullableScalarExpression::StringIntrinsic { .. } => None,
     }
 }
 
@@ -21263,9 +21263,11 @@ fn collection_assumes_property_present(
         mir::CollectionExpression::Call { args, .. } => args.iter().any(|argument| {
             rvalue_assumes_collection_property_present(argument, receiver, property)
         }),
-        mir::CollectionExpression::StringIntrinsic(call) => call.args.iter().any(|argument| {
-            rvalue_assumes_collection_property_present(argument, receiver, property)
-        }),
+        mir::CollectionExpression::StringIntrinsic { call, .. } => {
+            call.args.iter().any(|argument| {
+                rvalue_assumes_collection_property_present(argument, receiver, property)
+            })
+        }
         _ => false,
     }
 }
@@ -22294,7 +22296,7 @@ fn collection_observes_property(
         mir::CollectionExpression::Call { args, .. } => args
             .iter()
             .any(|argument| rvalue_observes_property(argument, receiver, property)),
-        mir::CollectionExpression::StringIntrinsic(call) => call
+        mir::CollectionExpression::StringIntrinsic { call, .. } => call
             .args
             .iter()
             .any(|argument| rvalue_observes_property(argument, receiver, property)),
@@ -22870,7 +22872,7 @@ fn nullable_scalar_observes_property(
         mir::NullableScalarExpression::TryConvert { value, .. } => {
             integer_observes_property(value, receiver, property)
         }
-        mir::NullableScalarExpression::StringIntrinsic(call) => call
+        mir::NullableScalarExpression::StringIntrinsic { call, .. } => call
             .args
             .iter()
             .any(|argument| rvalue_observes_property(argument, receiver, property)),
@@ -25376,7 +25378,7 @@ fn validate_nullable_scalar_expression(
             }
             validate_integer_expression(program, function, value)
         }
-        mir::NullableScalarExpression::StringIntrinsic(call) => {
+        mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
             validate_string_intrinsic(program, function, call, mir::Type::NullableScalar(ty))
         }
         mir::NullableScalarExpression::Value(_) => {

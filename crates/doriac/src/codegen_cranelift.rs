@@ -14160,7 +14160,7 @@ fn lower_collection_expression(
                 Ok(payload)
             }
         }
-        mir::CollectionExpression::StringIntrinsic(call) => {
+        mir::CollectionExpression::StringIntrinsic { call, .. } => {
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
         mir::CollectionExpression::Local {
@@ -20840,7 +20840,7 @@ fn lower_nullable_scalar_expression(
             }
             Ok(result)
         }
-        mir::NullableScalarExpression::StringIntrinsic(call) => {
+        mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
             lower_string_intrinsic_call(builder, call, resources)
         }
         mir::NullableScalarExpression::TransferGroupKey { group, key } => {

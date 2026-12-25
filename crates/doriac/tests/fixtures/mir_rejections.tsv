@@ -1,12 +1,21 @@
 # example	function	place	change	message
+../ffi/zlib/src/main	-	/collection_types/*/value/Scalar	set {"Inline":"Pointer"}	a foreign string's collection type holds its code units
+../ffi/zlib/src/main	ForeignBuffer::getWritableBytes	/blocks/*/terminator/Return/Region/Local/transfer	set false	writable byte region return borrows rather than transfers its descriptor
+../ffi/zlib/src/main	allocateForZlib	/blocks/*/statements/*/Pointer/operation/FromHandle/ty	set {"Scalar":{"Integer":"Int64"}}	a handle gives back a class value or a shared reference
+../ffi/zlib/src/main	main	/blocks/*/statements/*/Pointer/operation/CreateHandle/value	set {"Value":{"Integer":{"Call":{"args":[{"Value":{"Integer":{"Use":{"operand":{"Local":4},"ty":"UInt64"}}}}],"function":0,"span":{"end":1231,"expansion":0,"source":0,"start":1164},"ty":"UInt64"}}}}	a handle holds a class value or a shared reference
+../ffi/zlib/src/main	main	/blocks/*/statements/*/Pointer/operation/CreateHandle/value/WritableSharedReference	set {"Local":{"local":4,"payload":{"Class":0},"transfer":false}}	a handle takes the ownership of its value
+../ffi/zlib/src/main	main	/blocks/*/statements/*/Pointer/operation/ForeignStringData/string	other-number	a foreign string pointer reads a present CString or Utf16String local
 main_add_overflow_panic	-	/error_origins/*	repeat	Error origin table slot {} contains origin#{}
 main_add_overflow_panic	add	/id	other-number	function table slot {} contains function{}
 main_add_overflow_panic	main	/blocks/*/terminator/Return/Value/Integer/Call/args/*	remove	call to {} expects {} arguments, got {}
 main_add_overflow_panic	main	/blocks/*/terminator/Return/Value/Integer/Call/function	other-number	FunctionId function{} does not exist
 main_ambient_io_callbacks	-	/function_types/*/parameters/*	remove	List::reduce callback must have two parameters
+main_ambient_io_callbacks	-	/function_types/*/parameters/*	set {"mode":"Writable","ty":{"Scalar":{"Integer":"Int64"}}}	List::reduce specialization has an invalid shape
 main_ambient_io_callbacks	main	/blocks/*/statements/*	remove	List::map success path must append the callback result before updating the index
 main_ambient_io_callbacks	main	/blocks/*/statements/*/CollectionAdd/collection	other-number	List::filter selected path must append its owned duplicate before updating the index
 main_ambient_io_callbacks	main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/accumulator	other-number	List::reduce accumulator local has incompatible type or ownership
+main_ambient_io_callbacks	main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/accumulator	set null	List::reduce accumulator local is missing
+main_ambient_io_callbacks	main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/result_type	set {"Scalar":{"Integer":"Int64"}}	List::map result must be a List
 main_ambient_io_callbacks	main	/blocks/*/terminator/CheckedIndirectCall/args/*/Value/Integer/Use/operand/Local	other-number	List::reduce callback must receive its accumulator place before the element borrow
 main_ambient_io_callbacks	main	/locals/*/owned	set true	checked List algorithm failure has an invalid partial-result cleanup count
 main_arithmetic_42	-	/entry	other-number	the compatibility entry does not match the selected graph entry
@@ -25,6 +34,13 @@ main_arithmetic_42	main	/blocks/*	repeat	function {} block slot {} contains bloc
 main_arithmetic_42	main	/entry_block	other-number	{} (in function `{}`)
 main_arithmetic_42	main	/id	other-number	entry FunctionId does not match its table slot
 main_arithmetic_42	main	/locals/*	repeat	function {} local slot {} contains local{}
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/Region/Region/source/Collection	set {"Index":{"collection":0,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":564,"expansion":0,"source":0,"start":554},"positional":false,"source":4,"transfer":false}}	a region views the elements its source holds
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index	set {"collection":0,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":564,"expansion":0,"source":0,"start":554},"positional":false,"source":4,"transfer":false}	nested collection index type mismatch
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index	set {"collection":0,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":564,"expansion":0,"source":0,"start":554},"positional":false,"source":4,"transfer":false}	nullable nested collection index type mismatch
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index/source	other-number	collection index source is not a collection
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index/source	other-number	nullable collection index source is not a collection
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index/transfer	set true	collection value transfer requires a writable List source
+main_array_region_collection_elements	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Not/NullableCollectionIsPresent/Index/transfer	set true	nullable collection value transfer requires a writable List source
 main_array_region_collection_elements	main	/locals/*/owned	set false	byte region local has inconsistent descriptor ownership
 main_array_region_element_bounds_panic	main	/blocks/*/statements/*	remove	view local{} is used after its source ownership ended
 main_array_region_element_bounds_panic	main	/blocks/*/statements/*/AssignLocal/target	other-number	byte region assigned to a different carrier type
@@ -38,8 +54,12 @@ main_array_region_element_bounds_panic	main	/locals/*/owned	set true	readonly Co
 main_array_region_element_bounds_panic	main	/locals/*/owned	set true	{} receives a borrowed indexed class value
 main_array_region_element_bounds_panic	main	/locals/*/writable	set true	{} requires a writable class value
 main_array_region_object_elements	main	/blocks/*/statements/*/AssignLocal/value/Class/Local/local	other-number	element duplication has no unique selected Cloneable call for its source
+main_array_region_object_elements	main	/blocks/*/statements/*/ControlFlowPlan/ElementDuplication	set {"absent":35,"call":34,"entry":32,"exit":36,"result":71,"source":70}	duplication proof is not attached to its entry
 main_array_region_object_elements	main	/blocks/*/statements/*/ControlFlowPlan/ElementDuplication/result	other-number	element duplication must borrow its source and own its result
+main_array_region_text_elements	-	/collection_types/*/kind	set "List"	region source is not Bytes, a typed array, a string or a non-null region
+main_array_region_text_elements	main	/blocks/*/terminator/Branch/condition/Binary/left	set {"Use":{"operand":{"RegionLength":0},"ty":"Int64"}}	a byte region holds no bool
 main_array_region_text_elements	shout	/locals/*/owned	set true	taking byte region parameter receives a borrowed descriptor
+main_backed_enums	-	/enums/*/backing_type	set null	enum#{} case {} has invalid backing metadata
 main_backed_enums	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/EnumBacking/enum_id	other-number	integer backing projection targets a non-int-backed enum
 main_backed_enums	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/EnumBacking/value/Use/enum_id	other-number	integer backing projection uses a different enum type
 main_backed_enums	main	/blocks/*/statements/*/AssignLocal/value/String/EnumBacking/enum_id	other-number	string backing projection targets a non-string-backed enum
@@ -48,17 +68,25 @@ main_backed_override_initializer_order	-	/classes/*/virtual_methods/*/family/ret
 main_backed_override_initializer_order	Base::item::get::<direct>	/return_borrow	set null	move-value return loses its declared borrow provenance in {}: inferred {}, declared {}
 main_backed_override_initializer_order	Base::item::get::<direct>	/return_borrow/writable	set true	function {} has an invalid return-borrow source
 main_backed_override_initializer_order	Token::__construct	/blocks/*/statements/*	remove	constructor {} reads or exposes property{} before it is initialized
+main_backed_override_initializer_order	Token::__construct	/blocks/*/statements/*/AssignProperty/kind	set "InitializeOverride"	property{} override initialization must target inherited storage on the direct constructor receiver
+main_backed_override_initializer_order	main	/blocks/*/statements/*/AssignLocal/value/Class/Call/args/*/Class	set {"New":{"args":[],"class":3,"concrete_class":3,"constructor":8,"properties":[{"property":{"class":3,"index":0},"source":"ConstructorBody"}],"span":{"end":749,"expansion":0,"source":0,"start":738}}}	retained source has no materialized lifetime owner
 main_backed_override_initializer_order	main	/blocks/*/statements/*/AssignLocal/value/Class/Call/return_borrow/writable	set true	class#{} call disagrees with function {} return ownership
 main_backed_override_initializer_order	main	/locals/*/owned	set true	{} receives a borrowed class call result
 main_bitwise_42	-	/global_symbols/declarations/*	repeat	global identity `{}` appears more than once
 main_bitwise_42	-	/interface_types/*	remove	interface#{} has no matching specialization
 main_bool_function_42	main	/blocks/*/statements/*/AssignLocal/value/Value/Bool/Call/function	other-number	bool call targets a non-bool function
 main_bool_short_circuit_42	main	/blocks/*/terminator/CheckedCall/success	other-number	its test does not lead from its entry to its decision
+main_byte_region_bounds_panic	Doria\Std\Io\IoError::__construct	/blocks/*/statements/*/AssignProperty/value/Value/Enum/Use/operand	set {"RegionIndex":{"index":{"Value":{"Integer":{"Use":{"operand":{"Local":7},"ty":"Int64"}}}},"index_span":{"end":405,"expansion":0,"source":0,"start":391},"region":5}}	enum expression uses an incompatible operand
+main_byte_region_bounds_panic	index	/blocks/*/terminator/Return/Value/Integer/Use/operand	set {"RegionIndex":{"index":{"Value":{"Integer":{"Use":{"operand":{"Local":7},"ty":"Int64"}}}},"index_span":{"end":405,"expansion":0,"source":0,"start":391},"region":5}}	a byte region element read is uint8
 main_byte_region_nullable	-	/function_types/*/return_borrow/source/Parameter	other-number	structural function type return-borrow parameter does not exist
 main_byte_region_nullable	__doria_closure_0	/return_borrow/source/Parameter	other-number	byte region return source parameter is missing
 main_byte_region_nullable	main	/blocks/*/statements/*/AssignLocal/value/Region/AssumePresent/value/Local/kind/access	set "Writable"	byte region presence changes its access capability
 main_byte_region_nullable	main	/blocks/*/statements/*/AssignLocal/value/Region/Call/function	other-number	byte region call has inconsistent retained return contract
+main_byte_region_reuse	main	/blocks/*/statements/*/AssignLocal	set {"target":1,"value":{"Collection":{"BytesAllocate":{"collection":1,"length":{"Use":{"operand":{"Scalar":{"Integer":{"bits":4,"ty":"Int64"}}},"ty":"Int64"}},"length_span":{"end":213,"expansion":0,"source":0,"start":212}}}}}	source local{} is mutated or ended while a live value retains it
+main_byte_region_reuse	main	/blocks/*/statements/*/AssignLocal/value/Region/Region/source/Region	set {"Region":{"kind":{"access":"Readonly","array":null},"length":{"Value":{"Integer":{"Use":{"operand":{"Local":28},"ty":"Int64"}}}},"offset":{"Value":{"Integer":{"Use":{"operand":{"Local":27},"ty":"Int64"}}}},"source":{"Collection":{"Local":{"assume_non_null":false,"collection":1,"local":1,"transfer":false}}},"span":{"end":744,"expansion":0,"source":0,"start":721}}}	writable byte region borrows a readonly region or string
+main_byte_region_reuse	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Use/operand/RegionIndex/index/Value/Integer	set {"Use":{"operand":{"CollectionIndex":{"collection":1,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":241,"expansion":0,"source":0,"start":232},"positional":false,"remove":false}},"ty":"UInt8"}}	byte region index must be int
 main_byte_region_reuse	main	/blocks/*/statements/*/AssignRegionIndex/region	other-number	byte region index requires a non-null region
+main_byte_region_reuse	main	/blocks/*/statements/*/AssignRegionIndex/value	set {"String":{"Local":0}}	a byte region element assignment stores uint8
 main_byte_region_reuse	main	/locals/*/writable	set false	byte region index write requires writable region access
 main_byte_region_reuse	main	/locals/*/writable	set false	writable byte region access uses a readonly source binding
 main_callback_last_use_cleanup	Source::callback::get	/blocks/*/statements/*/AssignLocal/value/Function/Create/captures/*	swap	closure capture operand does not match environment storage
@@ -90,16 +118,24 @@ main_checked_error_mixed	main	/locals/*/owned	set false	borrowed mixed local loc
 main_checked_error_mixed	main	/locals/*/owned	set true	{} receives a borrowed mixed class payload
 main_checked_error_nested_try	inner	/required_checked_effects/*/Concrete	other-number	function {} overlaps required and ambient checked effects
 main_checked_error_values	main	/blocks/*/statements/*/AssignLocal/value/Interface/value/Property/transfer	set true	Error property transfer uses a readonly receiver
+main_class_key_text_values	noted	/blocks/*/statements/*/CoreCollection/operation/Insert/hash	set null	core collection insertion loses its raw hash
+main_class_key_text_values	pick	/blocks/*/statements/*/ControlFlowPlan/CoreValue/call	other-number	ordinary core call has an invalid success block
+main_collection_alias_contract	main	/blocks/*/statements/*/AssignCollectionIndex/value/Value/Bool/Use	set {"operand":{"CollectionLength":1},"ty":"Int64"}	collection length is used as bool instead of int/int64
+main_collection_alias_contract	main	/blocks/*/statements/*/AssignCollectionIndex/value/Value/Bool/Use	set {"operand":{"CollectionLength":1},"ty":"Int64"}	collection length is used as {} instead of int/int64
 main_collection_alias_contract	main	/blocks/*/terminator/Branch/condition/CollectionHas/collection	other-number	collection has source is not a collection
+main_collection_alias_contract	main	/blocks/*/terminator/Branch/condition/CollectionHas/op	set "Add"	collection membership operation does not match its collection kind
 main_collection_callback_mutation	__doria_closure_5	/blocks/*/statements/*/CollectionAdd/index	set null	collection mutation does not match its collection kind
 main_collection_callback_mutation	main	/blocks/*/statements/*/AssignLocal/value/Function/CollectionIndex/collection	other-number	function collection access uses a non-collection local
+main_collection_clear	main	/blocks/*/statements/*/AssignLocal/value/Collection/From/source	other-number	Set::from source is not a collection
 main_collection_clear_ownership	clearDictionary	/blocks/*/statements/*/CollectionClear/collection	other-number	collection clear targets a non-collection or nullable local
 main_collection_clear_ownership	clearDictionary	/blocks/*/statements/*/CollectionClear/collection_type	other-number	collection clear type mismatch
 main_collection_clear_ownership	clearDictionary	/blocks/*/statements/*/CollectionSet/collection	other-number	collection set targets a non-collection local
 main_collection_clear_ownership	clearDictionary	/blocks/*/statements/*/CollectionSet/value/Class/New/class	other-number	collection set key/value type mismatch
 main_collection_clear_ownership	clearDictionary	/locals/*/writable	set false	collection clear uses readonly local{}
+main_collection_direct_paths	-	/collection_types/*/kind	set "Set"	a core collection changes through a collection mutation
 main_collection_fill_widths	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/Use/operand/CollectionIndex/collection	other-number	bool index source is not a collection
 main_collection_member_name_overlap	Slots::getFront	/blocks/*/terminator/Return/NullableCollection/Property/property/index	other-number	nullable collection property expression type mismatch
+main_collection_member_name_overlap	main	/blocks/*/statements/*/AssignLocal/value/NullableCollection	set {"Property":{"collection":0,"object":0,"property":{"class":1,"index":3}}}	nullable collection property access uses a non-class local
 main_constructor_owned_property_writes	InitializedApplication::__construct	/blocks/*/statements/*/AssignLocal/value/Class/Property/object	other-number	{} uses a property on non-class local local{}
 main_constructor_owned_property_writes	InitializedApplication::__construct	/locals/*/owned	set true	{} receives borrowed class property{}
 main_constructor_parameter_roles	TextEnvelope::describe	/blocks/*/statements/*/AssignLocal/value/String/Property/property/index	other-number	property{} has type {} but expression expects {}
@@ -107,8 +143,11 @@ main_constructor_parameter_roles	TextEnvelope::describe	/params/*	remove	method 
 main_constructor_parameter_roles	main	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*	remove	call to method class#{}::{} has no explicit receiver
 main_constructor_parameter_roles	main	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/Local/transfer	set true	call to method class#{}::{} transfers its receiver
 main_constructor_property_write_order	Holder::__construct	/blocks/*/statements/*	remove	constructor {} conditionally initializes property{} without a maybe-initialized writable obligation
+main_constructor_property_write_order	Token::__construct	/blocks/*/statements/*/AssignProperty/kind	set "InitializeOrReplace"	property{} conditional initialization must target a writable property on the direct constructor receiver
+main_consuming_receiver_direct	-	/classes/*	set {"ancestors":[],"arguments":[],"constructed":true,"constructor":3,"declaration_name":"Product","destructor":4,"error_descriptor":null,"error_origin_offset":null,"id":2,"implementations_reached":true,"is_open":false,"layout":{"align":8,"class":2,"properties":[{"align":8,"id":{"class":2,"index":0},"offset":0,"size":8,"ty":"String"}],"size":8},"name":"Product","parent":null,"properties":[{"access":"External","borrowed_source":null,"id":{"class":2,"index":0},"inherited":false,"name":"label","promoted":true,"ty":"String","writable":false}],"runtime_payload":null,"source_span":{"end":462,"expansion":0,"source":0,"start":296},"virtual_methods":[]}	class table slot {} contains class#{}
 main_consuming_receiver_dispatch	Resource::finish::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/InterfaceReceiver/transfer	set false	{} receives a borrowed interface receiver
 main_consuming_retained_receiver	Cursor::__construct	/blocks/*/statements/*/AssignProperty/property/index	other-number	retained source initialization must borrow its declared constructor parameter
+main_consuming_retained_receiver	Cursor::pass	/blocks/*/statements/*/AssignLocal	set {"target":3,"value":{"Interface":{"interface":0,"value":{"FromClass":{"object":{"New":{"args":[{"String":{"Literal":"stopped"}}],"class":0,"concrete_class":0,"constructor":0,"properties":[{"property":{"class":0,"index":0},"source":"ConstructorBody"}],"span":{"end":619,"expansion":0,"source":0,"start":597}}},"vtable":0}}}}}	returned storage disagrees with executable ownership provenance in `{}`: inferred {}, declared {}
 main_display_conversion	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-Error local local{} receives an Error rvalue
 main_display_conversion	main	/blocks/*/statements/*/AssignLocal/target	other-number	scalar local local{} receives a string rvalue
 main_display_conversion	main	/blocks/*/statements/*/AssignLocal/target	other-number	string local local{} receives a {} rvalue
@@ -127,38 +166,52 @@ main_enum_constants_and_defaults	main	/blocks/*/statements/*/AssignLocal/value/S
 main_enum_constants_and_defaults	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Display/Bool/Compare/left/Enum/Use/operand/CollectionIndex/collection	other-number	enum index source is not a collection
 main_enum_mixed	main	/blocks/*/statements/*/AssignLocal/value/Mixed/BoxValue/tag/Enum	other-number	a {} value is boxed with the mixed tag {}
 main_enum_mixed	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Display/Bool/Compare/left/Enum/Use/operand/MixedPayload/tag/Enum	other-number	mixed payload tag {} is used as {}
+main_enum_region_returns	Page::__construct	/blocks/*/statements/*/AssignProperty/value/PayloadEnum/Use/mode	set "TransferOwnedCopy"	owned Copy handoff requires a synthetic owned local
 main_expression_interpolation_order	main	/blocks/*/terminator/CheckedCall/function	other-number	checked call has the wrong success-slot shape
+main_ffi_array_field_length_panic	-	/foreign_aggregates/*	repeat	foreign aggregate table slot {} contains aggregate#{}
+main_ffi_array_field_length_panic	-	/foreign_aggregates/*/layout/align	other-number	foreign aggregate `{}` layout cannot hold a value
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Call/args/*/Region/Local/local	other-number	byte region local has a mismatched access capability or nullability
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Call/args/*/Region/Local/transfer	set true	byte region transfers a Copy or borrowed descriptor
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Call/function	other-number	a foreign aggregate call targets a function with another return type
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Call/ty/align	other-number	local{} and its foreign aggregate value have different types
+main_ffi_array_field_length_panic	main	/blocks/*/statements/*/AssignLocal/value/Region/Region/length/Value/Integer/Use/ty	set "Int32"	byte region offset and length must be int
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/ForeignField/access/Read/target	other-number	a foreign field has a type without a C layout
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/ForeignField/access/Read/target	other-number	foreign aggregate {} has no field of type {} at offset {}
 main_ffi_array_field_length_panic	main	/blocks/*/statements/*/ForeignField/aggregate/Local	other-number	a foreign field access names a place without a foreign aggregate
 main_ffi_array_field_length_panic	main	/locals/*/ty/ForeignAggregate/id	other-number	a foreign aggregate type names no definition
 main_ffi_array_field_length_panic	main	/locals/*/ty/ForeignAggregate/size	other-number	a foreign aggregate type disagrees with its definition's layout
 main_ffi_array_field_length_panic	supply	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Construct/fields/*/offset	other-number	the foreign aggregate has no fixed-length array field of {} elements at offset {}
+main_ffi_array_field_length_panic	supply	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Construct/fields/*/value	set {"ForeignAggregate":{"Construct":{"fields":[{"copied_elements":3,"offset":0,"value":{"Region":{"Local":{"kind":{"access":"Readonly","array":0},"local":0,"transfer":false}}}},{"copied_elements":null,"offset":8,"value":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":7,"ty":"Int32"}}},"ty":"Int32"}}}}}],"span":{"end":303,"expansion":0,"source":0,"start":281},"ty":{"align":4,"id":0,"nullable_payload_offset":4,"nullable_size":16,"size":12}}}}	a fixed-length array field is viewed through a region
 main_ffi_array_field_length_panic	supply	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Construct/fields/*/value/Region/Local/kind/access	set "Writable"	a fixed-length array field is copied from a readonly region
 main_ffi_array_field_length_panic	supply	/blocks/*/statements/*/AssignLocal/value/ForeignAggregate/Construct/fields/*/value/Region/Local/kind/array	other-number	a fixed-length array field region views an array
 main_ffi_array_field_length_panic	supply	/blocks/*/terminator/Return/ForeignAggregate/Local/local	other-number	a foreign aggregate copy names a local of another type
+main_ffi_boundary_conversion_panic	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Display/Integer/Convert/boundary	set "Size"	a boundary conversion produces the integer of its C type on this target
 main_ffi_callback_thread_panic	main	/blocks/*/statements/*/Pointer/operation/AddressOf/offset	other-number	a pointer to a place addresses a byte of that place
 main_ffi_callback_thread_panic	main	/blocks/*/statements/*/Pointer/operation/CEntryAddress/function	other-number	a C entry address names a C-callable function of the program
 main_ffi_callback_thread_panic	pthread_create	/blocks/*/statements/*	remove	caller diagnostic frame requires a compiler-known function or a collection interface entry
 main_ffi_callback_thread_panic	pthread_create	/blocks/*/statements/*/ForeignCall/args/*	remove	a foreign call passes one argument per parameter
 main_ffi_callback_thread_panic	pthread_create	/blocks/*/statements/*/ForeignCall/args/*	swap	a foreign call passes a local of each parameter's type
+main_ffi_callback_thread_panic	pthread_create	/blocks/*/statements/*/ForeignCall/function/parameters/*/NullableScalar	set {"Integer":"Int64"}	a foreign call passes only values with a C form
 main_ffi_callback_thread_panic	pthread_create	/blocks/*/statements/*/ForeignCall/function/return_type	set null	a foreign call assigns its result to a local of its return type
+main_ffi_callback_thread_panic	work	/blocks/*	set {"id":0,"statements":[{"ForeignCall":{"args":[0,1,2,3],"function":{"callee":{"Symbol":{"library":null,"symbol":"pthread_create"}},"fixed_parameters":null,"parameters":[{"Scalar":{"Inline":"Pointer"}},{"NullableScalar":{"Inline":"Pointer"}},{"Scalar":{"Inline":"Pointer"}},{"NullableScalar":{"Inline":"Pointer"}}],"return_type":{"Scalar":{"Integer":"Int32"}},"system_code":null},"span":{"end":774,"expansion":0,"source":0,"start":549},"target":4}}],"terminator":{"Return":{"Value":{"Integer":{"Use":{"operand":{"Local":4},"ty":"Int32"}}}}}}	a foreign call of a symbol is the body of an extern declaration, which runs in its caller's frame
+main_ffi_callback_thread_panic	work	/blocks/*	set {"id":0,"statements":[{"HostRecord":{"align":8,"size":8,"target":1}},{"RegionSlot":{"access":"Store","record":1,"slot":{"offset":0,"value":{"kind":"Native","local":0,"nullable":true}}}},{"HostRecord":{"align":8,"size":8,"target":2}},{"CallHost":{"arguments":1,"host":null,"operation":1,"results":2}},{"RegionSlot":{"access":"Load","record":2,"slot":{"offset":0,"value":{"kind":"Native","local":3,"nullable":true}}}}],"terminator":{"Return":{"NullableScalar":{"Local":{"local":3,"ty":{"Inline":"Pointer"}}}}}}	`{}` contains a companion statement outside a companion entry
 main_ffi_callback_thread_panic	work	/parameter_modes/*	set "Writable"	a C entry passes only readonly values with a C form
 main_ffi_misaligned_pointer_panic	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/mode	set "Copy"	explicit inline claim requires a managed Copy type
 main_ffi_misaligned_pointer_panic	main	/blocks/*/statements/*/Pointer/operation/Read/pointer	other-number	a pointer operation reads a pointer local
+main_ffi_misaligned_pointer_panic	main	/blocks/*/statements/*/Pointer/operation/Read/ty	set "String"	a pointer reads a value with a C layout
 main_ffi_misaligned_pointer_panic	main	/blocks/*/terminator/Jump	other-number	the companion plan differs from the one its unsafe regions give
 main_ffi_pointer_offset_panic	main	/blocks/*	remove	continues inside itself or past the function
 main_ffi_pointer_offset_panic	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/operand/NullablePayload	other-number	inline value operand has another nominal type
+main_ffi_pointer_offset_panic	main	/blocks/*/statements/*/Pointer/operation	set {"Address":{"pointer":5}}	a pointer operation assigns its result to a local of its type
+main_ffi_pointer_offset_panic	main	/blocks/*/statements/*/Pointer/operation/FromAddress/address/Use	set {"operand":{"Local":12},"ty":"Int32"}	a pointer is formed from a uint64 address
+main_ffi_pointer_offset_panic	main	/blocks/*/statements/*/Pointer/operation/Offset/count/Call/ty	set "UInt64"	a pointer offset scales an int64 count by a nonzero size
 main_ffi_pointer_offset_panic	main	/unsafe_regions/*/blocks/*	other-number	does not start at its entry block
 main_ffi_pointer_offset_panic	main	/unsafe_regions/*/blocks/*	remove	is entered other than at its entry block
 main_ffi_pointer_offset_panic	main	/unsafe_regions/*/blocks/*	swap	has blocks out of range or out of order
 main_ffi_pointer_offset_panic	main	/unsafe_regions/*/exits/*/target	other-number	has an exit that does not leave it
 main_ffi_pointer_offset_panic	main	/unsafe_regions/*/outputs/*/nullable	set true	has an output that is not one of its inputs
 main_ffi_string_nul_panic	main	/blocks/*/statements/*/AssignLocal/value/NullableCollection/TryForeignString/collection	other-number	nullable collection local local{} receives a mismatched rvalue
+main_ffi_string_nul_panic	main	/blocks/*/statements/*/AssignLocal/value/NullableString/Intrinsic/args/*/Collection	set {"ForeignString":{"collection":0,"span":{"end":387,"expansion":0,"source":0,"start":364},"text":{"Local":4}}}	String intrinsic collection argument or result has the wrong shape
 main_ffi_string_nul_panic	main	/blocks/*/statements/*/AssignLocal/value/NullableString/Intrinsic/args/*/Collection/Local/transfer	set true	{} consumes a readonly borrowed collection argument
 main_ffi_string_nul_panic	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Display/Bool/Not/NullableCollectionIsPresent/Local/local	other-number	nullable collection local expression type mismatch
 main_finally_panic_do_body	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/completion	other-number	finalizer region has an invalid body boundary
@@ -174,11 +227,14 @@ main_finally_panic_while_body	main	/locals/*/synthetic	set false	finalizer discr
 main_float64_arithmetic_42	main	/blocks/*/terminator/Return/Value/Integer/FloatToInt/value/Call/function	other-number	float call targets a function with another return type
 main_float_to_int_42	-	/global_symbols/compiler_known/*	remove	global reference `{}` has no declaration
 main_for_42	main	/blocks/*/terminator/Jump	other-number	it repeats the loop at block{} without its latch
+main_foreach_source_temporaries	firstLong	/blocks/*/statements/*/AssignLocal/value/Collection/StringIntrinsic/call/result	set {"Scalar":{"Integer":"Int64"}}	String {} result is {}, expected collection#{}
 main_given_while	main	/blocks/*/statements/*/ControlFlowPlan/Given/condition	other-number	given attached condition is not represented by bool control flow
 main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/predicates/*	remove	given gate-failure target disagrees with its predicate phase
 main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/predicates/*/block	other-number	given predicate chain does not preserve source-order short-circuiting
 main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/setup_entry	other-number	given execution plan is not anchored in its setup entry
 main_graphemes_library_shape	Line::cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/interface	other-number	public iteration selected a noncanonical requirement
+main_graphemes_without_io	cells	/blocks/*/statements/*	set {"ControlFlowPlan":{"PublicForeach":{"body":5,"calls":[{"call":0,"interface":4,"operation":"Acquire","receiver":3,"result":4,"slot":0,"success":2,"target":"Erased"},{"call":4,"interface":5,"operation":"HasCurrent","receiver":6,"result":7,"slot":0,"success":8,"target":"Erased"},{"call":5,"interface":5,"operation":"GetCurrent","receiver":6,"result":9,"slot":1,"success":10,"target":"Erased"},{"call":6,"interface":5,"operation":"Advance","receiver":6,"result":null,"slot":2,"success":12,"target":"Erased"}],"continue_sources":[],"cursor":6,"exit":7,"header":4,"source":3,"source_span":{"end":277,"expansion":0,"source":0,"start":180},"update":6,"value_binding":11}}}	public foreach plan must be attached to acquisition
+main_graphemes_without_io	cells	/blocks/*/statements/*/AssignLocal/value/Value/Integer/Binary/right/Use/operand/StringIntrinsic/result	set "String"	String {} result is {}, expected {}
 main_graphemes_without_io	cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/call	other-number	erased iteration has no indirect call
 main_graphemes_without_io	cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/receiver	other-number	public foreach must use its one acquired cursor for every operation
 main_graphemes_without_io	cells	/blocks/*/terminator/Branch/then_block	other-number	public foreach does not preserve acquire/test/current/advance control flow
@@ -190,12 +246,16 @@ main_graphemes_without_io	cells	/locals/*/synthetic	set false	public foreach has
 main_if_else_42	main	/blocks/*/terminator/Branch/then_block	other-number	its outcome does not reach block{}
 main_if_finally	main	/blocks/*/statements/*	remove	checked-error exit enters a finalizer before acquiring its carrier
 main_indexed_foreach	Window::render	/blocks/*/statements/*/ControlFlowPlan/Foreach/continue_sources/*	other-number	foreach continue does not advance through the shared update block
+main_int8_negation_overflow_panic	negate	/blocks/*/terminator/Return/Value/Integer/Unary/operand/Use/ty	set "Int64"	{} unary expression contains {} operand
 main_int_helper_echo_success	main	/blocks/*/terminator/CheckedCall/failure	other-number	checked call success and error edges are identical
 main_int_helper_echo_success	main	/blocks/*/terminator/CheckedCall/function	other-number	checked call targets nonthrowing function {}
 main_int_helper_echo_success	main	/blocks/*/terminator/CheckedCall/result	other-number	checked call has an incompatible success slot
 main_int_helper_echo_success	main	/locals/*/owned	set false	checked call has an incompatible Error slot
+main_int_to_float_42	main	/blocks/*/statements/*/AssignLocal/value/Value/Float/IntToFloat/value/Use/operand	set {"Scalar":{"Float":{"bits":4631107791820423168,"ty":"Float64"}}}	integer expression contains non-integer constant
+main_int_to_float_42	main	/blocks/*/terminator/Branch/condition/Compare/right/Float/Use/operand/Scalar	set {"Integer":{"bits":42,"ty":"Int64"}}	{} expression contains a non-float constant
 main_integer_conversion_panic	main	/blocks/*/statements/*/AssignLocal/target	other-number	{} local local{} receives {} expression
 main_integer_conversion_panic	main	/blocks/*/statements/*/AssignLocal/value/Value/Integer/Convert/value/Use/operand/Local	other-number	{} expression uses local{} with type {}
+main_long_while_42	main	/structure/constructs/*	set {"origin":"While","shape":{"Conditional":{"condition":{"Test":{"decision":1,"entry":1}},"else_entry":3,"merge":null,"then_entry":2}},"span":{"end":89,"expansion":0,"source":0,"start":69}}	two constructs decide here
 main_match_guard_exhaustiveness	describe	/blocks/*/statements/*/MatchResultPlan/arms/*/binding	other-number	match result plan has an invalid or repeated guard block
 main_match_nullable	boxId	/locals/*/writable	set true	{} requires a writable nullable class value
 main_match_take_drop_order	takeSingle	/blocks/*/statements/*/BindPayloadEnumFields/targets/*	other-number	payload binding targets overlap
@@ -216,9 +276,16 @@ main_match_take_nullable	consume	/locals/*/owned	set false	nullable class transf
 main_match_unit_enums	label	/blocks/*/statements/*	repeat	match binding block belongs to more than one match arm
 main_match_unit_enums	label	/blocks/*/statements/*/MatchResultPlan/merge	other-number	match result plan has an invalid or repeated arm block
 main_match_unit_enums	label	/locals/*/synthetic	set false	match result plan must use a synthetic scrutinee local
+main_minimum_string_runtime	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/StringIntrinsic/call/result	set {"Scalar":{"Integer":"Int64"}}	String {} result is {}, expected ?int
+main_minimum_string_runtime	main	/blocks/*/statements/*/AssignLocal/value/String/Intrinsic/args	set []	String join expects separator string and List<string>
 main_native_collection_property_initializers	-	/collection_types/*/comparator/SignedInteger	other-number	collection#{} has an invalid or missing comparator identity
 main_native_collection_property_initializers	Independent::add	/blocks/*/statements/*/AssignLocal/value/Collection/Property/object	other-number	collection property borrow uses a non-class local
+main_nullable_class_upcasts	main	/blocks/*/statements/*/AssignLocal/value/NullableClass/Call/args/*/Class/NullableLocalAssumeNonNull/local	other-number	nonnull class expression uses an unrelated local type
+main_nullable_class_upcasts	make	/blocks/*/terminator/Return/NullableClass	set {"Property":{"class":1,"object":0,"property":{"class":2,"index":0}}}	function {} mixes owned and borrowed move-value returns
 main_nullable_class_upcasts	relay	/blocks/*/terminator/Return/NullableClass/Upcast/value/Local/class	other-number	nullable class upcast is outside its checked hierarchy
+main_nullable_class_upcasts	relay	/return_borrow/source	set "Receiver"	function {} has a receiver return borrow without a receiver
+main_nullable_collection_removal	main	/blocks/*/statements/*/AssignLocal/value/NullableFunction/Present/CollectionIndex/collection	other-number	function collection element type does not match
+main_nullable_collection_removal	main	/blocks/*/statements/*/AssignLocal/value/NullableSharedReference/Shared/CollectionIndex/collection	other-number	shared-reference index collection has another element type
 main_nullable_enums	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/EnumBacking/enum_id	other-number	nullable integer backing projection targets a non-int-backed enum
 main_nullable_enums	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/EnumBacking/value/Local/ty/Enum	other-number	nullable integer backing projection uses a different enum type
 main_nullable_enums	main	/blocks/*/statements/*/AssignLocal/value/NullableString/EnumBacking/enum_id	other-number	nullable string backing projection targets a non-string-backed enum
@@ -227,6 +294,8 @@ main_nullable_enums	main	/blocks/*/statements/*/AssignLocal/value/Value/Enum/Use
 main_nullable_returned_closures	forward	/blocks/*/statements/*/AssignLocal/value/NullableFunction/Local/local	other-number	function `{}` nullable function local expression uses local{} with type `{}` and owned={}, but expected `{}` with transfer={}
 main_nullable_returned_closures	forward	/blocks/*/terminator/Return/NullableFunction/Local/transfer	set false	return from {} has inconsistent nullable function carrier ownership
 main_nullable_returned_closures	main	/blocks/*/statements/*/AssignLocal/value/NullableFunction/Call/return_borrow/writable	set true	direct call nullable-function result disagrees with its callee
+main_payload_enums_abi	Box<Coordinate>::__construct	/return_type	set {"Value":{"PayloadEnum":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}}	class#{} {} {} does not return void
+main_payload_enums_abi	Box<Coordinate>::__construct	/return_type	set {"Value":{"PayloadEnum":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}}	constructor {} does not return void
 main_payload_enums_abi	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-payload-enum local local{} receives a payload enum rvalue
 main_payload_enums_abi	main	/blocks/*/statements/*/AssignLocal/value/PayloadEnum/Call/function	other-number	payload enum call targets a function with another return type
 main_payload_enums_abi	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/PayloadEnumCompare/left/Use/ty/size	other-number	payload-enum comparison uses different enum types
@@ -235,10 +304,15 @@ main_payload_enums_abi	main	/blocks/*/statements/*/AssignLocal/value/String/Disp
 main_payload_enums_abi	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/PayloadEnumCompare/right/Construct/fields/*	remove	payload enum case {} expects {} fields, got {}
 main_payload_enums_abi	main	/locals/*/owned	set true	payload enum local local{} has inconsistent drop ownership
 main_payload_enums_abi	make	/blocks/*/terminator/Return/PayloadEnum/Construct/ty/capabilities/trivial_copy	set false	function {} returns {} expression from {} function
+main_payload_enums_collections	-	/collection_types/*/value	set {"NullablePayloadEnum":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}	collection conversion type mismatch
+main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/CollectionGet/collection	other-number	payload enum nullable access uses a non-collection local
 main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/CollectionGet/stored_nullable	set true	payload enum nullable access has incorrect stored nullability
+main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/Use	set {"mode":"Borrow","place":{"CollectionIndex":{"collection":1,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":245,"expansion":0,"source":0,"start":236},"positional":false,"remove":false}},"ty":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}	enum collection element type mismatch
+main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/Use	set {"mode":"Borrow","place":{"CollectionIndex":{"collection":1,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":245,"expansion":0,"source":0,"start":236},"positional":false,"remove":false}},"ty":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}	payload enum collection element type mismatch
 main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/CollectionIndexOf/collection	other-number	List::indexOf source is not a collection
 main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/CollectionIndexOf/value/NullablePayloadEnum/Value/Construct/ty/capabilities/trivial_copy	set false	List::indexOf source or argument type does not match
 main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/PayloadEnum/Use/place/CollectionIndex/collection	other-number	payload enum index source is not a collection
+main_payload_enums_collections	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/PayloadEnumCompare/op	set "LessEqual"	ordered payload-enum comparison is invalid
 main_payload_enums_copy	-	/constants/*/value/PayloadEnum/case/index	other-number	payload enum static names an unknown case
 main_payload_enums_drop_order	-	/enums/*/cases/*	remove	enum#{} has no cases
 main_payload_enums_mixed	main	/blocks/*/statements/*/AssignLocal/target	other-number	nullable mixed local local{} receives a mismatched rvalue
@@ -247,6 +321,7 @@ main_payload_enums_mixed	main	/blocks/*/statements/*/AssignLocal/value/String/Di
 main_payload_enums_mixed	main	/blocks/*/terminator/Branch/condition/Binary/left/NullableMixedIsPresent/Local/local	other-number	nullable mixed expression references another local type
 main_payload_enums_mixed	main	/locals/*/owned	set false	borrowed nullable mixed local local{} receives an owning value
 main_payload_enums_nullable	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/Call/function	other-number	nullable payload enum call targets a function with another return type
+main_payload_enums_nullable	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/Use	set {"mode":"Borrow","place":{"NullableLocalAssumeNonNull":7},"ty":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":0,"nullable_payload_offset":8,"nullable_size":32,"size":24}}	nonnull nullable payload enum place is used as a nullable value
 main_payload_enums_nullable	main	/blocks/*/statements/*/AssignLocal/value/PayloadEnum/Use/place/NullableLocalAssumeNonNull	other-number	nonnull payload enum place local{} has type {}, expected ?payload-enum#{}
 main_printf_42	main	/blocks/*/statements/*/AssignLocal/value/Interface/value/Local/local	other-number	Error expression uses an incompatible local
 main_printf_42	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/Format/arguments/*	remove	format argument index is out of bounds
@@ -257,6 +332,7 @@ main_prompted_read_line	main	/blocks/*/statements/*/AssignLocal/value/String/Nul
 main_prompted_read_line_invalid_utf8	main	/blocks/*/statements/*/AssignLocal/target	other-number	nullable-string local local{} receives another rvalue type
 main_prompted_read_line_invalid_utf8	main	/blocks/*/statements/*/AssignLocal/value/NullableString/Local	other-number	nullable-string expression references another local type
 main_prompted_read_line_invalid_utf8	main	/blocks/*/terminator/CheckedIo/result	other-number	checked I/O has an incompatible success slot
+main_prompted_read_line_invalid_utf8	main	/blocks/*/terminator/CheckedIo/result	set null	checked I/O has the wrong success-slot shape
 main_read_line_checked	main	/blocks/*/statements/*/AssignLocal/target	other-number	nullable-string local local{} receives a class rvalue
 main_readiness_access	Doria\Std\Io\ReadinessSet::getWritableStream	/blocks/*/terminator/CheckedIo/operation/BorrowReadinessStream/key	other-number	removal requires an exact inline registration key
 main_readiness_access	Doria\Std\Io\ReadinessSet::getWritableStream	/blocks/*/terminator/CheckedIo/operation/BorrowReadinessStream/writable	set false	readiness access must preserve its returned loan
@@ -265,8 +341,11 @@ main_readiness_membership	Doria\Std\Io\ReadinessSet::register	/blocks/*/terminat
 main_readiness_membership	Doria\Std\Io\ReadinessSet::register	/blocks/*/terminator/CheckedIo/operation/RegisterReadinessStream/stream	other-number	registration requires an independently owned nominal readiness value
 main_readiness_membership	Doria\Std\Io\TransferGroup::getReadRegion	/blocks/*/terminator/CheckedIo/operation/TransferGroupReadRegion/key	other-number	completed read access requires its exact read key
 main_readiness_membership	Doria\Std\Io\WritableFile::close	/blocks/*/terminator/Jump	other-number	file close uses or transfers its consumed receiver after closing
+main_readiness_set_construction	-	/enums/*/cases/*/payload/*/ty/Scalar	set {"Inline":"Duration"}	completion observation has the wrong watch key
+main_readiness_set_construction	-	/enums/*/cases/*/payload/*/ty/Scalar/Inline	set "Duration"	completion observation has the wrong directional keys
 main_readiness_set_construction	-	/function_types/*/parameters/*	repeat	readiness getter changes its canonical signature
 main_readiness_set_construction	-	/function_types/*/return_borrow/writable	set true	stream requirement changes its canonical receiver or return loan
+main_readiness_set_construction	-	/function_types/*/return_type	set {"Value":{"PayloadEnum":{"align":8,"capabilities":{"copy":true,"equality":true,"needs_drop":false,"trivial_copy":true},"id":5,"nullable_payload_offset":8,"nullable_size":24,"size":16}}}	pending preparation must return void
 main_readiness_set_construction	Doria\Std\Io\ReadRequest::outcome::get	/locals/*/owned	set true	stream outcome success slot must remain Copy
 main_readiness_set_construction	Doria\Std\Io\ReadinessSet::begin	/blocks/*/terminator/CheckedIo/operation/BeginTransferGroup/cancellation	other-number	group controls require nullable Deadline and CancellationToken
 main_readiness_set_construction	Doria\Std\Io\ReadinessSet::begin	/blocks/*/terminator/CheckedIo/operation/BeginTransferGroup/class	other-number	stream callback changes its canonical class identity
@@ -274,6 +353,7 @@ main_readiness_set_construction	Doria\Std\Io\ReadinessSet::begin	/locals/*/owned
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::getNextCompletion	/blocks/*/terminator/CheckedIo/operation/ObserveTransferGroup/outcome/id	other-number	completion observation has no typed result schema
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::getNextCompletion	/blocks/*/terminator/CheckedIo/operation/ObserveTransferGroup/outcome/size	other-number	completion observation requires canonical Copy enums
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::getNextCompletion	/blocks/*/terminator/CheckedIo/operation/ObserveTransferGroup/wait	other-number	completion observation requires its exact Wait
+main_readiness_set_construction	Doria\Std\Io\TransferGroup::getReadRegion	/return_borrow/kind	set "Value"	byte region return must retain its source, not borrow its carrier
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::resubmitRead	/blocks/*/terminator/CheckedIo/operation/ResubmitTransfer/group	other-number	resubmission requires writable group access, its exact directional key and int range
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::resubmitWatch	/blocks/*/terminator/CheckedIo/operation/ResubmitWatch/group	other-number	watch resubmission requires writable group access
 main_readiness_set_construction	Doria\Std\Io\TransferGroup::resubmitWatch	/blocks/*/terminator/CheckedIo/operation/ResubmitWatch/key	other-number	watch resubmission requires its exact watch key
@@ -285,26 +365,53 @@ main_readiness_set_construction	Doria\Std\Io\WriteRequest::complete	/blocks/*/st
 main_readiness_set_construction	Doria\Std\Io\WriteRequest::complete	/blocks/*/statements/*/CompletePendingRequest/request	other-number	pending request is not its compiler-owned view
 main_readiness_set_construction	create	/blocks/*/terminator/CheckedIo/operation/NewReadinessSet/class	other-number	readiness construction must return its exact compiler-owned set
 main_readiness_set_construction	main	/blocks/*/statements/*/AssignLocal/value/Class/New/concrete_class	other-number	borrowed stream views cannot be constructed through ordinary class allocation
+main_recursive_panic_stack	descend	/blocks/*	set {"id":0,"statements":[{"SetDiagnosticSite":{"span":{"end":171,"expansion":0,"source":0,"start":160}}},{"CallVoid":{"args":[{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":2,"ty":"Int64"}}},"ty":"Int64"}}}}],"function":0,"span":{"end":170,"expansion":0,"source":0,"start":160}}},{"SetDiagnosticSite":{"span":{"end":171,"expansion":0,"source":0,"start":160}}}],"terminator":"ReturnVoid"}	its test does not branch
+main_region_properties	Packet::send	/blocks/*/statements/*/AssignLocal/value/Value/Integer/CopyRegion/destination/Region	set {"Local":{"kind":{"access":"Readonly","array":0},"local":1,"transfer":false}}	region copy needs a writable destination and a readonly source region
+main_region_properties	main	/blocks/*/statements/*/CallVoid/args/*/Region	set {"Property":{"kind":{"access":"Readonly","array":0},"object":0,"property":{"class":0,"index":0}}}	region property uses a non-class local
 main_relative_deadline	Doria\Std\Time\Duration::nanoseconds::get	/method/class	other-number	inline method call uses another receiver type
+main_relative_deadline	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/operand	set {"CollectionIndex":{"collection":10,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":923,"expansion":0,"source":0,"start":910},"positional":false,"remove":false}}	inline collection element has another nominal type
+main_relative_deadline	main	/blocks/*/terminator/Branch/condition/Compare/left/Inline/Coalesce/left/Local	set {"local":5,"ty":{"Integer":"Int64"}}	inline value coalesce has incompatible nominal types
 main_relative_deadline	main	/blocks/*/terminator/Branch/condition/Compare/left/Inline/Use/operand/CollectionIndex/collection	other-number	inline value index source is not a collection
 main_repeatable_closure_captures	-	/function_types/*/checked_effects/*/Concrete	other-number	structural function type includes an ambient effect in required identity
+main_return_42	-	/enums/*/cases/*	set {"backing_value":null,"id":{"enum_id":0,"index":1},"name":"Equal","payload":[],"tag":1}	backend emission failure: malformed MIR: {}
+main_return_42	-	/global_symbols/declarations/*/id	set {"owner":{"CompilerKnown":{"Prelude":"Displayable"}},"qualified_name":"Displayable"}	user declaration `{}` has a compiler-known owner
+main_return_42	-	/interface_types/*/name	set "Less"	interface#0 must be the canonical Error contract
+main_returned_collection_borrows	Store::getMaybeList	/blocks/*/statements/*/AssignLocal/value/NullableCollection	set {"Local":{"collection":0,"local":3,"transfer":false}}	borrowed local{} has a recursive assignment
 main_returned_collection_borrows	Store::getMaybeList	/blocks/*/terminator/Return/NullableCollection/Local/transfer	set true	nullable collection expression moves borrowed local{}
 main_returned_collection_borrows	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-nullable-collection local local{} receives a nullable collection rvalue
 main_returned_collection_borrows	main	/blocks/*/statements/*/AssignLocal/value/NullableCollection/Call/function	other-number	nullable collection call targets a function with another return type
 main_returned_collection_borrows	main	/blocks/*/statements/*/AssignLocal/value/NullableCollection/Call/return_borrow/writable	set true	collection call disagrees with function {} return ownership
 main_returned_collection_borrows	main	/blocks/*/statements/*/AssignLocal/value/NullableCollection/Call/return_borrow/writable	set true	nullable collection call disagrees with function {} return ownership
 main_returned_move_borrows	main	/blocks/*/statements/*/AssignLocal/value/Mixed/Call/return_borrow/writable	set true	mixed call disagrees with function {} return ownership
+main_returned_move_borrows	main	/blocks/*/statements/*/AssignLocal/value/NullablePayloadEnum/Call/return_borrow	set null	nullable payload enum call has inconsistent return ownership
 main_returned_move_borrows	main	/blocks/*/statements/*/AssignLocal/value/PayloadEnum/Call/return_borrow/writable	set true	payload enum call has inconsistent return ownership
 main_returned_move_borrows	main	/blocks/*/statements/*/AssignLocal/value/SharedReference/Call/return_borrow	set null	shared call has inconsistent return ownership
+main_scalar_display_materialization	main	/blocks/*/statements/*/AssignLocal/value/Value/Float/Binary/left/Negate/operand/Use	set {"operand":{"Scalar":{"Float":{"bits":1069547520,"ty":"Float32"}}},"ty":"Float32"}	{} negate expression contains {} operand
 main_scalar_display_materialization	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/first_binding	other-number	sequence index binding must be a readonly Copy int local
+main_shared_access_assignments	Label::__construct	/blocks/*/statements/*/AssignProperty/kind	set "Replace"	constructor {} replaces property{} before it is definitely initialized or while it is readonly
+main_shared_access_assignments	main	/blocks/*/statements/*/CallVoid/args/*	set {"SharedReferenceAccess":{"Local":{"local":55,"payload":{"Class":1},"transfer":true,"writable":true}}}	 in `{}` at local{}: homes {}, replacement types {}
+main_shared_handle_sources	Rack::peek	/blocks/*/terminator/Return/NullableWeakReference/Property/property	set {"class":2,"index":1}	nullable weak property has another type
+main_shared_handle_sources	rack	/blocks/*/statements/*/AssignLocal/value/NullableClass/Class/New/args/*/NullableWeakReference	set {"Property":{"object":0,"payload":{"Class":0},"property":{"class":2,"index":0}}}	nullable weak property read uses a non-class object
+main_shared_handle_sources	readonlyFamily	/blocks/*/statements/*/AssignLocal/value/NullableSharedReference/Property	set {"object":0,"payload":{"Class":0},"property":{"class":1,"index":0}}	nullable shared property read uses a non-class object
+main_shared_handle_sources	readonlyFamily	/blocks/*/statements/*/AssignLocal/value/NullableSharedReference/Property/property	set {"class":2,"index":0}	nullable shared property has another type
+main_shared_handle_sources	readonlyFamily	/blocks/*/statements/*/AssignLocal/value/NullableWeakReference/Call	set {"args":[{"Class":{"NullableLocalAssumeNonNull":{"class":1,"local":24,"transfer":false}}}],"function":3,"payload":{"Class":0},"return_borrow":{"kind":"Value","lifetime":"LastUse","source":"Receiver","writable":false},"span":{"end":1738,"expansion":0,"source":0,"start":1725}}	nullable weak call returns another handle type
+main_shared_handle_sources	readonlyFamily	/blocks/*/statements/*/AssignLocal/value/NullableWeakReference/Local/transfer	set true	nullable weak move reads a borrowed local
+main_shared_handle_sources	readonlyFamily	/blocks/*/statements/*/AssignLocal/value/Value/Bool/NullableSharedReferenceIsPresent/NullSafeShare/payload/Class	other-number	null-safe share changes payload class
+main_shared_handle_sources	writableFamily	/blocks/*/statements/*/AssignLocal/value/Value/Bool/NullableWritableSharedReferenceIsPresent/NullSafeShare/payload/Class	other-number	null-safe writable share changes payload type
+main_shared_handle_sources	writableFamily	/blocks/*/statements/*/AssignLocal/value/WritableWeakReference/NullableLocalAssumeNonNull/transfer	set true	nonnull writable weak move reads a borrowed local
+main_signed_duration	Doria\Std\Time\Deadline::fromNow	/blocks/*/terminator/CheckedDeadlineFromNow/result	set null	relative deadline has no result slot
 main_signed_duration	main	/blocks/*/terminator/Branch/condition/Compare/left/Inline/Call/function	other-number	inline value call returns another nominal type
+main_signed_duration	sameDuration	/blocks/*/statements/*/AssignLocal/value/Value/Bool/Compare/op	set "Less"	ordered nominal scalar comparison is invalid
 main_stage19_panic_skips_temporary_drops	Guard::__destruct	/blocks/*/statements/*/AssignLocal/value/Class/InterfacePayload/local	other-number	interface payload projection uses a non-interface local
 main_stage19_panic_skips_temporary_drops	Guard::__destruct	/blocks/*/statements/*/AssignLocal/value/Class/InterfacePayload/transfer	set false	{} receives a borrowed interface payload
 main_stage19_panic_skips_temporary_drops	Guard::__destruct	/blocks/*/terminator/CheckedIo/failure	other-number	its dispatcher receives the Error in more than one local
 main_stage19_panic_skips_temporary_drops	Guard::__destruct	/params/*	repeat	class#{} destructor {} declares parameters
 main_stage20_constants	-	/constants/*	remove	constant table slot {} contains constant{}
+main_stage20_constants	-	/constants/*/symbol	set {"owner":{"Package":"Standalone"},"qualified_name":"BASE_VALUE"}	class constant `{}` names a global symbol
+main_stage20_constants	Doria\Std\Io\IoError::__construct	/blocks/*/statements/*/AssignProperty/value/Value/Enum/Use/operand	set {"Constant":{"constant":0,"value":{"Integer":{"bits":42,"ty":"Int64"}}}}	enum expression contains a non-enum scalar constant
 main_stage20_property_read_modify_write	-	/classes/*/properties/*/writable	set false	assignment mutates readonly property{} outside its constructor initializer
 main_stage20_property_read_modify_write	advance	/locals/*/ty/Class	other-number	class rvalue uses unrelated class#{} as class#{}
+main_stage20_statics	-	/statics/*/ty	set {"Class":0}	static{} uses an owned class type before owned static lifetime support
 main_stage20_statics	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Static	other-number	static{} has type {} but is used as {}
 main_stage22_writable_nullable_property	Application::render	/locals/*/owned	set true	{} receives borrowed nullable class property{}
 main_stage23_bool_collections	main	/blocks/*/terminator/Branch/condition/Use/operand/NullablePayload	other-number	bool expression uses nullable payload local{} with type {}
@@ -319,14 +426,23 @@ main_stage23_bytes_ownership	inspect	/locals/*/owned	set true	owning collection 
 main_stage23_bytes_ownership	main	/blocks/*/statements/*/AssignLocal/value/Collection/Call/function	other-number	collection call targets a function with another return type
 main_stage23_bytes_ownership	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Call/args/*/Collection/Local/transfer	set true	call to {} transfers argument {} into a borrowed parameter
 main_stage23_bytes_ownership	makeBytes	/blocks/*/terminator/Return/Collection/Local/transfer	set false	return from {} receives a borrowed collection value
+main_stage23_bytes_stdio	main	/blocks/*/statements/*/AssignLocal/value/Collection/BytesFromArray/source	other-number	Bytes::fromArray source is not a collection
+main_stage23_bytes_stdio	main	/blocks/*/statements/*/AssignLocal/value/Collection/BytesFromArray/source	other-number	Bytes::fromArray source is not uint8[]
 main_stage23_bytes_stdio	main	/blocks/*/statements/*/DropCollection/local	other-number	 in `{}` block{} terminator
 main_stage23_bytes_stdio	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/Bytes	other-number	checked byte I/O local is not Bytes
 main_stage23_bytes_stdio	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/Bytes	other-number	checked byte I/O uses another local type
 main_stage23_collection_oob_panic	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-collection local local{} receives a collection rvalue
 main_stage23_collection_oob_panic	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Use/operand/CollectionIndex/collection	other-number	integer index source is not a collection
 main_stage23_collection_oob_panic	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Use/operand/CollectionIndex/collection	other-number	{} index source is not a collection
+main_stage23_collections	main	/blocks/*/statements/*/AssignLocal/value/Collection/From/algebra/*	other-number	set algebra collection type mismatch
+main_stage23_collections	main	/blocks/*/statements/*/AssignLocal/value/Collection/From/algebra/*	other-number	set algebra operand is not a collection
+main_stage23_collections	main	/blocks/*/statements/*/CollectionAdd/index	set {"String":{"Literal":"Ada"}}	List::insertAt index is not int
+main_stage23_collections	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/projection	set "Keys"	foreach keys projection has no key type
 main_stage23_mixed_collections	main	/blocks/*/statements/*/AssignLocal/value/String/CollectionKeyAt/collection	other-number	collection key access type mismatch
 main_stage23_mixed_collections	main	/blocks/*/statements/*/AssignLocal/value/String/CollectionKeyAt/collection	other-number	collection key access uses a non-collection local
+main_stage23_mixed_collections	main	/blocks/*/statements/*/AssignLocal/value/String/CollectionKeyAt/offset/Value	set {"Enum":{"Use":{"enum_id":0,"operand":{"Local":2}}}}	collection key offset is not int/int64
+main_stage23_mixed_collections	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/iteration_kind	set "DictionaryKey"	dictionary-key foreach requires a Dictionary collection
+main_stage23_mixed_collections	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/iteration_kind	set "SequenceIndex"	sequence-index foreach requires a List or typed array
 main_stage23_mixed_collections	main	/locals/*/writable	set true	Dictionary key binding has an incompatible type or access mode
 main_stage23_mixed_ownership	describeFallback	/blocks/*/terminator/Branch/condition/NullableMixedIsPresent/Local/transfer	set true	nullable mixed expression transfers a borrowed local
 main_stage23_mixed_ownership	main	/blocks/*/statements/*/AssignLocal/value/Mixed/Call/function	other-number	mixed call targets a non-mixed function
@@ -349,6 +465,7 @@ main_stage23c_negative_fill_panic	main	/blocks/*/statements/*/AssignLocal/value/
 main_stage23c_oversized_fill_panic	-	/collection_types/*	repeat	collection type table slot {} contains collection#{}
 main_stage23c_oversized_fill_panic	main	/blocks/*/statements/*/AssignLocal/value/Collection/Fill/collection	other-number	collection local local{} receives a mismatched rvalue
 main_stage23c_oversized_fill_panic	main	/blocks/*/statements/*/AssignLocal/value/Collection/Fill/count/Call/function	other-number	{} call targets function {} returning {}
+main_stage23c_oversized_fill_panic	main	/blocks/*/statements/*/AssignLocal/value/Collection/Fill/value	set {"Collection":{"Fill":{"collection":0,"count":{"Call":{"args":[],"function":0,"span":{"end":129,"expansion":0,"source":0,"start":115},"ty":"Int64"}},"count_span":{"end":129,"expansion":0,"source":0,"start":115},"value":{"Value":{"Bool":{"Use":{"operand":{"Scalar":{"Bool":false}}}}}}}}}	collection fill value type mismatch
 main_stage23c_oversized_fill_panic	main	/blocks/*/statements/*/DropCollection/collection	other-number	drop collection#{} references incompatible local{}
 main_stage23c_oversized_fill_panic	main	/locals/*/owned	set false	borrowed collection local local{} receives an owning value
 main_stage23c_oversized_fill_panic	main	/locals/*/ty/Collection	other-number	collection type collection#{} does not exist
@@ -359,6 +476,7 @@ main_stage23c_sequence_fill	main	/blocks/*/statements/*/AssignLocal/value/String
 main_stage24_generic_first	first	/return_type/Value/NullableClass	other-number	nullable class call returns an unrelated class type
 main_stage25_generic_classes	History<Token>::pop	/locals/*/writable	set false	mutating nullable collection access uses a readonly local
 main_stage25_generic_classes	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/Call/function	other-number	nullable scalar call has another return type
+main_stage25_generic_classes	main	/blocks/*/terminator/Branch/condition/NullableStringCompare/op	set "GreaterEqual"	ordered nullable-string comparison is invalid
 main_stage25a_access_lifetime	keepAlive	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/Call/function	other-number	shared access call returns another access type
 main_stage25a_conflict_readonly_then_writable	-	/classes/*/constructed	set false	class#{} is never constructed but has a constructor or destructor
 main_stage25a_conflict_readonly_then_writable	-	/classes/*/implementations_reached	set false	class#{} reaches its interface implementations without its own construction or its parent's implementations
@@ -379,6 +497,7 @@ main_stage25a_conflict_readonly_then_writable	main	/blocks/*/statements/*/Assign
 main_stage25a_conflict_readonly_then_writable	main	/blocks/*/statements/*/DropSharedReferenceAccess/writable	set true	shared access drop references local{} with type {}
 main_stage25a_conflict_readonly_then_writable	main	/blocks/*/statements/*/DropWritableSharedReference/local	other-number	writable shared drop references local{} with type {}
 main_stage25a_conflict_writable_then_writable	-	/classes/*	repeat	class specialization identity is duplicated
+main_stage25a_conflict_writable_then_writable	Value::__construct	/method/name	set "Value"	class#{} {} {} is not its {}
 main_stage25a_generic_repository	main	/blocks/*/statements/*/AssignLocal/target	other-number	borrowed nullable class local{} reads its own uninitialized value
 main_stage25a_generic_repository	main	/blocks/*/statements/*/AssignLocal/value/Class/NullableLocalAssumeNonNull/transfer	set true	nonnull class expression transfers a borrowed local
 main_stage25a_generic_repository	main	/blocks/*/statements/*/AssignLocal/value/NullableClass/Call/function	other-number	nullable class call has another return type
@@ -399,6 +518,7 @@ main_stage25a_referenced_value_collision	main	/blocks/*/statements/*/DropWeakRef
 main_stage25a_referenced_value_collision	main	/locals/*/owned	set false	weak-reference move reads a borrowed local
 main_stage25a_referenced_value_collision	makeExpiredWeak	/blocks/*/statements/*/AssignLocal/value/WeakReference/Create/value/Local/payload/Class	other-number	weak-reference creation changes payload class
 main_stage25a_shared_coalesce_ownership	main	/blocks/*/statements/*/AssignLocal/value/SharedReference/NullableLocalAssumeNonNull/transfer	set true	nonnull shared move reads a borrowed local
+main_stage25a_shared_coalesce_ownership	main	/blocks/*/statements/*/AssignLocal/value/WeakReference/NullableLocalAssumeNonNull	set {"local":19,"payload":{"Class":0},"transfer":false}	nonnull weak read has another handle type
 main_stage25a_shared_playground	main	/blocks/*/statements/*/AssignCollectionIndex/collection	other-number	indexed assignment targets a non-collection local
 main_stage25a_shared_playground	main	/blocks/*/statements/*/AssignLocal/value/Class/SharedAccessPayload/writable	set true	class access payload projection type mismatch
 main_stage25a_shared_playground	main	/blocks/*/statements/*/AssignLocal/value/Collection/SharedAccessPayload/access	other-number	collection access payload projection type mismatch
@@ -414,12 +534,16 @@ main_stage25a_stored_access	main	/blocks/*/statements/*/AssignLocal/value/Class/
 main_stage25a_stored_access	main	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/CollectionIndex/collection	other-number	writable shared index uses a non-collection local
 main_stage25a_stored_access	main	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/Property/object	other-number	writable shared property read uses a non-class object
 main_stage25a_temporary_access_cleanup	main	/blocks/*/statements/*/AssignLocal/value/NullableClass/SharedPayload/reference/Local/payload/Class	other-number	nullable shared payload projection changes class
+main_stage25a_temporary_access_cleanup	main	/blocks/*/statements/*/AssignLocal/value/NullableSharedReference/Call/function	other-number	nullable shared call returns another handle type
 main_stage25a_temporary_access_cleanup	main	/blocks/*/statements/*/AssignLocal/value/NullableSharedReferenceAccess/NullSafeAcquire/value/Local/payload/Class	other-number	null-safe shared access acquisition changes payload type
 main_stage25a_temporary_access_cleanup	main	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/NullableLocalAssumeNonNull/local	other-number	shared access narrowing reads another nullable access type
 main_stage25a_temporary_access_cleanup	main	/blocks/*/terminator/Branch/condition/NullableSharedReferenceAccessIsPresent/Local/local	other-number	nullable shared access local read has another access type
+main_stage25a_weak_owner	Registry::__destruct	/blocks/*/statements/*/AssignLocal/value/WeakReference/CollectionIndex/collection	other-number	weak-reference index uses a non-collection local
+main_stage25a_weak_owner	main	/blocks/*/terminator/Branch/condition/Not/NullableSharedReferenceIsPresent/Acquire	set {"payload":{"Class":1},"span":{"end":1588,"expansion":0,"source":0,"start":1548},"value":{"Property":{"object":0,"payload":{"Class":1},"property":{"class":2,"index":0}}},"writable":true}	weak-reference property read uses a non-class object
 main_stage25a_writable_shared_collection	inspect	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/Acquire/value/Local/transfer	set true	writable shared move reads a borrowed local
 main_stage25a_writable_shared_collection	update	/blocks/*/statements/*/CollectionAdd/collection	other-number	collection add targets a non-collection local
 main_stage25a_writable_shared_collection	update	/locals/*/writable	set false	collection add uses readonly local{}
+main_stage25a_writable_shared_domains	main	/blocks/*/statements/*/AssignLocal/value/NullableWritableWeakReference/NullSafeCreate/value	set {"Local":{"local":0,"payload":{"Collection":0},"transfer":false}}	null-safe writable weak creation changes payload type
 main_stage25a_writable_weak_reference	expired	/blocks/*/statements/*/AssignLocal/value/WritableWeakReference/Create/value/Local/payload/Class	other-number	writable weak creation changes payload type
 main_stage25a_writable_weak_reference	expired	/locals/*/owned	set false	writable weak move reads a borrowed local
 main_stage25a_writable_weak_reference	main	/blocks/*/statements/*/AssignLocal/value/WritableWeakReference/Call/function	other-number	writable weak call returns another handle type
@@ -428,13 +552,16 @@ main_stage25a_writable_weak_reference	main	/blocks/*/terminator/Branch/condition
 main_stage25a_writable_weak_reference	main	/blocks/*/terminator/Branch/condition/Not/NullableWritableSharedReferenceIsPresent/Acquire/value/Local/local	other-number	writable weak local read has another handle type
 main_stage25a_writable_weak_reference	main	/blocks/*/terminator/Branch/condition/NullableWritableSharedReferenceIsPresent/Local/payload/Class	other-number	nullable writable shared local read has another type
 main_stage26_collection_slice3	main	/locals/*/writable	set false	collection removal uses readonly local{}
+main_stage26_collections	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/iteration_kind	set "DictionaryKey"	dictionary projection foreach must be readonly and value-only
 main_stage26_nullable_dictionary_missing_panic	-	/collection_types/*/key	set null	collection#{} has an invalid key-type shape
 main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-nullable local local{} receives a nullable rvalue
 main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/statements/*/AssignLocal/value/Collection/Literal/entries/*/key	set null	collection literal key shape mismatch
 main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/DictionaryGet/collection	other-number	Dictionary::get uses a non-collection local
+main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/DictionaryGet/key/Value	set {"Enum":{"Use":{"enum_id":0,"operand":{"Local":2}}}}	nullable collection access key type mismatch
 main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/statements/*/AssignLocal/value/Value/Integer/Use/operand/NullablePayload	other-number	{} expression uses nullable payload local{} with type {}
 main_stage26_nullable_dictionary_missing_panic	main	/blocks/*/terminator/Jump	other-number	{} local local{} is assumed non-null without a dominating presence proof
 main_stage26a_grouped_locals	main	/blocks/*/statements/*/AssignLocalGroup/value/NullableClass/Null	other-number	grouped move-type locals may only be initialized from a matching nullable null
+main_stage31_namespaces	-	/closure_descriptors/*/environment_placement	set "Stack"	closure descriptor#{} has native environment placement without a layout
 main_stage31_namespaces	-	/function_types/*/parameters/*	remove	List::map callback must have one parameter
 main_stage31_namespaces	-	/function_types/*/parameters/*/ty/Class	other-number	List::map specialization has an invalid shape
 main_stage31_namespaces	Acme\Parity\label	/blocks/*/statements/*/MatchResultPlan/arms/*	remove	match result plan has no arm blocks
@@ -442,6 +569,7 @@ main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/AssignLocal/valu
 main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/callback	other-number	List algorithm callback local disagrees with its selected access
 main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/checked_effects/*/Concrete	other-number	List algorithm callback mode or effect profile disagrees with its function type
 main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/exit	other-number	List algorithm plan does not describe its traversal CFG
+main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/output	set null	List algorithm result local is missing
 main_stage31_namespaces	Acme\Parity\main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/source_collection	other-number	List algorithm source metadata does not describe its concrete List
 main_stage31_namespaces	Acme\Parity\main	/blocks/*/terminator/CheckedIndirectCall/failure	other-number	List algorithm callback terminator disagrees with its specialization
 main_stage31_namespaces	Acme\Parity\main	/locals/*/synthetic	set false	List algorithm count and index locals must be concrete Doria int traversal state
@@ -455,6 +583,7 @@ main_stage34_inheritance_collection	Item::value	/method	set null	virtual method 
 main_stage34_inheritance_collection	Item::value	/method/virtual_family/checked_transport	set true	virtual method slot has an incompatible receiver
 main_stage34_inheritance_collection	Item::value	/parameter_modes/*	remove	virtual method slot changes its receiver or parameter ownership contract
 main_stage34_inheritance_collection	Item::value	/receiver_mode	set "Consuming"	virtual method slot changes its canonical receiver contract
+main_stage34_inheritance_covariant_virtual	DogFactory::create	/method/virtual_family/return_type	set {"Value":"String"}	virtual return adapter has no checked result conversion
 main_stage34_inheritance_covariant_virtual	DogFactory::create::<direct>	/method	set null	virtual return adapter has no direct method
 main_stage34_inheritance_covariant_virtual	DogFactory::create::<virtual-return-adapter>	/locals/*/synthetic	set true	virtual return adapter body disagrees with its checked conversion
 main_stage34_inheritance_covariant_virtual	DogFactory::maybeCreate	/locals/*/writable	set true	virtual return adapter changes a parameter contract
@@ -485,19 +614,23 @@ main_stage34_inheritance_open_closed	main	/blocks/*/statements/*/AssignLocal/val
 main_stage34_inheritance_open_closed	main	/blocks/*/statements/*/DropClass/local	other-number	drop class#{} references local{} with type {}
 main_stage34_inheritance_override	-	/classes/*/virtual_methods/*	remove	class omits an inherited virtual method slot
 main_stage34_inheritance_parent_constructor	Child::__construct	/blocks/*/statements/*	remove	constructor succeeds without an intact completed own phase
+main_stage34_inheritance_parent_defaults	-	/classes/*/virtual_methods/*	repeat	virtual slot has an invalid canonical root family
 main_stage34_inheritance_parent_defaults	-	/classes/*/virtual_methods/*/receiver_mode	set "Writable"	virtual slot changes its canonical receiver contract
 main_stage34_inheritance_parent_defaults	Child::total	/locals/*/owned	set true	virtual method slot changes its parameter ABI
 main_stage34_inheritance_parent_method	Base::value::<direct>	/locals/*/owned	set true	call to {} borrows argument {} for an owned parameter
 main_stage34_inheritance_parent_static	-	/classes/*/constructed	set true	class#{} is constructed but its parent is not
 main_stage34_inheritance_parent_static	-	/statics/*	repeat	static table slot {} contains static{}
 main_stage34_inheritance_parent_static	Base::total	/blocks/*/terminator/Return/Value/Integer/Binary/left/Use/operand/Constant/value/Integer/bits	other-number	a read of constant#{} does not carry the constant's value
+main_stage34_inheritance_parent_static	Child::answer	/blocks/*/statements/*/AssignStatic/value	set {"String":{"Display":{"Integer":{"Call":{"args":[],"function":1,"span":{"end":347,"expansion":0,"source":0,"start":332},"ty":"Int64"}}}}}	static{} receives {} but has type {}
 main_stage34_inheritance_shared_reference	-	/classes/*/virtual_methods/*	remove	virtual callable has no matching canonical class slot
 main_stage34_inheritance_shared_reference	main	/blocks/*/statements/*/AssignLocal/value/Class/SharedPayload/reference/Local/local	other-number	shared-reference local read has another handle type
 main_stage34_inheritance_shared_reference	main	/blocks/*/statements/*/AssignLocal/value/Class/SharedPayload/reference/Local/payload/Class	other-number	shared-reference payload projection changes class
 main_stage34_inheritance_shared_reference	main	/blocks/*/statements/*/DropSharedReference/local	other-number	shared-reference drop references local{} with type {}
 main_stage34_inheritance_shared_reference	main	/locals/*/owned	set true	{} receives a borrowed shared-reference payload
+main_stage34_inheritance_writable_shared_reference	-	/classes/*/virtual_methods/*/family/receiver_mode	set "Readonly"	virtual slot changes its root receiver contract
 main_stage34_inheritance_writable_shared_reference	AnswerCounter::add	/receiver_mode	set "Readonly"	virtual method slot changes its logical receiver contract
 main_stage34_inheritance_writable_shared_reference	AnswerCounter::add::<direct>	/method/class	other-number	method class#{}::{} is no direct entry of function{}
+main_stage34_inheritance_writable_shared_reference	Counter::__construct	/method/virtual_family	set {"arguments":[],"checked_transport":false,"declaration":{"end":129,"expansion":0,"source":0,"start":55},"owner":0,"receiver_mode":"Writable","return_borrow":null,"return_type":"Void"}	virtual callable has inconsistent slot and family metadata
 main_stage35_concrete_conformance	-	/function_types/*/invocation_mode	set "Writable"	interface requirement signature has an incompatible receiver
 main_stage35_concrete_conformance	-	/interface_types/*/methods/*/exact_dynamic_return	set true	interface self requirement must return an owned matching interface
 main_stage35_concrete_conformance	-	/interface_types/*/methods/*/requirement_origins/*	remove	interface requirement has no declaration origin
@@ -509,7 +642,10 @@ main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/diagnosti
 main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/params/*	other-number	interface vtable entry has an incompatible parameter
 main_stage35_interface_ancestor_views	-	/interface_types/*/ancestors/*	repeat	interface ancestry is cyclic or duplicated
 main_stage35_interface_ancestor_views	borrowView	/blocks/*/terminator/Return/Interface/value/Upcast/source/interface	other-number	interface upcast does not name a declared ancestor view
+main_stage35_interface_builtin_iteration	optional	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromValue	set {"value":{"Collection":{"Local":{"assume_non_null":false,"collection":3,"local":16,"transfer":false}}},"vtable":2}	value conversion has the wrong implementing type or interface
+main_stage35_interface_builtin_iteration	optional	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromValue/value/NullableCollection/Local/collection	other-number	nullable interface conversion has another implementing type
 main_stage35_interface_cleanup	main	/blocks/*/terminator/Branch/else_block	other-number	finalizer replacement has a malformed case dispatch
+main_stage35_interface_clone_failure	main	/blocks/*/statements/*/CollectionAdd/op	set "Initialize"	sequence initialization has no bounded fill proof
 main_stage35_interface_closure_lifetimes	main	/blocks/*/statements/*	remove	finalizer replacement Error is not forwarded after payload destruction
 main_stage35_interface_closure_lifetimes	main	/blocks/*/statements/*	remove	finalizer replacement does not destroy its superseded payload exactly once
 main_stage35_interface_closure_lifetimes	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/body_blocks/*	remove	finalizer checked replacement has an invalid source or case table
@@ -533,6 +669,7 @@ main_stage35_interface_equality	equal	/blocks/*/statements/*/ControlFlowPlan/Cor
 main_stage35_interface_equality	equal	/blocks/*/terminator/CheckedCall/args/*/Class/Local/transfer	set true	core operation must borrow its receiver and Move arguments
 main_stage35_interface_equality	equal	/blocks/*/terminator/CheckedCall/function	other-number	core operation proof does not describe its checked call
 main_stage35_interface_equality	main	/blocks/*/statements/*/AssignLocal/value/String/Display/Bool/ClassIdentityCompare/class	other-number	class identity comparison uses an incompatible local
+main_stage35_interface_equality	nullable	/blocks/*/statements/*/ControlFlowPlan	set {"CoreValue":{"call":2,"interface":3,"operation":"Equal","receiver":6,"result":7,"slot":0,"source_span":{"end":582,"expansion":0,"source":0,"start":567},"success":5,"target":{"Direct":{"function":1,"vtable":0}}}}	core operation proof is not attached to its call
 main_stage35_interface_equality	nullable	/blocks/*/statements/*/ControlFlowPlan/CoreValue/interface	other-number	core operation selects an unknown interface
 main_stage35_interface_error_carrier	erase	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromNullableClass/object/Local/class	other-number	nullable interface conversion does not match its implementing type and view
 main_stage35_interface_error_carrier	main	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Call/function	other-number	nullable Error call has an incompatible result
@@ -574,20 +711,34 @@ main_stage35_interface_generic_shared	forward	/return_type/Value/WritableSharedR
 main_stage35_interface_generic_shared	main	/blocks/*/statements/*/AssignLocal/value/Interface/value/SharedPayload/local	other-number	interface projection requires a matching strong handle or access lease
 main_stage35_interface_generic_shared	main	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/Local/local	other-number	shared access local read has another access type
 main_stage35_interface_generic_shared	wrap	/blocks/*/terminator/Return/WritableSharedReference/Local/transfer	set false	move return has inconsistent ownership
+main_stage35_interface_hash_dictionary	main	/blocks/*/statements/*/CoreCollection/operation/Insert	set {"hash":225,"key":null,"position":234,"storage_origin":{"end":1330,"expansion":0,"source":0,"start":1310},"value":222}	core collection key does not match its layout
+main_stage35_interface_hash_set	main	/blocks/*/statements/*/AssignLocal/value/Value/Bool	set {"Not":{"Compare":{"left":{"Integer":{"Use":{"operand":{"Local":6},"ty":"Int64"}}},"op":"GreaterEqual","right":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}}}}	core operation proof does not describe its ordinary call
 main_stage35_interface_hash_set	main	/blocks/*/statements/*/CoreCollection/collection	other-number	core collection operation has a non-collection receiver
+main_stage35_interface_hash_set	main	/blocks/*/statements/*/CoreCollection/operation/Remove/value	other-number	core collection operation overlaps input and output ownership
 main_stage35_interface_hash_set	main	/locals/*/owned	set true	core collection operand has the wrong type or ownership
 main_stage35_interface_hash_set	main	/locals/*/synthetic	set false	core collection output is not a compiler temporary
+main_stage35_interface_iteration_flow	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/call	other-number	ordinary iteration call has an invalid continuation
 main_stage35_interface_mixed	main	/blocks/*/statements/*/AssignLocal/value/Mixed/BoxInterface/value/value/Local/transfer	set false	mixed interface box ownership disagrees with its carrier expression
 main_stage35_interface_null_safe_generics	Selector::choose::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/NullableString/Call/function	other-number	nullable-string call targets another return type
 main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Use/operand/CollectionLength	other-number	unfinished collection is observed or escapes its construction region
+main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/ControlFlowPlan/CollectionBuild/source	other-number	collection construction overwrites its source or bound
+main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/ControlFlowPlan/CoreValue/call	other-number	erased core operation has no indirect call
+main_stage35_interface_nullable_duplication	main	/blocks/*/statements/*/AssignLocal/value/NullableClass	set {"DictionaryGet":{"access":"At","class":0,"collection":4,"index_span":{"end":687,"expansion":0,"source":0,"start":647},"key":{"Value":{"Integer":{"Use":{"operand":{"Local":8},"ty":"Int64"}}}}}}	{} receives a borrowed nullable collection result
 main_stage35_interface_nullable_duplication	main	/blocks/*/statements/*/AssignLocal/value/NullableClass/Class/Local/local	other-number	nullable duplication must wrap its owned clone result
 main_stage35_interface_nullable_duplication	nullableErased	/blocks/*/statements/*	repeat	collection construction has duplicate or misplaced ownership proofs
 main_stage35_interface_nullable_duplication	nullableErased	/blocks/*/terminator/Branch/condition/NullableErrorIsPresent/value/Local/transfer	set true	nullable duplication must test presence before cloning
 main_stage35_interface_nullable_duplication	nullableErased	/blocks/*/terminator/CheckedIndirectCall/function_type	other-number	erased core operation selected a different requirement
 main_stage35_interface_nullable_duplication	repeat	/blocks/*/statements/*/AssignLocal/target	other-number	nullable duplication must preserve absence without cloning
+main_stage35_interface_nullable_duplication	repeat	/blocks/*/statements/*/ControlFlowPlan/CoreValue/target	set "Erased"	erased core operation has a different receiver contract
 main_stage35_interface_owning_iteration	-	/collection_types/*/value/Class	other-number	class index element type mismatch
 main_stage35_interface_patterns	inspect	/blocks/*/statements/*/AssignLocal/value/Interface/value/NarrowedLocal/interface	other-number	narrowed interface result has a different view
 main_stage35_interface_preserving_from	copyParcels	/blocks/*/statements/*/ControlFlowPlan/CollectionBuild/setup	other-number	preserving construction must visit the source length
+main_stage35_interface_preserving_from	copyParcels	/blocks/*/terminator/Return/Collection	set {"ConstructionCapacity":{"collection":2,"count":{"Use":{"operand":{"Local":3},"ty":"Int64"}},"count_span":{"end":398,"expansion":0,"source":0,"start":391}}}	unfinished collection escapes through control flow
+main_stage35_interface_preserving_from	main	/blocks/*/statements/*/AssignLocal/value/Collection	set {"ConstructionCapacity":{"collection":3,"count":{"Use":{"operand":{"Local":29},"ty":"Int64"}},"count_span":{"end":940,"expansion":0,"source":0,"start":932}}}	collection capacity allocation has no unique construction proof
+main_stage35_interface_preserving_from	main	/blocks/*/statements/*/AssignLocal/value/Collection/FinishConstruction/source	other-number	collection finalization requires its owned construction output
+main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan	set {"CollectionBuild":{"append":19,"body":17,"count":14,"exit":18,"header":16,"index":16,"kind":"PreservingFrom","output":15,"setup":13,"source":13}}	fill proof is not attached to its setup
+main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan/CollectionBuild/source	other-number	preserving construction source is not a collection
+main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/iteration_kind	set "ValueOnly"	value-only foreach retained a first binding or noniterable collection
 main_stage35_interface_property_call_slots	Holder::__construct	/blocks/*/statements/*/AssignLocal/value/Interface/value/Call/function	other-number	Error call has an incompatible result
 main_stage35_interface_property_call_slots	Holder::__construct	/blocks/*/statements/*/CleanupConstructorPhase/object	other-number	constructor phase cleanup must target its direct construction receiver
 main_stage35_interface_property_call_slots	Holder::__construct	/entry_block	other-number	constructor {} propagates failure without constructor phase cleanup
@@ -595,6 +746,7 @@ main_stage35_interface_property_call_slots	main	/locals/*/ty/Interface	other-num
 main_stage35_interface_public_iteration	BookCursor::__construct	/blocks/*/statements/*/ControlFlowPlan/RetainedSources/constructs/*/writable	set true	retained writable argument requires a writable place with the exact storage type
 main_stage35_interface_public_iteration	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/continue_sources/*	other-number	public foreach continue does not advance the same cursor
 main_stage35_interface_set_algebra	main	/blocks/*/statements/*/CoreCollection/collection	other-number	core collection operation lacks its concrete writable storage contract
+main_stage35_interface_shared_access	main	/blocks/*/statements/*/AssignLocal/value/NullableWritableSharedReference/Acquire	set {"payload":{"Interface":2},"span":{"end":1190,"expansion":0,"source":0,"start":1156},"value":{"NullableLocalAssumeNonNull":{"local":8,"payload":{"Interface":2},"transfer":false}},"writable":true}	nonnull writable weak read has another handle type
 main_stage35_interface_shared_access	main	/blocks/*/statements/*/AssignLocal/value/SharedReferenceAccess/Acquire/value/NullableLocalAssumeNonNull/local	other-number	nonnull writable shared read has another handle type
 main_stage35_interface_shared_access	main	/blocks/*/terminator/CheckedCall/function	other-number	interface entry thunk must be reached through its checked vtable
 main_stage35_interface_shared_closures	main	/blocks/*/statements/*/AssignLocal/value/NullableSharedReference/NullSafeAcquire/value/Local/local	other-number	nullable weak local read has another type
@@ -609,22 +761,34 @@ main_stage35_interface_shared_storage	main	/blocks/*/terminator/Branch/condition
 main_stage35_interface_shared_weak	-	/interface_vtables/*/interface	other-number	Error interface implementation has no reporting metadata
 main_stage35_interface_shared_weak	main	/blocks/*/statements/*/AssignLocal/value/WeakReference/Call/function	other-number	weak-reference call returns another handle type
 main_stage35_interface_shared_weak	main	/blocks/*/terminator/Branch/condition/NullableSharedReferenceIsPresent/Local/local	other-number	nullable shared local read has another type
+main_stage35_interface_stack_cursor	-	/collection_types/*/value/Class	other-number	collection iterator yields another element type
+main_stage35_interface_stack_cursor	-	/function_types/*/parameters/*	repeat	collection adapter does not implement a canonical iteration requirement
 main_stage35_interface_stack_cursor	-	/function_types/*/return_borrow	set null	collection iterator has another element ownership contract
+main_stage35_interface_stack_cursor	-	/function_types/*/return_type	set {"Value":{"Interface":5}}	collection cursor advance must return void
+main_stage35_interface_stack_cursor	-	/function_types/*/return_type	set {"Value":{"Scalar":"Bool"}}	collection acquisition does not return an Iterator
+main_stage35_interface_stack_cursor	-	/function_types/*/return_type/Value/Scalar	set {"Integer":"Int64"}	collection cursor presence must return bool
 main_stage35_interface_stack_cursor	-	/interface_types/*/methods/*	remove	collection adapter exposes an unsupported public contract
 main_stage35_interface_stack_cursor	-	/interface_vtables/*	remove	collection acquisition has no matching cursor implementation
 main_stage35_interface_stack_cursor	<collection#0>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/receiver	other-number	collection adapter receiver lacks its exact vtable proof
 main_stage35_interface_stack_cursor	<collection#0>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/vtable	other-number	collection adapter has another implementing type
 main_stage35_interface_stack_cursor	<collection#0>::advance	/locals/*/writable	set false	advancement requires a writable cursor
 main_stage35_interface_stack_cursor	<collection#0>::iterator	/blocks/*/terminator/Return/Interface/value/NewCollectionIterator/vtable	other-number	collection cursor has the wrong implementing type or interface
+main_stage35_interface_stack_cursor	inspect	/blocks/*/statements/*/AssignLocal/value/Interface/value/NewCollectionIterator	set {"source":1,"vtable":3}	collection cursor source is not a present collection
+main_stage35_interface_stack_cursor	main	/blocks/*/terminator/Branch/condition/Use	set {"operand":{"CollectionIteratorPosition":{"receiver":0,"vtable":3}},"ty":"Int64"}	iterator position is int, not bool
+main_stage35_interface_uint64	-	/collection_types/*/comparator	set {"UnsignedInteger":64}	collection#{} must not carry a comparator identity
 main_stage35_trait_iteration	-	/interface_vtables/*/implementing_type/Class	other-number	iteration call does not select its checked implementation
+main_stage35_trait_iteration	forward	/blocks/*/terminator/Return/Interface/value/Call/return_borrow	set {"kind":"Value","lifetime":"LastUse","source":{"Parameter":0},"writable":false}	borrowed class call to {} has no source argument
 main_stage35_trait_iteration	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/result	other-number	iteration proof does not describe its ordinary call
 main_stage35_trait_iteration	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/target/Direct/vtable	other-number	iteration conformance table has no method
+main_stage35_trait_iteration	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/target/Direct/vtable	other-number	iteration has no conformance table
 main_stage35_trait_iteration	main	/locals/*/synthetic	set false	iteration has an invalid result type
 main_stage35_trait_statics	-	/constants/*/class	other-number	constant `{}` is declared twice
 main_stage35a_transferred_closure	-	/closure_descriptors/*	repeat	closure descriptor table slot {} contains descriptor#{}
+main_stage35a_transferred_closure	-	/closure_descriptors/*/environment_placement	set "None"	closure descriptor#{} has an environment without native placement
 main_stage35a_transferred_closure	-	/closure_environment_layouts/*	repeat	closure environment table slot {} contains layout#{}
 main_stage35a_transferred_closure	-	/closure_environment_layouts/*/fields/*	remove	closure environment layout#{} does not use reverse logical release order
 main_stage35a_transferred_closure	-	/closure_environment_layouts/*/fields/*/physical_index	other-number	closure environment layout#{} has invalid field identity or ordering
+main_stage35a_transferred_closure	-	/function_types/*	set {"ambient_checked_effects":[{"Concrete":0},{"Concrete":1}],"checked_effects":[],"id":1,"invocation_mode":"Readonly","parameters":[{"mode":"Take","ty":{"Function":0}}],"return_borrow":null,"return_type":{"Value":{"Scalar":{"Integer":"Int64"}}},"test_assertion_checked_effects":[]}	function type table slot {} contains type#{}
 main_stage35a_transferred_closure	-	/function_types/*/invocation_mode	set "Writable"	closure descriptor#{} invocation mode disagrees with its function type
 main_stage35a_transferred_closure	CallbackOwner::__construct	/blocks/*/statements/*/DropFunction/nullable	set true	function-value drop references incompatible local{}
 main_stage35a_transferred_closure	CallbackOwner::__construct	/locals/*/owned	set false	function `{}` local expression uses local{} with type `{}` and owned={}, but expected `{}` with transfer={}
@@ -647,9 +811,12 @@ main_stage36_cached_property	SalesReport::__construct	/blocks/*/statements/*/Ass
 main_stage36_cached_property	SalesReport::total::get	/blocks/*/statements/*/AssignLocal/value/Collection/Property/assume_non_null	set true	collection property expression type mismatch
 main_stage36_cached_property	SalesReport::total::get	/blocks/*/statements/*/AssignLocal/value/Collection/Property/object	other-number	collection property access uses a non-class local
 main_stage36_hook_composition	maybe	/locals/*/writable	set true	nullable interface view requires a writable source path
+main_stage36_hook_ownership	Store::item::get::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/Class/Call/args/*/Class	set {"New":{"args":[],"class":2,"concrete_class":2,"constructor":10,"properties":[{"property":{"class":2,"index":0},"source":"ConstructorBody"},{"property":{"class":2,"index":1},"source":"ConstructorBody"},{"property":{"class":2,"index":2},"source":"ConstructorBody"}],"span":{"end":919,"expansion":0,"source":0,"start":908}}}	borrowed local{} receives an owning value
+main_stage36_temperature	Temperature::celsius::get	/blocks/*/statements/*	set {"AssignProperty":{"kind":"Initialize","object":0,"property":{"class":0,"index":0},"span":{"end":0,"expansion":0,"source":0,"start":0},"value":{"Value":{"Float":{"Use":{"operand":{"Scalar":{"Float":{"bits":0,"ty":"Float64"}}},"ty":"Float64"}}}}}}	property{} initialization does not target the direct constructor receiver
 main_stage36_temperature	main	/blocks/*/statements/*/DropClass/local	other-number	drop class#{} references borrowed local{}
 main_stream_file_creation	-	/classes/*/is_open	set true	inline Copy storage must use its exact compiler-owned declaration without heap lifecycle
 main_stream_file_creation	-	/classes/*/is_open	set true	opaque runtime storage must use its exact compiler-owned class
+main_stream_file_creation	Doria\Std\Concurrency\CancellationSource::cancel	/blocks/*/terminator/CheckedCancellationRequest/source	other-number	cancellation operation requires CancellationSource
 main_stream_file_creation	Doria\Std\Concurrency\CancellationSource::cancel	/blocks/*/terminator/CheckedCancellationRequest/success	other-number	cancellation request success and error edges are identical
 main_stream_file_creation	Doria\Std\Concurrency\CancellationSource::cancel	/locals/*/ty/Interface	other-number	cancellation request has an incompatible Error slot
 main_stream_file_creation	Doria\Std\Concurrency\CancellationSource::token::get	/return_type/Value/Scalar/Inline/CancellationToken	other-number	inline key has another nominal identity
@@ -665,7 +832,9 @@ main_stream_file_ownership	Doria\Std\Io\ReadableFile::prepareRead	/blocks/*/term
 main_stream_file_ownership	Doria\Std\Io\ReadableFile::prepareRead	/blocks/*/terminator/CheckedIo/operation/PreparePendingFile/region	other-number	pending preparation requires its matching borrowed byte region
 main_stream_file_ownership	Doria\Std\Io\ReadableFile::prepareRead	/locals/*/ty/Class	other-number	file transfer requires its static read or write capability
 main_stream_file_ownership	Doria\Std\Io\WritableFile::seek	/blocks/*/terminator/CheckedIo/operation/ControlOwnedFile/control/Seek/origin	other-number	file open option is not its canonical enum
+main_stream_owned_registration	-	/collection_types/*/value	set {"Interface":3}	Bytes collection#{} does not use packed uint8 elements
 main_stream_owned_registration	-	/function_types/*/parameters/*	remove	stream callback has incompatible canonical inputs
+main_stream_owned_registration	-	/function_types/*/return_type	set {"Value":{"Scalar":{"Inline":"Duration"}}}	stream callback changes its canonical outcome
 main_stream_owned_registration	FixtureRegistry::read	/params/*	other-number	writable byte region access lacks a writable source place
 main_stream_partial_write	-	/enums/*/layout/enum_id	other-number	payload enum#{} layout has another enum identity
 main_stream_partial_write	-	/function_types/*/ambient_checked_effects/*	remove	stream callback changes its canonical checked effect
@@ -678,11 +847,15 @@ main_stream_readiness_source	Doria\Std\Io\LockedFile<Doria\Std\Io\WritableFile>:
 main_stream_readiness_source	Doria\Std\Io\WritableFile::write	/locals/*/ty/Region/access	set "Writable"	file write requires readonly borrowed byte storage
 main_stream_typed_registration	Doria\Std\Io\File::openReadWrite	/blocks/*/terminator/CheckedIo/operation/OpenOwnedFile/class	other-number	file open does not return an exact compiler-owned file
 main_string_comparison_42	main	/blocks/*/terminator/Jump	other-number	the walk reaches it twice
+main_string_operands	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/StringIntrinsic/call/kind	set "Contains"	String {} has result {}, expected {}
+main_string_operands	main	/blocks/*/statements/*/AssignLocal/value/String/Intrinsic/args/*	set {"String":{"Literal":"label"}}	String intrinsic collection type is not a collection
 main_string_padding_empty_panic	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Intrinsic/args/*	remove	String {} expects {} arguments, got {}
 main_string_repeat_negative_panic	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Intrinsic/args/*	remove	String {} expects 2 arguments, got {}
+main_take_writable_properties	-	/function_types/*/return_type	set "Void"	indirect call has the wrong result-slot shape
 main_term_value_constructors	Doria\Std\Term\Console::awaitEvent	/blocks/*/terminator/Return/Value/Integer/Terminal/call/AwaitEvent/wait	other-number	terminal event wait needs an int generation, a Wait and a nullable CancellationToken
 main_term_value_constructors	Doria\Std\Term\Console::payload	/blocks/*/statements/*/AssignLocal/value/Interface/value/FromClass/object/New/concrete_class	other-number	opaque runtime factory requires its exact class without properties or arguments
 main_unhandled_error	-	/classes/*/error_origin_offset	other-number	class#{} has an invalid hidden Error-origin slot
+main_unhandled_error	-	/classes/*/name	set "Stage29Failure"	Error descriptor#{} type name does not match class#{}
 main_unhandled_error	-	/error_descriptors/*	remove	class#{} names an unknown Error descriptor
 main_unhandled_error	-	/error_descriptors/*/class	other-number	Error descriptor#{} is not bound to class#{}
 main_unhandled_error	-	/error_descriptors/*/message_property/index	other-number	Error descriptor#{} has an invalid message projection
@@ -725,17 +898,36 @@ main_unit_enums	main	/blocks/*/statements/*/AssignLocalGroup/targets/*	other-num
 main_unit_enums	main	/blocks/*/statements/*/AssignLocalGroup/targets/*	remove	grouped local assignment must contain at least two targets
 main_unit_enums	main	/blocks/*/statements/*/AssignLocalGroup/targets/*	repeat	grouped local assignment repeats local{}
 main_unit_enums	main	/blocks/*/statements/*/AssignLocalGroup/targets/*	swap	grouped local assignment targets must follow declaration order
+main_unit_enums	main	/blocks/*/terminator	set {"Return":{"Value":{"Bool":{"Compare":{"left":{"Enum":{"Use":{"enum_id":0,"operand":{"Local":0}}}},"op":"Equal","right":{"Enum":{"Case":{"case_id":{"enum_id":0,"index":0},"enum_id":0}}}}}}}}	void function {} has an integer return
 main_unit_enums	main	/locals/*/synthetic	set true	grouped local assignment cannot target a synthetic local
 main_unit_enums	main	/locals/*/ty/Scalar/Enum	other-number	grouped local assignment targets must share one type, mutability mode, and ownership mode
+main_unsafe_host_places	-	/statics/*/ty	set {"NullableScalar":{"Integer":"Int64"}}	a pointer addresses a place of a value with a C layout
+main_unsafe_host_places	Block::getBytes	/blocks/*/statements/*/Pointer/operation/ForeignRange/align	other-number	a foreign range has an int64 length, a nonzero stride and a power-of-two alignment
+main_unsafe_host_places	Block::getBytes	/blocks/*/terminator/Return/Region/Foreign/owner/Class	set {"New":{"args":[],"class":0,"concrete_class":0,"constructor":2,"properties":[{"property":{"class":0,"index":0},"source":"ConstructorBody"}],"span":{"end":2412,"expansion":0,"source":0,"start":2399}}}	a region over foreign memory must borrow its owner
 main_unsafe_host_places	Block::getNumbers	/blocks/*/terminator/Return/Region/Foreign/length	other-number	a region over foreign memory has a pointer and an int length
 main_unsafe_host_places	allocate	/unsafe_regions/*/outputs/*/local	other-number	names a local the function does not have
+main_unsafe_host_places	main	/blocks/*/statements/*/Pointer/operation/AddressOf/place/CollectionElement/collection	other-number	a foreign field access names an element of a local without a collection
+main_unsafe_host_places	main	/blocks/*/statements/*/Pointer/operation/AddressOf/place/Property	set {"object":0,"property":{"class":1,"index":0}}	a foreign field access names a property of a local without a class value
 main_unsafe_host_values	main	/blocks/*/statements/*/Pointer/operation/RegionData/align	other-number	an empty region's pointer is aligned for its element
 main_unsafe_host_values	main	/blocks/*/statements/*/Pointer/operation/RegionData/region	other-number	a region pointer reads a present region local
+main_unsafe_narrowed_values	Counter::__construct	/blocks/*/statements/*	set {"Pointer":{"operation":{"AddressOf":{"offset":0,"place":{"NullableLocalAssumeNonNull":1}}},"span":{"end":793,"expansion":0,"source":0,"start":774},"target":9}}	a narrowed place holds no nullable inline value
 main_when_basic	main	/blocks/*/statements/*/ControlFlowPlan/When/merge	other-number	conditional error exit must own an Error outside its result merge
 main_when_basic	main	/blocks/*/terminator/Jump	other-number	{} escapes without acquiring its checked Error
+main_when_finally	main	/structure/constructs/*/shape/Dispatch/cases	set []	structure dispatch needs one test block per case
+main_when_finally	main	/structure/constructs/*/shape/Dispatch/cases/*	other-number	its dispatch test does not select its case
 main_when_ownership	choose	/blocks/*/statements/*/ControlFlowPlan/When/branches/*	remove	when result plan must include a head branch and mandatory else
 main_when_ownership	choose	/blocks/*/statements/*/ControlFlowPlan/When/branches/*	repeat	when result plan has an invalid or repeated branch block
 main_when_ownership	choose	/blocks/*/terminator/Jump	other-number	{} assigns its result more than once on one path
 main_when_ownership	choose	/locals/*/owned	set false	when result local has incompatible ownership
 main_when_ownership	main	/blocks/*/statements/*/AssignLocal/value/Class/Call/function	other-number	class#{} call targets a function with another return type
+main_write_stderr	-	/classes/*/constructor	other-number	class#{} does not run its {}
+main_write_stderr	-	/classes/*/error_origin_offset	set null	Error class#{} has no hidden origin slot
+main_write_stderr	-	/enums/*/layout/align	other-number	enum#{} layout cannot hold a value
+main_write_stderr	-	/global_symbols/declarations/*/id/qualified_name	set "Displayable"	global declaration `{}` does not match its symbol identity
+main_write_stderr	-	/interface_types/*/requirement_origins/*	repeat	interface declaration origins are duplicated
+main_write_stderr	-	/selected_entry	set null	binary graph has no selected entry function
+main_write_stderr	-	/selected_target/entry_source	set null	binary graph has no selected entry source
+main_write_stderr	main	/diagnostic_frame	set "Caller"	authored entry or closure cannot forward its diagnostic frame
+main_write_stderr	main	/structure/error_exit	other-number	the error exit does not leave
+main_write_stderr	main	/structure/exits/*	repeat	two exits leave here
 main_write_transfer_plan	Doria\Std\Io\TransferPlan::andReadFrom	/blocks/*/terminator/CheckedIo/operation/ConfigureTransferPlan/reading	set false	transfer configuration has an incompatible byte-region loan

@@ -14503,9 +14503,10 @@ fn lower_nullable_scalar_expression(
                 expr.span(),
             )]);
         }
-        return Ok(mir::NullableScalarExpression::StringIntrinsic(Box::new(
-            call,
-        )));
+        return Ok(mir::NullableScalarExpression::StringIntrinsic {
+            ty: expected,
+            call: Box::new(call),
+        });
     }
     if let Some(value) = lower_null_safe_collection_scalar(expr, expected, context)? {
         return Ok(value);
@@ -24750,7 +24751,10 @@ fn lower_collection_expression(
                 expr.span(),
             )]);
         }
-        return Ok(mir::CollectionExpression::StringIntrinsic(Box::new(call)));
+        return Ok(mir::CollectionExpression::StringIntrinsic {
+            collection: expected,
+            call: Box::new(call),
+        });
     }
     if let Some((access, writable)) =
         lower_shared_access_payload_local(expr, mir::SharedPayload::Collection(expected), context)?
