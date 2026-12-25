@@ -131,6 +131,9 @@ construct. Optimized builds store them in their control block.
 strings, objects and checked errors, and panics several calls deep. Optimized
 builds hold some of those calls inside the function, and the call path has to
 list each one.
+`main_recursive_construction.doria` stores the result of a recursive call in a new
+object: a linked list, two functions that call each other, a list of children, a
+method, an interface, an enum payload, a checked error and a callback.
 `performance_report_tests.rs` covers opt-in code-size/optimizer evidence for
 standalone and multi-file builds. Specialized/erased workloads and specialization
 growth belong to the pinned benchmarks repository, not a second runner here.

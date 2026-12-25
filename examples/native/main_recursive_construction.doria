@@ -1,0 +1,212 @@
+class Log
+{
+    static writable int $dropped = 0;
+}
+
+class Node
+{
+    function __construct(int $value, take ?Node $left, take ?Node $right) {}
+
+    function __destruct()
+    {
+        Log::dropped += 1;
+    }
+
+    function sum(): int
+    {
+        return $this->value + ($this->left?->sum() ?? 0) + ($this->right?->sum() ?? 0);
+    }
+}
+
+function rightward(int $depth): Node
+{
+    if ($depth == 0) {
+        return new Node(0, null, null);
+    }
+    return new Node($depth, new Node(100, null, null), rightward($depth - 1));
+}
+
+function odd(int $depth): Node
+{
+    if ($depth == 0) {
+        return new Node(0, null, null);
+    }
+    return new Node($depth, null, even($depth - 1));
+}
+
+function even(int $depth): Node
+{
+    if ($depth == 0) {
+        return new Node(0, null, null);
+    }
+    return new Node($depth, odd($depth - 1), null);
+}
+
+class Tree
+{
+    writable List<Tree> $children = [];
+
+    function __construct(string $name) {}
+
+    writable function add(take Tree $child): void
+    {
+        $this->children->add($child);
+    }
+
+    function size(): int
+    {
+        let writable $size = 1;
+        foreach ($this->children as Tree $child) {
+            $size += $child->size();
+        }
+        return $size;
+    }
+}
+
+function grow(int $depth): Tree
+{
+    let writable $tree = new Tree("level {$depth}");
+    if ($depth > 0) {
+        $tree->add(grow($depth - 1));
+        $tree->add(new Tree("leaf"));
+    }
+    return $tree;
+}
+
+class Box
+{
+    function __construct(string $name, take ?Box $inner) {}
+}
+
+class Maker
+{
+    function __construct(int $limit) {}
+
+    function make(int $depth): Box
+    {
+        if ($depth >= $this->limit) {
+            return new Box("last", null);
+        }
+        return new Box("box {$depth}", $this->make($depth + 1));
+    }
+}
+
+interface Term
+{
+    function value(): int;
+}
+
+class Number implements Term
+{
+    function __construct(int $number) {}
+
+    function value(): int
+    {
+        return $this->number;
+    }
+}
+
+class Sum implements Term
+{
+    function __construct(take Term $left, take Term $right) {}
+
+    function value(): int
+    {
+        return $this->left->value() + $this->right->value();
+    }
+}
+
+function parse(int $depth): Term
+{
+    if ($depth == 0) {
+        return new Number(1);
+    }
+    return new Sum(new Number($depth), parse($depth - 1));
+}
+
+enum Shape
+{
+    case Leaf(int $value);
+    case Branch(Holder $holder);
+}
+
+class Holder
+{
+    function __construct(take Shape $shape, int $depth) {}
+}
+
+function hold(int $depth): Holder
+{
+    if ($depth == 0) {
+        return new Holder(Shape::Leaf(1), 0);
+    }
+    return new Holder(Shape::Branch(hold($depth - 1)), $depth);
+}
+
+class TooDeep implements Error
+{
+    function __construct(string $message) {}
+}
+
+function descend(int $depth): Node throws TooDeep
+{
+    if ($depth > 8) {
+        throw new TooDeep("too deep at {$depth}");
+    }
+    if ($depth == 0) {
+        return new Node(0, null, null);
+    }
+    if ($depth % 2 == 0) {
+        return new Node($depth, descend($depth - 1), null);
+    }
+    return new Node($depth, null, descend($depth - 1));
+}
+
+class Step
+{
+    function __construct(take function(int): int $run, take ?Step $next) {}
+}
+
+function plan(int $depth): Step
+{
+    if ($depth == 0) {
+        return new Step(function(int $value): int {
+            return $value;
+        }, null);
+    }
+    return new Step(function(int $value): int with (take $depth) {
+        return $value + $depth;
+    }, plan($depth - 1));
+}
+
+function build(): void
+{
+    let $line = rightward(4);
+    let $pair = odd(5);
+    echo "sums {$line->sum()} {$pair->sum()}\n";
+}
+
+function main(): void
+{
+    build();
+    echo "dropped {Log::dropped}\n";
+    let $tree = grow(3);
+    echo "size {$tree->size()}\n";
+    let $maker = new Maker(3);
+    let $box = $maker->make(0);
+    echo "{$box->name}\n";
+    let $term = parse(4);
+    echo "value {$term->value()}\n";
+    let $holder = hold(4);
+    echo "depth {$holder->depth}\n";
+    try {
+        let $node = descend(7);
+        echo "sum {$node->sum()}\n";
+        let $lost = descend(9);
+        echo "sum {$lost->sum()}\n";
+    } catch (TooDeep $error) {
+        echo "{$error->message}\n";
+    }
+    let $step = plan(3);
+    echo "step {$step->run(10)}\n";
+}

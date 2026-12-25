@@ -235,6 +235,27 @@ function main(): void {
     let writable $pending = defer($value);
 }
 "#,
+            // What a recursive call returns moves one step deeper each round.
+            r#"
+class Link { function __construct(int $value, take ?Link $next) {} }
+function chain(int $depth): Link {
+    if ($depth == 0) { return new Link(0, null); }
+    return new Link($depth, chain($depth - 1));
+}
+function main(): void { let $first = chain(3); echo $first->value; }
+"#,
+            r#"
+class Tree {
+    writable List<Tree> $children = [];
+    writable function add(take Tree $child): void { $this->children->add($child); }
+}
+function grow(int $depth): Tree {
+    let writable $tree = new Tree();
+    if ($depth > 0) { $tree->add(grow($depth - 1)); }
+    return $tree;
+}
+function main(): void { let $root = grow(3); echo $root->children->count; }
+"#,
         ] {
             let program = crate::lower_source_to_mir("proof-scheduling.doria", source)
                 .unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -1772,6 +1793,8 @@ struct Context {
     outgoing_values: HashMap<Owner, Value>,
     // Advances whenever the exit above changes, so instantiations stay current.
     version: usize,
+    // A recursive call folded into this context, so its exit feeds itself.
+    recursive: bool,
 }
 
 impl Context {
@@ -1801,6 +1824,7 @@ impl Context {
             outgoing_fields: HashMap::default(),
             outgoing_values: HashMap::default(),
             version: 0,
+            recursive: false,
         }
     }
 }
@@ -2773,7 +2797,12 @@ impl Proof<'_> {
         if self.contexts[context].kind == Kind::Summary {
             self.restrict_exit(context, &returned, &mut fields, &mut writes)?;
         }
-        let mut changed = self.contexts[context].returned.join(&returned);
+        // A recursive call reads the exit this visit extends. What it returns
+        // moves one step deeper each round, so the exit widens like an entry.
+        let cyclic = self.contexts[context].recursive;
+        let mut changed = self.contexts[context]
+            .returned
+            .join_on_cycle(&returned, cyclic);
         if normal_return && !self.contexts[context].normal_return {
             self.contexts[context].normal_return = true;
             changed = true;
@@ -2781,8 +2810,8 @@ impl Proof<'_> {
         let before = self.contexts[context].outgoing.len();
         self.contexts[context].outgoing.extend(outgoing);
         changed |= self.contexts[context].outgoing.len() != before;
-        changed |= join_fields(&mut self.contexts[context].outgoing_fields, &fields);
-        changed |= join_writes(&mut self.contexts[context].outgoing_values, &writes);
+        changed |= join_storage(&mut self.contexts[context].outgoing_fields, &fields, cyclic);
+        changed |= join_storage(&mut self.contexts[context].outgoing_values, &writes, cyclic);
         if changed {
             self.changed = true;
             self.contexts[context].version += 1;
@@ -3445,6 +3474,7 @@ impl Proof<'_> {
             id
         };
         self.dependents.entry(id).or_default().insert(caller);
+        self.contexts[id].recursive |= recursive.is_some();
         let offset = usize::from(closure.is_some());
         let mut changed = false;
         for (index, value) in inputs.iter().enumerate() {
