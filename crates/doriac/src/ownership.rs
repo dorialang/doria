@@ -1035,7 +1035,7 @@ enum FunctionStorageBoundary<'a> {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Binding {
     id: OwnershipSlotId,
     canonical_id: Option<BindingId>,
@@ -1064,7 +1064,7 @@ impl Binding {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RetainedValueState {
     kind: RetainedValueKind,
     closure_id: Option<ClosureId>,
@@ -1146,7 +1146,7 @@ enum RetainedValueKind {
     SourceCarrier,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RetainedLoan {
     root: BorrowRoot,
     root_key: BorrowPlace,
@@ -1344,7 +1344,7 @@ struct CollectionInfo {
     value_collection: Option<Box<CollectionInfo>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Scopes(
     Vec<scope::Scope>,
     cleanup::State,
@@ -5405,6 +5405,7 @@ impl Checker<'_> {
                 }
                 let (breaks, backedges) = self.check_repeated_block(
                     &statement.body,
+                    &before,
                     &body_flow.backedges,
                     return_move_type,
                 );
@@ -5467,8 +5468,12 @@ impl Checker<'_> {
                 for repeat in &mut body_flow.backedges {
                     self.check_for_tail(statement, repeat, return_move_type);
                 }
-                let (breaks, backedges) =
-                    self.check_repeated_for(statement, &body_flow.backedges, return_move_type);
+                let (breaks, backedges) = self.check_repeated_for(
+                    statement,
+                    &before,
+                    &body_flow.backedges,
+                    return_move_type,
+                );
                 body_flow.breaks.extend(breaks);
                 body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
@@ -5500,8 +5505,12 @@ impl Checker<'_> {
                 if body_flow.falls_through {
                     body_flow.backedges.push(body);
                 }
-                let (breaks, backedges) =
-                    self.check_repeated_foreach(statement, &body_flow.backedges, return_move_type);
+                let (breaks, backedges) = self.check_repeated_foreach(
+                    statement,
+                    &before,
+                    &body_flow.backedges,
+                    return_move_type,
+                );
                 body_flow.breaks.extend(breaks);
                 body_flow.backedges.extend(backedges);
                 let returns = body_flow.returns;
@@ -5801,8 +5810,12 @@ impl Checker<'_> {
             self.use_expr(&statement.condition, repeat, UseMode::Read);
             self.cleanup_release_temporaries(repeat, statement.condition.span());
         }
-        let (breaks, backedges) =
-            self.check_repeated_block(&statement.body, &body_flow.backedges, return_move_type);
+        let (breaks, backedges) = self.check_repeated_block(
+            &statement.body,
+            &before,
+            &body_flow.backedges,
+            return_move_type,
+        );
         body_flow.breaks.extend(breaks);
         body_flow.backedges.extend(backedges);
         let returns = body_flow.returns;
@@ -5939,10 +5952,11 @@ impl Checker<'_> {
     fn check_repeated_foreach(
         &mut self,
         statement: &ast::ForeachStmt,
+        before: &Scopes,
         entries: &[Scopes],
         return_move_type: bool,
     ) -> (Vec<Scopes>, Vec<Scopes>) {
-        self.check_repeated_body(entries, |checker, state| {
+        self.check_repeated_body(before, entries, |checker, state| {
             checker.check_foreach_iteration(statement, state, return_move_type)
         })
     }
@@ -5950,10 +5964,11 @@ impl Checker<'_> {
     fn check_repeated_block(
         &mut self,
         body: &ast::Block,
+        before: &Scopes,
         backedges: &[Scopes],
         return_move_type: bool,
     ) -> (Vec<Scopes>, Vec<Scopes>) {
-        self.check_repeated_body(backedges, |checker, state| {
+        self.check_repeated_body(before, backedges, |checker, state| {
             checker.check_block(body, state, return_move_type, true)
         })
     }
@@ -5961,10 +5976,11 @@ impl Checker<'_> {
     fn check_repeated_for(
         &mut self,
         statement: &ast::ForStmt,
+        before: &Scopes,
         entries: &[Scopes],
         return_move_type: bool,
     ) -> (Vec<Scopes>, Vec<Scopes>) {
-        self.check_repeated_body(entries, |checker, state| {
+        self.check_repeated_body(before, entries, |checker, state| {
             let mut flow = checker.check_block(&statement.body, state, return_move_type, true);
             if flow.falls_through {
                 flow.backedges.push(state.clone());
@@ -5981,11 +5997,19 @@ impl Checker<'_> {
     /// repeating it stores nothing new. What only a repeated body does, such as
     /// storing at one site twice, is in the states this returns: those that
     /// leave by `break`, and those that repeat.
+    ///
+    /// The body was checked once from `before`. When every state that repeats
+    /// equals it, checking the body again finds nothing new. Without that, each
+    /// loop around a body would double the work.
     fn check_repeated_body(
         &mut self,
+        before: &Scopes,
         entries: &[Scopes],
         mut check: impl FnMut(&mut Self, &mut Scopes) -> Flow,
     ) -> (Vec<Scopes>, Vec<Scopes>) {
+        if entries.iter().all(|entry| entry == before) {
+            return (Vec::new(), Vec::new());
+        }
         let mut entries = std::borrow::Cow::Borrowed(entries);
         let mut breaks = Vec::new();
         let mut backedges = Vec::new();
@@ -8082,8 +8106,15 @@ impl Checker<'_> {
                 let mut selected = before.clone();
                 self.check_branch_access(left, &selected, mode);
                 self.use_expr(left, &mut selected, mode);
-                let mut fallback = before;
-                self.use_expr(left, &mut fallback, UseMode::Read);
+                // Falling back reads the left side. Reading it twice would double
+                // the work for each link of a chain.
+                let mut fallback = if mode == UseMode::Read {
+                    selected.clone()
+                } else {
+                    let mut fallback = before;
+                    self.use_expr(left, &mut fallback, UseMode::Read);
+                    fallback
+                };
                 self.check_branch_access(right, &fallback, mode);
                 self.use_expr(right, &mut fallback, mode);
                 scopes.merge_from(&selected, &fallback);

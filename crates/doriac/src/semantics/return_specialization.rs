@@ -254,6 +254,7 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+        let terminal_assertions = self.terminal_assertion_spans();
         let mut plans = Vec::new();
         let mut facts = HashMap::default();
         for instance in self.callable_instances.clone() {
@@ -277,10 +278,9 @@ impl Checker<'_> {
             let Some((function, class)) = functions.get(&body.declaration) else {
                 continue;
             };
-            let Some(graph) = self.return_borrow_graph(function, &self.terminal_assertion_spans())
-            else {
+            if function.body.as_block().is_none() {
                 continue;
-            };
+            }
             let concrete_parameters = signature
                 .params
                 .iter()
@@ -322,6 +322,9 @@ impl Checker<'_> {
             if !copy && !region_result {
                 continue;
             }
+            let Some(graph) = self.return_borrow_graph(function, &terminal_assertions) else {
+                continue;
+            };
             let mut scopes = ScopeStack::new();
             for parameter in &signature.params {
                 let _ = scopes.declare(

@@ -5,7 +5,7 @@ use super::Binding;
 use crate::collections::HashMap;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Scope(Arc<HashMap<Arc<str>, Option<Arc<Binding>>>>);
 
 impl Scope {

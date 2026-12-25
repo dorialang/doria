@@ -613,6 +613,41 @@ string $value = first($box);
     }
 }
 
+/// Checking never finished when each link or level multiplied the work.
+#[test]
+fn long_chains_and_deep_nesting_check_in_reasonable_time() {
+    let next = "->next()".repeat(60);
+    let maybe = "?->next()".repeat(60);
+    let fallbacks = "$none ?? ".repeat(60);
+    let items = "[0]".repeat(24);
+    let nested = format!("{}1{}", "[".repeat(24), "]".repeat(24));
+    let lists = format!("{}int{}", "List<".repeat(24), ">".repeat(24));
+    let loops = ["while ($count < 1) {", "foreach ($items as int $item) {"].concat();
+    let loops = format!("{}$count++;{}", loops.repeat(12), "}".repeat(24));
+    let source = format!(
+        r#"
+class Counter {{
+    function __construct(int $value) {{}}
+    function next(): Counter {{ return new Counter($this->value + 1); }}
+}}
+function last(?Counter $counter): ?Counter {{ return $counter{maybe}; }}
+function main(): void {{
+    let $counter = new Counter(0);
+    let $end = $counter{next};
+    ?int $none = null;
+    int $first = {fallbacks}1;
+    {lists} $lists = {nested};
+    int $deepest = $lists{items};
+    echo $end->value + $first + $deepest;
+    let $items = [1];
+    let writable $count = 0;
+    {loops}
+}}
+"#
+    );
+    doriac::check_source("chains.doria", source).expect("the program should check");
+}
+
 #[test]
 fn propagates_mixed_return_through_long_method_chains() {
     let mut source = String::from("class Chain\n{\n");

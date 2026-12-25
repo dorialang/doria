@@ -16,6 +16,61 @@ pub(super) struct ClassConformanceCheck {
     caller: Context,
 }
 
+/// Open scopes of premises, such as the bounds of type parameters. A scope never
+/// changes while it is open.
+pub(super) struct Premises<T> {
+    scopes: Vec<T>,
+    /// By open scope, the state it began.
+    states: Vec<u32>,
+    begun: u32,
+}
+
+impl<T> Default for Premises<T> {
+    fn default() -> Self {
+        Self {
+            scopes: Vec::new(),
+            states: Vec::new(),
+            begun: 0,
+        }
+    }
+}
+
+impl<T> Premises<T>
+where
+    for<'a> &'a T: IntoIterator,
+{
+    pub(super) fn push(&mut self, scope: T) {
+        let adds = (&scope).into_iter().next().is_some();
+        self.begun += u32::from(adds);
+        let state = if adds { self.begun } else { self.state() };
+        self.states.push(state);
+        self.scopes.push(scope);
+    }
+
+    pub(super) fn pop(&mut self) {
+        self.states.pop();
+        self.scopes.pop();
+    }
+
+    pub(super) fn truncate(&mut self, open: usize) {
+        self.states.truncate(open);
+        self.scopes.truncate(open);
+    }
+
+    /// Two equal states have the same premises open. It is 0 without any.
+    pub(super) fn state(&self) -> u32 {
+        self.states.last().copied().unwrap_or(0)
+    }
+}
+
+impl<T> std::ops::Deref for Premises<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.scopes
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn with_nominal_identity<T>(&mut self, resolve: impl FnOnce(&mut Self) -> T) -> T {
         self.nominal_identity_depth += 1;
@@ -200,11 +255,16 @@ impl Checker<'_> {
         if self.nominal_identity_depth > 0 || self.names_no_class(ty) {
             return;
         }
-        // Without premises to assume, forming a type again in the same callable
-        // asks for the same checks.
-        let no_premises = self.type_parameter_scopes.iter().all(HashMap::is_empty)
-            && self.nominal_condition_scopes.iter().all(Vec::is_empty);
-        if no_premises && !self.formed_types.insert((self.current_callable, ty)) {
+        // Forming a type again in the same callable, with the same premises to
+        // assume, asks for the same checks.
+        let premises = [
+            self.type_parameter_scopes.state(),
+            self.nominal_condition_scopes.state(),
+        ];
+        if !self
+            .formed_types
+            .insert((self.current_callable, premises, ty))
+        {
             return;
         }
         let mut classes = Vec::new();
