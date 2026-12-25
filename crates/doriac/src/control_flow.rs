@@ -241,7 +241,45 @@ pub(crate) fn build_function_cfg_with_checked_effects<'a>(
     catch_coverage: &CatchCoverageMap,
     terminal_expression_spans: &HashSet<Span>,
 ) -> ControlFlowGraph<'a> {
-    let graph = ControlFlowGraph::new(function_span);
+    build_statements_cfg(
+        &body.statements,
+        function_span,
+        body.span,
+        given_preludes,
+        checked_effect_sites,
+        catch_error_types,
+        catch_coverage,
+        terminal_expression_spans,
+    )
+}
+
+/// The flow through one statement alone.
+pub(crate) fn build_statement_cfg(statement: &Stmt) -> ControlFlowGraph<'_> {
+    let span = statement_span(statement);
+    build_statements_cfg(
+        std::slice::from_ref(statement),
+        span,
+        span,
+        &GivenSemanticInfoMap::default(),
+        &EffectSiteMap::default(),
+        &CatchTypeMap::default(),
+        &CatchCoverageMap::default(),
+        &HashSet::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_statements_cfg<'a>(
+    statements: &'a [Stmt],
+    entry_span: Span,
+    exit_span: Span,
+    given_preludes: &GivenSemanticInfoMap,
+    checked_effect_sites: &EffectSiteMap,
+    catch_error_types: &CatchTypeMap,
+    catch_coverage: &CatchCoverageMap,
+    terminal_expression_spans: &HashSet<Span>,
+) -> ControlFlowGraph<'a> {
+    let graph = ControlFlowGraph::new(entry_span);
     let entry = graph.entry;
     let mut builder = Builder {
         graph,
@@ -256,10 +294,10 @@ pub(crate) fn build_function_cfg_with_checked_effects<'a>(
         value_regions: Vec::new(),
         action_exceptions: Vec::new(),
     };
-    let outgoing = builder.build_statements(&body.statements, vec![entry]);
+    let outgoing = builder.build_statements(statements, vec![entry]);
     let fallthrough = builder.graph.add_node(
         NodeKind::FallthroughExit,
-        body.span,
+        exit_span,
         NodeAction::None,
         false,
     );
