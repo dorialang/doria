@@ -22,6 +22,7 @@ impl SemanticInfo {
         CallableViews {
             program: self,
             view: None,
+            writable_borrow_sources: crate::source::SpanIndex::default(),
             applied: Vec::new(),
         }
     }
@@ -36,6 +37,8 @@ pub(crate) struct CallableViews<'a> {
     /// facts of its own. Selecting another callable restores what this one
     /// replaced.
     view: Option<Box<SemanticInfo>>,
+    /// The program's own, made with the view.
+    writable_borrow_sources: crate::source::SpanIndex<()>,
     applied: Vec<Applied>,
 }
 
@@ -57,9 +60,17 @@ impl CallableViews<'_> {
             return self.program;
         }
         let program = self.program;
+        if self.view.is_none() {
+            self.writable_borrow_sources = crate::source::SpanIndex::new(
+                program
+                    .writable_borrow_sources
+                    .iter()
+                    .map(|span| (*span, ())),
+            );
+        }
         let view = self.view.get_or_insert_with(|| Box::new(program.clone()));
         for applied in self.applied.drain(..) {
-            applied.restore(program, view);
+            applied.restore(program, &self.writable_borrow_sources, view);
         }
         match returned {
             Some(Some(borrow)) => {
@@ -79,8 +90,9 @@ impl CallableViews<'_> {
             view.closure_ownership.extend(facts.closures.clone());
             view.retained_callables
                 .extend(facts.retained_callables.clone());
-            view.writable_borrow_sources
-                .retain(|span| !declaration.contains(*span));
+            for (span, ()) in self.writable_borrow_sources.within(declaration) {
+                view.writable_borrow_sources.remove(span);
+            }
             view.writable_borrow_sources
                 .extend(&facts.writable_borrow_sources);
         }
@@ -93,7 +105,12 @@ impl CallableViews<'_> {
 }
 
 impl Applied {
-    fn restore(self, program: &SemanticInfo, view: &mut SemanticInfo) {
+    fn restore(
+        self,
+        program: &SemanticInfo,
+        writable_borrow_sources: &crate::source::SpanIndex<()>,
+        view: &mut SemanticInfo,
+    ) {
         fn entry<K: Copy + Eq + std::hash::Hash, V: Clone>(
             view: &mut HashMap<K, V>,
             program: &HashMap<K, V>,
@@ -127,13 +144,13 @@ impl Applied {
                 *span,
             );
         }
-        view.writable_borrow_sources
-            .retain(|span| !self.declaration.contains(*span));
+        for span in &facts.writable_borrow_sources {
+            view.writable_borrow_sources.remove(span);
+        }
         view.writable_borrow_sources.extend(
-            program
-                .writable_borrow_sources
-                .iter()
-                .filter(|span| self.declaration.contains(**span)),
+            writable_borrow_sources
+                .within(self.declaration)
+                .map(|(span, ())| *span),
         );
     }
 }
@@ -249,7 +266,7 @@ pub(super) fn analyze(
     let mut generic_calls = context.generic_call_specializations.clone();
     let mut generic_calls_facts = InstanceFacts::new(&generic_calls, |span, _| Some(*span));
     let mut closures = context.closures.clone();
-    let mut closure_facts = InstanceFacts::new(&closures, |id, _| Some(closure_span(*id)));
+    let mut closure_facts = InstanceFacts::new(&closures, |id, _| Some(id.span()));
     let mut bindings = context.binding_resolution.clone();
     let mut binding_facts =
         InstanceFacts::new(&bindings.declarations_by_id, |_, binding| binding.span);
@@ -456,7 +473,7 @@ pub(super) fn analyze(
                 closures: analysis
                     .closures
                     .into_iter()
-                    .filter(|(id, _)| declaration.contains(closure_span(*id)))
+                    .filter(|(id, _)| declaration.contains(id.span()))
                     .collect(),
                 retained_callables: analysis
                     .retained_callables
@@ -503,13 +520,4 @@ pub(super) fn composed_retained_summaries(
                 .map(|summary| (instance.declaration, summary))
         })
         .collect()
-}
-
-fn closure_span(id: ClosureId) -> Span {
-    Span {
-        source: id.source,
-        expansion: id.expansion,
-        start: id.start,
-        end: id.end,
-    }
 }

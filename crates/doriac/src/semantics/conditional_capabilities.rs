@@ -1,5 +1,5 @@
 use super::contracts::{NominalConditionFacts, NominalObligation, NominalTypeParameter};
-use super::{type_parameter_scope, Checker};
+use super::{change_methods, type_parameter_scope, Checker};
 use crate::ast::{
     ClassMember, FunctionDecl, Item, NominalCondition, Program, PropertyDecl, TypeParamDecl,
 };
@@ -128,17 +128,19 @@ fn checked_body_program(program: &Program, facts: &super::SemanticInfo) -> Progr
     let selected =
         |span| !facts.contracts.callable_conditions.contains_key(&span) || admitted.contains(&span);
     let mut bodies = program.clone();
-    bodies.items.retain_mut(|item| match item {
-        // Their authored bodies have already established the source contracts.
-        Item::Trait(_) => false,
-        Item::Class(class) => {
-            class.members.retain(|member| {
-                crate::property_hooks::member_callables(member, PropertyHookContext::Class)
-                    .all(|callable| selected(callable.span))
-            });
-            true
+    // Their authored bodies have already established the source contracts.
+    bodies.items.retain(|item| !matches!(item, Item::Trait(_)));
+    let kept = |member: &ClassMember| {
+        crate::property_hooks::member_callables(member, PropertyHookContext::Class)
+            .all(|callable| selected(callable.span))
+    };
+    bodies.items.update(|item| match item {
+        Item::Class(class) if !class.members.iter().all(kept) => {
+            let mut class = class.clone();
+            class.members.retain(kept);
+            Some(Item::Class(class))
         }
-        _ => true,
+        _ => None,
     });
     bodies
 }
@@ -446,27 +448,29 @@ impl Checker<'_> {
                 ))
             })
             .collect::<Vec<_>>();
-        let mut changed = false;
+        let mut changed = HashMap::default();
         for (effective, borrow, signature) in projections {
             let borrow =
                 self.specialize_return_borrow(borrow, &signature.params, signature.return_ty);
             if signature.return_borrow == borrow {
                 continue;
             }
-            changed = true;
             self.function_signatures
                 .get_mut(&effective)
                 .unwrap()
                 .return_borrow = borrow;
+            changed.insert(effective, borrow);
+        }
+        if !changed.is_empty() {
             for class in self.classes.values_mut() {
-                for method in class.methods.values_mut() {
-                    if method.declaration == effective {
-                        method.return_borrow = borrow;
-                    }
-                }
+                change_methods(
+                    class,
+                    |method| changed.contains_key(&method.declaration),
+                    |method| method.return_borrow = changed[&method.declaration],
+                );
             }
         }
-        changed
+        !changed.is_empty()
     }
 
     fn resolve_nominal_condition(

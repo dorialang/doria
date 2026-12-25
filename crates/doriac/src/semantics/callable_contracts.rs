@@ -309,24 +309,26 @@ pub(super) struct Seeds {
 
 impl Seeds {
     pub(super) fn collect(checker: &mut Checker<'_>, discovery: bool) -> Self {
-        let (effects, reach) = if discovery {
-            (
-                checker.inferred_ambient_effects(),
-                checker.inferred_ambient_reach(),
-            )
-        } else {
-            (
-                checker.escaping_ambient_effects(),
-                checker.escaping_ambient_reach(),
-            )
-        };
         let borrows = checker.inferred_return_borrows();
         let specialized_borrows = checker.infer_specialized_return_borrows();
         let sources = checker.discover_retained_source_types();
         let fields = checker.property_backing_fields();
         let provenance = checker.prepare_call_provenance(&fields);
-        let callbacks =
-            checker.callback_ambient_effects(&checker.known_callback_targets(&provenance));
+        let targets = checker.known_callback_targets(&provenance);
+        let ((effects, callbacks), reach) = if discovery {
+            (
+                checker.discovered_ambient_effects(&targets),
+                checker.inferred_ambient_reach(),
+            )
+        } else {
+            (
+                (
+                    checker.escaping_ambient_effects(),
+                    checker.callback_ambient_effects(&targets),
+                ),
+                checker.escaping_ambient_reach(),
+            )
+        };
         Self {
             effects,
             reach,
@@ -364,6 +366,7 @@ pub(super) fn refined_checker<'source>(
     check: impl Fn(&mut Checker<'source>),
 ) -> Checker<'source> {
     let mut discovery = fresh();
+    discovery.discovers_contracts = true;
     check(&mut discovery);
     let mut seeds = Seeds::collect(&mut discovery, true);
     let generated_effects = discovery

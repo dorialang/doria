@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::control_flow::{build_function_cfg_with_checked_effects, NodeAction};
+use crate::source::SpanIndex;
 use crate::types::CollectionFamily;
 
 mod call_contexts;
@@ -83,6 +84,8 @@ struct Graph {
     owners: HashMap<Value, Span>,
     calls: Vec<Call>,
     closures: HashMap<Span, ClosureExpression>,
+    /// The regions of `closures`.
+    closure_regions: SpanIndex<()>,
     visited_when: HashSet<Span>,
     nonblocking_contracts: HashSet<Span>,
     cleanups: Vec<(Span, Span, Value)>,
@@ -114,16 +117,10 @@ impl Graph {
     }
 
     fn owner(&self, enclosing: Span, expression: Span) -> Span {
-        self.closures
-            .keys()
-            .filter(|span| {
-                span.source == expression.source
-                    && span.expansion == expression.expansion
-                    && span.start < expression.start
-                    && span.end >= expression.end
-            })
-            .min_by_key(|span| span.end - span.start)
-            .copied()
+        self.closure_regions
+            .around(expression)
+            .map(|(closure, ())| *closure)
+            .find(|closure| closure.start < expression.start)
             .unwrap_or(enclosing)
     }
 
@@ -158,7 +155,7 @@ impl Checker<'_> {
         let mut initializers = Vec::new();
         for item in &self.callable_body_program().items {
             match item {
-                Item::Function(function) => functions.push(function.clone()),
+                Item::Function(function) => functions.push(std::borrow::Cow::Borrowed(function)),
                 Item::Class(class) => {
                     for member in &class.members {
                         if let ClassMember::Property(property) = member {
@@ -169,13 +166,10 @@ impl Checker<'_> {
                                     .map(|hook| (hook.span, NonblockingRequirement::PropertyHook)),
                             );
                         }
-                        functions.extend(
-                            crate::property_hooks::member_callables(
-                                member,
-                                crate::property_hooks::PropertyHookContext::Class,
-                            )
-                            .map(|function| function.into_owned()),
-                        );
+                        functions.extend(crate::property_hooks::member_callables(
+                            member,
+                            crate::property_hooks::PropertyHookContext::Class,
+                        ));
                     }
                 }
                 Item::Trait(declaration) => {
@@ -188,13 +182,10 @@ impl Checker<'_> {
                                     .map(|hook| (hook.span, NonblockingRequirement::PropertyHook)),
                             );
                         }
-                        functions.extend(
-                            crate::property_hooks::member_callables(
-                                member,
-                                crate::property_hooks::PropertyHookContext::Trait,
-                            )
-                            .map(|function| function.into_owned()),
-                        );
+                        functions.extend(crate::property_hooks::member_callables(
+                            member,
+                            crate::property_hooks::PropertyHookContext::Trait,
+                        ));
                     }
                 }
                 _ => {}
@@ -206,7 +197,7 @@ impl Checker<'_> {
                 for member in &class.members {
                     if let ClassMember::Property(property) = member {
                         if let Some(initializer) = &property.initializer {
-                            initializers.push((class.span, property.span, initializer.clone()));
+                            initializers.push((class.span, property.span, initializer));
                         }
                     }
                 }
@@ -264,6 +255,14 @@ impl Checker<'_> {
                 Value::Property(field.declaration),
             );
         }
+        let mut parameters = HashMap::<(Span, &str), BindingId>::default();
+        for binding in self.binding_resolution.declarations_by_id.values() {
+            if let (LexicalOwner::Callable(owner), BindingKind::MethodParameter) =
+                (binding.owner, binding.kind)
+            {
+                parameters.insert((owner, &binding.name), binding.id);
+            }
+        }
         for (name, class) in &self.classes {
             if class.declaration.source == crate::compiler_known_stream::SOURCE_ID
                 && crate::compiler_known_stream::cleanup_may_block(name)
@@ -292,16 +291,10 @@ impl Checker<'_> {
                         continue;
                     }
                     if let Some(binding) =
-                        self.binding_resolution
-                            .declarations_by_id
-                            .values()
-                            .find(|binding| {
-                                binding.owner == LexicalOwner::Callable(constructor.declaration)
-                                    && binding.name == parameter.name
-                            })
+                        parameters.get(&(constructor.declaration, parameter.name.as_str()))
                     {
                         graph.flow(
-                            Value::Binding(binding.id),
+                            Value::Binding(*binding),
                             Value::Property(property.declaration_span),
                         );
                     }
@@ -346,6 +339,7 @@ impl Checker<'_> {
                 }
             });
         }
+        graph.closure_regions = SpanIndex::new(graph.closures.keys().map(|closure| (*closure, ())));
         let closures = graph.closures.values().cloned().collect::<Vec<_>>();
         for closure in &closures {
             graph.bodies.entry(closure.span).or_default().parameters = closure
@@ -385,7 +379,7 @@ impl Checker<'_> {
                 Value::Expression(initializer.span()),
                 Value::Property(property),
             );
-            crate::ast::visit::expr(&initializer, &mut |expr| {
+            crate::ast::visit::expr(initializer, &mut |expr| {
                 self.blocking_expression(&mut graph, property, expr)
             });
         }
@@ -400,11 +394,10 @@ impl Checker<'_> {
         for binding in self.binding_resolution.declarations_by_id.values() {
             let owner = match binding.owner {
                 LexicalOwner::Callable(owner) => Some(owner),
-                LexicalOwner::Closure(id) => graph
-                    .closures
-                    .keys()
-                    .find(|span| ClosureId::from_span(**span) == id)
-                    .copied(),
+                LexicalOwner::Closure(id) => {
+                    let closure = id.span();
+                    graph.closures.contains_key(&closure).then_some(closure)
+                }
                 LexicalOwner::TopLevel => None,
             };
             if let Some(owner) = owner {

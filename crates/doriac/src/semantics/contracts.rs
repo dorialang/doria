@@ -2133,7 +2133,7 @@ impl Checker<'_> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(declaration) => Some(declaration.clone()),
+                Item::Class(declaration) => Some(declaration),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -2144,7 +2144,7 @@ impl Checker<'_> {
             };
             self.type_parameter_scopes
                 .push(type_parameter_scope(&declaration.type_params));
-            let facts = self.checked_class_conformance_facts(&declaration, &class);
+            let facts = self.checked_class_conformance_facts(declaration, &class);
             self.type_parameter_scopes.pop();
             self.contracts.conformances.extend(facts);
         }
@@ -2339,7 +2339,7 @@ impl Checker<'_> {
                 self.items_named(&class.declaration_name)
                     .find_map(|item| match item {
                         Item::Class(declaration) if declaration.name == class.declaration_name => {
-                            Some(declaration.clone())
+                            Some(declaration)
                         }
                         _ => None,
                     })
@@ -2354,7 +2354,7 @@ impl Checker<'_> {
                     .map(|argument| self.types.intern_resolved(argument))
                     .collect(),
             );
-            for fact in self.checked_class_conformance_facts(&declaration, &instance) {
+            for fact in self.checked_class_conformance_facts(declaration, &instance) {
                 if !self.contracts.conformances.contains(&fact) {
                     self.contracts.conformances.push(fact);
                 }
@@ -2533,7 +2533,13 @@ impl Checker<'_> {
             if !visited.insert(name) {
                 break;
             }
-            if self.program.items.iter().any(|item| matches!(item, Item::Class(declaration) if declaration.name == name && declaration.members.iter().any(|member| matches!(member, ClassMember::Uses(_))))) { return true; }
+            let declarations = self.nominal_items.get(name).into_iter().flatten();
+            if declarations.into_iter().any(|item| {
+                matches!(item, Item::Class(declaration)
+                    if declaration.members.iter().any(|member| matches!(member, ClassMember::Uses(_))))
+            }) {
+                return true;
+            }
             current = self
                 .classes
                 .get(name)
@@ -2734,7 +2740,7 @@ impl Checker<'_> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Trait(declaration) => Some(declaration.clone()),
+                Item::Trait(declaration) => Some(declaration),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -2833,10 +2839,10 @@ impl Checker<'_> {
             self.type_parameter_scopes.pop();
             graph.insert(declaration.name.clone(), edges.clone());
             self.contracts.traits.push(TraitFacts {
-                name: declaration.name,
+                name: declaration.name.clone(),
                 declaration: declaration.span,
                 name_span: declaration.name_span,
-                type_parameters: declaration.type_params,
+                type_parameters: declaration.type_params.clone(),
                 uses: edges,
                 valid: !self.errors_since(before),
             });
@@ -2867,7 +2873,7 @@ impl Checker<'_> {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(declaration) => Some(declaration.clone()),
+                Item::Class(declaration) => Some(declaration),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -3079,9 +3085,7 @@ impl Checker<'_> {
         let mut edges = Vec::new();
         for (ty, span) in composition.traits.iter().zip(&composition.type_spans) {
             let declaration = self.program.items.iter().find_map(|item| match item {
-                Item::Trait(declaration) if declaration.name == ty.name => {
-                    Some(declaration.clone())
-                }
+                Item::Trait(declaration) if declaration.name == ty.name => Some(declaration),
                 _ => None,
             });
             let Some(declaration) = declaration.filter(|_| !ty.nullable && ty.function.is_none())

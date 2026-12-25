@@ -29,6 +29,15 @@ impl ClosureId {
             expansion: span.expansion,
         }
     }
+
+    pub const fn span(self) -> Span {
+        Span {
+            source: self.source,
+            start: self.start,
+            end: self.end,
+            expansion: self.expansion,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

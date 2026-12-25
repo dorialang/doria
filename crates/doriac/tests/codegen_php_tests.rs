@@ -1687,6 +1687,11 @@ fn php_preserves_optimizer_fixture_ownership_and_cleanup() {
             include_str!("fixtures/native_io/main_total_through_many_loops/expected_stdout"),
         ),
         (
+            "closures passed to generic calls",
+            include_str!("../../../examples/native/main_generic_callbacks.doria"),
+            include_str!("fixtures/native_io/main_generic_callbacks/expected_stdout"),
+        ),
+        (
             "text values under class keys",
             include_str!("../../../examples/native/main_class_key_text_values.doria"),
             include_str!("fixtures/native_io/main_class_key_text_values/expected_stdout"),

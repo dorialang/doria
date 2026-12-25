@@ -805,7 +805,7 @@ impl ForwardAnalysis for NarrowingAnalysis<'_> {
         }
     }
 
-    fn transfer(&self, node: &Node, input: &Self::State) -> Self::State {
+    fn transfer(&self, node: &Node<'_>, input: &Self::State) -> Self::State {
         if !input.reachable {
             return input.clone();
         }
@@ -1647,7 +1647,7 @@ fn apply_condition(condition: &Expr, truth: bool, state: &mut State, resolution:
 }
 
 fn collect_action_facts(
-    action: &NodeAction,
+    action: &NodeAction<'_>,
     state: &State,
     resolution: &Resolution,
     mutations: &MutationCatalog,

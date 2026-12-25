@@ -273,7 +273,7 @@ impl Parser {
                 qualified_names: self.qualified_names,
                 attributes: self.attributes,
                 call_candidates: self.call_candidates,
-                items,
+                items: items.into(),
             })
         } else {
             Err(self.diagnostics)

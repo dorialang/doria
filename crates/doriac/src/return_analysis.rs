@@ -7,18 +7,18 @@ use crate::control_flow::{
 use crate::dataflow::{solve_forward, ForwardAnalysis};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ReturnAnalysis {
-    pub graph: ControlFlowGraph,
+pub struct ReturnAnalysis<'a> {
+    pub graph: ControlFlowGraph<'a>,
     pub fallthrough_reachable: bool,
     reachable: Vec<bool>,
 }
 
-impl ReturnAnalysis {
-    pub fn value_returns(&self) -> impl Iterator<Item = &Expr> {
+impl<'a> ReturnAnalysis<'a> {
+    pub fn value_returns(&self) -> impl Iterator<Item = &'a Expr> + '_ {
         self.graph
             .nodes
             .iter()
-            .filter_map(|node| match &node.action {
+            .filter_map(|node| match node.action {
                 NodeAction::Statement(Stmt::Return {
                     expr: Some(value), ..
                 }) if self.reachable[node.id.0] => Some(value),
@@ -27,14 +27,14 @@ impl ReturnAnalysis {
     }
 }
 
-pub fn analyze(function: &FunctionDecl) -> Option<ReturnAnalysis> {
+pub fn analyze(function: &FunctionDecl) -> Option<ReturnAnalysis<'_>> {
     Some(analyze_block(function.body.as_block()?, function.span))
 }
 
-pub fn analyze_with_given(
-    function: &FunctionDecl,
+pub fn analyze_with_given<'a>(
+    function: &'a FunctionDecl,
     given_preludes: &GivenSemanticInfoMap,
-) -> Option<ReturnAnalysis> {
+) -> Option<ReturnAnalysis<'a>> {
     Some(analyze_block_with_given(
         function.body.as_block()?,
         function.span,
@@ -42,26 +42,26 @@ pub fn analyze_with_given(
     ))
 }
 
-pub fn analyze_block(block: &Block, owner_span: crate::source::Span) -> ReturnAnalysis {
+pub fn analyze_block(block: &Block, owner_span: crate::source::Span) -> ReturnAnalysis<'_> {
     let graph = build_function_cfg(block, owner_span);
     analyze_graph(graph)
 }
 
-pub fn analyze_block_with_given(
-    block: &Block,
+pub fn analyze_block_with_given<'a>(
+    block: &'a Block,
     owner_span: crate::source::Span,
     given_preludes: &GivenSemanticInfoMap,
-) -> ReturnAnalysis {
+) -> ReturnAnalysis<'a> {
     let graph = build_function_cfg_with_given(block, owner_span, given_preludes);
     analyze_graph(graph)
 }
 
-pub fn analyze_block_with_given_and_terminals(
-    block: &Block,
+pub fn analyze_block_with_given_and_terminals<'a>(
+    block: &'a Block,
     owner_span: crate::source::Span,
     given_preludes: &GivenSemanticInfoMap,
     terminal_expression_spans: &HashSet<crate::source::Span>,
-) -> ReturnAnalysis {
+) -> ReturnAnalysis<'a> {
     analyze_graph(build_function_cfg_with_given_and_terminals(
         block,
         owner_span,
@@ -70,7 +70,7 @@ pub fn analyze_block_with_given_and_terminals(
     ))
 }
 
-fn analyze_graph(graph: ControlFlowGraph) -> ReturnAnalysis {
+fn analyze_graph(graph: ControlFlowGraph<'_>) -> ReturnAnalysis<'_> {
     let result = solve_forward(&graph, &Reachability);
     let fallthrough_reachable = result.inputs[graph.fallthrough_exit.0];
     ReturnAnalysis {
@@ -135,7 +135,7 @@ impl ForwardAnalysis for Reachability {
         true
     }
 
-    fn transfer(&self, _node: &Node, input: &Self::State) -> Self::State {
+    fn transfer(&self, _node: &Node<'_>, input: &Self::State) -> Self::State {
         *input
     }
 

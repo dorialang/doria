@@ -157,15 +157,47 @@ impl Span {
 
 /// Facts keyed by source position, for finding the ones a declaration covers
 /// or the declaration that covers one without visiting the whole program.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpanIndex<T> {
     entries: Vec<(Span, T)>,
+    /// The next larger entry around each one, for entries that nest or lie
+    /// apart.
+    outer: Vec<Option<usize>>,
+}
+
+impl<T> Default for SpanIndex<T> {
+    fn default() -> Self {
+        Self::new([])
+    }
 }
 
 impl<T> SpanIndex<T> {
     pub(crate) fn new(entries: impl IntoIterator<Item = (Span, T)>) -> Self {
         let mut entries = entries.into_iter().collect::<Vec<_>>();
         entries.sort_by_key(|(span, _)| Self::position(*span));
-        Self { entries }
+        let mut outer = vec![None; entries.len()];
+        let mut previous = None;
+        // Of the entries that start at one place, the larger ones are around
+        // the smaller.
+        for group in entries.chunk_by(|left, right| Self::start(left.0) == Self::start(right.0)) {
+            let first = previous.map_or(0, |(first, length)| first + length);
+            let mut around = previous.map(|(first, _)| first);
+            for position in (first..first + group.len()).rev() {
+                while around.is_some_and(|candidate: usize| {
+                    !entries[candidate].0.contains(entries[position].0)
+                }) {
+                    around = around.and_then(|candidate| outer[candidate]);
+                }
+                outer[position] = around;
+                around = Some(position);
+            }
+            previous = Some((first, group.len()));
+        }
+        Self { entries, outer }
+    }
+
+    fn start(span: Span) -> (SourceId, ExpansionId, usize) {
+        (span.source, span.expansion, span.start)
     }
 
     fn position(span: Span) -> (SourceId, ExpansionId, usize, usize) {
@@ -190,16 +222,24 @@ impl<T> SpanIndex<T> {
             .filter(move |(span, _)| outer.contains(*span))
     }
 
-    /// The entry that contains `inner`, for entries that do not overlap.
-    pub(crate) fn enclosing(&self, inner: Span) -> Option<&T> {
-        let next = self.entries.partition_point(|(span, _)| {
-            (span.source, span.expansion, span.start)
-                <= (inner.source, inner.expansion, inner.start)
+    /// The entries that contain `inner`, the innermost first, for entries that
+    /// nest or lie apart.
+    pub(crate) fn around(&self, inner: Span) -> impl Iterator<Item = &(Span, T)> {
+        let next = self
+            .entries
+            .partition_point(|(span, _)| Self::start(*span) <= Self::start(inner));
+        let nearest = self.entries[..next].last().map(|(span, _)| {
+            self.entries[..next]
+                .partition_point(|(other, _)| Self::start(*other) < Self::start(*span))
         });
-        self.entries[..next]
-            .last()
-            .filter(|(span, _)| span.contains(inner))
-            .map(|(_, value)| value)
+        std::iter::successors(nearest, |position| self.outer[*position])
+            .map(|position| &self.entries[position])
+            .filter(move |(span, _)| span.contains(inner))
+    }
+
+    /// The innermost entry that contains `inner`.
+    pub(crate) fn enclosing(&self, inner: Span) -> Option<&T> {
+        self.around(inner).next().map(|(_, value)| value)
     }
 }
 
@@ -318,5 +358,40 @@ mod span_index_tests {
         assert_eq!(index.enclosing(span(0, 0, 22, 24)), None);
         assert_eq!(index.enclosing(span(0, 0, 18, 26)), None);
         assert_eq!(index.enclosing(span(1, 0, 3, 8)), None);
+    }
+
+    #[test]
+    fn finds_the_innermost_declaration_as_a_full_comparison_does() {
+        let nested = [
+            (0, 40),
+            (2, 20),
+            (2, 10),
+            (4, 8),
+            (12, 20),
+            (25, 25),
+            (50, 60),
+            (50, 55),
+        ];
+        let declarations = [(0, 0), (0, 1), (1, 0)]
+            .into_iter()
+            .flat_map(|(source, expansion)| {
+                nested.map(|(start, end)| span(source, expansion, start, end))
+            })
+            .collect::<Vec<_>>();
+        let index = SpanIndex::new(declarations.iter().rev().map(|span| (*span, *span)));
+        for (source, expansion) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            for start in 0..=61 {
+                for end in start..=61 {
+                    let inner = span(source, expansion, start, end);
+                    let expected = declarations
+                        .iter()
+                        .filter(|outer| outer.contains(inner))
+                        .min_by_key(|outer| outer.end - outer.start);
+                    assert_eq!(index.enclosing(inner), expected, "{inner:?}");
+                    let around = declarations.iter().filter(|outer| outer.contains(inner));
+                    assert_eq!(index.around(inner).count(), around.count(), "{inner:?}");
+                }
+            }
+        }
     }
 }

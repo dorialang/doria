@@ -718,6 +718,19 @@ fn parameter_defaults(
     Ok(defaults)
 }
 
+/// Whether a function takes a parameter by PHP reference: one that lends a
+/// place the function may write. A closure's environment is an object that
+/// holds the places itself, or nothing where the closure captures nothing.
+pub(super) fn takes_reference(function: &mir::Function, index: usize) -> bool {
+    let environment = function.closure.is_some() && index == 0;
+    !environment
+        && function.parameter_modes.get(index) == Some(&mir::FunctionParameterMode::Writable)
+        && function
+            .params
+            .get(index)
+            .is_some_and(|local| function.is_writable_borrowed_place(*local))
+}
+
 /// Writes one PHP function or method.
 pub(super) fn emit_function(
     context: &Context<'_>,
@@ -734,10 +747,11 @@ pub(super) fn emit_function(
         let Some(definition) = function.locals.get(local.0) else {
             return malformed("parameter names a missing local");
         };
-        let writable = function.parameter_modes.get(index)
-            == Some(&mir::FunctionParameterMode::Writable)
-            && function.is_writable_borrowed_place(*local);
-        let reference = if writable { "&" } else { "" };
+        let reference = if takes_reference(function, index) {
+            "&"
+        } else {
+            ""
+        };
         let default = defaults.get(index - receiver).and_then(Option::as_ref);
         let passed = walk
             .fields

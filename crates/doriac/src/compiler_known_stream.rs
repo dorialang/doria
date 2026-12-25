@@ -2441,7 +2441,7 @@ fn standard_names(text: &str) -> impl Iterator<Item = &str> {
 
 pub fn augment_program(program: &Program) -> Program {
     let mut augmented = program.clone();
-    augmented.items.extend(declarations().items.iter().cloned());
+    augmented.items.share(&declarations().items);
     augmented
 }
 
@@ -2527,13 +2527,10 @@ pub fn augment_program_for(program: &Program, facts: &GlobalSymbolFacts) -> Prog
         }
         pending.extend(dependencies[position].iter().copied());
     }
+    let mut needed = items.clone();
+    let mut reached = reached.into_iter();
+    needed.retain(|_| reached.next() == Some(true));
     let mut augmented = program.clone();
-    augmented.items.extend(
-        items
-            .iter()
-            .zip(&reached)
-            .filter(|(_, reached)| **reached)
-            .map(|(item, _)| item.clone()),
-    );
+    augmented.items.share(&needed);
     augmented
 }

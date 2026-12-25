@@ -98,6 +98,6 @@ pub fn augment_program(program: &Program) -> Program {
         program
     });
     let mut augmented = program.clone();
-    augmented.items.extend(DECLARATIONS.items.iter().cloned());
+    augmented.items.share(&DECLARATIONS.items);
     augmented
 }

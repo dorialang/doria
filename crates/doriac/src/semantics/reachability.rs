@@ -27,6 +27,7 @@
 //! class declaration outside its members belong to the class.
 
 use super::*;
+use crate::source::SpanIndex;
 
 /// What one recorded site reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,7 +47,7 @@ pub struct Reachability {
     callables: HashSet<Span>,
     classes: HashSet<String>,
     implementations: HashSet<String>,
-    dead_branches: Vec<Span>,
+    dead_branches: SpanIndex<()>,
     library: bool,
 }
 
@@ -78,10 +79,7 @@ impl Reachability {
     /// Whether code at `site` runs: it lies outside every branch whose
     /// condition is constant false for the target.
     pub fn is_live(&self, site: Span) -> bool {
-        !self
-            .dead_branches
-            .iter()
-            .any(|branch| branch.contains(site))
+        self.dead_branches.enclosing(site).is_none()
     }
 
     pub(super) fn compute(checker: &Checker<'_>) -> Self {
@@ -186,6 +184,8 @@ impl Reachability {
                 .map(|(site, declaration)| (site, ReachTarget::Callable(declaration))),
         );
 
+        let regions = SpanIndex::new(regions);
+
         // The witness callables of each class's checked conformances: every
         // callable declared within a requirement's implementation, so a
         // property implementation brings its hooks.
@@ -206,21 +206,25 @@ impl Reachability {
                 .iter()
                 .filter_map(|implementation| implementation.implementation)
             {
-                entry.extend(regions.iter().filter_map(|(region, owner)| {
-                    matches!(owner, Owner::Callable(_) if implementation.contains(*region))
-                        .then_some(*region)
-                }));
+                entry.extend(
+                    regions
+                        .within(implementation)
+                        .filter_map(|(region, owner)| {
+                            matches!(owner, Owner::Callable(_)).then_some(region)
+                        }),
+                );
             }
         }
 
-        let dead_branches = checker.dead_branches.clone();
+        let dead_branches =
+            SpanIndex::new(checker.dead_branches.iter().map(|branch| (*branch, ())));
         let mut by_owner = HashMap::<Owner<'_>, Vec<ReachTarget>>::default();
         for (site, target) in sites {
-            if dead_branches.iter().any(|branch| branch.contains(site)) {
+            if dead_branches.enclosing(site).is_some() {
                 continue;
             }
             by_owner
-                .entry(owner_of(&regions, site))
+                .entry(regions.enclosing(site).copied().unwrap_or(Owner::Root))
                 .or_default()
                 .push(target);
         }
@@ -318,13 +322,4 @@ enum Owner<'a> {
     Class(&'a str),
     /// A class's checked interface implementations and their witnesses.
     Implementations(&'a str),
-}
-
-/// The innermost region holding `site`.
-fn owner_of<'a>(regions: &[(Span, Owner<'a>)], site: Span) -> Owner<'a> {
-    regions
-        .iter()
-        .filter(|(region, _)| region.contains(site))
-        .min_by_key(|(region, _)| region.end - region.start)
-        .map_or(Owner::Root, |(_, owner)| *owner)
 }

@@ -623,7 +623,7 @@ fn empty_program() -> Program {
         qualified_names: Vec::new(),
         attributes: Vec::new(),
         call_candidates: Vec::new(),
-        items: Vec::new(),
+        items: crate::ast::Items::new(),
     }
 }
 
@@ -634,7 +634,7 @@ fn append_program(combined: &mut Program, program: &Program) {
     combined
         .attributes
         .extend(program.attributes.iter().cloned());
-    combined.items.extend(program.items.iter().cloned());
+    combined.items.share(&program.items);
 }
 
 fn validate_resolved_source_shape(

@@ -1714,12 +1714,7 @@ impl Walk<'_, '_> {
         let mut written = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate().skip(skip) {
             let index = position + offset;
-            let by_reference = function.parameter_modes.get(index)
-                == Some(&mir::FunctionParameterMode::Writable)
-                && function
-                    .params
-                    .get(index)
-                    .is_some_and(|local| function.is_writable_borrowed_place(*local));
+            let by_reference = super::body::takes_reference(function, index);
             if self.context.passes_fields(function.id, index) {
                 written.extend(self.field_arguments(arg, by_reference)?);
                 continue;

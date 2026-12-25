@@ -7,7 +7,7 @@ pub trait ForwardAnalysis {
 
     fn bottom(&self) -> Self::State;
     fn entry_state(&self) -> Self::State;
-    fn transfer(&self, node: &Node, input: &Self::State) -> Self::State;
+    fn transfer(&self, node: &Node<'_>, input: &Self::State) -> Self::State;
     fn join(&self, state: &mut Self::State, incoming: &Self::State) -> bool;
 }
 
@@ -18,7 +18,7 @@ pub struct DataflowResult<State> {
     pub traversal_order: Vec<NodeId>,
 }
 
-pub fn solve_forward<A>(graph: &ControlFlowGraph, analysis: &A) -> DataflowResult<A::State>
+pub fn solve_forward<A>(graph: &ControlFlowGraph<'_>, analysis: &A) -> DataflowResult<A::State>
 where
     A: ForwardAnalysis,
 {
@@ -70,7 +70,7 @@ mod tests {
             1
         }
 
-        fn transfer(&self, _node: &Node, input: &Self::State) -> Self::State {
+        fn transfer(&self, _node: &Node<'_>, input: &Self::State) -> Self::State {
             *input + 1
         }
 

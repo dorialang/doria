@@ -3,8 +3,11 @@ use crate::source::{QualifiedNameRef, Span};
 pub use crate::types::ForeignAbi;
 use crate::types::TypeRef;
 
+mod items;
 pub mod transform;
 pub mod visit;
+
+pub use items::Items;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -29,7 +32,7 @@ pub struct Program {
     /// gives it. Name resolution chooses each reading once; a tree whose
     /// readings differ from that choice is parsed again with it.
     pub call_candidates: Vec<CallCandidate>,
-    pub items: Vec<Item>,
+    pub items: Items,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
