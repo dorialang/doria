@@ -281,6 +281,48 @@ function main(): void { let $root = grow(3); echo $root->children->count; }
     }
 
     #[test]
+    fn a_callee_is_visited_before_its_caller_uses_the_result() {
+        let program = crate::lower_source_to_mir(
+            "callee-first.doria",
+            r#"
+class Box { function __construct(take List<int> $values) {} }
+function make(int $value): Box { return new Box([$value]); }
+function keep(take Box $box): Box { return $box; }
+function twice(int $value): Box { return keep(keep(make($value))); }
+function main(): void { let $box = keep(twice(3)); echo $box->values->count; }
+"#,
+        )
+        .unwrap();
+        let (mut proof, _) = solve(&program, false);
+        // An entry made from a result that was still unknown is abandoned
+        // once the result is known.
+        assert!(proof.live().into_iter().all(|live| live));
+        proof.check().unwrap();
+    }
+
+    #[test]
+    fn a_chain_of_calls_deeper_than_the_nesting_settles() {
+        let mut source = String::from("function call0(int $value): int { return $value; }\n");
+        let depth = 3 * NESTED_VISITS;
+        for index in 1..=depth {
+            source.push_str(&format!(
+                "function call{index}(int $value): int {{ return call{}($value); }}\n",
+                index - 1
+            ));
+        }
+        source.push_str(&format!(
+            "function main(): void {{ echo call{depth}(7); }}\n"
+        ));
+        let program = crate::lower_source_to_mir("deep-calls.doria", &source).unwrap();
+        let (mut proof, _) = solve(&program, false);
+        assert_eq!(proof.nested, 0);
+        assert!(proof.contexts.len() > depth);
+        assert!(proof.contexts.iter().all(|context| context.normal_return));
+        proof.check().unwrap();
+        assert!(!proof.changed);
+    }
+
+    #[test]
     fn final_checking_never_skips_a_clean_context() {
         let program =
             crate::lower_source_to_mir("clean-proof-context.doria", "function main(): void {}")
@@ -1999,7 +2041,13 @@ struct Proof<'a> {
     dependents: HashMap<usize, HashSet<usize>>,
     environment_readers: HashMap<(usize, mir::ClosureDescriptorId), HashSet<usize>>,
     record_readers: HashMap<usize, HashSet<usize>>,
+    // How many callees are being visited from inside their callers' visits.
+    nested: usize,
 }
+
+/// How deep callees are visited from inside their callers' visits. Each level
+/// uses the stack, so a longer chain of calls leaves the rest to later passes.
+const NESTED_VISITS: usize = 32;
 
 struct Canonical {
     frame: usize,
@@ -2421,6 +2469,7 @@ impl<'a> Proof<'a> {
             dependents: HashMap::default(),
             environment_readers: HashMap::default(),
             record_readers: HashMap::default(),
+            nested: 0,
         })
     }
 }
@@ -3721,6 +3770,14 @@ impl Proof<'_> {
             self.contexts.push(context);
             self.summaries.entry(key).or_default().push(summary);
             self.changed = true;
+            // A caller that goes on without its callee's exit binds its next
+            // calls to entries it soon abandons, and is visited again.
+            if self.nested < NESTED_VISITS {
+                self.nested += 1;
+                let visited = self.body(summary, false);
+                self.nested -= 1;
+                visited?;
+            }
             summary
         };
         let record = &mut self.records[id];
