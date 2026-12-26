@@ -129,8 +129,8 @@ impl<'a> InstanceChecker<'a> {
             selected.type_params,
         );
         let previous_borrow = match context.return_borrows.get(&declaration).copied() {
-            Some(borrow) => tables.return_borrows.insert(declaration, borrow),
-            None => tables.return_borrows.remove(&declaration),
+            Some(borrow) => Arc::make_mut(&mut tables.return_borrows).insert(declaration, borrow),
+            None => Arc::make_mut(&mut tables.return_borrows).remove(&declaration),
         };
         let previous_signature = selected.replace_signature(&mut tables, signature);
         let origins = self.origins(declaration);
@@ -151,7 +151,11 @@ impl<'a> InstanceChecker<'a> {
                 .as_block()
                 .expect("selected a callable with a body");
             let calls = checker.retained_callees(body);
-            checker.retained.call_graph.insert(declaration, calls)
+            checker
+                .retained
+                .facts_mut()
+                .call_graph
+                .insert(declaration, calls)
         };
         let dependent = self.with_selected_callees(
             dependent.as_deref().cloned().unwrap_or_default(),
@@ -163,10 +167,15 @@ impl<'a> InstanceChecker<'a> {
         let previous_recursion = checker.retained.recursive_calls.clone();
         checker
             .retained
+            .facts_mut()
             .recursive_calls
             .retain(|(caller, _)| !dependent.contains(caller));
         for (caller, callee) in recursive_edges(&checker.retained.call_graph, &dependent) {
-            checker.retained.recursive_calls.insert((caller, callee));
+            checker
+                .retained
+                .facts_mut()
+                .recursive_calls
+                .insert((caller, callee));
         }
 
         let mut order = dependent.iter().copied().collect::<Vec<_>>();
@@ -234,12 +243,20 @@ impl<'a> InstanceChecker<'a> {
         let mut tables = checker.into_tables();
         tables.retained.expression_values.clear();
         tables.retained.failed_storage_calls.clear();
-        tables.retained.recursive_calls = previous_recursion;
-        restore(&mut tables.retained.call_graph, declaration, previous_calls);
+        tables.retained.facts_mut().recursive_calls = previous_recursion;
+        restore(
+            &mut tables.retained.facts_mut().call_graph,
+            declaration,
+            previous_calls,
+        );
         for (span, summary) in summaries {
             tables.retained.callables.set(span, summary);
         }
-        restore(&mut tables.return_borrows, declaration, previous_borrow);
+        restore(
+            Arc::make_mut(&mut tables.return_borrows),
+            declaration,
+            previous_borrow,
+        );
         if let Some(previous) = previous_signature {
             selected.replace_signature(&mut tables, previous);
         }
@@ -311,19 +328,20 @@ impl Callable<'_> {
         let declaration = self.function.span;
         let known = |existing: &Signature| existing.declaration == Some(declaration);
         let Some(owner) = self.owner else {
-            return tables
-                .signatures
+            return Arc::make_mut(&mut tables.signatures)
                 .get_mut(&self.function.name)
                 .filter(|existing| known(existing))
                 .map(|existing| std::mem::replace(existing, signature));
         };
         if self.function.name == "__construct" {
-            if let Some(existing) = tables.constructors.get_mut(owner).filter(|e| known(e)) {
+            if let Some(existing) = Arc::make_mut(&mut tables.constructors)
+                .get_mut(owner)
+                .filter(|e| known(e))
+            {
                 *existing = signature.clone();
             }
         }
-        tables
-            .methods
+        Arc::make_mut(&mut tables.methods)
             .get_mut(&(owner.to_owned(), self.function.name.clone()))
             .filter(|existing| known(existing))
             .map(|existing| std::mem::replace(existing, signature))

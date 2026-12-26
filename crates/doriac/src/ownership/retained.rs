@@ -172,12 +172,31 @@ pub(super) struct Findings {
     closures: HashMap<ClosureId, ClosureOwnershipInfo>,
 }
 
+/// One step of settling the summaries: a body, by its index, or the join of a
+/// requirement's implementations.
+#[derive(Clone, Copy)]
+enum Work {
+    Body(usize),
+    Dispatch,
+}
+
+/// Everything the check of one group of callables found.
 #[derive(Default)]
-pub(super) struct Analysis {
-    pub callables: super::summaries::Summaries,
-    pub current: Option<FunctionContext>,
-    pub expression_values: HashMap<Span, RetainedValueState>,
-    pub yielded_values: Vec<Option<RetainedValueState>>,
+struct Settled {
+    findings: HashMap<(Span, Option<String>), Findings>,
+    callables: HashMap<Span, RetainedCallableInfo>,
+    live_bindings: HashMap<Span, HashMap<Span, HashSet<BindingId>>>,
+    binding_ownership: HashMap<BindingId, BindingOwnership>,
+    writable_borrow_sources: HashSet<Span>,
+    cleanup: cleanup::Analysis,
+    /// The summaries each visit read.
+    reads: Vec<(usize, HashSet<Span>)>,
+}
+
+/// What is known about the program before any body is checked. Checking a body
+/// never changes it, so the checkers of different bodies share it.
+#[derive(Clone, Default)]
+pub(super) struct ProgramFacts {
     source_types: SourceTypes,
     requirements: HashMap<Span, Signature>,
     pub(super) implementations: HashMap<Span, Vec<Span>>,
@@ -194,14 +213,48 @@ pub(super) struct Analysis {
     pub(super) body_declarations: HashSet<Span>,
     /// What a caller knows its receiver to have, for each dispatched method.
     receiver_properties: HashMap<Span, HashSet<PropertyId>>,
-    live_bindings: HashMap<Span, HashMap<Span, HashSet<BindingId>>>,
     ancestors: HashMap<String, Vec<String>>,
     pub(super) pending_boundaries: HashSet<Span>,
     pub(super) properties: HashMap<(String, String), (crate::class_layout::PropertyId, bool)>,
     pub(super) pending_expressions: HashMap<Span, Expr>,
+}
+
+#[derive(Default)]
+pub(super) struct Analysis {
+    facts: std::sync::Arc<ProgramFacts>,
+    pub callables: super::summaries::Summaries,
+    pub current: Option<FunctionContext>,
+    pub expression_values: HashMap<Span, RetainedValueState>,
+    pub yielded_values: Vec<Option<RetainedValueState>>,
+    live_bindings: super::summaries::Layered<HashMap<Span, HashSet<BindingId>>>,
     pub(super) failed_storage_calls: HashMap<Span, Scopes>,
     /// What the last visit to each body found.
     pub(super) findings: HashMap<(Span, Option<String>), Findings>,
+}
+
+impl std::ops::Deref for Analysis {
+    type Target = ProgramFacts;
+
+    fn deref(&self) -> &ProgramFacts {
+        &self.facts
+    }
+}
+
+impl Analysis {
+    /// The program's facts, to complete before a body is checked.
+    pub(super) fn facts_mut(&mut self) -> &mut ProgramFacts {
+        std::sync::Arc::make_mut(&mut self.facts)
+    }
+
+    /// An analysis that starts from everything settled here.
+    pub(super) fn share(&self) -> Self {
+        Self {
+            facts: self.facts.clone(),
+            callables: self.callables.share(),
+            live_bindings: self.live_bindings.share(),
+            ..Self::default()
+        }
+    }
 }
 
 /// The groups of nodes that reach each other, callees before callers. The
@@ -342,7 +395,7 @@ impl Analysis {
     ) {
         self.callables.extend(summaries.clone());
         // Opaque contract summaries do not establish that a body was analyzed.
-        self.analyzed_callables.extend(
+        self.facts_mut().analyzed_callables.extend(
             composition
                 .callable_templates
                 .keys()
@@ -391,7 +444,7 @@ impl Analysis {
                 .entry(class.as_str())
                 .or_insert(crate::class_layout::ClassId(next));
             let index = indices.entry(class.as_str()).or_insert(0);
-            self.properties.insert(
+            self.facts_mut().properties.insert(
                 (class.clone(), property.clone()),
                 (
                     crate::class_layout::PropertyId {
@@ -411,7 +464,8 @@ impl Analysis {
         move_enums: &super::MoveEnums,
         source_types: &SourceTypes,
     ) -> Self {
-        let mut analysis = Self {
+        let mut callables = super::summaries::Summaries::default();
+        let mut facts = ProgramFacts {
             source_types: source_types.clone(),
             ancestors: classes
                 .iter()
@@ -437,7 +491,7 @@ impl Analysis {
                     })
                 })
                 .collect(),
-            ..Self::default()
+            ..ProgramFacts::default()
         };
         for interface in contracts
             .interface_specializations
@@ -453,7 +507,7 @@ impl Analysis {
                         )
                         && matches!(requirement.name.as_str(), "prepareRead" | "prepareWrite")
                     {
-                        analysis.pending_boundaries.insert(origin.declaration);
+                        facts.pending_boundaries.insert(origin.declaration);
                     }
                     let signature = Signature {
                         declaration: Some(origin.declaration),
@@ -502,7 +556,7 @@ impl Analysis {
                         }),
                         ..Signature::default()
                     };
-                    analysis
+                    facts
                         .requirements
                         .entry(origin.declaration)
                         .or_insert(signature);
@@ -511,9 +565,7 @@ impl Analysis {
                             &requirement.signature.return_type,
                         )
                     {
-                        analysis
-                            .argument_typed_requirements
-                            .insert(origin.declaration);
+                        facts.argument_typed_requirements.insert(origin.declaration);
                     }
                     if requirement.name == "iterator"
                         && requirement.origins.iter().any(|origin| {
@@ -521,7 +573,7 @@ impl Analysis {
                                 && origin.interface.name == "Iterable"
                         })
                     {
-                        analysis.callables.set(
+                        callables.set(
                             origin.declaration,
                             Some(RetainedCallableInfo {
                                 returns: vec![RetainedSource {
@@ -547,20 +599,22 @@ impl Analysis {
                     continue;
                 };
                 for origin in &implementation.requirement_origins {
-                    if analysis.pending_boundaries.contains(&origin.declaration) {
-                        analysis.pending_boundaries.insert(declaration);
+                    if facts.pending_boundaries.contains(&origin.declaration) {
+                        facts.pending_boundaries.insert(declaration);
                     }
-                    let implementations = analysis
-                        .implementations
-                        .entry(origin.declaration)
-                        .or_default();
+                    let implementations =
+                        facts.implementations.entry(origin.declaration).or_default();
                     if !implementations.contains(&declaration) {
                         implementations.push(declaration);
                     }
                 }
             }
         }
-        analysis
+        Self {
+            facts: std::sync::Arc::new(facts),
+            callables,
+            ..Self::default()
+        }
     }
 
     pub fn enter_function(
@@ -654,7 +708,7 @@ impl Analysis {
 
 impl Checker<'_> {
     pub(super) fn prepare_retained_liveness(&mut self, body: &ast::Block, declaration: Span) {
-        if self.retained.live_bindings.contains_key(&declaration) {
+        if self.retained.live_bindings.get(&declaration).is_some() {
             return;
         }
         let graph = crate::control_flow::build_function_cfg_with_checked_effects(
@@ -825,7 +879,10 @@ impl Checker<'_> {
         for (function, _) in &callables {
             self.seed_pending_file_selection(function);
             if matches!(function.body, ast::FunctionBody::Requirement { .. }) {
-                self.retained.trait_requirements.insert(function.span);
+                self.retained
+                    .facts_mut()
+                    .trait_requirements
+                    .insert(function.span);
             }
             if let ast::FunctionBody::Intrinsic { implementation, .. } = function.body {
                 append_sources(
@@ -851,7 +908,10 @@ impl Checker<'_> {
         for (function, _) in &callables {
             if function.body.as_block().is_some() {
                 self.retained.callables.remove(&function.span);
-                self.retained.analyzed_callables.insert(function.span);
+                self.retained
+                    .facts_mut()
+                    .analyzed_callables
+                    .insert(function.span);
             }
         }
         for item in &program.items {
@@ -863,20 +923,14 @@ impl Checker<'_> {
                 if !method.is_override {
                     continue;
                 }
-                for ancestor in self
-                    .retained
-                    .ancestors
-                    .get(&class.name)
-                    .into_iter()
-                    .flatten()
-                {
+                let facts = self.retained.facts_mut();
+                for ancestor in facts.ancestors.get(&class.name).into_iter().flatten() {
                     if let Some(base) = self
                         .methods
                         .get(&(ancestor.clone(), method.name.clone()))
                         .and_then(|signature| signature.declaration)
                     {
-                        let implementations =
-                            self.retained.implementations.entry(base).or_default();
+                        let implementations = facts.implementations.entry(base).or_default();
                         if !implementations.contains(&method.span) {
                             implementations.push(method.span);
                         }
@@ -887,12 +941,17 @@ impl Checker<'_> {
         for closure in self.closures.values() {
             let span = closure.closure_id.span();
             self.retained.callables.remove(&span);
-            self.retained.analyzed_callables.insert(span);
+            self.retained.facts_mut().analyzed_callables.insert(span);
         }
         // Known callback dispatch uses the same joined body summaries as
         // virtual method dispatch, including definite removals and returned storage.
         for (&site, targets) in self.callback_capture_targets {
-            let implementations = self.retained.implementations.entry(site).or_default();
+            let implementations = self
+                .retained
+                .facts_mut()
+                .implementations
+                .entry(site)
+                .or_default();
             for target in targets {
                 if !implementations.contains(&target.declaration) {
                     implementations.push(target.declaration);
@@ -900,13 +959,14 @@ impl Checker<'_> {
             }
         }
         let body_declarations = self.retained.analyzed_callables.clone();
-        for (requirement, implementations) in &self.retained.implementations {
+        let facts = self.retained.facts_mut();
+        for (requirement, implementations) in &facts.implementations {
             if !implementations.is_empty()
                 && implementations
                     .iter()
-                    .all(|implementation| self.retained.analyzed_callables.contains(implementation))
+                    .all(|implementation| facts.analyzed_callables.contains(implementation))
             {
-                self.retained.analyzed_callables.insert(*requirement);
+                facts.analyzed_callables.insert(*requirement);
             }
         }
         // A requirement's implementations can include classes a receiver is
@@ -931,9 +991,9 @@ impl Checker<'_> {
                 });
             }
         }
-        self.retained.receiver_properties = known;
+        self.retained.facts_mut().receiver_properties = known;
         self.index_recursive_retained_calls(program);
-        self.retained.body_declarations = body_declarations;
+        self.retained.facts_mut().body_declarations = body_declarations;
         let requirements = self
             .retained
             .implementations
@@ -948,16 +1008,14 @@ impl Checker<'_> {
     /// summary are visited again, so a program without recursion settles after
     /// one visit to each body. Cyclic projected calls widen to their input
     /// subtree; finite paths stay exact.
+    /// Settles the summaries of `callables` and `requirements`, callees first.
+    /// Groups of declarations that call each other settle together, and groups
+    /// that need nothing from each other settle at the same time.
     pub(super) fn converge_retained_callables(
         &mut self,
         callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
         requirements: &[Span],
     ) {
-        #[derive(Clone, Copy)]
-        enum Work {
-            Body(usize),
-            Dispatch(Span),
-        }
         let mut work = callables
             .iter()
             .enumerate()
@@ -966,7 +1024,7 @@ impl Checker<'_> {
             .chain(
                 requirements
                     .iter()
-                    .map(|requirement| (*requirement, Work::Dispatch(*requirement))),
+                    .map(|requirement| (*requirement, Work::Dispatch)),
             )
             .collect::<Vec<_>>();
         let visited = work.iter().map(|(span, _)| *span).collect::<HashSet<_>>();
@@ -977,26 +1035,99 @@ impl Checker<'_> {
                 let callees = callees.filter(|callee| visited.contains(callee));
                 (*caller, callees.copied().collect())
             })
-            .collect::<HashMap<_, _>>();
-        let mut callee_first = HashMap::default();
-        for (position, component) in strongly_connected(&calls).into_iter().enumerate() {
+            .collect::<HashMap<Span, HashSet<Span>>>();
+        // A group's level is above the level of every group it calls.
+        let mut groups = HashMap::default();
+        for (group, component) in strongly_connected(&calls).into_iter().enumerate() {
+            let level = component
+                .iter()
+                .flat_map(|caller| &calls[caller])
+                .filter_map(|callee| groups.get(callee))
+                .map(|(level, _): &(usize, usize)| level + 1)
+                .max()
+                .unwrap_or(0);
             for declaration in component {
-                callee_first.insert(declaration, position);
+                groups.insert(declaration, (level, group));
             }
         }
         work.sort_by_key(|(declaration, work)| {
             (
-                callee_first.get(declaration).copied(),
+                groups.get(declaration).copied(),
                 *declaration,
-                matches!(work, Work::Dispatch(_)),
+                matches!(work, Work::Dispatch),
             )
         });
+        let group_of = |position: usize| groups.get(&work[position].0).copied();
         let mut readers = HashMap::<Span, HashSet<usize>>::default();
         let mut pending = (0..work.len()).collect::<std::collections::BTreeSet<_>>();
+        while let Some(first) = pending.first().copied() {
+            let level = group_of(first).map(|(level, _)| level);
+            let mut ready = Vec::<Vec<usize>>::new();
+            while let Some(position) = pending.first().copied() {
+                let group = group_of(position);
+                if group.map(|(level, _)| level) != level {
+                    break;
+                }
+                pending.pop_first();
+                match ready.last_mut() {
+                    Some(positions) if group_of(positions[0]) == group => positions.push(position),
+                    _ => ready.push(vec![position]),
+                }
+            }
+            let settled = self.settle_groups(&ready, &work, callables);
+            // A group that read what another one changed at the same time saw
+            // the earlier value, so it is checked again.
+            let mut changes = Vec::new();
+            for (positions, mut group) in ready.into_iter().zip(settled) {
+                for (position, reads) in std::mem::take(&mut group.reads) {
+                    for declaration in reads {
+                        readers.entry(declaration).or_default().insert(position);
+                    }
+                }
+                changes.push((positions, self.join(group)));
+            }
+            for (settled, changes) in changes {
+                for declaration in changes {
+                    let readers = readers.get(&declaration).into_iter().flatten();
+                    pending.extend(readers.filter(|reader| !settled.contains(reader)));
+                }
+            }
+        }
+    }
+
+    /// Settles each group from what is settled here, in the order given.
+    fn settle_groups(
+        &mut self,
+        groups: &[Vec<usize>],
+        work: &[(Span, Work)],
+        callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
+    ) -> Vec<Settled> {
+        self.retained.callables.settle();
+        self.retained.live_bindings.settled();
+        let bodies = groups.iter().map(Vec::len).sum::<usize>();
+        let workers = crate::parallel::body_workers(bodies).min(groups.len());
+        let checkers = (0..workers).map(|_| self.share()).collect();
+        crate::parallel::map_with(checkers, groups.len(), |checker, group| {
+            checker.settle_group(&groups[group], work, callables)
+        })
+    }
+
+    fn settle_group(
+        &mut self,
+        positions: &[usize],
+        work: &[(Span, Work)],
+        callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
+    ) -> Settled {
+        let mut settled = Settled::default();
+        let mut readers = HashMap::<Span, HashSet<usize>>::default();
+        let mut pending = positions
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
         while let Some(position) = pending.pop_first() {
             self.retained.callables.begin();
-            match work[position].1 {
-                Work::Body(index) => {
+            match work[position] {
+                (_, Work::Body(index)) => {
                     let (function, receiver) = &callables[index];
                     self.check_function(function, *receiver);
                     // A body's last visit read only settled summaries, so it
@@ -1006,7 +1137,7 @@ impl Checker<'_> {
                         constraints: std::mem::take(&mut self.writeback.constraints),
                         closures: std::mem::take(&mut self.closure_ownership),
                     };
-                    self.retained
+                    settled
                         .findings
                         .insert((function.span, receiver.map(str::to_owned)), findings);
                     self.analyzed_closures.clear();
@@ -1015,15 +1146,38 @@ impl Checker<'_> {
                     self.retained.expression_values.clear();
                     self.retained.failed_storage_calls.clear();
                 }
-                Work::Dispatch(requirement) => self.join_dispatch(requirement),
+                (requirement, Work::Dispatch) => self.join_dispatch(requirement),
             }
-            for declaration in self.retained.callables.take_reads() {
-                readers.entry(declaration).or_default().insert(position);
+            let reads = self.retained.callables.take_reads();
+            for declaration in &reads {
+                readers.entry(*declaration).or_default().insert(position);
             }
+            settled.reads.push((position, reads));
             for declaration in self.retained.callables.take_changes() {
                 pending.extend(readers.get(&declaration).into_iter().flatten());
             }
         }
+        settled.callables = self.retained.callables.take_found();
+        settled.live_bindings = self.retained.live_bindings.take_found();
+        settled.binding_ownership = std::mem::take(&mut self.binding_ownership);
+        settled.writable_borrow_sources = std::mem::take(&mut self.writable_borrow_sources);
+        settled.cleanup = std::mem::take(&mut self.cleanup_analysis);
+        self.conditional_borrow_sources.clear();
+        settled
+    }
+
+    /// Settles what a group found, and returns the summaries that changed.
+    fn join(&mut self, group: Settled) -> Vec<Span> {
+        self.retained.findings.extend(group.findings);
+        self.retained
+            .live_bindings
+            .settled()
+            .extend(group.live_bindings);
+        self.binding_ownership.extend(group.binding_ownership);
+        self.writable_borrow_sources
+            .extend(group.writable_borrow_sources);
+        self.cleanup_analysis.join(group.cleanup);
+        self.retained.callables.join(group.callables)
     }
 
     /// Publishes a body's settled findings, in the caller's order.
@@ -1157,12 +1311,15 @@ impl Checker<'_> {
             for caller in &component {
                 for callee in graph.get(caller).into_iter().flatten() {
                     if component.contains(callee) {
-                        self.retained.recursive_calls.insert((*caller, *callee));
+                        self.retained
+                            .facts_mut()
+                            .recursive_calls
+                            .insert((*caller, *callee));
                     }
                 }
             }
         }
-        self.retained.call_graph = graph;
+        self.retained.facts_mut().call_graph = graph;
     }
 
     /// The declarations `body` calls.

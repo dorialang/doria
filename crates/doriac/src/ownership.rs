@@ -15,6 +15,8 @@ use crate::symbols::{
     BindingId, BindingKind, BindingOwnership, BindingResolution, BorrowSource, ClosureId,
     ReturnBorrow,
 };
+use std::sync::Arc;
+
 use crate::types::{
     CollectionFamily, FunctionInvocationMode, ResolvedType, RetainedLifetime, ReturnBorrowKind,
 };
@@ -2120,19 +2122,21 @@ fn check_selected_program(
 
 /// The declarations a body analysis looks up. They describe the program, so
 /// one set serves every body.
+/// The declarations every body is checked against. Checkers of different bodies
+/// share them.
 struct Tables {
-    classes: HashSet<String>,
-    receiver_type_params: HashMap<String, Vec<ast::TypeParamDecl>>,
-    signatures: HashMap<String, Signature>,
-    constructors: HashMap<String, Signature>,
-    methods: HashMap<(String, String), Signature>,
-    enum_cases: HashMap<(String, String), Signature>,
-    properties: HashMap<(String, String), PropertyInfo>,
-    static_properties: HashMap<(String, String), bool>,
-    inferred_move_returns: HashSet<Span>,
-    return_borrows: HashMap<Span, Option<ReturnBorrow>>,
-    move_enum_names: MoveEnums,
-    move_nominal_names: HashSet<String>,
+    classes: Arc<HashSet<String>>,
+    receiver_type_params: Arc<HashMap<String, Vec<ast::TypeParamDecl>>>,
+    signatures: Arc<HashMap<String, Signature>>,
+    constructors: Arc<HashMap<String, Signature>>,
+    methods: Arc<HashMap<(String, String), Signature>>,
+    enum_cases: Arc<HashMap<(String, String), Signature>>,
+    properties: Arc<HashMap<(String, String), PropertyInfo>>,
+    static_properties: Arc<HashMap<(String, String), bool>>,
+    inferred_move_returns: Arc<HashSet<Span>>,
+    return_borrows: Arc<HashMap<Span, Option<ReturnBorrow>>>,
+    move_enum_names: Arc<MoveEnums>,
+    move_nominal_names: Arc<HashSet<String>>,
     retained: retained::Analysis,
     writeback: writeback::Analysis,
 }
@@ -2388,18 +2392,18 @@ fn build_tables(program: &ast::Program, context: &OwnershipAnalysisContext<'_>) 
     retained_analysis.add_template_fields(&properties);
 
     Tables {
-        classes,
-        receiver_type_params,
-        signatures,
-        constructors,
-        methods,
-        enum_cases,
-        properties,
-        static_properties,
-        inferred_move_returns: inferred_move_returns.clone(),
-        return_borrows: return_borrows.clone(),
-        move_enum_names: move_enum_names.clone(),
-        move_nominal_names,
+        classes: Arc::new(classes),
+        receiver_type_params: Arc::new(receiver_type_params),
+        signatures: Arc::new(signatures),
+        constructors: Arc::new(constructors),
+        methods: Arc::new(methods),
+        enum_cases: Arc::new(enum_cases),
+        properties: Arc::new(properties),
+        static_properties: Arc::new(static_properties),
+        inferred_move_returns: Arc::new(inferred_move_returns.clone()),
+        return_borrows: Arc::new(return_borrows.clone()),
+        move_enum_names: Arc::new(move_enum_names.clone()),
+        move_nominal_names: Arc::new(move_nominal_names),
         retained: retained_analysis,
         writeback: writeback::Analysis::new(program, class_semantics, composition),
     }
@@ -3654,17 +3658,18 @@ impl Flow {
 }
 
 struct Checker<'a> {
+    context: OwnershipAnalysisContext<'a>,
     composition: &'a crate::trait_composition::CompositionPlan,
-    classes: HashSet<String>,
-    receiver_type_params: HashMap<String, Vec<ast::TypeParamDecl>>,
-    signatures: HashMap<String, Signature>,
-    constructors: HashMap<String, Signature>,
-    methods: HashMap<(String, String), Signature>,
-    enum_cases: HashMap<(String, String), Signature>,
-    properties: HashMap<(String, String), PropertyInfo>,
-    static_properties: HashMap<(String, String), bool>,
-    inferred_move_returns: HashSet<Span>,
-    return_borrows: HashMap<Span, Option<ReturnBorrow>>,
+    classes: Arc<HashSet<String>>,
+    receiver_type_params: Arc<HashMap<String, Vec<ast::TypeParamDecl>>>,
+    signatures: Arc<HashMap<String, Signature>>,
+    constructors: Arc<HashMap<String, Signature>>,
+    methods: Arc<HashMap<(String, String), Signature>>,
+    enum_cases: Arc<HashMap<(String, String), Signature>>,
+    properties: Arc<HashMap<(String, String), PropertyInfo>>,
+    static_properties: Arc<HashMap<(String, String), bool>>,
+    inferred_move_returns: Arc<HashSet<Span>>,
+    return_borrows: Arc<HashMap<Span, Option<ReturnBorrow>>>,
     specialized_return_borrows: &'a crate::semantics::SpecializedReturnBorrows,
     resolved_types: &'a HashMap<Span, crate::types::ResolvedType>,
     interface_conversion_types: &'a HashMap<Span, crate::types::ResolvedType>,
@@ -3673,8 +3678,8 @@ struct Checker<'a> {
     catch_error_types: &'a crate::checked_effects::CatchTypeMap,
     catch_coverage: &'a crate::checked_effects::CatchCoverageMap,
     exception_scopes: Vec<ExceptionScope>,
-    move_enum_names: MoveEnums,
-    move_nominal_names: HashSet<String>,
+    move_enum_names: Arc<MoveEnums>,
+    move_nominal_names: Arc<HashSet<String>>,
     receiver_class: Option<String>,
     receiver_writable: bool,
     current_type_params: Vec<ast::TypeParamDecl>,
@@ -3723,6 +3728,7 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn new(context: &OwnershipAnalysisContext<'a>, tables: Tables) -> Self {
         Self {
+            context: *context,
             classes: tables.classes,
             receiver_type_params: tables.receiver_type_params,
             signatures: tables.signatures,
@@ -3784,6 +3790,27 @@ impl<'a> Checker<'a> {
             cleanup_analysis: cleanup::Analysis::default(),
             cleanup_yield_regions: Vec::new(),
         }
+    }
+
+    /// A checker of the same program that starts from everything settled here.
+    fn share(&self) -> Self {
+        let tables = Tables {
+            classes: self.classes.clone(),
+            receiver_type_params: self.receiver_type_params.clone(),
+            signatures: self.signatures.clone(),
+            constructors: self.constructors.clone(),
+            methods: self.methods.clone(),
+            enum_cases: self.enum_cases.clone(),
+            properties: self.properties.clone(),
+            static_properties: self.static_properties.clone(),
+            inferred_move_returns: self.inferred_move_returns.clone(),
+            return_borrows: self.return_borrows.clone(),
+            move_enum_names: self.move_enum_names.clone(),
+            move_nominal_names: self.move_nominal_names.clone(),
+            retained: self.retained.share(),
+            writeback: self.writeback.share(),
+        };
+        Self::new(&self.context, tables)
     }
 
     fn into_tables(self) -> Tables {

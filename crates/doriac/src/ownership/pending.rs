@@ -80,6 +80,7 @@ impl Checker<'_> {
         let mut visit = |expr: &Expr| {
             if wanted.contains(&expr.span()) {
                 self.retained
+                    .facts_mut()
                     .pending_expressions
                     .insert(expr.span(), expr.clone());
             }

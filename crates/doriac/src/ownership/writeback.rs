@@ -59,11 +59,21 @@ pub(crate) struct Constraint {
 
 pub(super) struct Analysis {
     pub constraints: Vec<Constraint>,
-    parameters: HashMap<Span, Vec<String>>,
-    properties: HashMap<(crate::types::ClassType<ResolvedType>, String), ResolvedType>,
+    parameters: std::sync::Arc<HashMap<Span, Vec<String>>>,
+    properties:
+        std::sync::Arc<HashMap<(crate::types::ClassType<ResolvedType>, String), ResolvedType>>,
 }
 
 impl Analysis {
+    /// The same program's tables, with no constraint found yet.
+    pub(super) fn share(&self) -> Self {
+        Self {
+            constraints: Vec::new(),
+            parameters: self.parameters.clone(),
+            properties: self.properties.clone(),
+        }
+    }
+
     pub fn new(
         program: &ast::Program,
         classes: &[crate::semantics::ClassSemanticInfo],
@@ -107,24 +117,26 @@ impl Analysis {
         }
         Self {
             constraints: Vec::new(),
-            parameters,
-            properties: classes
-                .iter()
-                .flat_map(|class| {
-                    class.properties.iter().map(|property| {
-                        (
+            parameters: std::sync::Arc::new(parameters),
+            properties: std::sync::Arc::new(
+                classes
+                    .iter()
+                    .flat_map(|class| {
+                        class.properties.iter().map(|property| {
                             (
-                                crate::types::ClassType::new(
-                                    class.declaration_name.clone(),
-                                    class.arguments.clone(),
+                                (
+                                    crate::types::ClassType::new(
+                                        class.declaration_name.clone(),
+                                        class.arguments.clone(),
+                                    ),
+                                    property.name.clone(),
                                 ),
-                                property.name.clone(),
-                            ),
-                            property.ty.clone(),
-                        )
+                                property.ty.clone(),
+                            )
+                        })
                     })
-                })
-                .collect(),
+                    .collect(),
+            ),
         }
     }
 }

@@ -118,6 +118,38 @@ impl Analysis {
         id
     }
 
+    /// Adds what another analysis found. A value both know keeps one identity
+    /// and holds the contents of both.
+    pub(super) fn join(&mut self, other: Self) {
+        let mut found = other.values.into_iter().collect::<Vec<_>>();
+        found.sort_unstable_by_key(|(id, _)| id.0);
+        let ids = found
+            .iter()
+            .map(|(id, value)| {
+                let joined = self.acquire(
+                    value.owner,
+                    value.source,
+                    value.ty.clone(),
+                    HashSet::default(),
+                );
+                (*id, joined)
+            })
+            .collect::<HashMap<_, _>>();
+        for (id, value) in found {
+            self.values
+                .get_mut(&ids[&id])
+                .expect("registered cleanup value")
+                .contents
+                .extend(value.contents.iter().map(|content| ids[content]));
+        }
+        for release in other.releases {
+            let values = release.values.iter().map(|value| ids[value]).collect();
+            self.release(release.owner, release.site, values, release.cause);
+        }
+        self.value_flows.extend(other.value_flows);
+        self.source_flows.extend(other.source_flows);
+    }
+
     pub fn release(&mut self, owner: Span, site: Span, values: HashSet<ValueId>, cause: Cause) {
         if values.is_empty() {
             return;

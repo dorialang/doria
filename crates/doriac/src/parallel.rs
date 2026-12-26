@@ -61,10 +61,19 @@ pub(crate) fn spawn<'scope, T: Send + 'scope>(
 }
 
 pub(crate) fn worker_count(tasks: usize) -> usize {
+    // Asking the system reads files, which costs more than a small task.
+    if tasks <= 1 {
+        return 1;
+    }
     std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(tasks)
-        .max(1)
+}
+
+/// How many workers to check `bodies` functions with. A body or two takes less
+/// time than starting a thread.
+pub(crate) fn body_workers(bodies: usize) -> usize {
+    worker_count(bodies / 16)
 }
 
 /// Runs `check` on every item. Of several failures it reports the first
@@ -123,19 +132,34 @@ pub(crate) fn check_all<T: Sync, E: Send>(
 /// The result of `work` for each index below `count`, in order.
 #[cfg(feature = "llvm-backend")]
 pub(crate) fn map_each<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    map_with(vec![(); worker_count(count)], count, |(), index| {
+        work(index)
+    })
+}
+
+/// The result of `work` for each index below `count`, in order. Every state
+/// serves one worker, which takes one index after another.
+pub(crate) fn map_with<S: Send, T: Send>(
+    mut states: Vec<S>,
+    count: usize,
+    work: impl Fn(&mut S, usize) -> T + Sync,
+) -> Vec<T> {
     let next = AtomicUsize::new(0);
-    let run = || {
+    let run = |mut state: S| {
         std::iter::from_fn(|| {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            (index < count).then(|| (index, work(index)))
+            (index < count).then(|| (index, work(&mut state, index)))
         })
         .collect::<Vec<_>>()
     };
+    let own = states.pop().expect("the caller is a worker");
+    let run = &run;
     let mut results = std::thread::scope(|scope| {
-        let others = (1..worker_count(count))
-            .map_while(|_| start(scope, run))
+        let others = states
+            .into_iter()
+            .map_while(|state| start(scope, move || run(state)))
             .collect::<Vec<_>>();
-        let mut results = run();
+        let mut results = run(own);
         for worker in others {
             match worker.join() {
                 Ok(done) => results.extend(done),
@@ -194,6 +218,59 @@ mod tests {
             bytes
         };
         assert!(without_threads(compile) == compile());
+    }
+
+    /// Enough functions for every worker: chains of calls, two that call each
+    /// other, and values that narrow, move and are cleaned up on the way.
+    fn many_functions() -> String {
+        let mut source = String::from("class Note { function __construct(string $text) {} }\n");
+        for index in 0..200 {
+            let next = (index + 7) % 211;
+            let call = match index {
+                _ if index % 10 == 3 => format!("odd{index}($depth - 1)"),
+                _ if next < 200 && next > index => format!("make{next}($depth - 1)"),
+                _ => "null".to_string(),
+            };
+            source.push_str(&format!(
+                "function make{index}(int $depth): ?Note {{\n\
+                 if ($depth <= 0) {{ return new Note(\"n{index}\"); }}\n\
+                 ?Note $made = {call};\n\
+                 if ($made == null) {{ return new Note(\"m{index}\"); }}\n\
+                 return $made;\n}}\n"
+            ));
+            if index % 10 == 3 {
+                source.push_str(&format!(
+                    "function odd{index}(int $depth): ?Note {{\n\
+                     return $depth <= 0 ? null : make{index}($depth - 1);\n}}\n"
+                ));
+            }
+        }
+        source.push_str(
+            "function main(): void {\n\
+             let $note = make0(9);\n\
+             if ($note != null) { echo $note->text; }\n}\n",
+        );
+        source
+    }
+
+    #[test]
+    fn functions_check_the_same_on_any_number_of_workers() {
+        let lower = |source: &str| crate::lower_source("many-functions.doria", source);
+        let accepted = many_functions();
+        let emitted = |program: &crate::hir::Program| {
+            let output = crate::backend::emit(program, crate::backend::BackendTarget::Native);
+            let crate::backend::BackendOutput::Executable { bytes, .. } = output.unwrap() else {
+                panic!("the native target makes an executable");
+            };
+            bytes
+        };
+        let alone = without_threads(|| lower(&accepted)).unwrap();
+        assert!(emitted(&alone) == emitted(&lower(&accepted).unwrap()));
+
+        let refused = accepted.replace("return $made;", "let $kept = $made; return $made;");
+        let alone = without_threads(|| lower(&refused)).unwrap_err();
+        assert_eq!(alone.len(), 200);
+        assert_eq!(alone, lower(&refused).unwrap_err());
     }
 
     #[test]

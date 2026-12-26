@@ -1,6 +1,7 @@
 use crate::collections::HashMap;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{
     Argument, Block, ClosureBody, ElseBranch, Expr, ForIncrement, ForInitializer, FunctionDecl,
@@ -79,8 +80,8 @@ struct Resolution {
     declaration_member_types: HashMap<BindingId, TypeRef>,
     current_class: Option<String>,
     type_params: BTreeSet<String>,
-    nullability: Rc<NullabilityCatalog>,
-    member_types: Rc<MemberTypeCatalog>,
+    nullability: Arc<NullabilityCatalog>,
+    member_types: Arc<MemberTypeCatalog>,
     closure_bodies: Vec<(Block, Span)>,
     entry_facts: SharedMap<BindingId, Fact>,
     constructor_properties: HashMap<String, BindingId>,
@@ -160,16 +161,16 @@ struct MemberTypeCatalog {
 
 struct FlowCatalog {
     mutations: MutationCatalog,
-    nullability: Rc<NullabilityCatalog>,
-    member_types: Rc<MemberTypeCatalog>,
+    nullability: Arc<NullabilityCatalog>,
+    member_types: Arc<MemberTypeCatalog>,
 }
 
 impl FlowCatalog {
     fn from_program(program: &Program) -> Self {
         Self {
             mutations: MutationCatalog::from_program(program),
-            nullability: Rc::new(NullabilityCatalog::from_program(program)),
-            member_types: Rc::new(MemberTypeCatalog::from_program(program)),
+            nullability: Arc::new(NullabilityCatalog::from_program(program)),
+            member_types: Arc::new(MemberTypeCatalog::from_program(program)),
         }
     }
 }
@@ -646,46 +647,63 @@ pub fn analyze_program(program: &Program) -> FactsByUse {
         );
     }
 
+    let mut functions = Vec::new();
     for item in &program.items {
-        match item {
+        let (class, owner, type_params, members, context) = match item {
             Item::Function(function) => {
-                analyze_function(function, None, &[], None, &mut facts, &catalog)
+                functions.push((Cow::Borrowed(function), None, &[][..], None));
+                continue;
             }
-            Item::Class(class) => {
-                for member in &class.members {
-                    for callable in member_callables(member, PropertyHookContext::Class) {
-                        analyze_function(
-                            &callable,
-                            Some(&class.name),
-                            &class.type_params,
-                            (callable.name == "__construct").then_some(class),
-                            &mut facts,
-                            &catalog,
-                        );
-                    }
-                }
-            }
-            Item::Trait(declaration) => {
-                for member in &declaration.members {
-                    for callable in member_callables(member, PropertyHookContext::Trait) {
-                        analyze_function(
-                            &callable,
-                            Some(&declaration.name),
-                            &declaration.type_params,
-                            None,
-                            &mut facts,
-                            &catalog,
-                        );
-                    }
-                }
-            }
+            Item::Class(class) => (
+                Some(class),
+                &class.name,
+                &class.type_params,
+                &class.members,
+                PropertyHookContext::Class,
+            ),
+            Item::Trait(declaration) => (
+                None,
+                &declaration.name,
+                &declaration.type_params,
+                &declaration.members,
+                PropertyHookContext::Trait,
+            ),
             Item::Enum(_)
             | Item::Interface(_)
             | Item::Constant(_)
             | Item::ExternBlock(_)
             | Item::ForeignAggregate(_)
-            | Item::Statement(_) => {}
+            | Item::Statement(_) => continue,
+        };
+        for callable in members
+            .iter()
+            .flat_map(|member| member_callables(member, context))
+        {
+            let constructed = class.filter(|_| callable.name == "__construct");
+            functions.push((
+                callable,
+                Some(owner.as_str()),
+                type_params.as_slice(),
+                constructed,
+            ));
         }
+    }
+    let workers = vec![(); crate::parallel::body_workers(functions.len())];
+    let found = crate::parallel::map_with(workers, functions.len(), |(), index| {
+        let (function, owner, type_params, constructed) = &functions[index];
+        let mut facts = HashMap::default();
+        analyze_function(
+            function,
+            *owner,
+            type_params,
+            *constructed,
+            &mut facts,
+            &catalog,
+        );
+        facts
+    });
+    for found in found {
+        facts.extend(found);
     }
     facts
 }
@@ -2367,8 +2385,8 @@ impl Resolver {
         params: &[Param],
         current_class: Option<&str>,
         constructor_class: Option<&crate::ast::ClassDecl>,
-        nullability: &Rc<NullabilityCatalog>,
-        member_types: &Rc<MemberTypeCatalog>,
+        nullability: &Arc<NullabilityCatalog>,
+        member_types: &Arc<MemberTypeCatalog>,
         type_params: BTreeSet<String>,
     ) -> Resolution {
         let mut resolver = Self {
@@ -2377,8 +2395,8 @@ impl Resolver {
             resolution: Resolution {
                 current_class: current_class.map(str::to_string),
                 type_params,
-                nullability: Rc::clone(nullability),
-                member_types: Rc::clone(member_types),
+                nullability: Arc::clone(nullability),
+                member_types: Arc::clone(member_types),
                 ..Resolution::default()
             },
             unsafe_contexts: Vec::new(),
