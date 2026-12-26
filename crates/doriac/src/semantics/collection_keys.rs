@@ -8,6 +8,7 @@
 //! key whose type is a type parameter is decided per specialization, so the
 //! checker records it and rechecks every concrete instance.
 use super::*;
+use crate::numbering::numbered;
 
 const TITLE: &str = "Enums With Payloads Cannot Be Collection Keys Yet";
 
@@ -101,3 +102,5 @@ impl Checker<'_> {
         }
     }
 }
+
+numbered! { SymbolicKey { ty; span, role, contract } }

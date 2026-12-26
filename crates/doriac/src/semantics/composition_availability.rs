@@ -3,6 +3,7 @@
 use super::composition::{ClassMemberAvailability, ClassMemberSurface, MemberAvailability};
 use super::nominal_proof::{Context, Failure, Query, Step};
 use super::*;
+use crate::numbering::numbered;
 
 pub(super) struct ClassMemberLookup {
     pub(super) receiver: ClassType<TypeId>,
@@ -36,6 +37,7 @@ impl Checker<'_> {
         templates: &HashMap<(ClassType<ResolvedType>, String), Vec<MethodInfo>>,
     ) -> HashMap<Span, ClassMemberAvailability> {
         let mut lookups = std::mem::take(&mut self.class_member_lookups)
+            .into_owned()
             .into_iter()
             .collect::<Vec<_>>();
         lookups.sort_by_key(|(span, _)| *span);
@@ -148,3 +150,5 @@ impl Checker<'_> {
         result
     }
 }
+
+numbered! { ClassMemberLookup { receiver, caller } }

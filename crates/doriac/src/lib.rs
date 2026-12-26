@@ -71,6 +71,7 @@ pub mod native_closure_abi;
 pub mod native_companion;
 pub mod native_link;
 pub mod native_loader;
+mod numbering;
 mod parallel;
 /// Starts freshly linked programs with the policy every Doria tool shares.
 pub use doria_process_launch as native_process;
@@ -94,6 +95,7 @@ pub mod string_literal;
 pub mod string_surface;
 pub mod symbols;
 pub mod syntax;
+mod tables;
 pub mod testing;
 pub mod trait_composition;
 pub mod types;

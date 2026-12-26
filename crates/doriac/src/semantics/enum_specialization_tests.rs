@@ -363,7 +363,7 @@ fn inline_cycles_are_reported_per_application_without_poisoning_siblings() {
             .collect();
         checker.finalize_enum_metadata();
         assert_eq!(checker.diagnostics.len(), 1, "{:?}", checker.diagnostics);
-        assert_eq!(checker.diagnostics[0].code, "E0581");
+        assert_eq!(checker.diagnostics.owned()[0].code, "E0581");
         for name in ["PacketBool", "PacketString"] {
             assert!(instance_named(checker, name).layout.is_none());
             assert!(!instance_named(checker, name).capabilities.copy);
@@ -510,20 +510,26 @@ fn enum_and_class_dependencies_share_the_expansion_guard() {
 #[test]
 fn nominal_proofs_do_not_admit_enum_instances_or_dependencies() {
     with_source_checker("enum Packet<T> { case Value(T $value); }", |checker| {
-        let instances = checker.enum_instantiations.clone();
-        let templates = checker.nominal_instantiation_templates.clone();
-        let callables = checker.callable_nominal_instantiation_templates.clone();
+        let instances = checker.enum_instantiations.owned().clone();
+        let templates = checker.nominal_instantiation_templates.owned().clone();
+        let callables = checker
+            .callable_nominal_instantiation_templates
+            .owned()
+            .clone();
         let reference = TypeRef::generic("Packet", vec![TypeRef::named("int")]);
         checker.current_callable = Some(Span::new(1, 2));
         checker.with_nominal_identity(|checker| {
             let ty = checker.resolve_type_ref(&reference, Span::default());
             checker.substitute_type(ty, &HashMap::default());
         });
-        assert_eq!(checker.enum_instantiations, instances);
-        assert_eq!(checker.nominal_instantiation_templates, templates);
-        assert_eq!(checker.callable_nominal_instantiation_templates, callables);
+        assert_eq!(checker.enum_instantiations.owned(), &instances);
+        assert_eq!(checker.nominal_instantiation_templates.owned(), &templates);
+        assert_eq!(
+            checker.callable_nominal_instantiation_templates.owned(),
+            &callables
+        );
         checker.resolve_type_ref(&reference, Span::default());
-        assert_eq!(checker.enum_instantiations, instances);
+        assert_eq!(checker.enum_instantiations.owned(), &instances);
         assert!(checker.callable_nominal_instantiation_templates[&Span::new(1, 2)].iter().any(|instance| matches!(instance, instantiation::NominalInstance::Enum(enumeration) if enumeration.name == "Packet")));
     });
 }

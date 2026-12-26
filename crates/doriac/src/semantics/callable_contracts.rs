@@ -340,12 +340,12 @@ impl Seeds {
     }
 
     pub(super) fn apply(&self, checker: &mut Checker<'_>) {
-        checker.ambient_effect_seed = self.effects.clone();
-        checker.ambient_reach_seed = self.reach.clone();
-        checker.callback_ambient_effect_seed = self.callbacks.clone();
-        checker.return_borrow_seed = self.borrows.clone();
-        checker.specialized_return_borrow_seed = self.specialized_borrows.clone();
-        checker.retained_source_seed = Some(self.sources.clone());
+        checker.ambient_effect_seed = self.effects.clone().into();
+        checker.ambient_reach_seed = self.reach.clone().into();
+        checker.callback_ambient_effect_seed = self.callbacks.clone().into();
+        checker.return_borrow_seed = self.borrows.clone().into();
+        checker.specialized_return_borrow_seed = self.specialized_borrows.clone().into();
+        checker.retained_source_seed = Some(self.sources.clone()).into();
     }
 
     fn equivalent(&self, other: &Self) -> bool {
@@ -382,7 +382,7 @@ pub(super) fn refined_checker<'source>(
     loop {
         let mut checker = fresh();
         seeds.apply(&mut checker);
-        checker.generated_test_effect_seed = generated_effects.clone();
+        checker.generated_test_effect_seed = generated_effects.clone().into();
         check(&mut checker);
         let refined = Seeds::collect(&mut checker, false);
         if seeds.equivalent(&refined) {

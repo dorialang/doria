@@ -1106,8 +1106,8 @@ impl Checker<'_> {
         self.retained.live_bindings.settled();
         let bodies = groups.iter().map(Vec::len).sum::<usize>();
         let workers = crate::parallel::body_workers(bodies).min(groups.len());
-        let checkers = (0..workers).map(|_| self.share()).collect();
-        crate::parallel::map_with(checkers, groups.len(), |checker, group| {
+        let mut checkers = (0..workers).map(|_| self.share()).collect::<Vec<_>>();
+        crate::parallel::map_with(&mut checkers, groups.len(), |checker, group| {
             checker.settle_group(&groups[group], work, callables)
         })
     }

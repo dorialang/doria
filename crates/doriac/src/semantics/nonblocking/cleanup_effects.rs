@@ -39,7 +39,7 @@ pub(super) struct Specializations {
 impl Specializations {
     pub(super) fn new(checker: &Checker<'_>) -> Self {
         let mut instances = HashMap::<&str, Vec<HashMap<String, ResolvedType>>>::default();
-        for instance in &checker.class_instantiations {
+        for instance in checker.class_instantiations.iter() {
             instances.entry(&instance.name).or_default().push(
                 checker
                     .class_type_substitutions(instance)

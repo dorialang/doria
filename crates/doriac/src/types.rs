@@ -1192,6 +1192,71 @@ pub enum TypeKind {
     Foreign(crate::foreign::ForeignType<TypeId>),
 }
 
+impl TypeKind {
+    /// The same type, made of types under their new numbers.
+    fn renumbered(mut self, numbers: &TypeRenumbering) -> Self {
+        let renumber = |id: &mut TypeId| *id = numbers.renumber(*id);
+        match &mut self {
+            Self::Void
+            | Self::Integer(_)
+            | Self::Float(_)
+            | Self::String
+            | Self::Bytes
+            | Self::ByteRegion(_)
+            | Self::Bool
+            | Self::Null
+            | Self::Mixed
+            | Self::Error
+            | Self::Unknown
+            | Self::Heterogeneous
+            | Self::EmptyCollection
+            | Self::TypeParameter(_)
+            | Self::InterfaceSelf(_)
+            | Self::TraitSelf(_) => {}
+            Self::Nullable(inner)
+            | Self::TypedArray(inner)
+            | Self::ArrayRegion(_, inner)
+            | Self::List(inner)
+            | Self::Set(inner)
+            | Self::SortedSet(inner)
+            | Self::PriorityQueue(inner)
+            | Self::Deque(inner)
+            | Self::SharedHandle(_, inner) => renumber(inner),
+            Self::Dictionary(key, value) | Self::SortedDictionary(key, value) => {
+                renumber(key);
+                renumber(value);
+            }
+            Self::Function(function) => function.renumber(numbers),
+            Self::Enum(enumeration) => enumeration.arguments.iter_mut().for_each(renumber),
+            Self::Class(nominal) | Self::Interface(nominal) => {
+                nominal.arguments.iter_mut().for_each(renumber);
+            }
+            Self::Foreign(foreign) => *foreign = foreign.map(|id| numbers.renumber(*id)),
+        }
+        self
+    }
+}
+
+impl SemanticFunctionType<TypeId> {
+    pub(crate) fn renumber(&mut self, numbers: &TypeRenumbering) {
+        let Self {
+            invocation_mode: _,
+            parameters,
+            return_type,
+            checked_effects,
+            return_borrow: _,
+        } = self;
+        let ids = parameters
+            .iter_mut()
+            .map(|parameter| &mut parameter.ty)
+            .chain([return_type])
+            .chain(checked_effects);
+        for id in ids {
+            *id = numbers.renumber(*id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ResolvedType {
     Void,
@@ -1852,8 +1917,39 @@ pub(crate) fn resolved_type_complexity(ty: &ResolvedType) -> usize {
     }
 }
 
+/// The numbers that types found by one checker get among all types.
+pub(crate) struct TypeRenumbering {
+    settled: usize,
+    ids: Vec<TypeId>,
+}
+
+impl TypeRenumbering {
+    pub(crate) fn renumber(&self, id: TypeId) -> TypeId {
+        match id.0.checked_sub(self.settled) {
+            Some(found) => self.ids[found],
+            None => id,
+        }
+    }
+
+    pub(crate) fn is_identity(&self) -> bool {
+        self.ids
+            .iter()
+            .enumerate()
+            .all(|(found, id)| id.0 == self.settled + found)
+    }
+}
+
+/// The types met so far, each with the number that stands for it.
 #[derive(Debug, Default)]
 pub struct TypeRegistry {
+    /// Types settled for every checker, whose numbers come first.
+    settled: Option<std::sync::Arc<TypeNumbers>>,
+    settled_count: usize,
+    found: TypeNumbers,
+}
+
+#[derive(Debug, Default)]
+struct TypeNumbers {
     ids: HashMap<TypeKind, TypeId>,
     kinds: Vec<TypeKind>,
 }
@@ -1870,22 +1966,82 @@ impl TypeRegistry {
                 return *inner;
             }
         }
-        if let Some(id) = self.ids.get(&kind) {
+        let settled = self.settled.as_ref();
+        if let Some(id) = settled.and_then(|settled| settled.ids.get(&kind)) {
+            return *id;
+        }
+        if let Some(id) = self.found.ids.get(&kind) {
             return *id;
         }
 
-        let id = TypeId(self.kinds.len());
-        self.kinds.push(kind.clone());
-        self.ids.insert(kind, id);
+        let id = TypeId(self.settled_count + self.found.kinds.len());
+        self.found.kinds.push(kind.clone());
+        self.found.ids.insert(kind, id);
         id
     }
 
     pub fn kind(&self, id: TypeId) -> &TypeKind {
-        &self.kinds[id.0]
+        match (&self.settled, id.0.checked_sub(self.settled_count)) {
+            (Some(settled), None) => &settled.kinds[id.0],
+            (_, found) => &self.found.kinds[found.unwrap_or(id.0)],
+        }
     }
 
-    pub(crate) fn kinds(&self) -> &[TypeKind] {
-        &self.kinds
+    /// The type that was met at `position`, counted from the first one.
+    pub(crate) fn kind_at(&self, position: usize) -> Option<&TypeKind> {
+        let count = self.settled_count + self.found.kinds.len();
+        (position < count).then(|| self.kind(TypeId(position)))
+    }
+
+    /// Makes every type read-only, for checkers to share.
+    pub(crate) fn settle(&mut self) {
+        assert!(self.settled.is_none(), "the types are shared");
+        let settled = std::mem::take(&mut self.found);
+        self.settled_count = settled.kinds.len();
+        self.settled = Some(std::sync::Arc::new(settled));
+    }
+
+    /// The settled types, with nothing found yet.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            settled: self.settled.clone(),
+            settled_count: self.settled_count,
+            found: TypeNumbers::default(),
+        }
+    }
+
+    /// Owns the types again, once no other checker shares them.
+    pub(crate) fn unsettle(&mut self) {
+        if let Some(settled) = self.settled.take() {
+            assert!(self.found.kinds.is_empty(), "found types join afterwards");
+            self.found =
+                std::sync::Arc::into_inner(settled).expect("no other checker shares the types");
+            self.settled_count = 0;
+        }
+    }
+
+    /// The types this checker met first, leaving only the settled ones.
+    pub(crate) fn take_found(&mut self) -> Vec<TypeKind> {
+        std::mem::take(&mut self.found).kinds
+    }
+
+    /// Adds the types that a checker found after the first `settled` ones, in
+    /// the order it met them.
+    pub(crate) fn join(&mut self, settled: usize, found: Vec<TypeKind>) -> TypeRenumbering {
+        let mut numbers = TypeRenumbering {
+            settled,
+            ids: Vec::with_capacity(found.len()),
+        };
+        for kind in found {
+            // A type is met after the types it is made of.
+            let id = self.intern(kind.renumbered(&numbers));
+            numbers.ids.push(id);
+        }
+        numbers
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.settled_count + self.found.kinds.len()
     }
 
     pub fn unknown(&mut self) -> TypeId {

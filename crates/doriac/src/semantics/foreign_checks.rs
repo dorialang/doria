@@ -14,6 +14,7 @@ use crate::foreign::{
     CBoundaryType, CFunctionType, ForeignBinding, ForeignType, PointerAccess, SystemCodeSource,
     UnsafeContextFact, UnsafeContextForm,
 };
+use crate::numbering::{Numbered, Renumbering};
 
 pub(super) const UNSAFE_OPERATION_CODE: &str = "E0785";
 pub(super) const NOT_FFI_SAFE_CODE: &str = "E0786";
@@ -38,34 +39,98 @@ struct UnsafeContext {
 }
 
 /// Facts about foreign declarations and the unsafe contexts being checked.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct ForeignState {
     /// Innermost last. `None` is a closure body, which no unsafe context
     /// written around it reaches.
     contexts: Vec<Option<UnsafeContext>>,
     /// Foreign structs and unions by canonical name.
-    pub(super) aggregates: HashMap<String, super::foreign_aggregates::ForeignAggregateInfo>,
+    pub(super) aggregates: Fixed<HashMap<String, super::foreign_aggregates::ForeignAggregateInfo>>,
     /// Declarations every call of which needs an unsafe context: `unsafe
     /// function`s, unsafe interface requirements and extern declarations.
-    unsafe_callables: HashSet<Span>,
+    unsafe_callables: Fixed<HashSet<Span>>,
     /// The binding of each extern declaration, by declaration span.
-    pub(super) bindings: HashMap<Span, ForeignBinding>,
+    pub(super) bindings: Fixed<HashMap<Span, ForeignBinding>>,
     /// The canonical names of the C-callable Doria functions (section 12).
-    pub(super) c_abi_functions: HashSet<String>,
+    pub(super) c_abi_functions: Fixed<HashSet<String>>,
     /// Each name of a C-callable function used as a value, by its span, with the
     /// function's canonical name (section 12).
-    pub(super) c_abi_function_values: HashMap<Span, String>,
+    pub(super) c_abi_function_values: Table<Span, String>,
     /// Each unsafe context outside every other one, by the span MIR
     /// lowering sees (sections 22 and 23).
-    pub(super) unsafe_contexts: HashMap<Span, UnsafeContextFact>,
+    pub(super) unsafe_contexts: Table<Span, UnsafeContextFact>,
     /// Each pointer or region pointee written as a type parameter, by the
     /// site that writes it (section 3, amendment of 2026-11-21).
-    generic_pointee_sites: HashSet<(Span, TypeId)>,
+    generic_pointee_sites: Set<(Span, TypeId)>,
     /// Each use of a generic class, interface or enum, with the type
     /// arguments it supplies.
-    generic_nominal_uses: HashSet<(Span, String, Vec<TypeId>)>,
+    generic_nominal_uses: Set<(Span, String, Vec<TypeId>)>,
     /// Whether the uses have been checked, after which none is recorded.
     generic_pointees_checked: bool,
+}
+
+/// What the check of one body adds to [`ForeignState`].
+#[derive(Default)]
+pub(super) struct ForeignFindings {
+    c_abi_function_values: HashMap<Span, String>,
+    unsafe_contexts: HashMap<Span, UnsafeContextFact>,
+    generic_pointee_sites: HashSet<(Span, TypeId)>,
+    generic_nominal_uses: HashSet<(Span, String, Vec<TypeId>)>,
+}
+
+impl ForeignState {
+    pub(super) fn settle(&mut self) {
+        self.c_abi_function_values.settle();
+        self.unsafe_contexts.settle();
+        self.generic_pointee_sites.settle();
+        self.generic_nominal_uses.settle();
+    }
+
+    pub(super) fn unsettle(&mut self) {
+        self.c_abi_function_values.unsettle();
+        self.unsafe_contexts.unsettle();
+        self.generic_pointee_sites.unsettle();
+        self.generic_nominal_uses.unsettle();
+    }
+
+    pub(super) fn share(&self) -> Self {
+        Self {
+            contexts: Vec::new(),
+            aggregates: self.aggregates.share(),
+            unsafe_callables: self.unsafe_callables.share(),
+            bindings: self.bindings.share(),
+            c_abi_functions: self.c_abi_functions.share(),
+            c_abi_function_values: self.c_abi_function_values.share(),
+            unsafe_contexts: self.unsafe_contexts.share(),
+            generic_pointee_sites: self.generic_pointee_sites.share(),
+            generic_nominal_uses: self.generic_nominal_uses.share(),
+            generic_pointees_checked: self.generic_pointees_checked,
+        }
+    }
+
+    pub(super) fn take_found(&mut self) -> ForeignFindings {
+        self.contexts.clear();
+        ForeignFindings {
+            c_abi_function_values: self.c_abi_function_values.take_found(),
+            unsafe_contexts: self.unsafe_contexts.take_found(),
+            generic_pointee_sites: self.generic_pointee_sites.take_found(),
+            generic_nominal_uses: self.generic_nominal_uses.take_found(),
+        }
+    }
+
+    pub(super) fn join(&mut self, mut found: ForeignFindings, numbers: &Renumbering) {
+        found.generic_pointee_sites.renumber(numbers);
+        found.generic_nominal_uses.renumber(numbers);
+        self.c_abi_function_values
+            .owned_mut()
+            .extend(found.c_abi_function_values);
+        self.unsafe_contexts
+            .owned_mut()
+            .extend(found.unsafe_contexts);
+        self.generic_pointee_sites
+            .extend(found.generic_pointee_sites);
+        self.generic_nominal_uses.extend(found.generic_nominal_uses);
+    }
 }
 
 impl<'program> Checker<'program> {
@@ -617,7 +682,7 @@ impl<'program> Checker<'program> {
         // Concrete instances are collected again after each expansion, and
         // the instances an expansion materializes are not source uses.
         if std::mem::replace(&mut self.foreign.generic_pointees_checked, true)
-            || self.foreign.generic_pointee_sites.is_empty()
+            || self.foreign.generic_pointee_sites.owned().is_empty()
         {
             return;
         }
@@ -629,7 +694,7 @@ impl<'program> Checker<'program> {
             .map(|function| (function.declaration, names(&function.type_params)))
             .collect();
         let mut nominals: HashMap<String, (Span, Vec<String>, &'static str)> = HashMap::default();
-        for (name, class) in &self.classes {
+        for (name, class) in self.classes.iter() {
             owners.extend(
                 class
                     .methods
@@ -639,7 +704,7 @@ impl<'program> Checker<'program> {
             let parameters = class.type_params.iter().map(|p| p.name.clone()).collect();
             nominals.insert(name.clone(), (class.declaration, parameters, "class"));
         }
-        for (name, definition) in &self.enums {
+        for (name, definition) in self.enums.iter() {
             let parameters = definition
                 .type_params
                 .iter()
@@ -710,7 +775,7 @@ impl<'program> Checker<'program> {
                 )
             })
             .collect::<Vec<_>>();
-        for (site, name, arguments) in &self.foreign.generic_nominal_uses {
+        for (site, name, arguments) in self.foreign.generic_nominal_uses.iter() {
             let Some((declaration, parameters, kind)) = nominals.get(name) else {
                 continue;
             };

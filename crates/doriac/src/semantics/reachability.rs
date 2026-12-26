@@ -161,7 +161,7 @@ impl Reachability {
             root_classes.extend(class_members.keys().copied());
         }
 
-        let mut sites = checker.reach_sites.clone();
+        let mut sites = checker.reach_sites.owned().clone();
         for (site, name) in &checker.foreign.c_abi_function_values {
             if let Some(function) = checker.functions.get(name) {
                 sites.push((*site, ReachTarget::Callable(function.declaration)));

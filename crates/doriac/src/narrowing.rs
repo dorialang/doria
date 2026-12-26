@@ -688,8 +688,8 @@ pub fn analyze_program(program: &Program) -> FactsByUse {
             ));
         }
     }
-    let workers = vec![(); crate::parallel::body_workers(functions.len())];
-    let found = crate::parallel::map_with(workers, functions.len(), |(), index| {
+    let mut workers = vec![(); crate::parallel::body_workers(functions.len())];
+    let found = crate::parallel::map_with(&mut workers, functions.len(), |(), index| {
         let (function, owner, type_params, constructed) = &functions[index];
         let mut facts = HashMap::default();
         analyze_function(

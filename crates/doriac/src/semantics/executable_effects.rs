@@ -188,6 +188,14 @@ pub(super) struct Regions {
     pub(super) finalizers: HashMap<Span, Region>,
 }
 
+impl Regions {
+    pub(super) fn join(&mut self, other: Self) {
+        self.roots.extend(other.roots);
+        self.tries.extend(other.tries);
+        self.finalizers.extend(other.finalizers);
+    }
+}
+
 /// One specialization's executable view. Absent entries equal the template.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InstanceEffects {

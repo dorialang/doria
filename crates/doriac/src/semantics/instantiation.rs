@@ -1,6 +1,7 @@
 //! Declaration-owned dependencies become executable only under their guards.
 
 use super::*;
+use crate::numbering::numbered;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NominalInstance {
@@ -188,7 +189,7 @@ impl Checker<'_> {
         }
         if let Some(parent) = parent {
             if let Some(cycle) = expanding_specialization_cycle(
-                &self.nominal_instantiation_parents,
+                |instance| self.nominal_instantiation_parents.get(instance),
                 parent,
                 &instance,
                 &self.types,
@@ -223,12 +224,11 @@ impl Checker<'_> {
                     .zip(&enumeration.arguments)
                     .map(|(parameter, argument)| (parameter.name.clone(), *argument))
                     .collect();
-                definition.id = EnumId(self.enum_instances.len());
+                definition.set_id(EnumId(self.enum_instances.len()));
                 definition.source_type = enumeration.clone();
                 let ty = self.types.intern(TypeKind::Enum(enumeration.clone()));
                 definition.name = self.types.display(ty);
                 for case in &mut definition.cases {
-                    case.id.enum_id = definition.id;
                     for field in &mut case.payload {
                         field.ty = self.substitute_type_id(field.ty, &bindings);
                     }
@@ -247,9 +247,9 @@ impl Checker<'_> {
     }
 }
 
-pub(super) fn expanding_specialization_cycle<T: Application + Eq + std::hash::Hash>(
-    parents: &HashMap<T, T>,
-    current: &T,
+pub(super) fn expanding_specialization_cycle<'a, T: Application>(
+    parent_of: impl Fn(&T) -> Option<&'a T>,
+    current: &'a T,
     target: &T,
     types: &TypeRegistry,
 ) -> Option<Vec<String>> {
@@ -262,7 +262,7 @@ pub(super) fn expanding_specialization_cycle<T: Application + Eq + std::hash::Ha
                 break;
             }
         }
-        cursor = parents.get(instance);
+        cursor = parent_of(instance);
     }
     let [nearest, previous] = matching_ancestors.as_slice() else {
         return None;
@@ -284,7 +284,7 @@ pub(super) fn expanding_specialization_cycle<T: Application + Eq + std::hash::Ha
         if instance.name() == target.name() {
             break;
         }
-        cursor = parents.get(instance);
+        cursor = parent_of(instance);
     }
     Some(cycle)
 }
@@ -388,6 +388,17 @@ pub(super) fn expand_nominal_instantiations(
             if checker.materialize_nominal_dependency(Some(&instance), dependency.clone(), span) {
                 instances.push(dependency);
             }
+        }
+    }
+}
+
+numbered! { NominalDependency { instance; condition } }
+
+impl crate::numbering::Numbered for NominalInstance {
+    fn renumber(&mut self, numbers: &crate::numbering::Renumbering) {
+        match self {
+            Self::Class(class) => class.renumber(numbers),
+            Self::Enum(enumeration) => enumeration.renumber(numbers),
         }
     }
 }

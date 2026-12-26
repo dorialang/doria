@@ -84,7 +84,7 @@ impl Checker<'_> {
             }
             self.type_parameter_scopes.pop();
         }
-        self.declared_class_conformance_cache.clear();
+        self.declared_class_conformance_cache = Table::default();
     }
 
     pub(in crate::semantics) fn class_interface_closure(

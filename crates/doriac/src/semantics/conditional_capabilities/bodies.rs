@@ -1,6 +1,7 @@
 use super::super::contracts::NominalConditionFacts;
 use super::super::nominal_proof::{Context, Failure};
 use super::super::*;
+use crate::numbering::numbered;
 
 #[derive(Debug, Clone)]
 pub(in crate::semantics) struct AvailabilityCall {
@@ -100,6 +101,7 @@ impl Checker<'_> {
 
     pub(in crate::semantics) fn check_pending_availability_calls(&mut self) {
         let mut calls = std::mem::take(&mut self.pending_availability_calls)
+            .into_owned()
             .into_iter()
             .collect::<Vec<_>>();
         calls.sort_by_key(|(key, _)| *key);
@@ -192,5 +194,12 @@ impl Checker<'_> {
             }
             self.diagnostics.push(diagnostic);
         }
+    }
+}
+
+numbered! {
+    AvailabilityCall {
+        bindings, caller;
+        declaration, method_parameters, condition, caller_declaration,
     }
 }

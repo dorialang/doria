@@ -1521,9 +1521,9 @@ fn callable_dependency_roots_keep_self_and_mutual_references_acyclic() {
             format!("{first}{second}")
         };
         with_checker(&source, |checker| {
-            let instances = checker.class_instantiations.clone();
+            let instances = checker.class_instantiations.owned().clone();
             super::super::collect_concrete_instances(checker.program, checker);
-            assert_eq!(checker.class_instantiations, instances);
+            assert_eq!(checker.class_instantiations.owned(), &instances);
             for name in ["First", "Second"] {
                 assert!(checker
                     .class_instantiations
@@ -2069,13 +2069,13 @@ fn guarded_trait_return_queries_select_effective_methods_and_getters() {
                     }
                 }
                 let call = call.expect("the forwarding body has a checked member call");
-                let before = checker.call_targets.clone();
-                let accessors_before = checker.property_accessor_calls.clone();
+                let before = checker.call_targets.owned().clone();
+                let accessors_before = checker.property_accessor_calls.owned().clone();
                 let (selected_instance, selected) = checker
                     .return_call_instance(&call, |ty| body.substitute(ty))
                     .expect("an authored return query selects its concrete member");
-                assert_eq!(checker.call_targets, before);
-                assert_eq!(checker.property_accessor_calls, accessors_before);
+                assert_eq!(checker.call_targets.owned(), &before);
+                assert_eq!(checker.property_accessor_calls.owned(), &accessors_before);
                 let expected = if getter {
                     checker.classes["Active"].properties["view"]
                         .hooks
@@ -2267,19 +2267,22 @@ fn stored_type_checks_do_not_register_executable_specializations() {
         let owner = checker
             .types
             .intern(TypeKind::Class(ClassType::new("Owner", vec![both])));
-        let instances = checker.class_instantiations.clone();
-        let templates = checker.nominal_instantiation_templates.clone();
-        let callable_templates = checker.callable_nominal_instantiation_templates.clone();
+        let instances = checker.class_instantiations.owned().clone();
+        let templates = checker.nominal_instantiation_templates.owned().clone();
+        let callable_templates = checker
+            .callable_nominal_instantiation_templates
+            .owned()
+            .clone();
         checker.defer_formed_type_conformances(owner);
         checker.check_pending_class_conformances();
-        assert_eq!(checker.class_instantiations, instances);
-        assert_eq!(checker.nominal_instantiation_templates, templates);
+        assert_eq!(checker.class_instantiations.owned(), &instances);
+        assert_eq!(checker.nominal_instantiation_templates.owned(), &templates);
         assert_eq!(
-            checker.callable_nominal_instantiation_templates,
-            callable_templates
+            checker.callable_nominal_instantiation_templates.owned(),
+            &callable_templates
         );
         assert_eq!(checker.diagnostics.len(), 1, "{:?}", checker.diagnostics);
-        assert_eq!(checker.diagnostics[0].code, "E0752");
+        assert_eq!(checker.diagnostics.owned()[0].code, "E0752");
         assert!(checker
             .take_conditional_declaration_contracts()
             .conformances
@@ -2300,19 +2303,22 @@ fn active_target_checks_do_not_register_executable_specializations() {
         let owner = checker
             .types
             .intern(TypeKind::Class(ClassType::new("Owner", vec![both])));
-        let instances = checker.class_instantiations.clone();
-        let templates = checker.nominal_instantiation_templates.clone();
-        let callable_templates = checker.callable_nominal_instantiation_templates.clone();
+        let instances = checker.class_instantiations.owned().clone();
+        let templates = checker.nominal_instantiation_templates.owned().clone();
+        let callable_templates = checker
+            .callable_nominal_instantiation_templates
+            .owned()
+            .clone();
         checker.defer_formed_type_conformances(owner);
         checker.check_pending_class_conformances();
-        assert_eq!(checker.class_instantiations, instances);
-        assert_eq!(checker.nominal_instantiation_templates, templates);
+        assert_eq!(checker.class_instantiations.owned(), &instances);
+        assert_eq!(checker.nominal_instantiation_templates.owned(), &templates);
         assert_eq!(
-            checker.callable_nominal_instantiation_templates,
-            callable_templates
+            checker.callable_nominal_instantiation_templates.owned(),
+            &callable_templates
         );
         assert_eq!(checker.diagnostics.len(), 1, "{:?}", checker.diagnostics);
-        assert_eq!(checker.diagnostics[0].code, "E0752");
+        assert_eq!(checker.diagnostics.owned()[0].code, "E0752");
         assert!(checker
             .take_conditional_declaration_contracts()
             .conformances
@@ -3039,8 +3045,8 @@ fn guarded_callback_contracts_keep_known_pure_and_io_effects_distinct() {
                 assert!(
                     !checker.callback_ambient_effect_seed.is_empty(),
                     "{source}: calls {:?}, closures {:?}",
-                    checker.callable_value_calls,
-                    checker.closures,
+                    checker.callable_value_calls.owned(),
+                    checker.closures.owned(),
                 );
                 for (site, effects) in &checker.callback_ambient_effect_seed {
                     assert!(checker.callable_value_calls.contains_key(site));

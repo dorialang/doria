@@ -3,6 +3,7 @@
 
 use super::nominal_proof::{Context, Query};
 use super::*;
+use crate::numbering::numbered;
 use crate::types::InterfaceType;
 
 pub(super) struct ConditionTypeCheck {
@@ -110,7 +111,7 @@ impl Checker<'_> {
 
     pub(super) fn check_condition_type_formations(&mut self) -> Vec<ConditionTypeCheck> {
         let mut checked = Vec::new();
-        for mut check in std::mem::take(&mut self.pending_condition_type_checks) {
+        for mut check in std::mem::take(self.pending_condition_type_checks.owned_mut()) {
             let mut valid = true;
             let mut visited = HashSet::default();
             for obligation in &check.condition.obligations {
@@ -160,7 +161,7 @@ impl Checker<'_> {
             for declaration in invalid {
                 self.contracts.conditions.remove(&declaration);
             }
-            self.declared_class_conformance_cache.clear();
+            self.declared_class_conformance_cache = Table::default();
         }
     }
 
@@ -197,8 +198,8 @@ impl Checker<'_> {
         // Every use of a class forms it again; without premises from its caller
         // the check depends on the class alone.
         let mut formed = HashSet::default();
-        self.formed_types.clear();
-        for mut check in std::mem::take(&mut self.pending_class_conformance_checks) {
+        self.formed_types = Set::default();
+        for mut check in std::mem::take(self.pending_class_conformance_checks.owned_mut()) {
             if check.caller.has_no_premises() && !formed.insert(check.class.clone()) {
                 continue;
             }
@@ -319,7 +320,7 @@ impl Checker<'_> {
                 self.formed_class_types(dependency, visited, &mut nested);
                 for child in nested {
                     if let Some(cycle) = super::instantiation::expanding_specialization_cycle(
-                        &parents,
+                        |class| parents.get(class),
                         &class,
                         &child,
                         &self.types,
@@ -739,4 +740,9 @@ impl Checker<'_> {
                 .push(Diagnostic::new("E0535", message, span));
         }
     }
+}
+
+numbered! {
+    ClassConformanceCheck { class, caller }
+    ConditionTypeCheck { caller; declaration, condition }
 }

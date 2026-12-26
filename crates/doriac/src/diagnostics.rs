@@ -24,9 +24,9 @@ pub fn separate_errors(diagnostics: Vec<Diagnostic>) -> Result<Vec<Diagnostic>, 
 }
 
 /// Whether any finding is an error, the one severity that fails checking.
-pub fn has_errors(diagnostics: &[Diagnostic]) -> bool {
+pub fn has_errors<'a>(diagnostics: impl IntoIterator<Item = &'a Diagnostic>) -> bool {
     diagnostics
-        .iter()
+        .into_iter()
         .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
 }
 

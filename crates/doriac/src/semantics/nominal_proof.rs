@@ -3,6 +3,7 @@
 
 use super::contracts::{NominalConditionFacts, NominalTypeParameter};
 use super::*;
+use crate::numbering::numbered;
 use crate::types::InterfaceType;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -660,10 +661,10 @@ class Record<U> { uses Nested<U>; }
                     ("U".into(), item),
                     (condition.parameters[1].name.clone(), other),
                 ]);
-                let instances = checker.class_instantiations.clone();
+                let instances = checker.class_instantiations.owned().clone();
                 let steps = checker.condition_queries(&condition, &bindings).unwrap();
                 assert_eq!(steps[0].query, query(item, "Ready", vec![receiver]));
-                assert_eq!(checker.class_instantiations, instances);
+                assert_eq!(checker.class_instantiations.owned(), &instances);
                 let mut context = checker.nominal_proof_context();
                 assert!(proves(checker, &mut context, steps[0].query.clone()));
             },
@@ -681,9 +682,12 @@ class Record<U> { uses Nested<U>; }
     #[test]
     fn proof_identity_resolution_does_not_discover_class_instances() {
         with_checker("class Box<T> {} class Item {}", |checker| {
-            let instances = checker.class_instantiations.clone();
-            let templates = checker.nominal_instantiation_templates.clone();
-            let callables = checker.callable_nominal_instantiation_templates.clone();
+            let instances = checker.class_instantiations.owned().clone();
+            let templates = checker.nominal_instantiation_templates.owned().clone();
+            let callables = checker
+                .callable_nominal_instantiation_templates
+                .owned()
+                .clone();
             checker
                 .type_parameter_scopes
                 .push(HashMap::from_iter([("T".into(), vec![])]));
@@ -701,13 +705,16 @@ class Record<U> { uses Nested<U>; }
                     checker.substitute_type(symbolic, &HashMap::from_iter([("T".into(), item)]));
                 assert_eq!(concrete, substituted);
             });
-            assert_eq!(checker.class_instantiations, instances);
-            assert_eq!(checker.nominal_instantiation_templates, templates);
-            assert_eq!(checker.callable_nominal_instantiation_templates, callables);
+            assert_eq!(checker.class_instantiations.owned(), &instances);
+            assert_eq!(checker.nominal_instantiation_templates.owned(), &templates);
+            assert_eq!(
+                checker.callable_nominal_instantiation_templates.owned(),
+                &callables
+            );
             checker.resolve_type_ref_with_class(&concrete, Span::default(), Some("Box"));
             checker.resolve_type_ref_with_class(&symbolic, Span::default(), Some("Box"));
-            assert_eq!(checker.class_instantiations, instances);
-            assert_eq!(checker.nominal_instantiation_templates, templates);
+            assert_eq!(checker.class_instantiations.owned(), &instances);
+            assert_eq!(checker.nominal_instantiation_templates.owned(), &templates);
             let item = checker
                 .types
                 .intern(TypeKind::Class(ClassType::new("Item", vec![])));
@@ -1098,5 +1105,21 @@ class Child<T> extends Adapter<T> {
                 ));
             },
         );
+    }
+}
+
+numbered! {
+    Query { subject, interface }
+    Step { query; origin }
+    Context { assumptions, proven, active }
+}
+
+impl crate::numbering::Numbered for Failure {
+    fn renumber(&mut self, numbers: &crate::numbering::Renumbering) {
+        match self {
+            Self::Unsatisfied(query) => query.renumber(numbers),
+            Self::Cycle(steps) => steps.renumber(numbers),
+            Self::UnresolvedCondition(_) | Self::MissingSubstitution(_) => {}
+        }
     }
 }

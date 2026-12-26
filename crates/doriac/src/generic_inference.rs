@@ -8,7 +8,7 @@ use crate::types::{TypeId, TypeKind, TypeRegistry};
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn infer_type_parameter_bindings(
     types: &mut TypeRegistry,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut crate::tables::Log<Diagnostic>,
     callee: &str,
     pattern: TypeId,
     actual: TypeId,

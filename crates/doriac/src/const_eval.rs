@@ -1179,7 +1179,7 @@ impl Evaluator {
         let mut bindings: HashMap<String, crate::types::TypeId> = HashMap::default();
         let mut context = HashMap::default();
         let callee = format!("enum case `{enum_name}::{case_name}`");
-        let mut inference_diagnostics = Vec::new();
+        let mut inference_diagnostics = crate::tables::Log::default();
         let contextual_application = match expected_result {
             Some(ConstType::Enum(ty) | ConstType::NullableEnum(ty))
                 if ty.id == value.enum_type.id && ty.arguments.len() == schema.parameters.len() =>
@@ -1237,7 +1237,7 @@ impl Evaluator {
             fields[parameter_index] = Some((field, argument.value.span()));
         }
         if !inference_diagnostics.is_empty() {
-            self.diagnostics.extend(inference_diagnostics);
+            self.diagnostics.extend(inference_diagnostics.into_owned());
             return None;
         }
         for (name, ty) in bindings {

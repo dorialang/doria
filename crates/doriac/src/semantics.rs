@@ -1,5 +1,7 @@
 use crate::collections::{HashMap, HashSet};
+use crate::tables::{Fixed, Log, Set, Table};
 
+mod bodies;
 mod call_type_arguments;
 mod callable_contracts;
 mod callback_inference;
@@ -1366,8 +1368,14 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         declarations.collect_interface_declarations();
         let before = declarations.diagnostics.len();
         declarations.collect_trait_declarations();
-        composition_diagnostics.extend(declarations.diagnostics.into_iter().skip(before));
-        composition_facts = declarations.contracts;
+        composition_diagnostics.extend(
+            declarations
+                .diagnostics
+                .into_owned()
+                .into_iter()
+                .skip(before),
+        );
+        composition_facts = declarations.contracts.into_owned();
         let (plan, diagnostics) = crate::trait_composition::prepare(program, &composition_facts);
         composition = plan;
         composition_diagnostics.extend(diagnostics);
@@ -1375,7 +1383,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     let expanded_program = composition.apply(program);
     let program = &expanded_program;
     let configure_composition = |checker: &mut Checker<'_>| {
-        checker.composition = composition.clone();
+        checker.composition = composition.clone().into();
         checker
             .contracts
             .conditions
@@ -1419,7 +1427,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
                 test_semantics.clone(),
                 flow_facts.clone(),
             );
-            checker.diagnostics.clone_from(&const_diagnostics);
+            checker.diagnostics = const_diagnostics.clone().into();
             configure_composition(&mut checker);
             checker
         },
@@ -1452,6 +1460,7 @@ fn finish_checked_analysis(
     let classes = collect_ordered_class_semantics(program, &mut checker, &property_backing_fields);
     checker.publish_interface_specializations();
     checker.publish_constrained_member_surfaces();
+    checker.publish_contract_member_references();
     let interface_conversion_types = checker.interface_conversion_types();
     let enum_declarations = collect_ordered_enum_declarations(&checker);
     let enums = collect_ordered_enum_semantics(&checker);
@@ -1548,7 +1557,7 @@ fn finish_checked_analysis(
             checker.diagnostics.push(diagnostic);
         }
     }
-    for diagnostic in &mut checker.diagnostics {
+    for diagnostic in checker.diagnostics.owned_mut() {
         if let Some(origin) = checker.composition.origin(diagnostic.span) {
             *diagnostic = diagnostic.clone().with_related(
                 origin.authored_declaration,
@@ -1613,96 +1622,100 @@ fn finish_checked_analysis(
             // The entry points that accept an analysis fill this from its
             // diagnostics once they know no error is among them.
             warnings: Vec::new(),
-            compilation_context: checker.compilation_context,
-            compilation_contexts: checker.compilation_contexts,
-            source_semantic_contexts: checker.source_semantic_contexts,
-            global_symbols: checker.global_symbols,
-            contracts: checker.contracts,
-            composition: checker.composition,
+            compilation_context: checker.compilation_context.into_owned(),
+            compilation_contexts: checker.compilation_contexts.into_owned(),
+            source_semantic_contexts: checker.source_semantic_contexts.into_owned(),
+            global_symbols: checker.global_symbols.into_owned(),
+            contracts: checker.contracts.into_owned(),
+            composition: checker.composition.into_owned(),
             class_member_surfaces,
             class_member_availability,
             trait_adaptation_surfaces,
             composition_rename: composition_rename::CompositionRenameFacts::default(),
-            test_semantics: checker.test_semantics,
-            assertions: checker.assertions,
-            assertion_completions: checker.assertion_completions,
-            attributes: checker.attributes,
-            integer_expression_types: checker.integer_expression_types,
-            float_expression_types: checker.float_expression_types,
-            expression_types: checker.expression_types,
-            shared_construction_types: checker.shared_construction_types,
-            collection_construction_types: checker.collection_construction_types,
-            mixed_box_plans: checker.mixed_box_plans,
-            enum_case_values: checker.enum_case_values,
-            enum_case_constructions: checker.enum_case_constructions,
-            type_test_types: checker.type_test_types,
-            matches: checker.matches,
-            whens: checker.whens,
-            constant_conditions: checker.constant_conditions,
+            test_semantics: checker.test_semantics.into_owned(),
+            assertions: checker.assertions.into_owned(),
+            assertion_completions: checker.assertion_completions.into_owned(),
+            attributes: checker.attributes.into_owned(),
+            integer_expression_types: checker.integer_expression_types.into_owned(),
+            float_expression_types: checker.float_expression_types.into_owned(),
+            expression_types: checker.expression_types.into_owned(),
+            shared_construction_types: checker.shared_construction_types.into_owned(),
+            collection_construction_types: checker.collection_construction_types.into_owned(),
+            mixed_box_plans: checker.mixed_box_plans.into_owned(),
+            enum_case_values: checker.enum_case_values.into_owned(),
+            enum_case_constructions: checker.enum_case_constructions.into_owned(),
+            type_test_types: checker.type_test_types.into_owned(),
+            matches: checker.matches.into_owned(),
+            whens: checker.whens.into_owned(),
+            constant_conditions: checker.constant_conditions.into_owned(),
             reachable,
-            given_preludes: checker.given_preludes,
-            call_targets: checker.call_targets,
-            foreign_bindings: std::mem::take(&mut checker.foreign.bindings),
-            c_abi_functions: std::mem::take(&mut checker.foreign.c_abi_functions),
-            c_abi_function_values: std::mem::take(&mut checker.foreign.c_abi_function_values),
+            given_preludes: checker.given_preludes.into_owned(),
+            call_targets: checker.call_targets.into_owned(),
+            foreign_bindings: std::mem::take(&mut *checker.foreign.bindings),
+            c_abi_functions: std::mem::take(&mut *checker.foreign.c_abi_functions),
+            c_abi_function_values: std::mem::take(
+                checker.foreign.c_abi_function_values.owned_mut(),
+            ),
             // Filled once checking has given every expression its type.
             constant_property_defaults: Default::default(),
-            unsafe_contexts: std::mem::take(&mut checker.foreign.unsafe_contexts),
+            unsafe_contexts: std::mem::take(checker.foreign.unsafe_contexts.owned_mut()),
             foreign_aggregates,
             retained_callables,
             specialized_ownership,
-            specialized_return_borrows: checker.specialized_return_borrow_seed,
+            specialized_return_borrows: checker.specialized_return_borrow_seed.into_owned(),
             callable_admissions,
-            generic_call_graph: checker.generic_call_graph,
+            generic_call_graph: checker.generic_call_graph.into_owned(),
             virtual_dispatch,
             interface_witnesses,
             cleanup,
             constructor_partial_cleanups,
             method_hierarchy,
-            constructor_parameters: checker.constructor_parameters,
-            foreach_loops: checker.foreach_loops,
+            constructor_parameters: checker.constructor_parameters.into_owned(),
+            foreach_loops: checker.foreach_loops.into_owned(),
             property_families,
             property_backing_fields,
-            method_call_targets: checker.method_call_targets,
-            static_member_targets: checker.static_member_targets,
-            static_receiver_types: checker.static_receiver_types,
-            generic_call_specializations: checker.generic_call_specializations,
-            constrained_display_calls: checker.constrained_display_calls,
-            display_conversion_sites: checker.display_conversion_sites,
+            method_call_targets: checker.method_call_targets.into_owned(),
+            static_member_targets: checker.static_member_targets.into_owned(),
+            static_receiver_types: checker.static_receiver_types.into_owned(),
+            generic_call_specializations: checker.generic_call_specializations.into_owned(),
+            constrained_display_calls: checker.constrained_display_calls.into_owned(),
+            display_conversion_sites: checker.display_conversion_sites.into_owned(),
             interface_conversion_types,
-            core_operation_calls: checker.core_operation_calls,
+            core_operation_calls: checker.core_operation_calls.into_owned(),
             classes,
             class_hierarchy,
             enum_declarations,
             enums,
-            const_evaluation: checker.const_evaluation,
-            parameter_defaults: checker.parameter_defaults,
+            const_evaluation: checker.const_evaluation.into_owned(),
+            parameter_defaults: checker.parameter_defaults.into_owned(),
             return_borrows,
             writable_borrow_sources,
             flow_facts: checker.flow_facts,
-            callable_effective_checked_effects: checker.callable_effective_checked_effects,
-            virtual_ambient_checked_effects: checker.ambient_effect_seed.virtual_calls,
-            exact_method_calls: checker.exact_method_calls,
+            callable_effective_checked_effects: checker
+                .callable_effective_checked_effects
+                .into_owned(),
+            virtual_ambient_checked_effects: checker.ambient_effect_seed.into_owned().virtual_calls,
+            exact_method_calls: checker.exact_method_calls.into_owned(),
             callable_signatures,
             checked_effect_sites: checker.checked_effect_sites,
-            top_level_statement_effects: checker.unscoped_automatic_effects,
+            top_level_statement_effects: checker.unscoped_automatic_effects.into_owned(),
             executable_effects,
-            throw_error_types: checker.throw_error_types,
-            try_uncovered_effects: checker.try_uncovered_effects,
-            catch_error_types: checker.catch_error_types,
+            throw_error_types: checker.throw_error_types.into_owned(),
+            try_uncovered_effects: checker.try_uncovered_effects.into_owned(),
+            catch_error_types: checker.catch_error_types.into_owned(),
             catch_coverage: checker.catch_coverage,
-            function_types_by_span: checker.function_types_by_span,
+            function_types_by_span: checker.function_types_by_span.into_owned(),
             binding_resolution: checker.binding_resolution,
-            closures: checker.closures,
-            callable_value_calls: checker.callable_value_calls,
-            list_algorithm_calls: checker.list_algorithm_calls,
+            closures: checker.closures.into_owned(),
+            callable_value_calls: checker.callable_value_calls.into_owned(),
+            list_algorithm_calls: checker.list_algorithm_calls.into_owned(),
             closure_ownership,
-            property_writes: checker.property_writes,
-            property_accessor_calls: checker.property_accessor_calls,
-            writable_object_paths: checker.writable_object_paths,
-            member_receiver_access: checker.member_receiver_access,
+            property_writes: checker.property_writes.into_owned(),
+            property_accessor_calls: checker.property_accessor_calls.into_owned(),
+            writable_object_paths: checker.writable_object_paths.into_owned(),
+            member_receiver_access: checker.member_receiver_access.into_owned(),
         },
-        diagnostics: checker.diagnostics,
+        diagnostics: checker.diagnostics.into_owned(),
     };
     analysis.info.composition_rename =
         composition_rename::composition_rename_facts(authored_program, program, &analysis.info);
@@ -2557,7 +2570,7 @@ fn record_generic_call(
 }
 
 fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Checker<'_>) {
-    checker.generic_call_graph = GenericCallGraph::begin();
+    checker.generic_call_graph = GenericCallGraph::begin().into();
     checker.generic_call_graph.scope(None);
     let mut declarations = std::collections::BTreeMap::new();
     for item in &program.items {
@@ -2875,7 +2888,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
             }
         }
     }
-    checker.callable_instances = instances;
+    checker.callable_instances = instances.into();
 }
 
 fn callable_specialization_expands_recursively(
@@ -2937,181 +2950,184 @@ enum CallableBodyProgram<'program> {
 struct Checker<'program> {
     program: &'program Program,
     /// The program's nominal declarations by name, in source order.
-    nominal_items: HashMap<&'program str, Vec<&'program Item>>,
+    nominal_items: Fixed<HashMap<&'program str, Vec<&'program Item>>>,
     callable_body_program: CallableBodyProgram<'program>,
-    source_texts: HashMap<crate::source::SourceId, &'program str>,
-    compilation_context: crate::names::CompilationContext,
-    compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
+    source_texts: Fixed<HashMap<crate::source::SourceId, &'program str>>,
+    compilation_context: Fixed<crate::names::CompilationContext>,
+    compilation_contexts: Fixed<HashMap<crate::source::SourceId, crate::names::CompilationContext>>,
     source_semantic_contexts:
-        HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>,
-    global_symbols: crate::names::GlobalSymbolFacts,
-    test_semantics: crate::testing::TestSemanticFacts,
-    assertions: HashMap<Span, AssertionSemanticInfo>,
-    assertion_completions: HashMap<Span, AssertionCompletionInfo>,
+        Fixed<HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>>,
+    global_symbols: Fixed<crate::names::GlobalSymbolFacts>,
+    test_semantics: Fixed<crate::testing::TestSemanticFacts>,
+    assertions: Table<Span, AssertionSemanticInfo>,
+    assertion_completions: Table<Span, AssertionCompletionInfo>,
     /// Shared, because most lookups read one member and keep the facts for as
     /// long as they change something else.
-    classes: HashMap<String, Arc<ClassInfo>>,
+    classes: Fixed<HashMap<String, Arc<ClassInfo>>>,
     /// Each class as its own members see it, with its type parameters as
     /// arguments.
-    symbolic_classes: HashMap<String, TypeId>,
-    contracts: contracts::ContractFacts,
-    composition: crate::trait_composition::CompositionPlan,
-    interface_definitions: HashMap<String, contracts::InterfaceDefinition>,
+    symbolic_classes: Table<String, TypeId>,
+    contracts: Fixed<contracts::ContractFacts>,
+    contract_member_references: Set<(Span, Vec<Span>)>,
+    traits_with_invalid_bodies: Set<Span>,
+    composition: Fixed<crate::trait_composition::CompositionPlan>,
+    interface_definitions: Fixed<HashMap<String, contracts::InterfaceDefinition>>,
     interface_requirements:
-        HashMap<crate::types::InterfaceType<TypeId>, contracts::InterfaceRequirements>,
-    constrained_receivers: HashMap<Span, contracts::ConstrainedReceiver>,
-    class_member_lookups: HashMap<Span, composition_availability::ClassMemberLookup>,
-    enums: HashMap<String, EnumDefinition>,
-    enum_instances: HashMap<EnumType<TypeId>, EnumDefinition>,
+        Table<crate::types::InterfaceType<TypeId>, contracts::InterfaceRequirements>,
+    constrained_receivers: Table<Span, contracts::ConstrainedReceiver>,
+    class_member_lookups: Table<Span, composition_availability::ClassMemberLookup>,
+    enums: Fixed<HashMap<String, EnumDefinition>>,
+    enum_instances: Table<EnumType<TypeId>, EnumDefinition>,
     enum_metadata_dirty: bool,
-    functions: HashMap<String, FunctionInfo>,
-    function_signatures: HashMap<Span, FunctionInfo>,
+    functions: Table<String, FunctionInfo>,
+    function_signatures: Table<Span, FunctionInfo>,
     types: TypeRegistry,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Log<Diagnostic>,
     /// Unsafe contexts and foreign declarations (Decision 0148).
     foreign: foreign_checks::ForeignState,
-    integer_expression_types: HashMap<Span, IntegerType>,
-    float_expression_types: HashMap<Span, FloatType>,
-    expression_types: HashMap<Span, ResolvedType>,
-    shared_construction_types: HashMap<Span, ResolvedType>,
-    collection_construction_types: HashMap<Span, ResolvedType>,
-    mixed_box_plans: HashMap<Span, MixedBoxPlan>,
-    enum_case_values: HashMap<Span, crate::enums::EnumCaseSource>,
-    enum_case_constructions: HashMap<Span, crate::enums::EnumCaseSource>,
-    type_test_types: HashMap<Span, ResolvedType>,
-    matches: HashMap<Span, MatchSemanticInfo>,
-    whens: HashMap<Span, WhenSemanticInfo>,
-    constant_conditions: HashMap<Span, bool>,
+    integer_expression_types: Table<Span, IntegerType>,
+    float_expression_types: Table<Span, FloatType>,
+    expression_types: Table<Span, ResolvedType>,
+    shared_construction_types: Table<Span, ResolvedType>,
+    collection_construction_types: Table<Span, ResolvedType>,
+    mixed_box_plans: Table<Span, MixedBoxPlan>,
+    enum_case_values: Table<Span, crate::enums::EnumCaseSource>,
+    enum_case_constructions: Table<Span, crate::enums::EnumCaseSource>,
+    type_test_types: Table<Span, ResolvedType>,
+    matches: Table<Span, MatchSemanticInfo>,
+    whens: Table<Span, WhenSemanticInfo>,
+    constant_conditions: Table<Span, bool>,
     /// The body of each branch whose condition is constant false for the
     /// target: checked, never emitted (Decision 0148 section 17).
-    dead_branches: HashSet<Span>,
+    dead_branches: Set<Span>,
     /// Each call, construction, hook access and class named as a type by
     /// site, the edges reachability follows.
-    reach_sites: Vec<(Span, reachability::ReachTarget)>,
-    given_preludes: HashMap<Span, GivenSemanticInfo>,
-    call_targets: HashMap<Span, CallableTarget>,
-    method_call_targets: HashMap<Span, MethodCallSemanticInfo>,
-    static_member_targets: HashMap<Span, ClassType<ResolvedType>>,
-    static_receiver_types: HashMap<Span, ClassType<ResolvedType>>,
-    generic_call_specializations: HashMap<Span, GenericSpecialization>,
-    constrained_display_calls: HashSet<Span>,
-    display_conversion_sites: HashSet<Span>,
-    core_operation_calls: HashMap<Span, Vec<CoreValueCallInfo>>,
-    symbolic_collection_keys: Vec<collection_keys::SymbolicKey>,
-    pending_generic_calls: HashMap<Span, PendingGenericCall>,
+    reach_sites: Log<(Span, reachability::ReachTarget)>,
+    given_preludes: Table<Span, GivenSemanticInfo>,
+    call_targets: Table<Span, CallableTarget>,
+    method_call_targets: Table<Span, MethodCallSemanticInfo>,
+    static_member_targets: Table<Span, ClassType<ResolvedType>>,
+    static_receiver_types: Table<Span, ClassType<ResolvedType>>,
+    generic_call_specializations: Table<Span, GenericSpecialization>,
+    constrained_display_calls: Set<Span>,
+    display_conversion_sites: Set<Span>,
+    core_operation_calls: Table<Span, Vec<CoreValueCallInfo>>,
+    symbolic_collection_keys: Log<collection_keys::SymbolicKey>,
+    pending_generic_calls: Table<Span, PendingGenericCall>,
     /// Type arguments stated at calls, keyed by the call's span.
-    stated_type_arguments: HashMap<Span, call_type_arguments::StatedTypeArguments>,
-    pending_enum_constructions: HashMap<Span, GenericInference>,
-    pending_availability_calls: HashMap<(Span, Span), conditional_capabilities::AvailabilityCall>,
-    pending_relational_comparisons: Vec<(Span, TypeId, TypeId)>,
+    stated_type_arguments: Table<Span, call_type_arguments::StatedTypeArguments>,
+    pending_enum_constructions: Table<Span, GenericInference>,
+    pending_availability_calls: Table<(Span, Span), conditional_capabilities::AvailabilityCall>,
+    pending_relational_comparisons: Log<(Span, TypeId, TypeId)>,
     declared_class_conformance_cache:
-        HashMap<ClassType<TypeId>, contracts::DeclaredClassConformances>,
-    declared_conformance_types: HashMap<Span, Option<crate::types::InterfaceType<TypeId>>>,
+        Table<ClassType<TypeId>, contracts::DeclaredClassConformances>,
+    declared_conformance_types: Table<Span, Option<crate::types::InterfaceType<TypeId>>>,
     type_parameter_scopes: type_formation::Premises<HashMap<String, Vec<TypeRef>>>,
     nominal_condition_scopes: type_formation::Premises<Vec<nominal_proof::Step>>,
     nominal_identity_depth: usize,
-    pending_condition_type_checks: Vec<type_formation::ConditionTypeCheck>,
-    pending_class_conformance_checks: Vec<type_formation::ClassConformanceCheck>,
+    pending_condition_type_checks: Log<type_formation::ConditionTypeCheck>,
+    pending_class_conformance_checks: Log<type_formation::ClassConformanceCheck>,
     /// The types whose classes already wait for that check, for each callable.
-    formed_types: HashSet<(Option<Span>, [u32; 2], TypeId)>,
-    callable_coherence_obligations: HashMap<Span, HashSet<ClassType<TypeId>>>,
+    formed_types: Set<(Option<Span>, [u32; 2], TypeId)>,
+    callable_coherence_obligations: Table<Span, HashSet<ClassType<TypeId>>>,
     contract_type_depth: usize,
-    checking_type_constraints: HashSet<(String, Vec<TypeId>)>,
-    class_instantiations: HashSet<ClassType<TypeId>>,
-    enum_instantiations: HashSet<EnumType<TypeId>>,
+    checking_type_constraints: Set<(String, Vec<TypeId>)>,
+    class_instantiations: Set<ClassType<TypeId>>,
+    enum_instantiations: Set<EnumType<TypeId>>,
     // Metadata and returned-borrow fixed points share discovery ancestry.
     nominal_instantiation_parents:
-        HashMap<instantiation::NominalInstance, instantiation::NominalInstance>,
-    nominal_instantiation_templates: HashMap<String, HashSet<instantiation::NominalDependency>>,
-    callable_nominal_instantiation_templates:
-        HashMap<Span, HashSet<instantiation::NominalInstance>>,
+        Table<instantiation::NominalInstance, instantiation::NominalInstance>,
+    nominal_instantiation_templates: Table<String, HashSet<instantiation::NominalDependency>>,
+    callable_nominal_instantiation_templates: Table<Span, HashSet<instantiation::NominalInstance>>,
     instantiation_declaration: Option<String>,
     instantiation_condition: Option<Span>,
-    callable_instances: Vec<SemanticCallableInstance>,
-    generic_call_graph: GenericCallGraph,
-    method_receiver_types: HashMap<Span, ResolvedType>,
+    callable_instances: Fixed<Vec<SemanticCallableInstance>>,
+    generic_call_graph: Fixed<GenericCallGraph>,
+    method_receiver_types: Table<Span, ResolvedType>,
     current_callable: Option<Span>,
-    integer_literals: HashMap<Span, u128>,
-    negative_integer_literals: HashMap<Span, u128>,
-    negated_integer_literal_operands: HashSet<Span>,
-    const_evaluation: crate::const_eval::Evaluation,
+    integer_literals: Table<Span, u128>,
+    negative_integer_literals: Table<Span, u128>,
+    negated_integer_literal_operands: Set<Span>,
+    const_evaluation: Fixed<crate::const_eval::Evaluation>,
     parameter_defaults:
-        HashMap<crate::const_eval::ParameterDefaultKey, crate::const_eval::ConstValue>,
-    override_roots: HashMap<Span, Span>,
-    overridden_declarations: HashMap<Span, Span>,
-    constructor_parameters: HashMap<Span, ConstructorParameterSemanticInfo>,
-    foreach_loops: HashMap<Span, ForeachSemanticInfo>,
+        Table<crate::const_eval::ParameterDefaultKey, crate::const_eval::ConstValue>,
+    override_roots: Table<Span, Span>,
+    overridden_declarations: Table<Span, Span>,
+    constructor_parameters: Table<Span, ConstructorParameterSemanticInfo>,
+    foreach_loops: Table<Span, ForeachSemanticInfo>,
     flow_facts: std::sync::Arc<crate::narrowing::FactsByUse>,
-    contextual_expression_types: HashMap<Span, TypeId>,
+    contextual_expression_types: Table<Span, TypeId>,
     /// What a generic call expects of a closure argument, by closure, where
     /// the closure itself decides some of the call's type arguments.
-    callback_patterns: HashMap<Span, callback_inference::CallbackPattern>,
+    callback_patterns: Table<Span, callback_inference::CallbackPattern>,
     when_contexts: Vec<WhenCheckContext>,
     active_loop_depth: usize,
     finalizer_boundaries: Vec<FinalizerBoundary>,
     effect_scopes: Vec<CheckedEffectSet>,
     /// Where each effect site's contributions come from, for the executable view.
-    effect_site_sources: HashMap<Span, Vec<executable_effects::SiteSource>>,
+    effect_site_sources: Table<Span, Vec<executable_effects::SiteSource>>,
     /// The checked region structure of every body, for the executable view.
     effect_regions: executable_effects::Regions,
     /// Automatic effects that escape statements outside every callable.
-    unscoped_automatic_effects: HashMap<crate::source::SourceId, Vec<ResolvedType>>,
-    class_initializer_effects: HashMap<String, CheckedEffectSet>,
-    callable_observed_checked_effects: HashMap<Span, Vec<ResolvedType>>,
+    unscoped_automatic_effects: Table<crate::source::SourceId, Vec<ResolvedType>>,
+    class_initializer_effects: Table<String, CheckedEffectSet>,
+    callable_observed_checked_effects: Table<Span, Vec<ResolvedType>>,
     /// Escaping authored reach of each checked body (`CheckedEffectSet::reach`).
-    callable_observed_reach_effects: HashMap<Span, Vec<ResolvedType>>,
+    callable_observed_reach_effects: Table<Span, Vec<ResolvedType>>,
     /// Authored reach of each checked closure literal's body.
-    closure_reach_effects: HashMap<ClosureId, Vec<TypeId>>,
-    callable_declared_checked_effects: HashMap<Span, Vec<ResolvedType>>,
-    callable_dependencies: HashMap<Span, Vec<callable_contracts::EffectDependency>>,
+    closure_reach_effects: Table<ClosureId, Vec<TypeId>>,
+    callable_declared_checked_effects: Table<Span, Vec<ResolvedType>>,
+    callable_dependencies: Table<Span, Vec<callable_contracts::EffectDependency>>,
     /// The callables each closure's own body calls.
-    closure_dependencies: HashMap<Span, Vec<callable_contracts::EffectDependency>>,
+    closure_dependencies: Table<Span, Vec<callable_contracts::EffectDependency>>,
     /// Whether this pass only discovers what callables raise. Function-value
     /// calls then wait in `open_function_value_calls` for their closures.
     discovers_contracts: bool,
-    open_function_value_calls: HashMap<Span, OpenFunctionValueCall>,
-    exact_method_calls: HashSet<(Span, Span)>,
-    ambient_effect_seed: callable_contracts::AmbientProfiles,
+    /// The entrypoint whose effects are still unknown, until a body calls it.
+    uncalled_entrypoint: Option<Span>,
+    open_function_value_calls: Table<Span, OpenFunctionValueCall>,
+    exact_method_calls: Set<(Span, Span)>,
+    ambient_effect_seed: Fixed<callable_contracts::AmbientProfiles>,
     /// Ambient authored reach of named callables from the preceding pass. A
     /// direct call reaches what its callee's authored body reaches, never what
     /// the callee's transport was narrowed to by unrelated callers.
-    ambient_reach_seed: callable_contracts::AmbientProfiles,
+    ambient_reach_seed: Fixed<callable_contracts::AmbientProfiles>,
     /// An entry, including an empty one, proves the complete set of ambient
     /// effects for this invocation through the shared call-provenance solver.
     /// Missing entries retain the ambient-capable unknown-call contract.
-    callback_ambient_effect_seed: HashMap<Span, Vec<ResolvedType>>,
+    callback_ambient_effect_seed: Table<Span, Vec<ResolvedType>>,
     /// Complete named-callable contracts from the preceding body-check pass.
     /// A present `None` records an independent result, not an unknown contract.
-    return_borrow_seed: HashMap<Span, Option<ReturnBorrow>>,
-    specialized_return_borrow_seed: SpecializedReturnBorrows,
+    return_borrow_seed: Table<Span, Option<ReturnBorrow>>,
+    specialized_return_borrow_seed: Fixed<SpecializedReturnBorrows>,
     /// Complete loan-carrying type graph from discovery/refinement, independent
     /// of member declaration order in the fresh checking pass.
-    retained_source_seed: Option<crate::ownership::SourceTypes>,
-    retained_callable_seed: HashMap<Span, crate::ownership::RetainedCallableInfo>,
-    generated_test_effect_seed: HashMap<Span, Vec<ResolvedType>>,
-    callable_effective_checked_effects: HashMap<Span, Vec<ResolvedType>>,
+    retained_source_seed: Fixed<Option<crate::ownership::SourceTypes>>,
+    retained_callable_seed: Table<Span, crate::ownership::RetainedCallableInfo>,
+    generated_test_effect_seed: Table<Span, Vec<ResolvedType>>,
+    callable_effective_checked_effects: Table<Span, Vec<ResolvedType>>,
     checked_effect_sites: crate::checked_effects::EffectSiteMap,
-    throw_error_types: HashMap<Span, ResolvedType>,
-    try_uncovered_effects: HashMap<Span, Vec<ResolvedType>>,
-    catch_error_types: HashMap<Span, ResolvedType>,
+    throw_error_types: Table<Span, ResolvedType>,
+    try_uncovered_effects: Table<Span, Vec<ResolvedType>>,
+    catch_error_types: Table<Span, ResolvedType>,
     catch_coverage: crate::checked_effects::CatchCoverageMap,
-    function_types_by_span: HashMap<Span, FunctionTypeSemanticInfo>,
+    function_types_by_span: Table<Span, FunctionTypeSemanticInfo>,
     binding_resolution: BindingResolution,
-    binding_ids: HashMap<(Span, BindingKind, LexicalOwner, String), BindingId>,
+    binding_ids: Table<(Span, BindingKind, LexicalOwner, String), BindingId>,
     next_binding_id: usize,
     current_lexical_owner: LexicalOwner,
-    closures: HashMap<ClosureId, ClosureSemanticInfo>,
-    closure_types: HashMap<Span, TypeId>,
-    callable_value_calls: HashMap<Span, CallableValueCallInfo>,
-    assertion_callable_invocations: HashMap<Span, FunctionInvocationMode>,
-    list_algorithm_calls: HashMap<Span, ListAlgorithmCallInfo>,
-    property_writes: HashMap<Span, PropertyWriteSemanticInfo>,
-    property_accessor_calls: HashMap<Span, PropertyAccessorCalls>,
-    writable_object_paths: HashSet<Span>,
-    member_receiver_access: HashMap<Span, ObjectPathAccess>,
+    closures: Table<ClosureId, ClosureSemanticInfo>,
+    closure_types: Table<Span, TypeId>,
+    callable_value_calls: Table<Span, CallableValueCallInfo>,
+    assertion_callable_invocations: Table<Span, FunctionInvocationMode>,
+    list_algorithm_calls: Table<Span, ListAlgorithmCallInfo>,
+    property_writes: Table<Span, PropertyWriteSemanticInfo>,
+    property_accessor_calls: Table<Span, PropertyAccessorCalls>,
+    writable_object_paths: Set<Span>,
+    member_receiver_access: Table<Span, ObjectPathAccess>,
     allow_terminal_assertion: bool,
     inferred: InferredTypes,
-    attributes: AttributeSemanticInfo,
+    attributes: Fixed<AttributeSemanticInfo>,
     active_closures: Vec<ActiveClosure>,
     initializing_bindings: Vec<HashMap<String, Span>>,
 }
@@ -3330,6 +3346,15 @@ struct EnumDefinition {
     layout: Option<EnumLayout>,
     span: Span,
     name_span: Span,
+}
+
+impl EnumDefinition {
+    fn set_id(&mut self, id: EnumId) {
+        self.id = id;
+        for case in &mut self.cases {
+            case.id.enum_id = id;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -3910,7 +3935,7 @@ impl<'program> Checker<'program> {
     /// Whether checking added an error after the first `before` findings.
     /// A warning or note never makes a construct invalid (Decision 0108).
     fn errors_since(&self, before: usize) -> bool {
-        crate::diagnostics::has_errors(&self.diagnostics[before..])
+        crate::diagnostics::has_errors(self.diagnostics.iter().skip(before))
     }
 
     fn items_named(&self, name: &str) -> impl Iterator<Item = &'program Item> + '_ {
@@ -3974,145 +3999,148 @@ impl<'program> Checker<'program> {
         }
         Self {
             program,
-            nominal_items,
+            nominal_items: nominal_items.into(),
             callable_body_program: CallableBodyProgram::Expanded(program),
-            source_texts: source_texts.clone(),
-            compilation_context,
-            compilation_contexts,
-            source_semantic_contexts,
-            global_symbols,
-            test_semantics,
-            assertions: HashMap::default(),
-            assertion_completions: HashMap::default(),
-            classes: HashMap::default(),
-            symbolic_classes: HashMap::default(),
-            contracts: contracts::ContractFacts::default(),
-            composition: crate::trait_composition::CompositionPlan::default(),
-            interface_definitions: HashMap::default(),
-            interface_requirements: HashMap::default(),
-            constrained_receivers: HashMap::default(),
-            class_member_lookups: HashMap::default(),
-            enums: HashMap::default(),
-            enum_instances: HashMap::default(),
+            source_texts: source_texts.clone().into(),
+            compilation_context: compilation_context.into(),
+            compilation_contexts: compilation_contexts.into(),
+            source_semantic_contexts: source_semantic_contexts.into(),
+            global_symbols: global_symbols.into(),
+            test_semantics: test_semantics.into(),
+            assertions: Default::default(),
+            assertion_completions: Default::default(),
+            classes: Default::default(),
+            symbolic_classes: Default::default(),
+            contracts: Default::default(),
+            contract_member_references: Default::default(),
+            traits_with_invalid_bodies: Default::default(),
+            composition: Default::default(),
+            interface_definitions: Default::default(),
+            interface_requirements: Default::default(),
+            constrained_receivers: Default::default(),
+            class_member_lookups: Default::default(),
+            enums: Default::default(),
+            enum_instances: Default::default(),
             enum_metadata_dirty: true,
-            functions: HashMap::default(),
-            function_signatures: HashMap::default(),
+            functions: Default::default(),
+            function_signatures: Default::default(),
             types: TypeRegistry::new(),
-            diagnostics: Vec::new(),
-            foreign: foreign_checks::ForeignState::default(),
-            integer_expression_types: HashMap::default(),
-            float_expression_types: HashMap::default(),
-            expression_types: HashMap::default(),
-            shared_construction_types: HashMap::default(),
-            collection_construction_types: HashMap::default(),
-            mixed_box_plans: HashMap::default(),
-            enum_case_values: HashMap::default(),
-            enum_case_constructions: HashMap::default(),
-            type_test_types: HashMap::default(),
-            matches: HashMap::default(),
-            whens: HashMap::default(),
-            constant_conditions: HashMap::default(),
-            dead_branches: HashSet::default(),
-            reach_sites: Vec::new(),
-            given_preludes: HashMap::default(),
-            call_targets: HashMap::default(),
-            method_call_targets: HashMap::default(),
-            static_member_targets: HashMap::default(),
-            static_receiver_types: HashMap::default(),
-            generic_call_specializations: HashMap::default(),
-            constrained_display_calls: HashSet::default(),
-            display_conversion_sites: HashSet::default(),
-            core_operation_calls: HashMap::default(),
-            symbolic_collection_keys: Vec::new(),
-            pending_generic_calls: HashMap::default(),
-            stated_type_arguments: HashMap::default(),
-            pending_enum_constructions: HashMap::default(),
-            pending_availability_calls: HashMap::default(),
-            pending_relational_comparisons: Vec::new(),
-            declared_class_conformance_cache: HashMap::default(),
-            declared_conformance_types: HashMap::default(),
+            diagnostics: Default::default(),
+            foreign: Default::default(),
+            integer_expression_types: Default::default(),
+            float_expression_types: Default::default(),
+            expression_types: Default::default(),
+            shared_construction_types: Default::default(),
+            collection_construction_types: Default::default(),
+            mixed_box_plans: Default::default(),
+            enum_case_values: Default::default(),
+            enum_case_constructions: Default::default(),
+            type_test_types: Default::default(),
+            matches: Default::default(),
+            whens: Default::default(),
+            constant_conditions: Default::default(),
+            dead_branches: Default::default(),
+            reach_sites: Default::default(),
+            given_preludes: Default::default(),
+            call_targets: Default::default(),
+            method_call_targets: Default::default(),
+            static_member_targets: Default::default(),
+            static_receiver_types: Default::default(),
+            generic_call_specializations: Default::default(),
+            constrained_display_calls: Default::default(),
+            display_conversion_sites: Default::default(),
+            core_operation_calls: Default::default(),
+            symbolic_collection_keys: Default::default(),
+            pending_generic_calls: Default::default(),
+            stated_type_arguments: Default::default(),
+            pending_enum_constructions: Default::default(),
+            pending_availability_calls: Default::default(),
+            pending_relational_comparisons: Default::default(),
+            declared_class_conformance_cache: Default::default(),
+            declared_conformance_types: Default::default(),
             type_parameter_scopes: Default::default(),
             nominal_condition_scopes: Default::default(),
             nominal_identity_depth: 0,
-            pending_condition_type_checks: Vec::new(),
-            pending_class_conformance_checks: Vec::new(),
-            formed_types: HashSet::default(),
-            callable_coherence_obligations: HashMap::default(),
+            pending_condition_type_checks: Default::default(),
+            pending_class_conformance_checks: Default::default(),
+            formed_types: Default::default(),
+            callable_coherence_obligations: Default::default(),
             contract_type_depth: 0,
-            checking_type_constraints: HashSet::default(),
-            class_instantiations: HashSet::default(),
-            enum_instantiations: HashSet::default(),
-            nominal_instantiation_parents: HashMap::default(),
-            nominal_instantiation_templates: HashMap::default(),
-            callable_nominal_instantiation_templates: HashMap::default(),
+            checking_type_constraints: Default::default(),
+            class_instantiations: Default::default(),
+            enum_instantiations: Default::default(),
+            nominal_instantiation_parents: Default::default(),
+            nominal_instantiation_templates: Default::default(),
+            callable_nominal_instantiation_templates: Default::default(),
             instantiation_declaration: None,
             instantiation_condition: None,
-            callable_instances: Vec::new(),
-            generic_call_graph: GenericCallGraph::default(),
-            method_receiver_types: HashMap::default(),
+            callable_instances: Default::default(),
+            generic_call_graph: Default::default(),
+            method_receiver_types: Default::default(),
             current_callable: None,
-            integer_literals: HashMap::default(),
-            negative_integer_literals: HashMap::default(),
-            negated_integer_literal_operands: HashSet::default(),
-            const_evaluation,
-            parameter_defaults: HashMap::default(),
-            override_roots: HashMap::default(),
-            overridden_declarations: HashMap::default(),
-            constructor_parameters: HashMap::default(),
-            foreach_loops: HashMap::default(),
+            integer_literals: Default::default(),
+            negative_integer_literals: Default::default(),
+            negated_integer_literal_operands: Default::default(),
+            const_evaluation: const_evaluation.into(),
+            parameter_defaults: Default::default(),
+            override_roots: Default::default(),
+            overridden_declarations: Default::default(),
+            constructor_parameters: Default::default(),
+            foreach_loops: Default::default(),
             flow_facts,
-            contextual_expression_types: HashMap::default(),
-            callback_patterns: HashMap::default(),
-            when_contexts: Vec::new(),
+            contextual_expression_types: Default::default(),
+            callback_patterns: Default::default(),
+            when_contexts: Default::default(),
             active_loop_depth: 0,
-            finalizer_boundaries: Vec::new(),
-            effect_scopes: Vec::new(),
-            effect_site_sources: HashMap::default(),
-            effect_regions: executable_effects::Regions::default(),
-            unscoped_automatic_effects: HashMap::default(),
-            class_initializer_effects: HashMap::default(),
-            callable_observed_checked_effects: HashMap::default(),
-            callable_observed_reach_effects: HashMap::default(),
-            closure_reach_effects: HashMap::default(),
-            callable_declared_checked_effects: HashMap::default(),
-            callable_dependencies: HashMap::default(),
-            closure_dependencies: HashMap::default(),
+            finalizer_boundaries: Default::default(),
+            effect_scopes: Default::default(),
+            effect_site_sources: Default::default(),
+            effect_regions: Default::default(),
+            unscoped_automatic_effects: Default::default(),
+            class_initializer_effects: Default::default(),
+            callable_observed_checked_effects: Default::default(),
+            callable_observed_reach_effects: Default::default(),
+            closure_reach_effects: Default::default(),
+            callable_declared_checked_effects: Default::default(),
+            callable_dependencies: Default::default(),
+            closure_dependencies: Default::default(),
             discovers_contracts: false,
-            open_function_value_calls: HashMap::default(),
-            exact_method_calls: HashSet::default(),
-            ambient_effect_seed: callable_contracts::AmbientProfiles::default(),
-            ambient_reach_seed: callable_contracts::AmbientProfiles::default(),
-            callback_ambient_effect_seed: HashMap::default(),
-            return_borrow_seed: HashMap::default(),
-            specialized_return_borrow_seed: HashMap::default(),
-            retained_source_seed: None,
-            retained_callable_seed: HashMap::default(),
-            generated_test_effect_seed: HashMap::default(),
-            callable_effective_checked_effects: HashMap::default(),
+            uncalled_entrypoint: None,
+            open_function_value_calls: Default::default(),
+            exact_method_calls: Default::default(),
+            ambient_effect_seed: Default::default(),
+            ambient_reach_seed: Default::default(),
+            callback_ambient_effect_seed: Default::default(),
+            return_borrow_seed: Default::default(),
+            specialized_return_borrow_seed: Default::default(),
+            retained_source_seed: Default::default(),
+            retained_callable_seed: Default::default(),
+            generated_test_effect_seed: Default::default(),
+            callable_effective_checked_effects: Default::default(),
             checked_effect_sites: Default::default(),
-            throw_error_types: HashMap::default(),
-            try_uncovered_effects: HashMap::default(),
-            catch_error_types: HashMap::default(),
-            catch_coverage: HashMap::default(),
-            function_types_by_span: HashMap::default(),
-            binding_resolution: BindingResolution::default(),
-            binding_ids: HashMap::default(),
+            throw_error_types: Default::default(),
+            try_uncovered_effects: Default::default(),
+            catch_error_types: Default::default(),
+            catch_coverage: Default::default(),
+            function_types_by_span: Default::default(),
+            binding_resolution: Default::default(),
+            binding_ids: Default::default(),
             next_binding_id: 0,
             current_lexical_owner: LexicalOwner::TopLevel,
-            closures: HashMap::default(),
-            closure_types: HashMap::default(),
-            callable_value_calls: HashMap::default(),
-            assertion_callable_invocations: HashMap::default(),
-            list_algorithm_calls: HashMap::default(),
-            property_writes: HashMap::default(),
-            property_accessor_calls: HashMap::default(),
-            writable_object_paths: HashSet::default(),
-            member_receiver_access: HashMap::default(),
+            closures: Default::default(),
+            closure_types: Default::default(),
+            callable_value_calls: Default::default(),
+            assertion_callable_invocations: Default::default(),
+            list_algorithm_calls: Default::default(),
+            property_writes: Default::default(),
+            property_accessor_calls: Default::default(),
+            writable_object_paths: Default::default(),
+            member_receiver_access: Default::default(),
             allow_terminal_assertion: false,
-            inferred: InferredTypes::default(),
-            attributes: AttributeSemanticInfo::default(),
-            active_closures: Vec::new(),
-            initializing_bindings: Vec::new(),
+            inferred: Default::default(),
+            attributes: Default::default(),
+            active_closures: Default::default(),
+            initializing_bindings: Default::default(),
         }
     }
 
@@ -4163,9 +4191,7 @@ impl<'program> Checker<'program> {
         self.apply_return_borrow_seed();
 
         // A clause-free selected entrypoint infers its public checked-effect
-        // contract from the body. Check it provisionally to establish that
-        // contract before the source-order pass reaches recursive calls and
-        // earlier callers. Only the source-order pass publishes diagnostics.
+        // contract from the body.
         let inferred_entrypoint =
             self.callable_body_program()
                 .items
@@ -4179,31 +4205,39 @@ impl<'program> Checker<'program> {
                     }
                     _ => None,
                 });
-        if let Some(entrypoint) = inferred_entrypoint {
-            let diagnostics_before_inference = self.diagnostics.len();
-            self.check_function(entrypoint, None);
-            self.diagnostics.truncate(diagnostics_before_inference);
-        }
-
-        let mut scopes = ScopeStack::new();
-        for item in &self.callable_body_program().items {
-            match item {
-                Item::Statement(statement) => {
-                    if !self
-                        .test_semantics
-                        .is_declaration(statement_span(statement))
+        let items = &self.callable_body_program().items;
+        let shares_scopes = |item: &Item| {
+            matches!(item, Item::Statement(statement)
+                if !self.test_semantics.is_declaration(statement_span(statement)))
+        };
+        if items.iter().any(shares_scopes) {
+            self.establish_entrypoint_effects(inferred_entrypoint);
+            // Statements outside functions see what earlier ones declare.
+            let mut scopes = ScopeStack::new();
+            for item in items {
+                match item {
+                    Item::Statement(statement)
+                        if !self
+                            .test_semantics
+                            .is_declaration(statement_span(statement)) =>
                     {
                         self.check_statement(statement, &mut scopes, None, None, None, 0);
                     }
+                    item => self.check_item_body(item),
                 }
-                Item::Function(function) => self.check_function(function, None),
-                Item::Constant(constant) => self.check_constant_initializer(constant, None),
-                Item::Class(class_decl) => self.check_class(class_decl),
-                Item::Enum(enum_decl) => self.check_enum(enum_decl),
-                Item::Interface(_) | Item::ExternBlock(_) | Item::ForeignAggregate(_) => {}
-                Item::Trait(declaration) => self.check_trait_bodies(declaration),
             }
+        } else {
+            // Few programs call their entrypoint, so its contract is only
+            // established first when a body turns out to need it.
+            self.uncalled_entrypoint = inferred_entrypoint.map(|entrypoint| entrypoint.span);
+            if !self.check_item_bodies(items) {
+                self.uncalled_entrypoint = None;
+                self.establish_entrypoint_effects(inferred_entrypoint);
+                self.check_item_bodies(items);
+            }
+            self.uncalled_entrypoint = None;
         }
+        self.invalidate_traits_with_invalid_bodies();
         self.attach_entry_prelude_effects();
         // Closure capture identities are available only after checking bodies.
         // Publish their returned loans before comparing callable contracts.
@@ -4373,7 +4407,8 @@ impl<'program> Checker<'program> {
         self.attributes = AttributeSemanticInfo {
             schemas: schema_values,
             applications,
-        };
+        }
+        .into();
     }
 
     fn collect_attribute_schema(
@@ -5311,12 +5346,12 @@ impl<'program> Checker<'program> {
         // Pre-body inference cannot yet inspect checked closure captures. Apply
         // the previous complete pass afterward, before any body caches inferred
         // callable types. All declaration-backed signature views share the seed.
-        for (declaration, signature) in &mut self.function_signatures {
+        for (declaration, signature) in self.function_signatures.owned_mut() {
             if let Some(borrow) = self.return_borrow_seed.get(declaration) {
                 signature.return_borrow = *borrow;
             }
         }
-        for signature in self.functions.values_mut() {
+        for signature in self.functions.owned_mut().values_mut() {
             if let Some(borrow) = self.return_borrow_seed.get(&signature.declaration) {
                 signature.return_borrow = *borrow;
             }
@@ -5335,7 +5370,7 @@ impl<'program> Checker<'program> {
             return;
         }
         let mut seeds = self.ambient_effect_seed.exact.clone();
-        for (declaration, effects) in self.generated_test_effect_seed.clone() {
+        for (declaration, effects) in self.generated_test_effect_seed.owned().clone() {
             let target = seeds.entry(declaration).or_default();
             for effect in effects {
                 if !target.contains(&effect) {
@@ -5353,12 +5388,12 @@ impl<'program> Checker<'program> {
                 (*declaration, ids)
             })
             .collect::<HashMap<_, _>>();
-        for (declaration, signature) in &mut self.function_signatures {
+        for (declaration, signature) in self.function_signatures.owned_mut() {
             if let Some(ids) = ids.get(declaration) {
                 extend_type_ids(&mut signature.checked_effects, ids.iter().copied());
             }
         }
-        for signature in self.functions.values_mut() {
+        for signature in self.functions.owned_mut().values_mut() {
             if let Some(ids) = ids.get(&signature.declaration) {
                 extend_type_ids(&mut signature.checked_effects, ids.iter().copied());
             }
@@ -6126,7 +6161,7 @@ impl<'program> Checker<'program> {
     }
 
     fn materialize_override_parameter_defaults(&mut self) {
-        let overrides = self.override_roots.clone();
+        let overrides = self.override_roots.owned().clone();
         for (declaration, root) in overrides {
             let Some(signature) = self.function_signatures.get(&declaration) else {
                 continue;
@@ -6685,10 +6720,7 @@ impl<'program> Checker<'program> {
             .collect::<Vec<_>>();
         definitions.sort_by_key(|definition| definition.source_type.id);
         for mut definition in definitions {
-            definition.id = EnumId(self.enum_instances.len());
-            for case in &mut definition.cases {
-                case.id.enum_id = definition.id;
-            }
+            definition.set_id(EnumId(self.enum_instances.len()));
             self.enum_instantiations
                 .insert(definition.source_type.clone());
             self.enum_instances
@@ -6844,7 +6876,7 @@ impl<'program> Checker<'program> {
             }
         }
 
-        for definition in self.enum_instances.values_mut() {
+        for definition in self.enum_instances.owned_mut().values_mut() {
             definition.capabilities = capabilities[&definition.source_type];
             definition.layout = layouts.get(&definition.source_type).cloned();
         }
@@ -7890,7 +7922,7 @@ impl<'program> Checker<'program> {
                     region.is_some() || self.non_null_function_type(signature.return_ty).is_some();
                 let inferred = match crate::ownership::returned_retained_provenance(
                     function,
-                    &self.closures,
+                    self.closures.found(),
                     &self.binding_resolution,
                     &mut |call| {
                         calls
@@ -7949,7 +7981,7 @@ impl<'program> Checker<'program> {
     }
 
     fn retained_source_types(&mut self) -> crate::ownership::SourceTypes {
-        match &self.retained_source_seed {
+        match &*self.retained_source_seed {
             Some(sources) => sources.clone(),
             None => self.discover_retained_source_types(),
         }
@@ -7987,7 +8019,12 @@ impl<'program> Checker<'program> {
                 )
             })
             .collect::<Vec<_>>();
-        for instance in self.class_instantiations.clone() {
+        let instances = self
+            .class_instantiations
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for instance in instances {
             let Some(class) = self.classes.get(&instance.name) else {
                 continue;
             };
@@ -8177,9 +8214,9 @@ impl<'program> Checker<'program> {
             crate::control_flow::build_function_cfg_with_checked_effects(
                 function.body.as_block()?,
                 function.span,
-                &self.given_preludes,
+                self.given_preludes.found(),
                 &self.checked_effect_sites,
-                &self.catch_error_types,
+                self.catch_error_types.found(),
                 &self.catch_coverage,
                 terminal_assertions,
             ),
@@ -9647,6 +9684,41 @@ impl<'program> Checker<'program> {
         }
     }
 
+    /// Checks the entrypoint provisionally, for bodies that call it. Only the
+    /// check among all bodies publishes diagnostics.
+    fn establish_entrypoint_effects(&mut self, entrypoint: Option<&'program FunctionDecl>) {
+        let Some(entrypoint) = entrypoint else {
+            return;
+        };
+        let effects = self.trial(|checker| {
+            checker.check_function(entrypoint, None);
+            checker
+                .callable_effective_checked_effects
+                .get(&entrypoint.span)
+                .cloned()
+        });
+        if let Some(effects) = effects {
+            self.publish_entrypoint_effects(entrypoint, effects);
+        }
+    }
+
+    fn publish_entrypoint_effects(&mut self, function: &FunctionDecl, effects: Vec<ResolvedType>) {
+        let ids = effects
+            .iter()
+            .map(|effect| self.types.intern_resolved(effect))
+            .collect::<Vec<_>>();
+        self.callable_effective_checked_effects
+            .insert(function.span, effects);
+        if let Some(signature) = self.function_signatures.get_mut(&function.span) {
+            signature.checked_effects = ids.clone();
+        }
+        if let Some(signature) = self.functions.get_mut(&function.name) {
+            if signature.declaration == function.span {
+                signature.checked_effects = ids;
+            }
+        }
+    }
+
     fn set_inferred_entrypoint_effects(
         &mut self,
         function: &FunctionDecl,
@@ -9663,16 +9735,7 @@ impl<'program> Checker<'program> {
             .iter()
             .map(|effect| self.types.resolved(*effect))
             .collect::<Vec<_>>();
-        self.callable_effective_checked_effects
-            .insert(function.span, resolved.clone());
-        if let Some(signature) = self.function_signatures.get_mut(&function.span) {
-            signature.checked_effects = effects.clone();
-        }
-        if let Some(signature) = self.functions.get_mut(&function.name) {
-            if signature.declaration == function.span {
-                signature.checked_effects = effects;
-            }
-        }
+        self.publish_entrypoint_effects(function, resolved.clone());
 
         // Recursive entrypoint calls were resolved before the first inference
         // pass completed. Refresh those exact sites so ownership, MIR lowering,
@@ -12299,7 +12362,7 @@ impl<'program> Checker<'program> {
         if crate::return_analysis::analyze_block_with_given_and_terminals(
             body,
             function.span,
-            &self.given_preludes,
+            self.given_preludes.found(),
             &self.terminal_assertion_spans(),
         )
         .fallthrough_reachable
@@ -15060,7 +15123,7 @@ impl<'program> Checker<'program> {
                     && crate::return_analysis::analyze_block_with_given_and_terminals(
                         block,
                         closure.span,
-                        &self.given_preludes,
+                        self.given_preludes.found(),
                         &self.terminal_assertion_spans(),
                     )
                     .fallthrough_reachable
@@ -15264,7 +15327,7 @@ impl<'program> Checker<'program> {
             && self.non_null_function_type(return_type).is_none();
         let provenance = crate::ownership::returned_retained_provenance(
             &function,
-            &self.closures,
+            self.closures.found(),
             &self.binding_resolution,
             &mut |call| {
                 calls
@@ -16235,7 +16298,7 @@ impl<'program> Checker<'program> {
             if crate::return_analysis::analyze_block_with_given_and_terminals(
                 &branch.block,
                 branch.block.span,
-                &self.given_preludes,
+                self.given_preludes.found(),
                 &self.terminal_assertion_spans(),
             )
             .fallthrough_reachable
@@ -17223,7 +17286,8 @@ impl<'program> Checker<'program> {
 
     /// Whatever holds a number whose type changed may have another type too.
     fn set_integer_expression_type(&mut self, span: Span, integer: IntegerType) {
-        if self.integer_expression_types.insert(span, integer) != Some(integer) {
+        if self.integer_expression_types.get(&span) != Some(&integer) {
+            self.integer_expression_types.insert(span, integer);
             self.forget_inferred_types();
         }
         self.expression_types
@@ -17231,7 +17295,8 @@ impl<'program> Checker<'program> {
     }
 
     fn set_float_expression_type(&mut self, span: Span, float: FloatType) {
-        if self.float_expression_types.insert(span, float) != Some(float) {
+        if self.float_expression_types.get(&span) != Some(&float) {
+            self.float_expression_types.insert(span, float);
             self.forget_inferred_types();
         }
         self.expression_types
@@ -19509,7 +19574,13 @@ impl<'program> Checker<'program> {
             return;
         }
 
-        let Some(function_info) = self.functions.get(name).cloned() else {
+        let function_info = self.functions.get(name).cloned();
+        if let Some(function_info) = &function_info {
+            if self.uncalled_entrypoint == Some(function_info.declaration) {
+                self.uncalled_entrypoint = None;
+            }
+        }
+        let Some(function_info) = function_info else {
             if let Some(spelling) = foreign_string_spelling(name) {
                 let diagnostic = self.foreign_string_spelling_diagnostic(spelling, args, span);
                 self.diagnostics.push(diagnostic);
@@ -23946,13 +24017,17 @@ impl<'program> Checker<'program> {
         }
 
         if let Expr::ArrayRepeat { value, .. } = value_expr {
-            return self.check_repeat_literal_assignable(
+            let assignable = self.check_repeat_literal_assignable(
                 target,
                 value,
                 scopes,
                 method_context,
                 destination,
             );
+            if assignable {
+                self.record_constructed_literal_type(value_expr);
+            }
+            return assignable;
         }
 
         let (value, assignable) = self.with_inferred_types(|checker| {
@@ -23961,11 +24036,26 @@ impl<'program> Checker<'program> {
             (value, assignable)
         });
         if assignable || self.is_assignable(target, value) {
+            self.record_constructed_literal_type(value_expr);
             return true;
         }
 
         self.check_assignable(target, value, value_expr.span(), destination);
         false
+    }
+
+    /// An accepted bracket literal has the type its destination constructs,
+    /// which its elements alone may not say: `[0 => 7]` is a
+    /// `Dictionary<int, int8>` where one is expected.
+    fn record_constructed_literal_type(&mut self, expr: &Expr) {
+        if let Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } = expr {
+            return self.record_constructed_literal_type(expr);
+        }
+        if let Expr::Array { span, .. } | Expr::ArrayRepeat { span, .. } = expr {
+            if let Some(ty) = self.collection_construction_types.get(span).cloned() {
+                self.expression_types.insert(*span, ty);
+            }
+        }
     }
 
     fn stage26_collection_has_unknown_arguments(&self, ty: TypeId) -> bool {

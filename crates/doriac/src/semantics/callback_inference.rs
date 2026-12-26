@@ -7,6 +7,7 @@
 //! fixes the rest.
 
 use super::*;
+use crate::numbering::numbered;
 
 /// The function type a generic callee declares for a closure argument.
 #[derive(Debug, Clone)]
@@ -120,7 +121,7 @@ impl Checker<'_> {
     ) {
         crate::generic_inference::infer_type_parameter_bindings(
             &mut self.types,
-            &mut Vec::new(),
+            &mut Default::default(),
             "",
             pattern,
             actual,
@@ -195,3 +196,5 @@ impl Checker<'_> {
         self.substitute_type_id(ty, &pattern.bindings)
     }
 }
+
+numbered! { CallbackPattern { function, bindings, result; parameters } }

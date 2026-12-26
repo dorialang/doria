@@ -263,7 +263,7 @@ impl Checker<'_> {
                 parameters.insert((owner, &binding.name), binding.id);
             }
         }
-        for (name, class) in &self.classes {
+        for (name, class) in self.classes.iter() {
             if class.declaration.source == crate::compiler_known_stream::SOURCE_ID
                 && crate::compiler_known_stream::cleanup_may_block(name)
             {
@@ -1016,9 +1016,9 @@ impl Checker<'_> {
         let cfg = build_function_cfg_with_checked_effects(
             block,
             owner,
-            &self.given_preludes,
+            self.given_preludes.found(),
             &self.checked_effect_sites,
-            &self.catch_error_types,
+            self.catch_error_types.found(),
             &self.catch_coverage,
             &self.terminal_assertion_spans(),
         );

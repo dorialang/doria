@@ -1,6 +1,7 @@
 //! Declaration contracts, independent of runtime carriers and backend layout.
 
 use super::*;
+use crate::numbering::numbered;
 use crate::types::InterfaceType;
 
 mod availability;
@@ -336,7 +337,7 @@ impl Checker<'_> {
     pub(super) fn publish_constrained_member_surfaces(&mut self) {
         // Resolve bounds while their lexical scope is active, then publish the
         // final inferred contracts rather than an early copy of their effects.
-        for (span, receiver) in std::mem::take(&mut self.constrained_receivers) {
+        for (span, receiver) in std::mem::take(&mut self.constrained_receivers).into_owned() {
             let mut names = Vec::new();
             let mut has_error_message = false;
             for interface in &receiver.interfaces {
@@ -403,7 +404,7 @@ impl Checker<'_> {
         // A type used only in a test or storage declaration still needs its
         // canonical graph. Building a graph can intern further referenced types.
         let mut next = 0;
-        while let Some(kind) = self.types.kinds().get(next).cloned() {
+        while let Some(kind) = self.types.kind_at(next).cloned() {
             next += 1;
             if let TypeKind::Interface(interface) = kind {
                 self.canonical_interface_requirements(&interface, &mut Vec::new());
@@ -1318,16 +1319,22 @@ impl Checker<'_> {
     }
 
     pub(super) fn record_contract_member_reference(&mut self, span: Span, origins: Vec<Span>) {
-        if !self
-            .contracts
-            .member_references
-            .iter()
-            .any(|reference| reference.span == span && reference.origins == origins)
-        {
-            self.contracts
-                .member_references
-                .push(ContractMemberReference { span, origins });
+        self.contract_member_references.insert((span, origins));
+    }
+
+    /// Adds the references that bodies made to those of the composition.
+    pub(super) fn publish_contract_member_references(&mut self) {
+        let mut found = std::mem::take(&mut self.contract_member_references).into_owned();
+        for reference in &self.contracts.member_references {
+            found.remove(&(reference.span, reference.origins.clone()));
         }
+        let mut found = found.into_iter().collect::<Vec<_>>();
+        found.sort_unstable();
+        self.contracts.member_references.extend(
+            found
+                .into_iter()
+                .map(|(span, origins)| ContractMemberReference { span, origins }),
+        );
     }
 
     fn with_duplicate_type_removal(
@@ -1610,7 +1617,7 @@ impl Checker<'_> {
                         })
                 })
                 .collect();
-            self.contracts.interfaces.push(InterfaceFacts {
+            let facts = InterfaceFacts {
                 name,
                 declaration: definition.declaration.span,
                 name_span: definition.declaration.name_span,
@@ -1622,7 +1629,8 @@ impl Checker<'_> {
                     .map(|requirement| self.requirement_facts(requirement))
                     .collect(),
                 valid: requirements.valid,
-            });
+            };
+            self.contracts.interfaces.push(facts);
         }
     }
 
@@ -2381,7 +2389,7 @@ impl Checker<'_> {
             _ => None,
         });
         let analysis = function.and_then(|function| {
-            crate::return_analysis::analyze_with_given(function, &self.given_preludes)
+            crate::return_analysis::analyze_with_given(function, self.given_preludes.found())
         });
         let proven = analysis.is_some_and(|analysis| {
             !analysis.fallthrough_reachable
@@ -2443,7 +2451,7 @@ impl Checker<'_> {
                 let analysis = crate::return_analysis::analyze_block_with_given(
                     &branch.block,
                     branch.span,
-                    &self.given_preludes,
+                    self.given_preludes.found(),
                 );
                 !analysis.fallthrough_reachable
                     && analysis
@@ -2582,32 +2590,33 @@ impl Checker<'_> {
         if self.composition.classes.is_empty() {
             return;
         }
-        for diagnostic in &self.diagnostics {
+        let composition = &mut *self.composition;
+        for diagnostic in self.diagnostics.iter() {
             if diagnostic.severity != crate::diagnostics::DiagnosticSeverity::Error {
                 continue;
             }
-            if let Some(origin) = self.composition.origin(diagnostic.span) {
-                self.composition
+            if let Some(origin) = composition.origin(diagnostic.span) {
+                composition
                     .invalid_classes
                     .insert(origin.composing_class.clone());
             } else {
                 for item in &self.program.items {
                     if let Item::Class(class) = item {
                         if class.span.contains(diagnostic.span) {
-                            self.composition.invalid_classes.insert(class.name.clone());
+                            composition.invalid_classes.insert(class.name.clone());
                         }
                     }
                 }
             }
         }
-        for origin in &self.composition.origins {
+        for origin in &composition.origins {
             if self
                 .contracts
                 .traits
                 .iter()
                 .any(|facts| facts.name == origin.trait_type.name && !facts.valid)
             {
-                self.composition
+                composition
                     .invalid_classes
                     .insert(origin.composing_class.clone());
             }
@@ -2627,11 +2636,11 @@ impl Checker<'_> {
                 }
             }
         }
-        self.core_operation_calls.retain(|_, calls| {
+        self.core_operation_calls.owned_mut().retain(|_, calls| {
             calls.retain(|call| !matches!(&call.receiver_type, ResolvedType::Class(class) if invalid.contains(&class.name)));
             !calls.is_empty()
         });
-        for target in self.call_targets.values_mut() {
+        for target in self.call_targets.owned_mut().values_mut() {
             if let CallableTarget::ConstrainedMethod {
                 implementations, ..
             } = target
@@ -2838,14 +2847,15 @@ impl Checker<'_> {
             }
             self.type_parameter_scopes.pop();
             graph.insert(declaration.name.clone(), edges.clone());
-            self.contracts.traits.push(TraitFacts {
+            let facts = TraitFacts {
                 name: declaration.name.clone(),
                 declaration: declaration.span,
                 name_span: declaration.name_span,
                 type_parameters: declaration.type_params.clone(),
                 uses: edges,
                 valid: !self.errors_since(before),
-            });
+            };
+            self.contracts.traits.push(facts);
         }
         let mut completed = HashSet::default();
         let mut cyclic = self
@@ -2862,7 +2872,7 @@ impl Checker<'_> {
                 &mut Vec::new(),
                 &mut completed,
                 &mut cyclic,
-                &mut self.diagnostics,
+                self.diagnostics.owned_mut(),
             );
         }
         for declaration in &mut self.contracts.traits {
@@ -2943,14 +2953,15 @@ impl Checker<'_> {
         self.contract_type_depth -= 1;
         self.type_parameter_scopes.pop();
         if self.errors_since(before) {
-            if let Some(facts) = self
-                .contracts
-                .traits
-                .iter_mut()
-                .find(|facts| facts.declaration == declaration.span)
-            {
-                facts.valid = false;
-            }
+            self.traits_with_invalid_bodies.insert(declaration.span);
+        }
+    }
+
+    pub(super) fn invalidate_traits_with_invalid_bodies(&mut self) {
+        for declaration in &mut self.contracts.traits {
+            declaration.valid &= !self
+                .traits_with_invalid_bodies
+                .contains(&declaration.declaration);
         }
     }
 
@@ -3512,6 +3523,14 @@ fn check_trait_cycles(
         visiting.pop();
     }
     !cyclic.contains(name)
+}
+
+numbered! {
+    ConstrainedReceiver { interfaces; parameter }
+    InterfaceRequirements { ancestors, requirements; valid }
+    CanonicalRequirement { origins, method; name, accessor }
+    DeclaredClassConformances { paths; valid }
+    ClassConformancePath { interface, obligations; origin, declaring_class, direct, conditional }
 }
 
 #[cfg(test)]

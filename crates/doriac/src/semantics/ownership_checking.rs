@@ -57,9 +57,9 @@ impl Checker<'_> {
         let analysis = crate::constructor_init::check_program_with_cleanup_context(
             self.program,
             backing_fields,
-            &self.given_preludes,
+            self.given_preludes.found(),
             &self.checked_effect_sites,
-            &self.catch_error_types,
+            self.catch_error_types.found(),
             &self.catch_coverage,
             &contexts,
         );
@@ -85,7 +85,7 @@ impl Checker<'_> {
             }
         }
         let mut accessors = std::mem::take(&mut self.property_accessor_calls);
-        for calls in accessors.values_mut() {
+        for calls in accessors.owned_mut().values_mut() {
             if let Some(getter) = &mut calls.getter {
                 let result = self.types.intern_resolved(&getter.return_type);
                 if !self.type_is_move_type(result) {
@@ -102,7 +102,8 @@ impl Checker<'_> {
         self.property_accessor_calls = accessors;
         self.check_nonblocking_contracts(provenance, &analysis.cleanup, partial_cleanups);
         self.check_call_scoped_requests(&analysis.closures, &analysis.return_borrows);
-        self.diagnostics.append(&mut analysis.diagnostics);
+        self.diagnostics
+            .extend(std::mem::take(&mut analysis.diagnostics));
         self.check_property_hook_return_contracts(&analysis.return_borrows);
         self.invalidate_erroneous_compositions();
     }
@@ -175,35 +176,35 @@ impl Checker<'_> {
             inferred_move_returns: &inferred_move_returns,
             return_borrows: &return_borrows,
             specialized_return_borrows: &self.specialized_return_borrow_seed,
-            resolved_types: &self.expression_types,
+            resolved_types: self.expression_types.owned(),
             interface_conversion_types,
             flow_facts: &self.flow_facts,
             move_enum_names: &move_enum_names,
-            given_preludes: &self.given_preludes,
+            given_preludes: self.given_preludes.owned(),
             checked_effect_sites: &self.checked_effect_sites,
-            catch_error_types: &self.catch_error_types,
+            catch_error_types: self.catch_error_types.owned(),
             catch_coverage: &self.catch_coverage,
             binding_resolution: &self.binding_resolution,
-            closures: &self.closures,
-            callable_value_calls: &self.callable_value_calls,
+            closures: self.closures.owned(),
+            callable_value_calls: self.callable_value_calls.owned(),
             callback_capture_targets: &callback_capture_targets,
             callback_value_targets: &callback_value_targets,
-            assertion_callable_invocations: &self.assertion_callable_invocations,
-            list_algorithm_calls: &self.list_algorithm_calls,
-            call_targets: &self.call_targets,
-            property_accessor_calls: &self.property_accessor_calls,
-            property_writes: &self.property_writes,
-            matches: &self.matches,
+            assertion_callable_invocations: self.assertion_callable_invocations.owned(),
+            list_algorithm_calls: self.list_algorithm_calls.owned(),
+            call_targets: self.call_targets.owned(),
+            property_accessor_calls: self.property_accessor_calls.owned(),
+            property_writes: self.property_writes.owned(),
+            matches: self.matches.owned(),
             enum_semantics: enums,
-            enum_case_constructions: &self.enum_case_constructions,
+            enum_case_constructions: self.enum_case_constructions.owned(),
             contracts: &self.contracts,
             classes,
-            generic_call_specializations: &self.generic_call_specializations,
+            generic_call_specializations: self.generic_call_specializations.owned(),
             composition: &self.composition,
             source_types: &source_types,
-            retained_callable_seed: &self.retained_callable_seed,
+            retained_callable_seed: self.retained_callable_seed.owned(),
         };
-        let mut retained = self.retained_callable_seed.clone();
+        let mut retained = self.retained_callable_seed.owned().clone();
         // Checked composing receivers refine storage homes before caller diagnostics.
         // Authored and composed summaries share the recursive dependency graph.
         let mut checked = None;

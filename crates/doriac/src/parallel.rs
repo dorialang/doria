@@ -132,31 +132,44 @@ pub(crate) fn check_all<T: Sync, E: Send>(
 /// The result of `work` for each index below `count`, in order.
 #[cfg(feature = "llvm-backend")]
 pub(crate) fn map_each<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    map_with(vec![(); worker_count(count)], count, |(), index| {
-        work(index)
-    })
+    let mut workers = vec![(); worker_count(count)];
+    map_with(&mut workers, count, |(), index| work(index))
+}
+
+pub(crate) type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
+
+/// Runs every job once, on as many as `workers` threads. They start in order.
+pub(crate) fn run_all(workers: usize, jobs: Vec<Job<'_>>) {
+    let count = jobs.len();
+    let jobs = Mutex::new(jobs.into_iter());
+    let next = || jobs.lock().unwrap_or_else(PoisonError::into_inner).next();
+    map_with(
+        &mut vec![(); workers.clamp(1, count.max(1))],
+        count,
+        |(), _| next().expect("every job is still to run")(),
+    );
 }
 
 /// The result of `work` for each index below `count`, in order. Every state
 /// serves one worker, which takes one index after another.
 pub(crate) fn map_with<S: Send, T: Send>(
-    mut states: Vec<S>,
+    states: &mut [S],
     count: usize,
     work: impl Fn(&mut S, usize) -> T + Sync,
 ) -> Vec<T> {
     let next = AtomicUsize::new(0);
-    let run = |mut state: S| {
+    let run = |state: &mut S| {
         std::iter::from_fn(|| {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            (index < count).then(|| (index, work(&mut state, index)))
+            (index < count).then(|| (index, work(state, index)))
         })
         .collect::<Vec<_>>()
     };
-    let own = states.pop().expect("the caller is a worker");
+    let (own, others) = states.split_first_mut().expect("the caller is a worker");
     let run = &run;
     let mut results = std::thread::scope(|scope| {
-        let others = states
-            .into_iter()
+        let others = others
+            .iter_mut()
             .map_while(|state| start(scope, move || run(state)))
             .collect::<Vec<_>>();
         let mut results = run(own);
@@ -175,6 +188,7 @@ pub(crate) fn map_with<S: Send, T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbols::BindingId;
 
     thread_local! {
         /// Makes the current thread's requests for workers fail.
@@ -271,6 +285,51 @@ mod tests {
         let alone = without_threads(|| lower(&refused)).unwrap_err();
         assert_eq!(alone.len(), 200);
         assert_eq!(alone, lower(&refused).unwrap_err());
+    }
+
+    /// Every function meets types, enum instances and bindings that others also
+    /// meet, or that no function before it met.
+    #[test]
+    fn bodies_find_the_same_facts_on_any_number_of_workers() {
+        let mut source = String::from(
+            "class Box<T> { function __construct(take T $value) {} }\n\
+             enum Packet<T> { case Value(T $value); case Empty; }\n",
+        );
+        for index in 0..90 {
+            let shared = index / 3;
+            source.push_str(&format!(
+                "class Item{index} {{ function __construct(int $size) {{}} }}\n\
+                 function use{index}(int $size): int {{\n\
+                 let $box = new Box<Item{shared}>(new Item{shared}($size));\n\
+                 Packet<Item{index}> $packet = Packet::Value(new Item{index}($size));\n\
+                 let $add = fn(int $more) with ($size) => $size + $more;\n\
+                 int $found = match ($packet) {{\n\
+                 Packet::Value($item) => $item->size,\n\
+                 Packet::Empty => $box->value->size,\n}};\n\
+                 return $add($found);\n}}\n"
+            ));
+        }
+        source.push_str("function main(): void { echo use0(1) + use89(2); }\n");
+        let analyze = |source: &str| {
+            let found = crate::analyze_source_for_ide("bodies.doria", source);
+            found.unwrap().1
+        };
+        let alone = without_threads(|| analyze(&source));
+        assert_eq!(alone.diagnostics, []);
+        assert!(alone == analyze(&source));
+
+        let instances = alone.info.enums.iter().filter_map(|found| {
+            let number = found.name.strip_prefix("Packet<Item")?.strip_suffix('>')?;
+            Some(number.parse::<usize>().unwrap())
+        });
+        assert!(instances.eq(0..90), "numbers follow the source");
+        let bindings = &alone.info.binding_resolution.declarations_by_id;
+        assert!((0..bindings.len()).all(|id| bindings.contains_key(&BindingId(id))));
+
+        let refused = source.replace("return $add($found);", "return \"\";");
+        let alone = without_threads(|| analyze(&refused));
+        assert_eq!(alone.diagnostics.len(), 90);
+        assert!(alone == analyze(&refused));
     }
 
     #[test]

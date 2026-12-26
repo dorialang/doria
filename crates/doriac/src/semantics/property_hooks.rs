@@ -254,7 +254,7 @@ impl Checker<'_> {
         }
         // Calls are checked before the post-body contract pass establishes
         // accessor families. Publish the final roots for both reads and writes.
-        for calls in self.property_accessor_calls.values_mut() {
+        for calls in self.property_accessor_calls.owned_mut().values_mut() {
             for call in calls.getter.iter_mut().chain(calls.setter.iter_mut()) {
                 if let Some(root) = self.override_roots.get(&call.declaration) {
                     call.virtual_root = Some(*root);

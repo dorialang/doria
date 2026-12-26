@@ -86,11 +86,11 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                     flow_facts.clone(),
                 );
                 executable.callable_body_program = super::CallableBodyProgram::Expanded(&bodies);
-                executable.composition = composition.clone();
+                executable.composition = composition.clone().into();
                 executable.contracts.conditions = conditions.clone();
                 executable.contracts.callable_conditions = callable_conditions.clone();
                 contracts.apply(&mut executable);
-                executable.retained_callable_seed = source.info.retained_callables.clone();
+                executable.retained_callable_seed = source.info.retained_callables.clone().into();
                 executable
             },
             |checker| {
@@ -196,7 +196,7 @@ fn with_source_checked_program<R>(
             flow_facts.clone(),
         );
         checker.callable_body_program = super::CallableBodyProgram::Authored(authored);
-        checker.composition = composition.clone();
+        checker.composition = composition.clone().into();
         checker.contracts.conditions = conditions.clone();
         checker
             .contracts
@@ -215,7 +215,7 @@ fn with_source_checked_program<R>(
         Checker::check_conditional_program,
     );
     super::collect_concrete_instances(&expanded, &mut checker);
-    inspect(checker, initial_diagnostics)
+    inspect(checker, initial_diagnostics.into_owned())
 }
 
 impl Checker<'_> {

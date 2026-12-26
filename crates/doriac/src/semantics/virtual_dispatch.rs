@@ -91,7 +91,7 @@ pub(super) fn collect(
             });
         }
     }
-    for instance in &checker.callable_instances {
+    for instance in checker.callable_instances.iter() {
         let Some(method) = methods.get(&instance.declaration) else {
             continue;
         };

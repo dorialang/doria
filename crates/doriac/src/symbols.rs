@@ -95,6 +95,28 @@ pub struct BindingResolution {
 }
 
 impl BindingResolution {
+    /// Adds what the check of one body resolved.
+    pub(crate) fn join(&mut self, found: Self, numbers: &crate::numbering::Renumbering) {
+        use crate::numbering::Numbered;
+        let Self {
+            mut declarations_by_id,
+            mut uses_by_span,
+            mut declaration_by_span,
+            closure_owners,
+            lexical_parents,
+        } = found;
+        if !numbers.is_identity() {
+            declarations_by_id.renumber(numbers);
+            uses_by_span.renumber(numbers);
+            declaration_by_span.renumber(numbers);
+        }
+        self.declarations_by_id.extend(declarations_by_id);
+        self.uses_by_span.extend(uses_by_span);
+        self.declaration_by_span.extend(declaration_by_span);
+        self.closure_owners.extend(closure_owners);
+        self.lexical_parents.extend(lexical_parents);
+    }
+
     pub fn receiver_for_callable(&self, span: Span) -> Option<BindingId> {
         self.declarations_by_id.values().find_map(|binding| {
             (binding.kind == BindingKind::MethodReceiver
