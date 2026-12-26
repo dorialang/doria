@@ -281,15 +281,6 @@ impl Walk<'_, '_> {
                 targets,
                 ..
             } => self.bind_payload_fields(*source, *ty, *case, *mode, targets)?,
-            Statement::CallNullSafe {
-                object,
-                function,
-                args,
-                span,
-            } => {
-                let call = self.null_safe_call(object, *function, args, *span)?;
-                self.line(&format!("{call};"));
-            }
             Statement::Printf(format) => {
                 let arguments = self.format(format)?;
                 self.line(&format!(
@@ -522,11 +513,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            mir::EnumExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.enumeration(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
         }
     }
 
@@ -638,11 +624,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            IntegerExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.integer(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             IntegerExpression::EnumBacking { value, .. } => {
                 let value = self.enumeration(value)?;
                 Ok(format!("{value}->value"))
@@ -766,11 +747,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            FloatExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.float(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
         }
     }
 
@@ -891,11 +867,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            BoolExpression::Coalesce { left, right } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.bool(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             BoolExpression::NullableErrorIsPresent(value) => {
                 let value = self.nullable_interface(&value.value)?;
                 Ok(format!("({value} !== null)"))
@@ -994,11 +965,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            StringExpression::Coalesce { left, right } => {
-                let left = self.nullable_string(left)?;
-                let right = self.string(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             StringExpression::EnumBacking { value, .. } => {
                 let value = self.enumeration(value)?;
                 Ok(format!("{value}->value"))
@@ -1346,21 +1312,6 @@ impl Walk<'_, '_> {
                 ..
             } => self.call(*function, args, *span),
             NullableScalarExpression::Static { id, .. } => self.context.static_property(*id),
-            NullableScalarExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.nullable_scalar(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
-            NullableScalarExpression::NullSafeProperty {
-                object, property, ..
-            } => self.null_safe_property(object, *property),
-            NullableScalarExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => self.null_safe_call(object, *function, args, *span),
             NullableScalarExpression::EnumBacking { value, .. } => {
                 let value = self.nullable_scalar(value)?;
                 Ok(format!("{value}?->value"))
@@ -1422,20 +1373,6 @@ impl Walk<'_, '_> {
                 ..
             } => self.call(*function, args, *span),
             NullableStringExpression::Static(id) => self.context.static_property(*id),
-            NullableStringExpression::Coalesce { left, right } => {
-                let left = self.nullable_string(left)?;
-                let right = self.nullable_string(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
-            NullableStringExpression::NullSafeProperty { object, property } => {
-                self.null_safe_property(object, *property)
-            }
-            NullableStringExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-            } => self.null_safe_call(object, *function, args, *span),
             NullableStringExpression::EnumBacking { value, .. } => {
                 let value = self.nullable_scalar(value)?;
                 Ok(format!("{value}?->value"))
@@ -1513,11 +1450,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.construct(*concrete_class, properties, *constructor, args, *span),
-            ClassExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_class(left)?;
-                let right = self.class_value(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             ClassExpression::CollectionIndex {
                 index_span,
                 collection,
@@ -1566,21 +1498,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            NullableClassExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_class(left)?;
-                let right = self.nullable_class(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
-            NullableClassExpression::NullSafeProperty {
-                object, property, ..
-            } => self.null_safe_property(object, *property),
-            NullableClassExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => self.null_safe_call(object, *function, args, *span),
             NullableClassExpression::DictionaryGet {
                 index_span,
                 collection,
@@ -1854,54 +1771,6 @@ impl Walk<'_, '_> {
         Ok((call, null_safe))
     }
 
-    /// A method call on an object that may be absent: PHP's `?->` skips
-    /// the call and its arguments and yields null, as MIR's null-safe call
-    /// does. `args` follow the receiver.
-    pub(super) fn null_safe_call(
-        &mut self,
-        object: &NullableClassExpression,
-        function: FunctionId,
-        args: &[Rvalue],
-        span: Span,
-    ) -> Emit<String> {
-        let target = self.context.call_target(function);
-        let callee = self.context.function(target)?;
-        if callee.method.is_none() || callee.receiver_mode.is_none() {
-            return malformed("a null-safe call names no method");
-        }
-        let receiver = self.nullable_class(object)?;
-        let dispatched = self.context.function(function)?.virtual_slot.is_some()
-            && self.context.names.adapted(callee.id);
-        let name = if dispatched {
-            self.context.names.dispatch_symbol(callee)?
-        } else {
-            self.context.names.method_symbol(callee)?
-        };
-        let mut arguments = self.arguments(callee, args, 0, 1)?;
-        if self.context.returns_fields(callee.id) {
-            // Only a statement discards such a call's result.
-            let ReturnType::Value(ty) = callee.return_type else {
-                return malformed("a call that returns nothing gives a value");
-            };
-            let outputs = self.outputs(ty, None)?;
-            arguments.extend(outputs.into_iter().map(Argument::place));
-        }
-        let call = self.sited(
-            Callee::Method {
-                receiver,
-                name,
-                null_safe: true,
-            },
-            arguments,
-            span,
-        );
-        if dispatched {
-            // PHP skips the whole chain when the object is absent.
-            return self.adapted_result(callee, call);
-        }
-        Ok(call)
-    }
-
     /// A function value.
     pub(super) fn function_value(&mut self, value: &mir::FunctionExpression) -> Emit<String> {
         match value {
@@ -2050,20 +1919,6 @@ impl Walk<'_, '_> {
             }
         }
         Ok(())
-    }
-
-    /// A property of an object that may be absent, null when it is.
-    fn null_safe_property(
-        &mut self,
-        object: &NullableClassExpression,
-        property: crate::class_layout::PropertyId,
-    ) -> Emit<String> {
-        let receiver = self.nullable_class(object)?;
-        let class = self.context.class(property.class)?;
-        let Some(definition) = class.properties.get(property.index) else {
-            return malformed("MIR names a missing property");
-        };
-        Ok(format!("{receiver}?->{}", definition.name))
     }
 
     /// A call through a function value or an interface, as code that holds

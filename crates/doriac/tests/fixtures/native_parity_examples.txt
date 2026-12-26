@@ -420,6 +420,7 @@ examples/native/main_stream_owned_temporary_receivers.doria
 examples/native/main_stream_partial_write.doria
 examples/native/main_signed_duration.doria
 examples/native/main_relative_deadline.doria
+examples/native/main_coalesce_fallback.doria
 examples/native/main_readiness_set_construction.doria
 examples/native/main_readiness_membership.doria
 examples/native/main_readiness_access.doria

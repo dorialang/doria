@@ -888,10 +888,6 @@ pub(super) enum Task {
     },
     FromWord(InlineValueType),
     Word,
-    Coalesce {
-        ty: InlineValueType,
-        right: mir::InlineValueExpression,
-    },
 }
 
 impl Interpreter<'_> {
@@ -1116,18 +1112,6 @@ impl Interpreter<'_> {
                         span,
                     )?;
                 }
-                mir::InlineValueExpression::Coalesce { ty, left, right } => {
-                    if left.ty() != mir::ScalarType::Inline(ty) || right.ty() != ty {
-                        return Err(InterpreterError::new(
-                            "MIR inline coalesce operands changed type identity",
-                        ));
-                    }
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::Inline(Task::Coalesce { ty, right: *right }));
-                    frame.tasks.push(EvaluationTask::NullableScalar(*left));
-                }
             },
             Task::FromWord(ty) => {
                 let value = self.pop_integer()?;
@@ -1205,26 +1189,6 @@ impl Interpreter<'_> {
                     ));
                 }
                 self.push_scalar(value)?;
-            }
-            Task::Coalesce { ty, right } => {
-                let (actual, value) = self.pop_nullable_scalar()?;
-                if actual != mir::ScalarType::Inline(ty) {
-                    return Err(InterpreterError::new(
-                        "MIR inline coalesce payload changed type identity",
-                    ));
-                }
-                if let Some(value) = value {
-                    if value.ty() != actual {
-                        return Err(InterpreterError::new(
-                            "MIR inline coalesce payload changed type identity",
-                        ));
-                    }
-                    self.push_scalar(value)?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::Inline(Task::Value(right)));
-                }
             }
         }
         Ok(StepOutcome::Continue)

@@ -172,15 +172,6 @@ pub(super) fn validate_expression(
             }
             validate_nullable_expression(program, function, value)
         }
-        E::Coalesce { kind, left, right } => {
-            if *kind != left.kind() || *kind != right.kind() {
-                return Err(malformed_mir(
-                    "byte region coalesce changes its access capability",
-                ));
-            }
-            validate_nullable_expression(program, function, left)?;
-            validate_expression(program, function, right)
-        }
     }
 }
 
@@ -500,15 +491,6 @@ pub(super) fn collect_expression<'a>(
                 accesses.assume_nullable_present(*local);
             }
         }
-        E::Coalesce { left, right, .. } => {
-            collect_nullable_expression(left, accesses);
-            accesses.conditional(
-                nullable_presence(left, &HashSet::default()).map(|present| !present),
-                |accesses| {
-                    collect_expression(right, accesses);
-                },
-            );
-        }
     }
 }
 
@@ -581,21 +563,6 @@ pub(super) fn value_parents(
                 &mir::Rvalue::NullableRegion((**value).clone()),
                 parents,
             ),
-            mir::RegionExpression::Coalesce { left, right, .. } => {
-                let mut result = value_parents(
-                    program,
-                    function,
-                    &mir::Rvalue::NullableRegion((**left).clone()),
-                    parents,
-                )?;
-                result.extend(value_parents(
-                    program,
-                    function,
-                    &mir::Rvalue::Region((**right).clone()),
-                    parents,
-                )?);
-                Ok(result)
-            }
         },
         mir::Rvalue::NullableRegion(value) => match value {
             mir::NullableRegionExpression::Property { object, .. } => Ok(parents[object.0].clone()),
@@ -735,12 +702,6 @@ pub(super) fn escaping(
                 .map(Option::unwrap_or_default),
             mir::RegionExpression::AssumePresent { value, .. } => {
                 escaping(program, &mir::Rvalue::NullableRegion((**value).clone()))
-            }
-            mir::RegionExpression::Coalesce { left, right, .. } => {
-                let mut sources =
-                    escaping(program, &mir::Rvalue::NullableRegion((**left).clone()))?;
-                sources.extend(escaping(program, &mir::Rvalue::Region((**right).clone()))?);
-                Ok(sources)
             }
         },
         mir::Rvalue::NullableRegion(value) => match value {

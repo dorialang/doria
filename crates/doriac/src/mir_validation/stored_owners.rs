@@ -547,33 +547,6 @@ impl Storage {
         Ok(contents)
     }
 
-    fn coalesced_payload_contents(
-        &self,
-        program: &mir::Program,
-        left: &mir::NullablePayloadEnumExpression,
-        right: impl FnOnce() -> mir::Rvalue,
-        roots: &Roots,
-        loans: &Loans,
-    ) -> Result<Contents, BackendError> {
-        match nullable_payload_enum_expression_presence(left) {
-            Some(true) => Ok(self
-                .value(
-                    program,
-                    &mir::Rvalue::NullablePayloadEnum(left.clone()),
-                    roots,
-                    loans,
-                )?
-                .contents),
-            Some(false) => Ok(self.value(program, &right(), roots, loans)?.contents),
-            None => self.aggregate_contents(
-                program,
-                [&mir::Rvalue::NullablePayloadEnum(left.clone()), &right()].into_iter(),
-                roots,
-                loans,
-            ),
-        }
-    }
-
     pub(super) fn value(
         &self,
         program: &mir::Program,
@@ -625,26 +598,6 @@ impl Storage {
                 mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Construct {
                     fields, ..
                 }) => self.aggregate_contents(program, fields.iter(), roots, loans)?,
-                mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Coalesce {
-                    left,
-                    right,
-                    ..
-                }) => self.coalesced_payload_contents(
-                    program,
-                    left,
-                    || mir::Rvalue::PayloadEnum((**right).clone()),
-                    roots,
-                    loans,
-                )?,
-                mir::Rvalue::NullablePayloadEnum(
-                    mir::NullablePayloadEnumExpression::Coalesce { left, right, .. },
-                ) => self.coalesced_payload_contents(
-                    program,
-                    left,
-                    || mir::Rvalue::NullablePayloadEnum((**right).clone()),
-                    roots,
-                    loans,
-                )?,
                 mir::Rvalue::Collection(mir::CollectionExpression::Literal { entries, .. }) => self
                     .aggregate_contents(
                         program,
@@ -906,18 +859,6 @@ impl Storage {
                     )?
                     .contents
                 }
-                mir::Rvalue::Class(mir::ClassExpression::Coalesce { left, right, .. }) => {
-                    let left = mir::Rvalue::NullableClass((**left).clone());
-                    let right = mir::Rvalue::Class((**right).clone());
-                    let mut contents = self.value(program, &left, roots, loans)?.contents;
-                    let incoming = self.value(program, &right, roots, loans)?.contents;
-                    contents.join(
-                        &incoming,
-                        &retained::value_sources(program, &left, roots, loans)?,
-                        &retained::value_sources(program, &right, roots, loans)?,
-                    );
-                    contents
-                }
                 _ => Contents::default(),
             }
         };
@@ -1125,42 +1066,8 @@ impl Storage {
                 span,
                 ..
             }) => self.call_selectors(program, function_in(program, *function)?, args, *span),
-            mir::Rvalue::NullableScalar(mir::NullableScalarExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            }) => {
-                let mut inputs = vec![mir::Rvalue::NullableClass(*object.clone())];
-                inputs.extend(args.iter().cloned());
-                self.call_selectors(program, function_in(program, *function)?, &inputs, *span)
-            }
             mir::Rvalue::NullableScalar(mir::NullableScalarExpression::Value(value)) => {
                 self.value_selectors(program, &mir::Rvalue::Value(value.clone()))
-            }
-            mir::Rvalue::Value(mir::ValueExpression::Inline(
-                mir::InlineValueExpression::Coalesce { left, right, .. },
-            )) => {
-                let mut selectors =
-                    self.value_selectors(program, &mir::Rvalue::NullableScalar(*left.clone()))?;
-                selectors.extend(self.value_selectors(
-                    program,
-                    &mir::Rvalue::Value(mir::ValueExpression::Inline(*right.clone())),
-                )?);
-                Ok(selectors)
-            }
-            mir::Rvalue::NullableScalar(mir::NullableScalarExpression::Coalesce {
-                left,
-                right,
-                ..
-            }) => {
-                let mut selectors =
-                    self.value_selectors(program, &mir::Rvalue::NullableScalar(*left.clone()))?;
-                selectors.extend(
-                    self.value_selectors(program, &mir::Rvalue::NullableScalar(*right.clone()))?,
-                );
-                Ok(selectors)
             }
             mir::Rvalue::NullableScalar(mir::NullableScalarExpression::Null(_)) => {
                 Ok(HashSet::default())
@@ -2666,12 +2573,6 @@ mod tests {
             mir::Rvalue::Class(mir::ClassExpression::MixedPayload {
                 class,
                 mixed: local,
-                transfer: true,
-            }),
-            mir::Rvalue::Class(mir::ClassExpression::Coalesce {
-                class,
-                left: Box::new(mir::NullableClassExpression::Class(payload.clone())),
-                right: Box::new(payload),
                 transfer: true,
             }),
         ] {

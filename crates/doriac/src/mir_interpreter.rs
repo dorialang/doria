@@ -749,17 +749,7 @@ enum EvaluationTask {
         field_count: usize,
     },
     BuildNullablePayloadEnumSome(mir::PayloadEnumType),
-    AfterPayloadEnumCoalesce {
-        right: mir::PayloadEnumExpression,
-    },
-    AfterNullablePayloadEnumCoalesce {
-        right: mir::NullablePayloadEnumExpression,
-    },
     BuildNullableCollectionSome(mir::CollectionTypeId),
-    FinishNullableCollectionCoalesce {
-        right: mir::NullableCollectionExpression,
-        transfer: bool,
-    },
     BuildCollection {
         collection: mir::CollectionTypeId,
         keyed: Vec<bool>,
@@ -871,10 +861,6 @@ enum EvaluationTask {
     OwnMixed,
     BuildNullableMixedSome,
     WrapNullable(mir::Type),
-    AfterNullableMixedCoalesce {
-        right: mir::NullableMixedExpression,
-        left_ownership: mir::MixedOwnership,
-    },
     OwnNullableMixed(mir::MixedOwnership),
     NullableScalarIsPresent,
     NullableClassIsPresent(Option<crate::class_layout::ClassId>),
@@ -898,47 +884,10 @@ enum EvaluationTask {
         tag: mir::MixedTag,
         ownership: mir::MixedOwnership,
     },
-    AfterIntegerCoalesce(mir::IntegerExpression),
-    AfterFloatCoalesce(mir::FloatExpression),
-    AfterBoolCoalesce(mir::BoolExpression),
-    AfterEnumCoalesce(mir::EnumExpression),
-    AfterStringCoalesce(mir::StringExpression),
     EnumBackingInt(crate::enums::EnumId),
     EnumBackingString(crate::enums::EnumId),
     NullableEnumBackingInt(crate::enums::EnumId),
     NullableEnumBackingString(crate::enums::EnumId),
-    AfterNullableScalarCoalesce(mir::NullableScalarExpression),
-    AfterNullableStringCoalesce(mir::NullableStringExpression),
-    AfterClassCoalesce {
-        right: mir::ClassExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishClassCoalesceRight(Option<crate::class_layout::ClassId>),
-    AfterNullableClassCoalesce {
-        right: mir::NullableClassExpression,
-        left_owned: bool,
-        transfer: bool,
-    },
-    FinishNullableClassCoalesceRight(Option<crate::class_layout::ClassId>),
-    AfterNullSafeProperty {
-        property: crate::class_layout::PropertyId,
-        result: mir::Type,
-        owned_receiver: Option<crate::class_layout::ClassId>,
-    },
-    AfterNullSafeCall {
-        function: mir::FunctionId,
-        args: Vec<mir::Rvalue>,
-        result: mir::Type,
-        owned_receiver: Option<crate::class_layout::ClassId>,
-        call_site: Span,
-    },
-    AfterNullSafeStatementCall {
-        function: mir::FunctionId,
-        args: Vec<mir::Rvalue>,
-        owned_receiver: Option<crate::class_layout::ClassId>,
-        call_site: Span,
-    },
     NullableStringCompare(mir::CompareOp),
     Format(mir::FormatExpression),
     BuildFormat(mir::FormatExpression),
@@ -2419,25 +2368,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::Statement::CallNullSafe {
-                object,
-                function,
-                args,
-                span,
-            } => {
-                self.set_active_panic_site(span)?;
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullSafeStatementCall {
-                        function,
-                        args,
-                        owned_receiver,
-                        call_site: span,
-                    });
-                frame.tasks.push(EvaluationTask::NullableClass(object));
-            }
             mir::Statement::Printf(format) => {
                 let frame = self.current_frame_mut()?;
                 frame.tasks.push(EvaluationTask::Echo);
@@ -3168,27 +3098,22 @@ impl<'a> Interpreter<'a> {
                     .push(EvaluationTask::SetResultPlace(place));
             }
         }
-        // These tasks only change a view or select one coalesce operand. If
-        // coalescing schedules the right operand, the stack shrinks and its
-        // later evaluation supplies its own place instead of inheriting left.
+        // These tasks only change a view.
         let preserves_place = matches!(
             &task,
-            EvaluationTask::ByteRegion(
-                byte_region::Task::Wrap
-                    | byte_region::Task::AssumePresent
-                    | byte_region::Task::Coalesce(_)
-            ) | EvaluationTask::Inline(
-                inline_value::Task::CheckType(_)
-                    | inline_value::Task::Coalesce { .. }
-                    | inline_value::Task::Claim {
-                        mode: mir::InlineValueUseMode::Borrow,
-                        ..
-                    }
-                    | inline_value::Task::NullableClaim {
-                        mode: mir::InlineValueUseMode::Borrow,
-                        ..
-                    }
-            ) | EvaluationTask::BuildNullableClassSome(_)
+            EvaluationTask::ByteRegion(byte_region::Task::Wrap | byte_region::Task::AssumePresent)
+                | EvaluationTask::Inline(
+                    inline_value::Task::CheckType(_)
+                        | inline_value::Task::Claim {
+                            mode: mir::InlineValueUseMode::Borrow,
+                            ..
+                        }
+                        | inline_value::Task::NullableClaim {
+                            mode: mir::InlineValueUseMode::Borrow,
+                            ..
+                        }
+                )
+                | EvaluationTask::BuildNullableClassSome(_)
                 | EvaluationTask::BuildInterface(_)
                 | EvaluationTask::BuildValueInterface(_)
                 | EvaluationTask::BuildNullableErrorSome(_)
@@ -3203,17 +3128,6 @@ impl<'a> Interpreter<'a> {
                 | EvaluationTask::AssumeNullableFunctionPresent(_)
                 | EvaluationTask::BuildNullablePayloadEnumSome(_)
                 | EvaluationTask::BuildNullableCollectionSome(_)
-                | EvaluationTask::AfterPayloadEnumCoalesce { .. }
-                | EvaluationTask::AfterNullablePayloadEnumCoalesce { .. }
-                | EvaluationTask::FinishNullableCollectionCoalesce { .. }
-                | EvaluationTask::AfterClassCoalesce { .. }
-                | EvaluationTask::FinishClassCoalesceRight(_)
-                | EvaluationTask::AfterNullableClassCoalesce { .. }
-                | EvaluationTask::FinishNullableClassCoalesceRight(_)
-                | EvaluationTask::AfterNullableMixedCoalesce {
-                    left_ownership: mir::MixedOwnership::None,
-                    ..
-                }
                 | EvaluationTask::OwnNullableMixed(mir::MixedOwnership::None)
         );
         let prior = if preserves_place {
@@ -4134,40 +4048,6 @@ impl<'a> Interpreter<'a> {
                         value: Some(value),
                     });
             }
-            EvaluationTask::AfterPayloadEnumCoalesce { right, .. } => {
-                let (ty, value) = self.pop_nullable_payload_enum()?;
-                if let Some(value) = value {
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::PayloadEnum(value));
-                } else {
-                    if right.ty() != ty {
-                        return Err(InterpreterError::new(
-                            "MIR payload enum coalesce changes enum type",
-                        ));
-                    }
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::PayloadEnum(right));
-                }
-            }
-            EvaluationTask::AfterNullablePayloadEnumCoalesce { right, .. } => {
-                let (ty, value) = self.pop_nullable_payload_enum()?;
-                if value.is_some() {
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::NullablePayloadEnum { ty, value });
-                } else {
-                    if right.ty() != ty {
-                        return Err(InterpreterError::new(
-                            "MIR nullable payload enum coalesce changes enum type",
-                        ));
-                    }
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::NullablePayloadEnum(right));
-                }
-            }
             EvaluationTask::BuildNullableCollectionSome(collection) => {
                 let value = self.pop_collection_value()?.assume_non_null()?;
                 if value.ty != collection {
@@ -4181,23 +4061,6 @@ impl<'a> Interpreter<'a> {
                         collection,
                         Some(value),
                     )));
-            }
-            EvaluationTask::FinishNullableCollectionCoalesce { right, transfer } => {
-                let value = self.pop_collection_value()?;
-                if value.present {
-                    let value = if transfer {
-                        value
-                    } else {
-                        CollectionValue::nullable(value.ty, Some(value.assume_non_null()?))
-                    };
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::Collection(value));
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::NullableCollection(right));
-                }
             }
             EvaluationTask::BuildCollection { collection, keyed } => {
                 let definition = self
@@ -5945,46 +5808,6 @@ impl<'a> Interpreter<'a> {
                 }
                 self.push_scalar(mir::ScalarValue::Bool(matches))?;
             }
-            EvaluationTask::AfterIntegerCoalesce(right) => {
-                let (_, value) = self.pop_nullable_scalar()?;
-                if let Some(mir::ScalarValue::Integer(value)) = value {
-                    self.push_scalar(mir::ScalarValue::Integer(value))?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::Integer(right));
-                }
-            }
-            EvaluationTask::AfterFloatCoalesce(right) => {
-                let (_, value) = self.pop_nullable_scalar()?;
-                if let Some(mir::ScalarValue::Float(value)) = value {
-                    self.push_scalar(mir::ScalarValue::Float(value))?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::Float(right));
-                }
-            }
-            EvaluationTask::AfterBoolCoalesce(right) => {
-                let (_, value) = self.pop_nullable_scalar()?;
-                if let Some(mir::ScalarValue::Bool(value)) = value {
-                    self.push_scalar(mir::ScalarValue::Bool(value))?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::Bool(right));
-                }
-            }
-            EvaluationTask::AfterEnumCoalesce(right) => {
-                let (_, value) = self.pop_nullable_scalar()?;
-                if let Some(mir::ScalarValue::Enum(value)) = value {
-                    self.push_scalar(mir::ScalarValue::Enum(value))?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::Enum(right));
-                }
-            }
             EvaluationTask::EnumBackingInt(enum_id) => {
                 let mir::ScalarValue::Enum(value) = self.pop_scalar()? else {
                     return Err(InterpreterError::new(
@@ -6059,201 +5882,12 @@ impl<'a> Interpreter<'a> {
                 };
                 self.push_nullable_string(value)?;
             }
-            EvaluationTask::AfterStringCoalesce(right) => {
-                if let Some(value) = self.pop_nullable_string()? {
-                    self.push_string(value)?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::String(right));
-                }
-            }
-            EvaluationTask::AfterNullableScalarCoalesce(right) => {
-                let (ty, value) = self.pop_nullable_scalar()?;
-                if ty != right.ty() {
-                    return Err(InterpreterError::new(
-                        "MIR nullable scalar coalesce changed type identity",
-                    ));
-                }
-                if value.is_some() {
-                    self.push_nullable_scalar(ty, value)?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::NullableScalar(right));
-                }
-            }
-            EvaluationTask::AfterNullableStringCoalesce(right) => {
-                if let Some(value) = self.pop_nullable_string()? {
-                    self.push_nullable_string(Some(value))?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::NullableString(right));
-                }
-            }
-            EvaluationTask::AfterClassCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (class, object) = self.pop_nullable_class()?;
-                if let Some(object) = object {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Class { object, class });
-                    }
-                    self.current_frame_mut()?
-                        .values
-                        .push(EvaluationValue::Class { object, class });
-                } else {
-                    let owned = (!transfer).then(|| right.owned_temporary_class()).flatten();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishClassCoalesceRight(owned));
-                    frame.tasks.push(EvaluationTask::Class(right));
-                }
-            }
-            EvaluationTask::FinishClassCoalesceRight(owned) => {
-                let LocalValue::Class { object, class } = self.pop_local_value()? else {
-                    return Err(InterpreterError::new(
-                        "class coalesce fallback produced another value type",
-                    ));
-                };
-                if owned.is_some() {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Class { object, class });
-                }
-                self.current_frame_mut()?
-                    .values
-                    .push(EvaluationValue::Class { object, class });
-            }
-            EvaluationTask::AfterNullableClassCoalesce {
-                right,
-                left_owned,
-                transfer,
-            } => {
-                let (class, object) = self.pop_nullable_class()?;
-                if let Some(object) = object {
-                    if left_owned && !transfer {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Class { object, class });
-                    }
-                    self.push_nullable_class(class, Some(object))?;
-                } else {
-                    let owned = (!transfer).then(|| right.owned_temporary_class()).flatten();
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::FinishNullableClassCoalesceRight(owned));
-                    frame.tasks.push(EvaluationTask::NullableClass(right));
-                }
-            }
-            EvaluationTask::AfterNullableMixedCoalesce {
-                right,
-                left_ownership,
-            } => {
-                let mut value = self.pop_nullable_mixed()?;
-                if let Some(present) = value.as_mut() {
-                    retain_mixed_claim(present, left_ownership);
-                    self.push_nullable_mixed(value)?;
-                } else {
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::OwnNullableMixed(right.ownership()));
-                    frame.tasks.push(EvaluationTask::NullableMixed(right));
-                }
-            }
             EvaluationTask::OwnNullableMixed(ownership) => {
                 let mut value = self.pop_nullable_mixed()?;
                 if let Some(value) = value.as_mut() {
                     retain_mixed_claim(value, ownership);
                 }
                 self.push_nullable_mixed(value)?;
-            }
-            EvaluationTask::FinishNullableClassCoalesceRight(owned) => {
-                let (class, object) = self.pop_nullable_class()?;
-                if let (Some(object), Some(_)) = (object, owned) {
-                    self.current_frame_mut()?
-                        .statement_temporary_drops
-                        .push(OwnedDrop::Class { object, class });
-                }
-                self.push_nullable_class(class, object)?;
-            }
-            EvaluationTask::AfterNullSafeProperty {
-                property,
-                result,
-                owned_receiver,
-            } => {
-                let (class, object) = self.pop_nullable_class()?;
-                if let Some(object) = object {
-                    if owned_receiver.is_some() {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Class { object, class });
-                    }
-                    let value = self.read_object_property(object, property)?;
-                    self.push_nullable_from_value(result, value)?;
-                    self.current_frame_mut()?
-                        .values
-                        .set_place(Some(InterpreterPlace {
-                            storage: InterpreterPlaceStorage::ObjectProperty { object, property },
-                            ty: result,
-                            payload_projection: None,
-                        }));
-                } else {
-                    self.push_null(result)?;
-                }
-            }
-            EvaluationTask::AfterNullSafeCall {
-                function,
-                args,
-                result,
-                owned_receiver,
-                call_site,
-            } => {
-                let receiver_place = self.current_frame()?.values.place();
-                let (class, object) = self.pop_nullable_class()?;
-                if let Some(object) = object {
-                    if owned_receiver.is_some()
-                        && function_in(self.program, function)?.receiver_mode
-                            != Some(mir::ReceiverMode::Consuming)
-                    {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Class { object, class });
-                    }
-                    self.queue_null_safe_call(object, class, function, args, result, call_site)?;
-                    self.current_frame_mut()?.values.set_place(receiver_place);
-                } else {
-                    self.push_null(result)?;
-                }
-            }
-            EvaluationTask::AfterNullSafeStatementCall {
-                function,
-                args,
-                owned_receiver,
-                call_site,
-            } => {
-                let receiver_place = self.current_frame()?.values.place();
-                let (class, object) = self.pop_nullable_class()?;
-                if let Some(object) = object {
-                    if owned_receiver.is_some()
-                        && function_in(self.program, function)?.receiver_mode
-                            != Some(mir::ReceiverMode::Consuming)
-                    {
-                        self.current_frame_mut()?
-                            .statement_temporary_drops
-                            .push(OwnedDrop::Class { object, class });
-                    }
-                    self.queue_null_safe_statement_call(object, class, function, args, call_site)?;
-                    self.current_frame_mut()?.values.set_place(receiver_place);
-                }
             }
             EvaluationTask::NullableStringCompare(op) => {
                 let right = self.pop_nullable_string()?;
@@ -7289,13 +6923,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::IntegerExpression::Coalesce { left, right, .. } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterIntegerCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableScalar(*left));
-            }
             mir::IntegerExpression::EnumBacking { enum_id, value } => {
                 let frame = self.current_frame_mut()?;
                 frame.tasks.push(EvaluationTask::EnumBackingInt(enum_id));
@@ -7358,11 +6985,6 @@ impl<'a> Interpreter<'a> {
                 ReturnExpectation::Value(mir::Type::Scalar(mir::ScalarType::Enum(enum_id))),
                 span,
             )?,
-            mir::EnumExpression::Coalesce { left, right, .. } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterEnumCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableScalar(*left));
-            }
         }
         Ok(())
     }
@@ -7421,11 +7043,6 @@ impl<'a> Interpreter<'a> {
                     ReturnExpectation::Value(mir::Type::Scalar(mir::ScalarType::Float(ty))),
                     span,
                 )?;
-            }
-            mir::FloatExpression::Coalesce { left, right, .. } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterFloatCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableScalar(*left));
             }
         }
         Ok(())
@@ -7743,11 +7360,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::BoolExpression::Coalesce { left, right } => {
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterBoolCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableScalar(*left));
-            }
             mir::BoolExpression::CollectionHas {
                 collection,
                 value,
@@ -7960,13 +7572,6 @@ impl<'a> Interpreter<'a> {
                     .tasks
                     .push(EvaluationTask::Format(*format));
             }
-            mir::StringExpression::Coalesce { left, right } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterStringCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableString(*left));
-            }
             mir::StringExpression::CollectionIndex {
                 index_span,
                 positional,
@@ -8110,48 +7715,6 @@ impl<'a> Interpreter<'a> {
             }
             mir::NullableScalarExpression::StringIntrinsic { call, .. } => {
                 self.queue_string_intrinsic(*call)?;
-            }
-            mir::NullableScalarExpression::NullSafeProperty {
-                object, property, ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeProperty {
-                    property,
-                    result: mir::Type::NullableScalar(ty),
-                    owned_receiver,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableScalarExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeCall {
-                    function,
-                    args,
-                    result: mir::Type::NullableScalar(ty),
-                    owned_receiver,
-                    call_site: span,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-                if left.ty() != ty || right.ty() != ty {
-                    return Err(InterpreterError::new(
-                        "MIR nullable scalar coalesce operands changed type identity",
-                    ));
-                }
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableScalarCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableScalar(*left));
             }
             mir::NullableScalarExpression::DictionaryGet {
                 index_span,
@@ -8696,21 +8259,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::NullableMixedExpression::Coalesce {
-                left,
-                right,
-                transfer: _,
-            } => {
-                let left_ownership = left.ownership();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableMixedCoalesce {
-                        right: *right,
-                        left_ownership,
-                    });
-                frame.tasks.push(EvaluationTask::NullableMixed(*left));
-            }
         }
         Ok(())
     }
@@ -8793,41 +8341,6 @@ impl<'a> Interpreter<'a> {
             }
             mir::NullableStringExpression::Intrinsic(call) => {
                 self.queue_string_intrinsic(*call)?;
-            }
-            mir::NullableStringExpression::NullSafeProperty { object, property } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeProperty {
-                    property,
-                    result: mir::Type::NullableString,
-                    owned_receiver,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableStringExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeCall {
-                    function,
-                    args,
-                    result: mir::Type::NullableString,
-                    owned_receiver,
-                    call_site: span,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableStringExpression::Coalesce { left, right } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableStringCoalesce(*right));
-                frame.tasks.push(EvaluationTask::NullableString(*left));
             }
             mir::NullableStringExpression::DictionaryGet {
                 index_span,
@@ -9434,21 +8947,6 @@ impl<'a> Interpreter<'a> {
                         object,
                         class: actual,
                     });
-            }
-            mir::ClassExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary_class().is_some();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterClassCoalesce {
-                    right: *right,
-                    left_owned,
-                    transfer,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*left));
             }
             mir::ClassExpression::CollectionIndex {
                 index_span,
@@ -11433,21 +10931,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::NullableCollectionExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::FinishNullableCollectionCoalesce {
-                        right: *right,
-                        transfer,
-                    });
-                frame.tasks.push(EvaluationTask::NullableCollection(*left));
-            }
         }
         Ok(())
     }
@@ -11535,53 +11018,6 @@ impl<'a> Interpreter<'a> {
                     span,
                 )?;
             }
-            mir::NullableClassExpression::NullSafeProperty {
-                object, property, ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeProperty {
-                    property,
-                    result: mir::Type::NullableClass(class),
-                    owned_receiver,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableClassExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let frame = self.current_frame_mut()?;
-                frame.tasks.push(EvaluationTask::AfterNullSafeCall {
-                    function,
-                    args,
-                    result: mir::Type::NullableClass(class),
-                    owned_receiver,
-                    call_site: span,
-                });
-                frame.tasks.push(EvaluationTask::NullableClass(*object));
-            }
-            mir::NullableClassExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                ..
-            } => {
-                let left_owned = left.owned_temporary_class().is_some();
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullableClassCoalesce {
-                        right: *right,
-                        left_owned,
-                        transfer,
-                    });
-                frame.tasks.push(EvaluationTask::NullableClass(*left));
-            }
             mir::NullableClassExpression::DictionaryGet {
                 index_span,
                 class,
@@ -11636,13 +11072,6 @@ impl<'a> Interpreter<'a> {
                 ReturnExpectation::Value(mir::Type::PayloadEnum(ty)),
                 span,
             )?,
-            mir::PayloadEnumExpression::Coalesce { left, right, .. } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterPayloadEnumCoalesce { right: *right });
-                frame.tasks.push(EvaluationTask::NullablePayloadEnum(*left));
-            }
         }
         Ok(())
     }
@@ -11700,13 +11129,6 @@ impl<'a> Interpreter<'a> {
                 });
                 frame.tasks.push(EvaluationTask::SetPanicSite(index_span));
                 frame.tasks.push(EvaluationTask::Rvalue(*key));
-            }
-            mir::NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-                let frame = self.current_frame_mut()?;
-                frame
-                    .tasks
-                    .push(EvaluationTask::AfterNullablePayloadEnumCoalesce { right: *right });
-                frame.tasks.push(EvaluationTask::NullablePayloadEnum(*left));
             }
         }
         Ok(())
@@ -12269,90 +11691,6 @@ impl<'a> Interpreter<'a> {
         frame.tasks.push(EvaluationTask::Invoke {
             function,
             argument_count: args.len(),
-            argument_places,
-            expectation,
-            temporary_arg_drops,
-            call_site,
-        });
-        for argument in args.into_iter().rev() {
-            frame.tasks.push(EvaluationTask::Rvalue(argument));
-        }
-        Ok(())
-    }
-
-    fn queue_null_safe_call(
-        &mut self,
-        object: usize,
-        class: crate::class_layout::ClassId,
-        function: mir::FunctionId,
-        args: Vec<mir::Rvalue>,
-        nullable_result: mir::Type,
-        call_site: Span,
-    ) -> Result<(), InterpreterError> {
-        let callee = function_in(self.program, function)?;
-        let non_nullable_result = non_nullable_type(nullable_result)
-            .ok_or_else(|| InterpreterError::new("null-safe call result is not nullable"))?;
-        let mir::ReturnType::Value(result) = callee.return_type else {
-            return Err(InterpreterError::new(
-                "null-safe value call targeted a void method",
-            ));
-        };
-        if result != non_nullable_result && result != nullable_result {
-            return Err(InterpreterError::new(
-                "null-safe call result does not match the requested nullable type",
-            ));
-        }
-        let temporary_arg_drops = temporary_argument_drop_order(&args, callee, 1, |_| false)?
-            .into_iter()
-            .map(|index| index + 1)
-            .collect();
-        let mut argument_places = self.direct_call_argument_places(callee, &args, 1)?;
-        argument_places.insert(0, None);
-        let frame = self.current_frame_mut()?;
-        frame.values.push(EvaluationValue::Class { object, class });
-        if result == non_nullable_result {
-            frame
-                .tasks
-                .push(EvaluationTask::WrapNullable(nullable_result));
-        }
-        frame.tasks.push(EvaluationTask::Invoke {
-            function,
-            argument_count: args.len() + 1,
-            argument_places,
-            expectation: ReturnExpectation::Value(result),
-            temporary_arg_drops,
-            call_site,
-        });
-        for argument in args.into_iter().rev() {
-            frame.tasks.push(EvaluationTask::Rvalue(argument));
-        }
-        Ok(())
-    }
-
-    fn queue_null_safe_statement_call(
-        &mut self,
-        object: usize,
-        class: crate::class_layout::ClassId,
-        function: mir::FunctionId,
-        args: Vec<mir::Rvalue>,
-        call_site: Span,
-    ) -> Result<(), InterpreterError> {
-        let callee = function_in(self.program, function)?;
-        let expectation = match callee.return_type {
-            mir::ReturnType::Void => ReturnExpectation::Void,
-            mir::ReturnType::Value(ty) => ReturnExpectation::Discard(ty),
-        };
-        let temporary_arg_drops = temporary_argument_drop_order(&args, callee, 1, |_| false)?
-            .into_iter()
-            .map(|index| index + 1)
-            .collect();
-        let mut argument_places = self.direct_call_argument_places(callee, &args, 1)?;
-        argument_places.insert(0, None);
-        let frame = self.current_frame_mut()?;
-        frame.values.push(EvaluationValue::Class { object, class });
-        frame.tasks.push(EvaluationTask::Invoke {
-            function,
-            argument_count: args.len() + 1,
             argument_places,
             expectation,
             temporary_arg_drops,
@@ -15372,10 +14710,6 @@ impl<'a> Interpreter<'a> {
                 "nullable writable weak reference produced no value",
             )),
         }
-    }
-
-    fn push_null(&mut self, ty: mir::Type) -> Result<(), InterpreterError> {
-        self.push_local_value(typed_null_value(ty)?)
     }
 
     fn push_nullable_from_value(
@@ -19083,33 +18417,6 @@ fn local_value_matches_type(
 
 fn writable_payload_type(payload: mir::SharedPayload) -> mir::Type {
     payload.ty()
-}
-
-fn non_nullable_type(ty: mir::Type) -> Option<mir::Type> {
-    match ty {
-        mir::Type::NullableRegion(kind) => Some(mir::Type::Region(kind)),
-        mir::Type::NullableScalar(ty) => Some(mir::Type::Scalar(ty)),
-        mir::Type::NullableString => Some(mir::Type::String),
-        mir::Type::NullableMixed => Some(mir::Type::Mixed),
-        mir::Type::NullableInterface(interface) => Some(mir::Type::Interface(interface)),
-        mir::Type::NullableClass(class) => Some(mir::Type::Class(class)),
-        mir::Type::NullableSharedReference(class) => Some(mir::Type::SharedReference(class)),
-        mir::Type::NullableWeakReference(class) => Some(mir::Type::WeakReference(class)),
-        mir::Type::NullableWritableSharedReference(payload) => {
-            Some(mir::Type::WritableSharedReference(payload))
-        }
-        mir::Type::NullableWritableWeakReference(payload) => {
-            Some(mir::Type::WritableWeakReference(payload))
-        }
-        mir::Type::NullableCollection(collection) => Some(mir::Type::Collection(collection)),
-        mir::Type::NullablePayloadEnum(payload) => Some(mir::Type::PayloadEnum(payload)),
-        mir::Type::NullableForeignAggregate(aggregate) => {
-            Some(mir::Type::ForeignAggregate(aggregate))
-        }
-        mir::Type::NullableFunction(function_type) => Some(mir::Type::Function(function_type)),
-        mir::Type::Collection(_) => None,
-        _ => None,
-    }
 }
 
 fn owned_object(value: &LocalValue) -> Option<(usize, crate::class_layout::ClassId)> {
