@@ -123,6 +123,7 @@ mod scheduling_tests {
                     fields: Stored::default().into(),
                     selected: HashSet::default().into(),
                     writes: Stored::default().into(),
+                    named_roots: 0,
                 };
                 let mut result = proof.aggregate_value(0, site, &mut flow, &value).unwrap();
                 let owner = Owner::new(Root::Temporary(0, site));
@@ -377,6 +378,7 @@ function main(): void {
             fields: Stored::default().into(),
             selected: HashSet::default().into(),
             writes: Stored::default().into(),
+            named_roots: 0,
         };
         // The creator executes the callback across a component boundary, and
         // the callback re-entering itself folds into the definition proof.
@@ -617,6 +619,7 @@ mod join_tests {
             fields: Stored::from_iter([(home, stored.clone().into())]).into(),
             selected: HashSet::default().into(),
             writes: Stored::default().into(),
+            named_roots: 0,
         };
         let wrap = |flow: &mut Flow| {
             let mut incoming = flow.clone();
@@ -876,6 +879,7 @@ function main(): void {
             fields: Stored::default().into(),
             selected: HashSet::default().into(),
             writes: Stored::default().into(),
+            named_roots: 0,
         }
     }
 
@@ -1032,6 +1036,37 @@ function main(): void {
             Vec::new(),
         ));
         proof
+    }
+
+    /// Contents stay while a local, or a value stored in what a local names,
+    /// leads to them.
+    #[test]
+    fn only_storage_that_nothing_names_is_dropped() {
+        let program = program("function main(): void { int $kept = 1; }");
+        let mut proof = solved(&program);
+        let context = (0..proof.contexts.len())
+            .find(|context| proof.contexts[*context].function == program.entry)
+            .unwrap();
+        let own = proof.contexts[context].scope;
+        let made = |call| {
+            let site = Site {
+                block: mir::BlockId(0),
+                statement: 0,
+                call,
+            };
+            Root::Temporary(own, site)
+        };
+        let mut flow = flow();
+        flow.values = LocalValues::new(1, Value::owner(made(0)));
+        for call in 0..100 {
+            let holds = if call == 0 { made(1) } else { Root::Unknown };
+            flow.fields
+                .slot(Owner::new(made(call)).projected(Projection::Key))
+                .join(&Value::owner(holds));
+        }
+        proof.drop_unnamed(context, &mut flow).unwrap();
+        let left = flow.fields.roots().collect::<HashSet<_>>();
+        assert_eq!(left, HashSet::from_iter([made(0), made(1)]));
     }
 
     #[test]
@@ -1654,6 +1689,24 @@ fn join_shared_storage(
     destination.join(incoming, cyclic)
 }
 
+/// Storage and closures still to follow from the names a proof starts with.
+#[derive(Default)]
+struct Named {
+    roots: Vec<Root>,
+    closures: Vec<Closure>,
+}
+
+impl Named {
+    fn value(&mut self, value: &Value) {
+        self.roots
+            .extend(value.owners.iter().map(|owner| owner.root));
+        for closure in &value.closures {
+            self.roots.push(closure.home.root);
+            self.closures.push(closure.clone());
+        }
+    }
+}
+
 // Function-local loan safety is checked before this call-context proof;
 // retain only the interprocedural origin facts here.
 #[derive(Clone, PartialEq, Eq)]
@@ -1662,9 +1715,17 @@ struct Flow {
     fields: Shared<Stored>,
     selected: Shared<HashSet<Selection>>,
     writes: Shared<Stored>,
+    /// How many roots had contents when unnamed storage was last dropped.
+    named_roots: usize,
 }
 
 impl Flow {
+    /// Whether so many roots gained contents since storage was last dropped
+    /// that looking for unnamed ones costs no more than adding them did.
+    fn has_grown(&self) -> bool {
+        self.fields.root_count() > 2 * self.named_roots + 32
+    }
+
     fn store_projected(&mut self, destination: Owner, value: &Value, relocate: bool) {
         if relocate {
             let mut stored = value.clone();
@@ -1679,6 +1740,7 @@ impl Flow {
         let mut changed = self.values.join_values(&incoming.values, cyclic);
         changed |= join_shared_storage(&mut self.fields, &incoming.fields, cyclic);
         changed |= join_shared_storage(&mut self.writes, &incoming.writes, cyclic);
+        self.named_roots = self.named_roots.max(incoming.named_roots);
         if incoming.selected.is_empty() || self.selected.same(&incoming.selected) {
             return changed;
         }
@@ -2634,6 +2696,7 @@ impl Proof<'_> {
             fields: self.contexts[context].fields.clone().into(),
             selected: self.contexts[context].selected.clone().into(),
             writes: Shared::default(),
+            named_roots: 0,
         };
         for (parameter, value) in function.params.iter().zip(&self.contexts[context].inputs) {
             let mut value = value.clone();
@@ -2668,6 +2731,7 @@ impl Proof<'_> {
             let id = node.0;
             let block = block_in(function, id)?;
             let mut flow = entries[&node].clone();
+            self.drop_unnamed(context, &mut flow)?;
             for (index, statement) in block.statements.iter().enumerate() {
                 let site = Site {
                     block: id,
@@ -2675,6 +2739,7 @@ impl Proof<'_> {
                     call: 0,
                 };
                 self.statement(context, site, &mut flow, statement, false)?;
+                self.drop_unnamed(context, &mut flow)?;
             }
             let site = Site {
                 block: id,
@@ -2862,6 +2927,7 @@ impl Proof<'_> {
             for ((block_id, _), entry) in nodes {
                 let block = block_in(function, *block_id)?;
                 let mut flow = entry.clone();
+                self.drop_unnamed(context, &mut flow)?;
                 for (index, statement) in block.statements.iter().enumerate() {
                     let site = Site {
                         block: block.id,
@@ -2869,6 +2935,7 @@ impl Proof<'_> {
                         call: 0,
                     };
                     self.statement(context, site, &mut flow, statement, true)?;
+                    self.drop_unnamed(context, &mut flow)?;
                 }
                 let site = Site {
                     block: block.id,
@@ -3010,48 +3077,85 @@ impl Proof<'_> {
         fields: &mut Stored,
         writes: &mut Stored,
     ) -> Result<(), BackendError> {
-        let mut values = vec![returned.clone()];
-        let mut roots = fields
-            .roots()
-            .chain(writes.roots())
-            .filter(|root| matches!(root, Root::Foreign(_)) || !root_is_scoped(*root))
-            .collect::<Vec<_>>();
-        let mut closures = Vec::new();
+        let mut named = Named::default();
+        named.value(returned);
+        named.roots.extend(
+            fields
+                .roots()
+                .chain(writes.roots())
+                .filter(|root| matches!(root, Root::Foreign(_)) || !root_is_scoped(*root)),
+        );
         if let Some(entry) = &self.contexts[context].entry {
-            values.extend(entry.inputs.iter().cloned());
-            values.extend(entry.captures.values().cloned());
-            values.extend(entry.fields.values().map(|value| Value::clone(value)));
-            roots.extend(entry.fields.roots());
-            closures.extend(entry.closure.clone());
+            entry.inputs.iter().for_each(|value| named.value(value));
+            entry.captures.values().for_each(|value| named.value(value));
+            entry.fields.values().for_each(|value| named.value(value));
+            named.roots.extend(entry.fields.roots());
+            named.closures.extend(entry.closure.clone());
         }
+        let reached = self.reached(context, named, &[fields, writes])?;
+        fields.retain_roots(|root| reached.contains(&root));
+        writes.retain_roots(|root| reached.contains(&root));
+        Ok(())
+    }
+
+    /// Everything the named storage leads to in `stores`: its contents, what
+    /// those name in turn, and what the closures among them capture.
+    fn reached(
+        &mut self,
+        context: usize,
+        mut named: Named,
+        stores: &[&Stored],
+    ) -> Result<HashSet<Root>, BackendError> {
         let mut reached = HashSet::default();
         let mut environments = HashSet::default();
         loop {
-            if let Some(value) = values.pop() {
-                roots.extend(value.owners.iter().map(|owner| owner.root));
-                for closure in &value.closures {
-                    roots.push(closure.home.root);
-                    closures.push(closure.clone());
-                }
-            } else if let Some(closure) = closures.pop() {
+            if let Some(closure) = named.closures.pop() {
                 if environments.insert((closure.creator, closure.descriptor)) {
-                    values.extend(self.environment(
-                        context,
-                        closure.creator,
-                        closure.descriptor,
-                    )?);
+                    let captured =
+                        self.environment(context, closure.creator, closure.descriptor)?;
+                    captured.iter().for_each(|value| named.value(value));
                 }
-            } else if let Some(root) = roots.pop() {
+            } else if let Some(root) = named.roots.pop() {
                 if reached.insert(root) {
-                    let stored = fields.below(root).chain(writes.below(root));
-                    values.extend(stored.map(|(_, value)| Value::clone(value)));
+                    let stored = stores.iter().flat_map(|store| store.below(root));
+                    stored.for_each(|(_, value)| named.value(value));
                 }
             } else {
-                break;
+                return Ok(reached);
             }
         }
-        fields.retain_roots(|root| reached.contains(&root));
-        writes.retain_roots(|root| reached.contains(&root));
+    }
+
+    /// Drops what storage holds once nothing names it. Moving a value stores
+    /// its contents under the new owner's name and leaves the old name behind,
+    /// as every result of a call does. Between two statements only the
+    /// function's locals, its caller and pending requests name storage.
+    fn drop_unnamed(&mut self, context: usize, flow: &mut Flow) -> Result<(), BackendError> {
+        if !flow.has_grown() {
+            return Ok(());
+        }
+        let own = &self.contexts[context];
+        let mut named = Named::default();
+        flow.values
+            .active()
+            .for_each(|(_, value)| named.value(value));
+        own.inputs.iter().for_each(|value| named.value(value));
+        own.captures.values().for_each(|value| named.value(value));
+        named.roots.extend(own.fields.roots());
+        named.roots.extend(flow.writes.roots());
+        named.roots.extend(flow.fields.roots().filter(|root| {
+            matches!(root, Root::Foreign(_))
+                || matches!(root, Root::Local(scope, _) if *scope == own.scope)
+                || !root_is_scoped(*root)
+        }));
+        for selection in flow.selected.iter() {
+            named
+                .roots
+                .extend([selection.request, selection.storage.root]);
+        }
+        let reached = self.reached(context, named, &[&flow.fields, &flow.writes])?;
+        flow.fields.retain_roots(|root| reached.contains(&root));
+        flow.named_roots = flow.fields.root_count();
         Ok(())
     }
 
