@@ -489,9 +489,10 @@ impl LocalSet {
         self.0.set(local.0, false);
     }
 
-    pub(super) fn extend(&mut self, other: &Self) {
+    /// Adds the locals of `other`, and tells whether that added any.
+    pub(super) fn extend(&mut self, other: &Self) -> bool {
         self.0
-            .join_settled(&other.0, |_, own, other| (*other && !*own).then_some(true));
+            .join_settled(&other.0, |_, own, other| (*other && !*own).then_some(true))
     }
 }
 

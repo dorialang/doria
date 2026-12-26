@@ -2443,7 +2443,7 @@ mod tests {
             parents: LocalMap::new(1, HashSet::default()),
             view_parents: LocalMap::new(1, HashSet::default()),
             view_access: LocalMap::new(1, None),
-            carrier_fields: HashMap::default(),
+            holds: LocalMap::new(1, None),
             ended: LocalSet::new(1, |_| false),
             storage: Storage {
                 contents: LocalMap::new(1, contents),

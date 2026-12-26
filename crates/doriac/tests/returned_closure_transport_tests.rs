@@ -941,6 +941,8 @@ function main(): void {{
     let (block, index) = main
         .blocks
         .iter()
+        // The release blocks belong to the failures before this drop.
+        .filter(|block| !main.structure.releases.contains(&block.id))
         .find_map(|block| {
             block
                 .statements

@@ -33,6 +33,7 @@ use inline_values::{
 };
 
 pub use iterator_storage::{stack_collection_iterators, StackCollectionIterator};
+use local_map::LocalSet;
 pub(crate) use optimization::optimization_facts_with_metrics;
 pub use optimization::{
     optimization_facts, FunctionOptimizationFacts, OptimizationFacts, OptimizationMetrics,
@@ -11467,8 +11468,7 @@ fn infer_call_source_return_borrow(
         // Retaining a Copy input's home is distinct from returning a Move
         // value loan. Keep the ordinary owner and escape checks on that home.
         let mut inferred = None;
-        let roots = retained::own_places(function.locals.len());
-        for place in retained::source_roots(program, source, &roots)? {
+        for place in retained::source_roots(program, source, &retained::OwnPlaces)? {
             merge_function_value_borrow(
                 &mut inferred,
                 infer_local_return_borrow(program, function, trace, place.local)?,
@@ -15323,7 +15323,7 @@ fn reachable_blocks_and_predecessors(
 fn apply_class_local_state(
     function: &mir::Function,
     statement: &mir::Statement,
-    moved: &mut HashSet<mir::LocalId>,
+    moved: &mut LocalSet,
     alias_invalidations: &[PropertyAliasInvalidation],
     validate: bool,
 ) -> Result<(), BackendError> {
@@ -15394,7 +15394,7 @@ fn apply_class_local_state(
 fn apply_class_local_accesses(
     function: &mir::Function,
     accesses: &ClassLocalAccesses,
-    moved: &mut HashSet<mir::LocalId>,
+    moved: &mut LocalSet,
     validate: bool,
 ) -> Result<(), BackendError> {
     for access in accesses.iter() {
@@ -18363,7 +18363,18 @@ fn validate_result_path(
             continue;
         }
         if outside.contains(&block_id) {
-            reached_escape = true;
+            // Failures outside share the release blocks this one goes
+            // through on the way to the handler.
+            if error_exit.is_some() && function.structure.releases.contains(&block_id) {
+                if !error_acquired {
+                    return Err(malformed_mir(format!(
+                        "{path_name} escapes without acquiring its checked Error"
+                    )));
+                }
+                reached_checked_error = true;
+            } else {
+                reached_escape = true;
+            }
             continue;
         }
         if !visited.insert((block_id, assignments, error_acquired, selections.clone())) {
@@ -19503,13 +19514,14 @@ fn validate_class_local_lifetimes_with_aliases(
     // States are kept per finalizer exit selection, so a shared finalizer
     // does not merge one exit's moves into another exit's continuation.
     let finalizers = FinalizerExits::of(function);
-    let mut moved_on_entry =
-        HashMap::<(mir::BlockId, FinalizerSelections), HashSet<mir::LocalId>>::default();
-    let start = (function.entry_block, FinalizerSelections::new());
-    moved_on_entry.insert(start.clone(), HashSet::default());
-    let mut pending = VecDeque::from([start]);
-    while let Some(node) = pending.pop_front() {
-        let (block_id, ref incoming) = node;
+    let mut moved_on_entry = HashMap::<borrowed_views::Node, LocalSet>::default();
+    moved_on_entry.insert(
+        (function.entry_block, FinalizerSelections::new()),
+        LocalSet::new(function.locals.len(), |_| false),
+    );
+    let mut pending = borrowed_views::NodeWorklist::new(function)?;
+    while let Some(node) = pending.pop() {
+        let block_id = node.0;
         let block = block_in(function, block_id)?;
         let mut moved_at_exit = moved_on_entry[&node].clone();
         for statement in &block.statements {
@@ -19527,25 +19539,19 @@ fn validate_class_local_lifetimes_with_aliases(
             &mut moved_at_exit,
             false,
         )?;
-        let mut selections = incoming.clone();
-        finalizers.enter(block_id, &mut selections);
-        let successors = match finalizers.selected(block_id, &selections) {
-            Some((continuation, remaining)) => vec![(continuation, remaining)],
-            None => analysis_terminator_targets(&block.terminator, true)
-                .into_iter()
-                .map(|target| (target, selections.clone()))
-                .collect(),
-        };
-        for (target, selections) in successors {
+        for successor in borrowed_views::node_successors(&finalizers, block, &node.1) {
+            let target = successor.0;
             block_in(function, target)?;
             let state = class_local_state_on_edge(function, block_id, target, &moved_at_exit)?;
-            let key = (target, selections);
-            let fresh = !moved_on_entry.contains_key(&key);
-            let entry = moved_on_entry.entry(key.clone()).or_default();
-            let before = entry.len();
-            entry.extend(state);
-            if fresh || entry.len() != before {
-                pending.push_back(key);
+            let changed = match moved_on_entry.get_mut(&successor) {
+                Some(entry) => entry.extend(&state),
+                None => {
+                    moved_on_entry.insert(successor.clone(), state);
+                    true
+                }
+            };
+            if changed {
+                pending.push(successor);
             }
         }
     }
@@ -19576,8 +19582,8 @@ fn class_local_state_on_edge(
     function: &mir::Function,
     predecessor: mir::BlockId,
     target: mir::BlockId,
-    moved: &HashSet<mir::LocalId>,
-) -> Result<HashSet<mir::LocalId>, BackendError> {
+    moved: &LocalSet,
+) -> Result<LocalSet, BackendError> {
     let mut state = moved.clone();
     let terminator = &block_in(function, predecessor)?.terminator;
     let initialized = match terminator {

@@ -10466,12 +10466,15 @@ struct LoweringContext<'semantic> {
     return_borrow: Option<mir::ReturnBorrow>,
     /// How the function's blocks nest into source control flow.
     structure: mir::StructurePlan,
+    /// The blocks that release what each error route owns, outermost owner
+    /// first, by the route's Error and handler.
+    release_chains: HashMap<(mir::LocalId, mir::BlockId), Vec<(DropObligation, mir::BlockId)>>,
 }
 
 /// Work a lexical scope owes on every exit: normal completion and every
 /// structured exit (`break`, `continue`, `return`, a routed checked error and a
 /// crossed finalizer) emit these in reverse registration order.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DropObligation {
     /// A writable foreach binding over Copy elements holds the element's value
     /// in its local; leaving the body stores it back into the slot it names.
@@ -10492,7 +10495,7 @@ enum DropObligation {
     Function(mir::LocalId, mir::FunctionTypeId, bool),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ElementWriteBack {
     binding: mir::LocalId,
     ty: mir::Type,
@@ -10504,7 +10507,7 @@ struct ElementWriteBack {
 /// What a writable foreach walks: a collection or a typed array region,
 /// which share their element writes, or a byte region (Decision 0148
 /// section 8).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum WriteBackSlot {
     Collection(mir::LocalId),
     ByteRegion(mir::LocalId),
@@ -10643,6 +10646,7 @@ impl<'semantic> LoweringContext<'semantic> {
             error_targets: Vec::new(),
             return_borrow: None,
             structure: mir::StructurePlan::default(),
+            release_chains: HashMap::default(),
         }
     }
 
@@ -11063,6 +11067,18 @@ impl<'semantic> LoweringContext<'semantic> {
             return;
         }
 
+        if let StructuredExit::CheckedError { error, destination } = route.exit {
+            if self.active_unsafe_region.is_none() {
+                self.join_release_chain(
+                    error,
+                    destination,
+                    route.cleanup_depth,
+                    source_scope_depth,
+                );
+                return;
+            }
+        }
+
         self.cleanup_scope_range(route.cleanup_depth, source_scope_depth);
         let terminator = match route.exit {
             StructuredExit::Normal { destination }
@@ -11082,6 +11098,79 @@ impl<'semantic> LoweringContext<'semantic> {
         });
         self.note_unsafe_route(&route.exit);
         self.terminate_current(terminator);
+    }
+
+    /// Leaves for the handler at `destination` through the blocks that
+    /// release the owners of the scopes from `cleanup_depth`, creating those
+    /// no earlier failure needed. The statement's own temporaries are
+    /// released here: no other failure has the same ones.
+    fn join_release_chain(
+        &mut self,
+        error: mir::LocalId,
+        destination: mir::BlockId,
+        cleanup_depth: usize,
+        source_scope_depth: usize,
+    ) {
+        self.cleanup_statement_temporaries_from(cleanup_depth);
+        let source = self.current_block();
+        let reachable = self.is_reachable(source);
+        let mut chain = self
+            .release_chains
+            .remove(&(error, destination))
+            .unwrap_or_default();
+        let mut length = 0;
+        let mut next = destination;
+        for scope in cleanup_depth..source_scope_depth {
+            for index in 0..self.scope_owned_locals[scope].len() {
+                let owner = self.scope_owned_locals[scope][index];
+                match chain.get(length) {
+                    Some((released, block)) if *released == owner => next = *block,
+                    _ => {
+                        chain.truncate(length);
+                        next = self.create_release_block(owner, error, destination, next);
+                        chain.push((owner, next));
+                    }
+                }
+                self.reachable_blocks[next.0] |= reachable;
+                length += 1;
+            }
+        }
+        self.reachable_blocks[destination.0] |= reachable;
+        self.release_chains.insert((error, destination), chain);
+        self.current_block = Some(source);
+        if next == destination {
+            self.record_error_exit(error);
+        }
+        self.terminate_current(mir::Terminator::Jump(next));
+    }
+
+    /// A block that releases `owner` and goes on to `next`, or leaves for
+    /// the handler when `next` is the handler's.
+    fn create_release_block(
+        &mut self,
+        owner: DropObligation,
+        error: mir::LocalId,
+        destination: mir::BlockId,
+        next: mir::BlockId,
+    ) -> mir::BlockId {
+        let block = self.create_block();
+        self.structure.releases.insert(block);
+        self.current_block = Some(block);
+        self.emit_drop_obligations(&[owner]);
+        if next == destination {
+            self.record_error_exit(error);
+        }
+        self.terminate_current(mir::Terminator::Jump(next));
+        block
+    }
+
+    /// Records that the current block goes to the handler of `error`.
+    fn record_error_exit(&mut self, error: mir::LocalId) {
+        self.structure.exits.push(mir::StructureExit {
+            source: self.current_block(),
+            kind: mir::StructuredExitKind::CheckedError { error },
+            through_finalizer: None,
+        });
     }
 
     /// Records one construct of the function's structure plan.

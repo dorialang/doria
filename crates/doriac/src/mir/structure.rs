@@ -32,6 +32,10 @@ pub struct StructurePlan {
     /// The block that passes a checked Error to the caller, shared by every
     /// error route that leaves the function.
     pub error_exit: Option<BlockId>,
+    /// Blocks that release what a function owns on the way to a checked
+    /// Error's handler. Each releases one owner and goes on to the next, so
+    /// every failure between two declarations joins the same chain.
+    pub releases: BTreeSet<BlockId>,
     /// Compiler values that each hold one operand of a single source
     /// expression and that only that expression reads (Decision 0148,
     /// Amendment: Readable Facts In MIR): the displayed parts of a string
@@ -59,6 +63,7 @@ impl StructurePlan {
         self.constructs.is_empty()
             && self.exits.is_empty()
             && self.error_exit.is_none()
+            && self.releases.is_empty()
             && self.expression_parts.is_empty()
             && self.property_defaults.is_empty()
     }
@@ -290,6 +295,14 @@ impl fmt::Display for StructurePlan {
         }
         if let Some(block) = self.error_exit {
             writeln!(formatter, "    error exit block{}", block.0)?;
+        }
+        if !self.releases.is_empty() {
+            let blocks = self
+                .releases
+                .iter()
+                .map(|block| format!("block{}", block.0))
+                .collect::<Vec<_>>();
+            writeln!(formatter, "    releases {}", blocks.join(" "))?;
         }
         if !self.expression_parts.is_empty() {
             let parts = self

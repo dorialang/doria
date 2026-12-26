@@ -2,6 +2,7 @@
 
 use super::*;
 use local_map::{empty_set_entries, LocalEntry, LocalMap};
+use std::borrow::Cow;
 
 /// A physical place is distinct from the input that supplies its lifetime.
 /// Only resolved stored owning properties subdivide that place. An opaque
@@ -22,6 +23,26 @@ pub(super) fn own_places(count: usize) -> Roots {
     (0..count)
         .map(|local| HashSet::from_iter([Place::local(mir::LocalId(local))]))
         .collect()
+}
+
+/// Tells which places each local's value is or views.
+pub(super) trait LocalPlaces {
+    fn places_of(&self, local: mir::LocalId) -> Cow<'_, HashSet<Place>>;
+}
+
+impl LocalPlaces for Roots {
+    fn places_of(&self, local: mir::LocalId) -> Cow<'_, HashSet<Place>> {
+        Cow::Borrowed(&self[local.0])
+    }
+}
+
+/// Every local as its own place, for a check that follows no aliases.
+pub(super) struct OwnPlaces;
+
+impl LocalPlaces for OwnPlaces {
+    fn places_of(&self, local: mir::LocalId) -> Cow<'_, HashSet<Place>> {
+        Cow::Owned(HashSet::from_iter([Place::local(local)]))
+    }
 }
 
 impl LocalEntry for HashSet<Place> {
@@ -854,7 +875,7 @@ pub(super) fn direct_call_sources(
 pub(super) fn source_roots(
     program: &mir::Program,
     value: &mir::Rvalue,
-    roots: &Roots,
+    roots: &impl LocalPlaces,
 ) -> Result<HashSet<Place>, BackendError> {
     match value {
         mir::Rvalue::Class(mir::ClassExpression::Upcast { value, .. }) => {
@@ -927,12 +948,12 @@ pub(super) fn source_roots(
         })
         | mir::Rvalue::Value(mir::ValueExpression::Inline(
             mir::InlineValueExpression::InterfaceReceiver { receiver, .. },
-        )) => return Ok(roots[receiver.0].clone()),
+        )) => return Ok(roots.places_of(*receiver).into_owned()),
         mir::Rvalue::Class(mir::ClassExpression::InterfacePayload { local, .. })
         | mir::Rvalue::Interface(mir::InterfaceExpression {
             value: mir::InterfaceValue::NarrowedLocal { local, .. },
             ..
-        }) => return Ok(roots[local.0].clone()),
+        }) => return Ok(roots.places_of(*local).into_owned()),
         mir::Rvalue::Interface(mir::InterfaceExpression {
             value: mir::InterfaceValue::Upcast { source, .. },
             ..
@@ -990,7 +1011,8 @@ pub(super) fn source_roots(
         let borrowed = property_in(program, property.class, property)?
             .borrowed_source
             .is_some();
-        return Ok(roots[object.0]
+        return Ok(roots
+            .places_of(object)
             .iter()
             .map(|place| {
                 // A retained field is its own slot of the owner; the caller's
@@ -1022,7 +1044,7 @@ pub(super) fn source_roots(
         );
     Ok(locals
         .into_iter()
-        .flat_map(|local| roots[local.0].iter().cloned())
+        .flat_map(|local| roots.places_of(local).into_owned())
         .map(|mut place| {
             place.opaque |= !exact;
             place
@@ -1060,10 +1082,10 @@ pub(super) fn static_places(
                 .or_else(|| source_property_place(value).map(|(object, _)| object)),
         );
     }
-    let Some(last) = locals.iter().map(|local| local.0).max() else {
+    if locals.is_empty() {
         return Ok(HashSet::default());
-    };
-    source_roots(program, value, &own_places(last + 1))
+    }
+    source_roots(program, value, &OwnPlaces)
 }
 
 pub(super) fn source_property_place(

@@ -13,7 +13,7 @@ use crate::collections::HashMap;
 use super::malformed_mir;
 use crate::backend::BackendError;
 use crate::mir::{
-    self, BlockId, StructureCondition, StructureExit, StructureId, StructureShape,
+    self, BlockId, Statement, StructureCondition, StructureExit, StructureId, StructureShape,
     StructuredExitKind, Terminator,
 };
 
@@ -111,6 +111,8 @@ struct Walk<'function> {
     /// Constructs that open where control enters a block, outermost first.
     anchors: HashMap<BlockId, Vec<StructureId>>,
     exits: HashMap<BlockId, StructureExit>,
+    /// Where an Error goes from each release block the walk has reached.
+    releases: HashMap<BlockId, Option<BlockId>>,
 }
 
 fn structure_error(block: BlockId, message: impl Into<String>) -> BackendError {
@@ -119,6 +121,33 @@ fn structure_error(block: BlockId, message: impl Into<String>) -> BackendError {
         block.0,
         message.into()
     ))
+}
+
+/// Whether `statement` gives up something a function holds: it ends a borrow,
+/// destroys an owner, or writes an iterated element back to its place.
+fn releases(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::EndBorrow { .. }
+            | Statement::DropString { .. }
+            | Statement::DropClass { .. }
+            | Statement::DropSharedReference { .. }
+            | Statement::DropWeakReference { .. }
+            | Statement::DropWritableSharedReference { .. }
+            | Statement::DropWritableWeakReference { .. }
+            | Statement::DropSharedReferenceAccess { .. }
+            | Statement::DropMixed { .. }
+            | Statement::DropError { .. }
+            | Statement::DropCollection { .. }
+            | Statement::DropPayloadEnum { .. }
+            | Statement::DropInlineValue { .. }
+            | Statement::DropFunction { .. }
+            | Statement::AssignCollectionIndex {
+                positional: true,
+                ..
+            }
+            | Statement::AssignRegionIndex { .. }
+    )
 }
 
 impl<'function> Walk<'function> {
@@ -243,6 +272,27 @@ impl<'function> Walk<'function> {
             }
         }
         plan.error_exit.map(block_in).transpose()?;
+        for release in &plan.releases {
+            block_in(*release)?;
+            if !matches!(function.blocks[release.0].terminator, Terminator::Jump(_)) {
+                return Err(structure_error(
+                    *release,
+                    "a release block goes on to one place",
+                ));
+            }
+            if !function.blocks[release.0].statements.iter().all(releases) {
+                return Err(structure_error(
+                    *release,
+                    "a release block does more than release",
+                ));
+            }
+            if anchors.contains_key(release) {
+                return Err(structure_error(
+                    *release,
+                    "a construct starts at a release block",
+                ));
+            }
+        }
 
         let mut reachable = vec![false; count];
         let mut pending = vec![function.entry_block];
@@ -276,6 +326,7 @@ impl<'function> Walk<'function> {
                 })
                 .collect(),
             exits,
+            releases: HashMap::default(),
         })
     }
 
@@ -343,6 +394,20 @@ impl<'function> Walk<'function> {
             if let Some(id) = anchored.iter().copied().find(|id| !self.opened[id.0]) {
                 self.opened[id.0] = true;
                 return self.anchored(id);
+            }
+        }
+        if self.plan.releases.contains(&block) {
+            // Failures share the rest of the way to one handler.
+            let destination = self.error_destination();
+            if let Some(walked) = self.releases.insert(block, destination) {
+                return if walked == destination && destination.is_some() {
+                    Ok(None)
+                } else {
+                    Err(structure_error(
+                        block,
+                        "failures with different handlers share its release",
+                    ))
+                };
             }
         }
         self.visit(block)?;
@@ -825,5 +890,115 @@ impl<'function> Walk<'function> {
             Ok(())
         })?;
         self.continue_after(merge)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = r#"
+class Box
+{
+    function __construct(int $value)
+    {
+    }
+}
+
+function work(): void throws Doria\Std\Io\IoError
+{
+    let $outer = new Box(1);
+    echo "first {$outer->value}\n";
+    try {
+        let $inner = new Box(2);
+        echo "second {$inner->value}\n";
+    } catch (Doria\Std\Io\IoError) {
+    }
+    echo "third {$outer->value}\n";
+}
+
+function main(): void
+{
+    try {
+        work();
+    } catch (Doria\Std\Io\IoError) {
+    }
+}
+"#;
+
+    fn work() -> mir::Function {
+        let program = crate::lower_source_to_mir("releases.doria", SOURCE).unwrap();
+        let function = program
+            .functions
+            .into_iter()
+            .find(|function| function.name == "work")
+            .unwrap();
+        validate(&function).unwrap();
+        function
+    }
+
+    /// The first block of the failure of each operation, in source order.
+    fn failures(function: &mir::Function) -> Vec<BlockId> {
+        function
+            .blocks
+            .iter()
+            .filter_map(|block| match block.terminator {
+                Terminator::CheckedIo { failure, .. } => Some(failure),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn next(function: &mir::Function, block: BlockId) -> BlockId {
+        let Terminator::Jump(next) = function.blocks[block.0].terminator else {
+            panic!("block{} goes on to one place", block.0);
+        };
+        next
+    }
+
+    #[test]
+    fn failures_with_one_handler_share_their_releases() {
+        let function = work();
+        let [first, second, third] = failures(&function)[..] else {
+            panic!("three writes can fail");
+        };
+        assert_eq!(next(&function, first), next(&function, third));
+        assert_ne!(next(&function, first), next(&function, second));
+        assert_eq!(function.structure.releases.len(), 2);
+    }
+
+    #[test]
+    fn failures_with_different_handlers_share_no_release() {
+        let mut function = work();
+        let failures = failures(&function);
+        let shared = next(&function, failures[0]);
+        function.blocks[failures[1].0].terminator = Terminator::Jump(shared);
+        let error = validate(&function).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("failures with different handlers share its release"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_release_starts_no_construct() {
+        let mut function = work();
+        let release = *function.structure.releases.first().unwrap();
+        for construct in &mut function.structure.constructs {
+            if let StructureShape::Try { body, .. } = &mut construct.shape {
+                *body = release;
+            }
+        }
+        let error = validate(&function).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("a construct starts at a release block"),
+            "{}",
+            error.message
+        );
     }
 }

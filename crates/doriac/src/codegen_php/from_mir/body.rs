@@ -2094,7 +2094,19 @@ impl<'c, 'a> Walk<'c, 'a> {
         destination: Option<BlockId>,
     ) -> bool {
         let mut holder = error;
-        for statement in &self.block(failure).statements {
+        let mut last = failure;
+        let mut statements = self.block(last).statements.iter();
+        loop {
+            let Some(statement) = statements.next() else {
+                match self.terminator(last) {
+                    Terminator::Jump(next) if self.plan.releases.contains(next) => {
+                        last = *next;
+                        statements = self.block(last).statements.iter();
+                        continue;
+                    }
+                    _ => break,
+                }
+            };
             match statement {
                 Statement::AssignLocal {
                     target,
@@ -2118,10 +2130,10 @@ impl<'c, 'a> Walk<'c, 'a> {
             }
         }
         matches!(
-            self.terminator(failure),
+            self.terminator(last),
             Terminator::Jump(target) if Some(*target) == destination
         ) && matches!(
-            self.exits.get(&failure),
+            self.exits.get(&last),
             Some(StructureExit {
                 kind: StructuredExitKind::CheckedError { error },
                 through_finalizer: None,
