@@ -374,8 +374,8 @@ impl Session {
         }
     }
 
-    /// The exit code is readable while a process is still shutting down and
-    /// still holds its files. Only the process itself says that it is over.
+    /// A program has an exit code before Windows has let go of its file, so
+    /// this asks whether the process itself is over.
     pub(super) fn exited(&mut self) -> Option<Exit> {
         match unsafe { WaitForSingleObject(self.process, 0) } {
             WAIT_OBJECT_0 => {}

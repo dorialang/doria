@@ -368,6 +368,30 @@ pub(crate) fn returned_retained_provenance(
         }
     }
 
+    fn collect_if_sources(
+        statement: &ast::IfStmt,
+        binding_resolution: &BindingResolution,
+        sources: &mut HashMap<BindingId, Vec<Expr>>,
+    ) {
+        if let Some(given) = &statement.given {
+            collect_sources(&given.block, binding_resolution, sources);
+        }
+        collect_sources(&statement.then_block, binding_resolution, sources);
+        if let Some(branch) = &statement.else_branch {
+            match branch {
+                ast::ElseBranch::If(statement) => {
+                    collect_if_sources(statement, binding_resolution, sources)
+                }
+                ast::ElseBranch::Block(block) => {
+                    collect_sources(block, binding_resolution, sources)
+                }
+            }
+        }
+        if let Some(finally) = &statement.finally {
+            collect_sources(&finally.block, binding_resolution, sources);
+        }
+    }
+
     fn collect_sources(
         block: &ast::Block,
         binding_resolution: &BindingResolution,
@@ -384,30 +408,7 @@ pub(crate) fn returned_retained_provenance(
                 Stmt::Block(block) | Stmt::Unsafe(crate::ast::UnsafeBlock { block, .. }) => {
                     collect_sources(block, binding_resolution, sources)
                 }
-                Stmt::If(statement) => {
-                    if let Some(given) = &statement.given {
-                        collect_sources(&given.block, binding_resolution, sources);
-                    }
-                    collect_sources(&statement.then_block, binding_resolution, sources);
-                    if let Some(branch) = &statement.else_branch {
-                        match branch {
-                            ast::ElseBranch::If(statement) => collect_sources(
-                                &ast::Block {
-                                    statements: vec![Stmt::If((**statement).clone())],
-                                    span: statement.span,
-                                },
-                                binding_resolution,
-                                sources,
-                            ),
-                            ast::ElseBranch::Block(block) => {
-                                collect_sources(block, binding_resolution, sources)
-                            }
-                        }
-                    }
-                    if let Some(finally) = &statement.finally {
-                        collect_sources(&finally.block, binding_resolution, sources);
-                    }
-                }
+                Stmt::If(statement) => collect_if_sources(statement, binding_resolution, sources),
                 Stmt::While(statement) => {
                     if let Some(given) = &statement.given {
                         collect_sources(&given.block, binding_resolution, sources);
@@ -844,6 +845,44 @@ pub(crate) fn returned_retained_provenance(
         result
     }
 
+    fn visit_if(
+        statement: &ast::IfStmt,
+        function: &ast::FunctionDecl,
+        closures: &HashMap<ClosureId, crate::semantics::ClosureSemanticInfo>,
+        binding_resolution: &BindingResolution,
+        sources: &ClosureSources<'_>,
+        found: &mut Option<ReturnedClosureProvenance>,
+    ) {
+        visit_block(
+            &statement.then_block,
+            function,
+            closures,
+            binding_resolution,
+            sources,
+            found,
+        );
+        if let Some(branch) = &statement.else_branch {
+            match branch {
+                ast::ElseBranch::If(statement) => visit_if(
+                    statement,
+                    function,
+                    closures,
+                    binding_resolution,
+                    sources,
+                    found,
+                ),
+                ast::ElseBranch::Block(block) => visit_block(
+                    block,
+                    function,
+                    closures,
+                    binding_resolution,
+                    sources,
+                    found,
+                ),
+            }
+        }
+    }
+
     fn visit_block(
         block: &ast::Block,
         function: &ast::FunctionDecl,
@@ -879,39 +918,14 @@ pub(crate) fn returned_retained_provenance(
                         found,
                     )
                 }
-                Stmt::If(statement) => {
-                    visit_block(
-                        &statement.then_block,
-                        function,
-                        closures,
-                        binding_resolution,
-                        sources,
-                        found,
-                    );
-                    if let Some(branch) = &statement.else_branch {
-                        match branch {
-                            ast::ElseBranch::If(statement) => visit_block(
-                                &ast::Block {
-                                    statements: vec![Stmt::If((**statement).clone())],
-                                    span: statement.span,
-                                },
-                                function,
-                                closures,
-                                binding_resolution,
-                                sources,
-                                found,
-                            ),
-                            ast::ElseBranch::Block(block) => visit_block(
-                                block,
-                                function,
-                                closures,
-                                binding_resolution,
-                                sources,
-                                found,
-                            ),
-                        }
-                    }
-                }
+                Stmt::If(statement) => visit_if(
+                    statement,
+                    function,
+                    closures,
+                    binding_resolution,
+                    sources,
+                    found,
+                ),
                 Stmt::While(statement) => visit_block(
                     &statement.body,
                     function,
@@ -3079,86 +3093,53 @@ fn statement_return_borrow(
         Stmt::Return { expr: None, .. } => None,
         Stmt::Throw(_) => Some(false),
         Stmt::Try(_) => None,
-        Stmt::If(statement) => match constant_bool(&statement.condition) {
-            Some(true) => block_return_borrow(
-                &statement.then_block,
-                function,
-                resolve_call,
-                shadowed,
-                borrow,
-            ),
-            Some(false) => statement.else_branch.as_ref().map_or(Some(true), |branch| {
-                else_branch_return_borrow(branch, function, resolve_call, shadowed, borrow)
-            }),
-            None => {
-                let then_falls = block_return_borrow(
-                    &statement.then_block,
-                    function,
-                    resolve_call,
-                    shadowed,
-                    borrow,
-                )?;
-                let else_falls = statement
-                    .else_branch
-                    .as_ref()
-                    .map_or(Some(true), |branch| {
-                        else_branch_return_borrow(branch, function, resolve_call, shadowed, borrow)
-                    })?;
-                Some(then_falls || else_falls)
-            }
-        },
-        Stmt::While(statement) => {
-            if constant_bool(&statement.condition) != Some(false) {
-                block_return_borrow(&statement.body, function, resolve_call, shadowed, borrow)?;
-            }
-            Some(crate::return_analysis::statement_falls_through(
-                &Stmt::While(statement.clone()),
-            ))
+        Stmt::If(statement) => {
+            if_return_borrow(statement, function, resolve_call, shadowed, borrow)
         }
-        Stmt::DoWhile(statement) => {
-            block_return_borrow(&statement.body, function, resolve_call, shadowed, borrow)?;
-            Some(crate::return_analysis::statement_falls_through(
-                &Stmt::DoWhile(statement.clone()),
-            ))
+        Stmt::While(repeated) => {
+            if constant_bool(&repeated.condition) != Some(false) {
+                block_return_borrow(&repeated.body, function, resolve_call, shadowed, borrow)?;
+            }
+            Some(crate::return_analysis::statement_falls_through(statement))
         }
-        Stmt::For(statement) => {
+        Stmt::DoWhile(repeated) => {
+            block_return_borrow(&repeated.body, function, resolve_call, shadowed, borrow)?;
+            Some(crate::return_analysis::statement_falls_through(statement))
+        }
+        Stmt::For(repeated) => {
             let mut loop_shadowed = shadowed.clone();
-            if let Some(ast::ForInitializer::VarDecl(decl)) = &statement.initializer {
+            if let Some(ast::ForInitializer::VarDecl(decl)) = &repeated.initializer {
                 loop_shadowed.extend(decl.bindings.iter().map(|binding| binding.name.clone()));
             }
-            if statement
+            if repeated
                 .condition
                 .as_ref()
                 .is_none_or(|condition| constant_bool(condition) != Some(false))
             {
                 block_return_borrow(
-                    &statement.body,
+                    &repeated.body,
                     function,
                     resolve_call,
                     &loop_shadowed,
                     borrow,
                 )?;
             }
-            Some(crate::return_analysis::statement_falls_through(&Stmt::For(
-                statement.clone(),
-            )))
+            Some(crate::return_analysis::statement_falls_through(statement))
         }
-        Stmt::Foreach(statement) => {
+        Stmt::Foreach(repeated) => {
             let mut loop_shadowed = shadowed.clone();
-            if let Some(first_binding) = &statement.first_binding {
+            if let Some(first_binding) = &repeated.first_binding {
                 loop_shadowed.insert(first_binding.name.clone());
             }
-            loop_shadowed.insert(statement.value_binding.name.clone());
+            loop_shadowed.insert(repeated.value_binding.name.clone());
             block_return_borrow(
-                &statement.body,
+                &repeated.body,
                 function,
                 resolve_call,
                 &loop_shadowed,
                 borrow,
             )?;
-            Some(crate::return_analysis::statement_falls_through(
-                &Stmt::Foreach(statement.clone()),
-            ))
+            Some(crate::return_analysis::statement_falls_through(statement))
         }
         Stmt::VarDecl(decl) => {
             shadowed.extend(decl.bindings.iter().map(|binding| binding.name.clone()));
@@ -3172,6 +3153,43 @@ fn statement_return_borrow(
     }
 }
 
+fn if_return_borrow(
+    statement: &ast::IfStmt,
+    function: &ast::FunctionDecl,
+    resolve_call: &mut dyn FnMut(&Expr) -> ReturnBorrowLookup,
+    shadowed: &HashSet<String>,
+    borrow: &mut Option<ReturnBorrow>,
+) -> Option<bool> {
+    match constant_bool(&statement.condition) {
+        Some(true) => block_return_borrow(
+            &statement.then_block,
+            function,
+            resolve_call,
+            shadowed,
+            borrow,
+        ),
+        Some(false) => statement.else_branch.as_ref().map_or(Some(true), |branch| {
+            else_branch_return_borrow(branch, function, resolve_call, shadowed, borrow)
+        }),
+        None => {
+            let then_falls = block_return_borrow(
+                &statement.then_block,
+                function,
+                resolve_call,
+                shadowed,
+                borrow,
+            )?;
+            let else_falls = statement
+                .else_branch
+                .as_ref()
+                .map_or(Some(true), |branch| {
+                    else_branch_return_borrow(branch, function, resolve_call, shadowed, borrow)
+                })?;
+            Some(then_falls || else_falls)
+        }
+    }
+}
+
 fn else_branch_return_borrow(
     branch: &ast::ElseBranch,
     function: &ast::FunctionDecl,
@@ -3181,14 +3199,7 @@ fn else_branch_return_borrow(
 ) -> Option<bool> {
     match branch {
         ast::ElseBranch::If(statement) => {
-            let mut branch_shadowed = shadowed.clone();
-            statement_return_borrow(
-                &Stmt::If((**statement).clone()),
-                function,
-                resolve_call,
-                &mut branch_shadowed,
-                borrow,
-            )
+            if_return_borrow(statement, function, resolve_call, shadowed, borrow)
         }
         ast::ElseBranch::Block(block) => {
             block_return_borrow(block, function, resolve_call, shadowed, borrow)
@@ -5272,103 +5283,13 @@ impl Checker<'_> {
                 self.cleanup_stage_return(expr.as_ref(), scopes, *span);
                 Flow::returns(scopes)
             }
-            Stmt::If(statement) => {
-                if let Some(given) = &statement.given {
-                    scopes.push();
-                    self.check_given_setup(given, scopes, return_move_type);
-                    let mut attached = statement.clone();
-                    attached.given = None;
-                    let mut flow =
-                        self.check_statement(&Stmt::If(attached), scopes, return_move_type);
-                    self.cleanup_pop_flow_scope(scopes, &mut flow, statement.span);
-                    return flow;
-                }
-                if let Some(finally) = &statement.finally {
-                    let mut attached = statement.clone();
-                    attached.finally = None;
-                    let flow = self.check_statement(&Stmt::If(attached), scopes, return_move_type);
-                    return self.apply_finally_to_flow(
-                        &finally.block,
-                        scopes,
-                        flow,
-                        return_move_type,
-                    );
-                }
-                self.use_expr(&statement.condition, scopes, UseMode::Read);
-                self.cleanup_release_temporaries(scopes, statement.condition.span());
-                if let Some(condition) = constant_bool(&statement.condition) {
-                    if condition {
-                        return self.check_block(
-                            &statement.then_block,
-                            scopes,
-                            return_move_type,
-                            true,
-                        );
-                    }
-                    return if let Some(branch) = &statement.else_branch {
-                        match branch {
-                            ast::ElseBranch::If(nested) => self.check_statement(
-                                &Stmt::If((**nested).clone()),
-                                scopes,
-                                return_move_type,
-                            ),
-                            ast::ElseBranch::Block(block) => {
-                                self.check_block(block, scopes, return_move_type, true)
-                            }
-                        }
-                    } else {
-                        Flow::fallthrough()
-                    };
-                }
-                let before = scopes.clone();
-                let mut then_scopes = before.clone();
-                let mut then_flow = self.check_block(
-                    &statement.then_block,
-                    &mut then_scopes,
-                    return_move_type,
-                    true,
-                );
-                let mut else_scopes = before.clone();
-                let mut else_flow = if let Some(branch) = &statement.else_branch {
-                    match branch {
-                        ast::ElseBranch::If(nested) => self.check_statement(
-                            &Stmt::If((**nested).clone()),
-                            &mut else_scopes,
-                            return_move_type,
-                        ),
-                        ast::ElseBranch::Block(block) => {
-                            self.check_block(block, &mut else_scopes, return_move_type, true)
-                        }
-                    }
-                } else {
-                    Flow::fallthrough()
-                };
-                match (then_flow.falls_through, else_flow.falls_through) {
-                    (true, true) => scopes.merge_from(&then_scopes, &else_scopes),
-                    (true, false) => *scopes = then_scopes,
-                    (false, true) => *scopes = else_scopes,
-                    (false, false) => *scopes = before,
-                }
-                then_flow.backedges.append(&mut else_flow.backedges);
-                then_flow.breaks.append(&mut else_flow.breaks);
-                then_flow.returns.append(&mut else_flow.returns);
-                then_flow.yields.append(&mut else_flow.yields);
-                Flow {
-                    falls_through: then_flow.falls_through || else_flow.falls_through,
-                    backedges: then_flow.backedges,
-                    breaks: then_flow.breaks,
-                    returns: then_flow.returns,
-                    yields: then_flow.yields,
-                }
-            }
+            Stmt::If(statement) => self.check_if(statement, scopes, return_move_type),
             Stmt::While(statement) => {
                 if let Some(given) = &statement.given {
                     scopes.push();
                     let predicates = self.check_given_setup(given, scopes, return_move_type);
-                    let mut attached = statement.clone();
-                    attached.given = None;
                     let mut flow = self.check_while_with_finally(
-                        &attached,
+                        statement,
                         &predicates,
                         scopes,
                         return_move_type,
@@ -5379,57 +5300,7 @@ impl Checker<'_> {
                     self.check_while_with_finally(statement, &[], scopes, return_move_type)
                 }
             }
-            Stmt::DoWhile(statement) => {
-                if let Some(finally) = &statement.finally {
-                    let mut attached = statement.clone();
-                    attached.finally = None;
-                    let flow =
-                        self.check_statement(&Stmt::DoWhile(attached), scopes, return_move_type);
-                    return self.apply_finally_to_flow(
-                        &finally.block,
-                        scopes,
-                        flow,
-                        return_move_type,
-                    );
-                }
-                let before = scopes.clone();
-                let mut body = before.clone();
-                let mut body_flow =
-                    self.check_block(&statement.body, &mut body, return_move_type, true);
-                if body_flow.falls_through {
-                    body_flow.backedges.push(body);
-                }
-                for repeat in &mut body_flow.backedges {
-                    self.use_expr(&statement.condition, repeat, UseMode::Read);
-                    self.cleanup_release_temporaries(repeat, statement.condition.span());
-                }
-                let (breaks, backedges) = self.check_repeated_block(
-                    &statement.body,
-                    &before,
-                    &body_flow.backedges,
-                    return_move_type,
-                );
-                body_flow.breaks.extend(breaks);
-                body_flow.backedges.extend(backedges);
-                let condition = constant_bool(&statement.condition);
-                let mut exits = body_flow.breaks;
-                let returns = body_flow.returns;
-                if condition != Some(true) {
-                    exits.extend(body_flow.backedges);
-                }
-                if exits.is_empty() {
-                    Flow {
-                        returns,
-                        ..Flow::stops()
-                    }
-                } else {
-                    merge_reachable_states(scopes, &exits);
-                    Flow {
-                        returns,
-                        ..Flow::fallthrough()
-                    }
-                }
-            }
+            Stmt::DoWhile(statement) => self.check_do_while(statement, scopes, return_move_type),
             Stmt::For(statement) => {
                 scopes.push();
                 if let Some(initializer) = &statement.initializer {
@@ -5781,6 +5652,155 @@ impl Checker<'_> {
         predicates
     }
 
+    fn check_if(
+        &mut self,
+        statement: &ast::IfStmt,
+        scopes: &mut Scopes,
+        return_move_type: bool,
+    ) -> Flow {
+        if let Some(given) = &statement.given {
+            scopes.push();
+            self.check_given_setup(given, scopes, return_move_type);
+            let mut flow = self.check_if_with_finally(statement, scopes, return_move_type);
+            self.cleanup_pop_flow_scope(scopes, &mut flow, statement.span);
+            return flow;
+        }
+        self.check_if_with_finally(statement, scopes, return_move_type)
+    }
+
+    fn check_if_with_finally(
+        &mut self,
+        statement: &ast::IfStmt,
+        scopes: &mut Scopes,
+        return_move_type: bool,
+    ) -> Flow {
+        if let Some(finally) = &statement.finally {
+            let flow = self.check_if_branches(statement, scopes, return_move_type);
+            return self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type);
+        }
+        self.check_if_branches(statement, scopes, return_move_type)
+    }
+
+    fn check_if_branches(
+        &mut self,
+        statement: &ast::IfStmt,
+        scopes: &mut Scopes,
+        return_move_type: bool,
+    ) -> Flow {
+        self.use_expr(&statement.condition, scopes, UseMode::Read);
+        self.cleanup_release_temporaries(scopes, statement.condition.span());
+        if let Some(condition) = constant_bool(&statement.condition) {
+            if condition {
+                return self.check_block(&statement.then_block, scopes, return_move_type, true);
+            }
+            return if let Some(branch) = &statement.else_branch {
+                match branch {
+                    ast::ElseBranch::If(nested) => self.check_if(nested, scopes, return_move_type),
+                    ast::ElseBranch::Block(block) => {
+                        self.check_block(block, scopes, return_move_type, true)
+                    }
+                }
+            } else {
+                Flow::fallthrough()
+            };
+        }
+        let before = scopes.clone();
+        let mut then_scopes = before.clone();
+        let mut then_flow = self.check_block(
+            &statement.then_block,
+            &mut then_scopes,
+            return_move_type,
+            true,
+        );
+        let mut else_scopes = before.clone();
+        let mut else_flow = if let Some(branch) = &statement.else_branch {
+            match branch {
+                ast::ElseBranch::If(nested) => {
+                    self.check_if(nested, &mut else_scopes, return_move_type)
+                }
+                ast::ElseBranch::Block(block) => {
+                    self.check_block(block, &mut else_scopes, return_move_type, true)
+                }
+            }
+        } else {
+            Flow::fallthrough()
+        };
+        match (then_flow.falls_through, else_flow.falls_through) {
+            (true, true) => scopes.merge_from(&then_scopes, &else_scopes),
+            (true, false) => *scopes = then_scopes,
+            (false, true) => *scopes = else_scopes,
+            (false, false) => *scopes = before,
+        }
+        then_flow.backedges.append(&mut else_flow.backedges);
+        then_flow.breaks.append(&mut else_flow.breaks);
+        then_flow.returns.append(&mut else_flow.returns);
+        then_flow.yields.append(&mut else_flow.yields);
+        Flow {
+            falls_through: then_flow.falls_through || else_flow.falls_through,
+            backedges: then_flow.backedges,
+            breaks: then_flow.breaks,
+            returns: then_flow.returns,
+            yields: then_flow.yields,
+        }
+    }
+
+    fn check_do_while(
+        &mut self,
+        statement: &ast::DoWhileStmt,
+        scopes: &mut Scopes,
+        return_move_type: bool,
+    ) -> Flow {
+        if let Some(finally) = &statement.finally {
+            let flow = self.check_do_while_body(statement, scopes, return_move_type);
+            return self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type);
+        }
+        self.check_do_while_body(statement, scopes, return_move_type)
+    }
+
+    fn check_do_while_body(
+        &mut self,
+        statement: &ast::DoWhileStmt,
+        scopes: &mut Scopes,
+        return_move_type: bool,
+    ) -> Flow {
+        let before = scopes.clone();
+        let mut body = before.clone();
+        let mut body_flow = self.check_block(&statement.body, &mut body, return_move_type, true);
+        if body_flow.falls_through {
+            body_flow.backedges.push(body);
+        }
+        for repeat in &mut body_flow.backedges {
+            self.use_expr(&statement.condition, repeat, UseMode::Read);
+            self.cleanup_release_temporaries(repeat, statement.condition.span());
+        }
+        let (breaks, backedges) = self.check_repeated_block(
+            &statement.body,
+            &before,
+            &body_flow.backedges,
+            return_move_type,
+        );
+        body_flow.breaks.extend(breaks);
+        body_flow.backedges.extend(backedges);
+        let condition = constant_bool(&statement.condition);
+        let mut exits = body_flow.breaks;
+        let returns = body_flow.returns;
+        if condition != Some(true) {
+            exits.extend(body_flow.backedges);
+        }
+        if exits.is_empty() {
+            Flow {
+                returns,
+                ..Flow::stops()
+            }
+        } else {
+            merge_reachable_states(scopes, &exits);
+            Flow {
+                returns,
+                ..Flow::fallthrough()
+            }
+        }
+    }
+
     fn check_while_statement(
         &mut self,
         statement: &ast::WhileStmt,
@@ -5845,9 +5865,7 @@ impl Checker<'_> {
         let Some(finally) = &statement.finally else {
             return self.check_while_statement(statement, predicates, scopes, return_move_type);
         };
-        let mut attached = statement.clone();
-        attached.finally = None;
-        let flow = self.check_while_statement(&attached, predicates, scopes, return_move_type);
+        let flow = self.check_while_statement(statement, predicates, scopes, return_move_type);
         self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type)
     }
 
@@ -11482,6 +11500,26 @@ fn statements_use_variable(statements: &[Stmt], name: &str) -> bool {
     false
 }
 
+fn if_uses_variable(statement: &ast::IfStmt, name: &str) -> bool {
+    statement
+        .given
+        .as_ref()
+        .is_some_and(|given| statements_use_variable(&given.block.statements, name))
+        || expr_uses_variable(&statement.condition, name)
+        || statements_use_variable(&statement.then_block.statements, name)
+        || statement
+            .else_branch
+            .as_ref()
+            .is_some_and(|branch| match branch {
+                ast::ElseBranch::If(statement) => if_uses_variable(statement, name),
+                ast::ElseBranch::Block(block) => statements_use_variable(&block.statements, name),
+            })
+        || statement
+            .finally
+            .as_ref()
+            .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
+}
+
 fn statement_uses_variable(statement: &Stmt, name: &str) -> bool {
     match statement {
         Stmt::Block(block) | Stmt::Unsafe(crate::ast::UnsafeBlock { block, .. }) => {
@@ -11496,29 +11534,7 @@ fn statement_uses_variable(statement: &Stmt, name: &str) -> bool {
         Stmt::Return { expr, .. } => expr
             .as_ref()
             .is_some_and(|expr| expr_uses_variable(expr, name)),
-        Stmt::If(statement) => {
-            statement
-                .given
-                .as_ref()
-                .is_some_and(|given| statements_use_variable(&given.block.statements, name))
-                || expr_uses_variable(&statement.condition, name)
-                || statements_use_variable(&statement.then_block.statements, name)
-                || statement
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|branch| match branch {
-                        ast::ElseBranch::If(statement) => {
-                            statement_uses_variable(&Stmt::If((**statement).clone()), name)
-                        }
-                        ast::ElseBranch::Block(block) => {
-                            statements_use_variable(&block.statements, name)
-                        }
-                    })
-                || statement
-                    .finally
-                    .as_ref()
-                    .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
-        }
+        Stmt::If(statement) => if_uses_variable(statement, name),
         Stmt::While(statement) => {
             statement
                 .given

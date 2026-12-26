@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ast::{
     Argument, Block, ClosureBody, ElseBranch, Expr, ForIncrement, ForInitializer, FunctionDecl,
-    Item, Param, Program, Stmt,
+    IfStmt, Item, Param, Program, Stmt,
 };
 use crate::builtins::Builtin;
 use crate::control_flow::{build_function_cfg, Node, NodeAction};
@@ -2497,6 +2497,28 @@ impl Resolver {
         }
     }
 
+    fn resolve_if(&mut self, statement: &IfStmt) {
+        let has_given = statement.given.is_some();
+        if let Some(given) = &statement.given {
+            self.scopes.push(HashMap::default());
+            self.resolve_statements(&given.block.statements);
+        }
+        self.resolve_expr(&statement.condition);
+        self.resolve_block(&statement.then_block);
+        if let Some(branch) = &statement.else_branch {
+            match branch {
+                ElseBranch::If(statement) => self.resolve_if(statement),
+                ElseBranch::Block(block) => self.resolve_block(block),
+            }
+        }
+        if let Some(finally) = &statement.finally {
+            self.resolve_block(&finally.block);
+        }
+        if has_given {
+            self.scopes.pop();
+        }
+    }
+
     fn resolve_statement(&mut self, statement: &Stmt) {
         match statement {
             Stmt::Block(block) => self.resolve_block(block),
@@ -2553,29 +2575,7 @@ impl Resolver {
                     self.resolve_block(&finally.body);
                 }
             }
-            Stmt::If(statement) => {
-                let has_given = statement.given.is_some();
-                if let Some(given) = &statement.given {
-                    self.scopes.push(HashMap::default());
-                    self.resolve_statements(&given.block.statements);
-                }
-                self.resolve_expr(&statement.condition);
-                self.resolve_block(&statement.then_block);
-                if let Some(branch) = &statement.else_branch {
-                    match branch {
-                        ElseBranch::If(statement) => {
-                            self.resolve_statement(&Stmt::If((**statement).clone()))
-                        }
-                        ElseBranch::Block(block) => self.resolve_block(block),
-                    }
-                }
-                if let Some(finally) = &statement.finally {
-                    self.resolve_block(&finally.block);
-                }
-                if has_given {
-                    self.scopes.pop();
-                }
-            }
+            Stmt::If(statement) => self.resolve_if(statement),
             Stmt::While(statement) => {
                 let has_given = statement.given.is_some();
                 if let Some(given) = &statement.given {

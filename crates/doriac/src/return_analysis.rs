@@ -1,8 +1,8 @@
-use crate::ast::{Block, ElseBranch, Expr, FunctionDecl, Stmt};
+use crate::ast::{Block, Expr, FunctionDecl, Stmt};
 use crate::collections::HashSet;
 use crate::control_flow::{
     build_function_cfg, build_function_cfg_with_given, build_function_cfg_with_given_and_terminals,
-    ControlFlowGraph, GivenSemanticInfoMap, Node, NodeAction,
+    build_statement_cfg, ControlFlowGraph, GivenSemanticInfoMap, Node, NodeAction,
 };
 use crate::dataflow::{solve_forward, ForwardAnalysis};
 
@@ -81,45 +81,11 @@ fn analyze_graph(graph: ControlFlowGraph<'_>) -> ReturnAnalysis<'_> {
 }
 
 pub fn statement_falls_through(statement: &Stmt) -> bool {
-    let span = statement_span(statement);
-    analyze_block(
-        &Block {
-            statements: vec![statement.clone()],
-            span,
-        },
-        span,
-    )
-    .fallthrough_reachable
+    analyze_graph(build_statement_cfg(statement)).fallthrough_reachable
 }
 
 pub fn block_falls_through(block: &Block) -> bool {
     analyze_block(block, block.span).fallthrough_reachable
-}
-
-pub fn else_branch_falls_through(branch: &ElseBranch) -> bool {
-    match branch {
-        ElseBranch::If(if_stmt) => statement_falls_through(&Stmt::If((**if_stmt).clone())),
-        ElseBranch::Block(block) => block_falls_through(block),
-    }
-}
-
-pub(crate) fn statement_span(statement: &Stmt) -> crate::source::Span {
-    match statement {
-        Stmt::Block(block) => block.span,
-        Stmt::Unsafe(statement) => statement.span,
-        Stmt::VarDecl(decl) => decl.span,
-        Stmt::Assignment(assignment) => assignment.span,
-        Stmt::Echo { span, .. } | Stmt::Return { span, .. } | Stmt::Expr { span, .. } => *span,
-        Stmt::If(if_stmt) => if_stmt.span,
-        Stmt::While(while_stmt) => while_stmt.span,
-        Stmt::DoWhile(do_while) => do_while.span,
-        Stmt::For(for_stmt) => for_stmt.span,
-        Stmt::Break { span } | Stmt::Continue { span } => *span,
-        Stmt::Foreach(foreach) => foreach.span,
-        Stmt::Increment(increment) => increment.span,
-        Stmt::Throw(statement) => statement.span,
-        Stmt::Try(statement) => statement.span,
-    }
 }
 
 struct Reachability;
