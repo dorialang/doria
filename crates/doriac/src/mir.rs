@@ -38,7 +38,9 @@ pub use crate::types::{ByteRegionKind, RetainedLifetime, ReturnBorrowKind};
 )]
 pub struct FunctionId(pub usize);
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct BlockId(pub usize);
 
 #[derive(

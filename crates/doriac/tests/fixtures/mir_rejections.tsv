@@ -292,7 +292,7 @@ main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/predi
 main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/predicates/*/block	other-number	given predicate chain does not preserve source-order short-circuiting
 main_given_while_finally	main	/blocks/*/statements/*/ControlFlowPlan/Given/setup_entry	other-number	given execution plan is not anchored in its setup entry
 main_graphemes_library_shape	Line::cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/interface	other-number	public iteration selected a noncanonical requirement
-main_graphemes_without_io	cells	/blocks/*/statements/*	set {"ControlFlowPlan":{"PublicForeach":{"body":5,"calls":[{"call":0,"interface":4,"operation":"Acquire","receiver":3,"result":4,"slot":0,"success":2,"target":"Erased"},{"call":4,"interface":5,"operation":"HasCurrent","receiver":6,"result":7,"slot":0,"success":8,"target":"Erased"},{"call":5,"interface":5,"operation":"GetCurrent","receiver":6,"result":9,"slot":1,"success":10,"target":"Erased"},{"call":6,"interface":5,"operation":"Advance","receiver":6,"result":null,"slot":2,"success":12,"target":"Erased"}],"continue_sources":[],"cursor":6,"exit":7,"header":4,"source":3,"source_span":{"end":277,"expansion":0,"source":0,"start":180},"update":6,"value_binding":11}}}	public foreach plan must be attached to acquisition
+main_graphemes_without_io	cells	/blocks/0/statements/*	move	public foreach plan must be attached to acquisition
 main_graphemes_without_io	cells	/blocks/*/statements/*/AssignLocal/value/Value/Integer/Binary/right/Use/operand/StringIntrinsic/result	set "String"	String {} result is {}, expected {}
 main_graphemes_without_io	cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/call	other-number	erased iteration has no indirect call
 main_graphemes_without_io	cells	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/receiver	other-number	public foreach must use its one acquired cursor for every operation
@@ -767,7 +767,7 @@ main_stage35_interface_fill	main	/blocks/*/terminator/Branch/condition/Compare/l
 main_stage35_interface_fill	main	/blocks/*/terminator/CheckedIo/success	other-number	collection construction has an unproved entry into its initialization region
 main_stage35_interface_filter	-	/function_types/*/parameters/*	repeat	List::filter callback must have one parameter
 main_stage35_interface_filter	-	/function_types/*/parameters/*/ty/Class	other-number	List::filter specialization has an invalid preserving shape
-main_stage35_interface_filter	main	/blocks/*/statements/*	set {"ControlFlowPlan":{"ListAlgorithm":{"accumulator":null,"accumulator_type":null,"ambient_checked_effects":[{"Concrete":0},{"Concrete":1}],"body":3,"callback":2,"callback_access":"Readonly","callback_failure":7,"callback_result":6,"callback_success":6,"callback_type":0,"checked_effects":[{"Concrete":0},{"Concrete":1}],"count":4,"element_type":{"Class":0},"exit":5,"filter_append":9,"filter_duplicate":10,"filter_selected":8,"header":2,"index":5,"kind":"Filter","output":3,"required_checked_effects":[],"result_type":{"Collection":0},"setup":0,"source":1,"source_collection":0,"source_span":{"end":549,"expansion":0,"source":0,"start":418},"test_assertion_checked_effects":[],"update":4}}}	List algorithm setup cannot mutate its source or consume its callback after activation
+main_stage35_interface_filter	main	/blocks/0/statements/*	move	List algorithm setup cannot mutate its source or consume its callback after activation
 main_stage35_interface_filter	main	/blocks/*/statements/*/ControlFlowPlan/CoreValue/interface	other-number	core operation selects an unknown requirement
 main_stage35_interface_filter	main	/blocks/*/statements/*/ControlFlowPlan/CoreValue/result	other-number	core operation has an invalid result type or ownership
 main_stage35_interface_filter	main	/blocks/*/statements/*/ControlFlowPlan/CoreValue/target/Direct/vtable	other-number	core operation vtable has no selected entry
@@ -817,7 +817,7 @@ main_stage35_interface_preserving_from	copyParcels	/blocks/*/statements/*/Contro
 main_stage35_interface_preserving_from	copyParcels	/blocks/*/terminator/Return/Collection	set {"ConstructionCapacity":{"collection":2,"count":{"Use":{"operand":{"Local":3},"ty":"Int64"}},"count_span":{"end":398,"expansion":0,"source":0,"start":391}}}	unfinished collection escapes through control flow
 main_stage35_interface_preserving_from	main	/blocks/*/statements/*/AssignLocal/value/Collection	set {"ConstructionCapacity":{"collection":3,"count":{"Use":{"operand":{"Local":29},"ty":"Int64"}},"count_span":{"end":940,"expansion":0,"source":0,"start":932}}}	collection capacity allocation has no unique construction proof
 main_stage35_interface_preserving_from	main	/blocks/*/statements/*/AssignLocal/value/Collection/FinishConstruction/source	other-number	collection finalization requires its owned construction output
-main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan	set {"CollectionBuild":{"append":19,"body":17,"count":14,"exit":18,"header":16,"index":16,"kind":"PreservingFrom","output":15,"setup":13,"source":13}}	fill proof is not attached to its setup
+main_stage35_interface_preserving_from	main	/blocks/15/statements/*	move	fill proof is not attached to its setup
 main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan/CollectionBuild/source	other-number	preserving construction source is not a collection
 main_stage35_interface_preserving_from	main	/blocks/*/statements/*/ControlFlowPlan/Foreach/iteration_kind	set "ValueOnly"	value-only foreach retained a first binding or noniterable collection
 main_stage35_interface_primitive_contracts	hashValue	/blocks/*/statements/*/AssignLocal/value/Value/Integer/Unary/op	set "Negate"	unsigned {} expression uses unary negation
@@ -1022,3 +1022,5 @@ main_write_stderr	main	/diagnostic_frame	set "Caller"	authored entry or closure 
 main_write_stderr	main	/structure/error_exit	other-number	the error exit does not leave
 main_write_stderr	main	/structure/exits/*	repeat	two exits leave here
 main_write_transfer_plan	Doria\Std\Io\TransferPlan::andReadFrom	/blocks/*/terminator/CheckedIo/operation/ConfigureTransferPlan/reading	set false	transfer configuration has an incompatible byte-region loan
+main_shared_object_storage	main	/structure/releases/0	other-number	a release block goes on to one place
+main_shared_object_storage	main	/structure/releases/0	other-number	a release block does more than release

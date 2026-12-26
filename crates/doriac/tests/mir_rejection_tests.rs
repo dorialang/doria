@@ -642,7 +642,7 @@ fn a_writable_access_cannot_cross_a_live_view() {
     check_all(&[Case {
         example: "main_stage25a_stored_access",
         function: Some("main"),
-        place: "/blocks/4/statements/*",
+        place: "/blocks/6/statements/*",
         change: Change::Move,
         message: "source access conflicts with a live borrowed view",
     }]);
@@ -706,6 +706,7 @@ fn table_case(line: &str) -> Case<'_> {
             "remove" => Change::Remove,
             "repeat" => Change::Repeat,
             "swap" => Change::Swap,
+            "move" => Change::Move,
             "other-number" => Change::OtherNumber,
             change => Change::Set(
                 change

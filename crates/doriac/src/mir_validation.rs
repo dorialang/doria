@@ -18363,7 +18363,18 @@ fn validate_result_path(
             continue;
         }
         if outside.contains(&block_id) {
-            reached_escape = true;
+            // Failures outside share the release blocks this one goes
+            // through on the way to the handler.
+            if error_exit.is_some() && function.structure.releases.contains(&block_id) {
+                if !error_acquired {
+                    return Err(malformed_mir(format!(
+                        "{path_name} escapes without acquiring its checked Error"
+                    )));
+                }
+                reached_checked_error = true;
+            } else {
+                reached_escape = true;
+            }
             continue;
         }
         if !visited.insert((block_id, assignments, error_acquired, selections.clone())) {
