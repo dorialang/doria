@@ -476,15 +476,6 @@ mod tests {
                 value.transferred_owned_local(),
                 (mode == InlineValueUseMode::TransferOwnedCopy).then_some(LocalId(3))
             );
-            let coalesce = NullableScalarExpression::Coalesce {
-                ty: ScalarType::Inline(ty),
-                left: Box::new(null.clone()),
-                right: Box::new(claim),
-            };
-            assert_eq!(
-                coalesce.owned_inline_temporary(),
-                mode != InlineValueUseMode::Borrow
-            );
         }
     }
 

@@ -86,7 +86,6 @@ pub(super) enum Task {
     },
     Wrap,
     AssumePresent,
-    Coalesce(mir::RegionExpression),
     IsPresent,
     Length(mir::LocalId),
     Index {
@@ -296,15 +295,6 @@ impl Interpreter<'_> {
                         .tasks
                         .push(EvaluationTask::ByteRegion(Task::Nullable(*value)));
                 }
-                mir::RegionExpression::Coalesce { left, right, .. } => {
-                    let frame = self.current_frame_mut()?;
-                    frame
-                        .tasks
-                        .push(EvaluationTask::ByteRegion(Task::Coalesce(*right)));
-                    frame
-                        .tasks
-                        .push(EvaluationTask::ByteRegion(Task::Nullable(*left)));
-                }
             },
             Task::Nullable(expression) => match expression {
                 mir::NullableRegionExpression::Property {
@@ -498,16 +488,6 @@ impl Interpreter<'_> {
             Task::AssumePresent => {
                 let value = self.pop_region()?.present()?;
                 self.push_region(value)?;
-            }
-            Task::Coalesce(right) => {
-                let value = self.pop_region()?;
-                if value.source.is_some() {
-                    self.push_region(value.present()?)?;
-                } else {
-                    self.current_frame_mut()?
-                        .tasks
-                        .push(EvaluationTask::ByteRegion(Task::Value(right)));
-                }
             }
             Task::IsPresent => {
                 let value = self.pop_region()?;

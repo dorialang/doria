@@ -407,7 +407,6 @@ main_region_properties	main	/blocks/*/statements/*/CallVoid/args/*/Region	set {"
 main_region_properties	main	/blocks/*/statements/*/CallVoid/args/*/Region	set {"Property":{"kind":{"access":"Readonly","array":0},"object":9,"property":{"class":1,"index":0}}}	writable byte region access uses a readonly property
 main_relative_deadline	Doria\Std\Time\Duration::nanoseconds::get	/method/class	other-number	inline method call uses another receiver type
 main_relative_deadline	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/operand	set {"CollectionIndex":{"collection":10,"index":{"Value":{"Integer":{"Use":{"operand":{"Scalar":{"Integer":{"bits":0,"ty":"Int64"}}},"ty":"Int64"}}}},"index_span":{"end":923,"expansion":0,"source":0,"start":910},"positional":false,"remove":false}}	inline collection element has another nominal type
-main_relative_deadline	main	/blocks/*/terminator/Branch/condition/Compare/left/Inline/Coalesce/left/Local	set {"local":5,"ty":{"Integer":"Int64"}}	inline value coalesce has incompatible nominal types
 main_relative_deadline	main	/blocks/*/terminator/Branch/condition/Compare/left/Inline/Use/operand/CollectionIndex/collection	other-number	inline value index source is not a collection
 main_repeatable_closure_captures	-	/function_types/*/checked_effects/*/Concrete	other-number	structural function type includes an ambient effect in required identity
 main_return_42	-	/enums/*/cases/*	set {"backing_value":null,"id":{"enum_id":0,"index":1},"name":"Equal","payload":[],"tag":1}	backend emission failure: malformed MIR: {}

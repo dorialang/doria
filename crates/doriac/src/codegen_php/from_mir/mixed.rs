@@ -187,26 +187,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            NullableMixedExpression::Coalesce { left, right, .. } => {
-                // The value kept holds a claim of its own unless the side
-                // that gave it already owned one.
-                let claim = |ownership: MixedOwnership, value: String| {
-                    if ownership == MixedOwnership::Owned {
-                        value
-                    } else {
-                        format!("{value}?->claim()")
-                    }
-                };
-                let left_ownership = left.ownership();
-                let right_ownership = right.ownership();
-                let left = self.nullable_mixed(left)?;
-                let right = self.nullable_mixed(right)?;
-                Ok(format!(
-                    "({} ?? {})",
-                    claim(left_ownership, left),
-                    claim(right_ownership, right)
-                ))
-            }
         }
     }
 

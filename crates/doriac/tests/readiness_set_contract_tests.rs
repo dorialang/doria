@@ -1311,9 +1311,8 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
     #[derive(Clone, Copy, Debug)]
     enum Guard {
         Binary(mir::BoolBinaryOp, Option<bool>),
-        Fallback(Option<bool>, bool),
-        NullSafe(Option<bool>),
-        NullSafeArguments(Option<bool>),
+        /// The call runs on one path of an explicit branch.
+        Branch,
     }
     for (guard, definite) in [
         (Guard::Binary(mir::BoolBinaryOp::And, None), false),
@@ -1323,32 +1322,17 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
         (Guard::Binary(mir::BoolBinaryOp::Or, Some(true)), false),
         (Guard::Binary(mir::BoolBinaryOp::Or, Some(false)), true),
         (Guard::Binary(mir::BoolBinaryOp::Xor, None), true),
-        (Guard::Fallback(None, false), false),
-        (Guard::Fallback(Some(true), false), false),
-        (Guard::Fallback(Some(false), false), true),
-        (Guard::Fallback(None, true), false),
-        (Guard::Fallback(Some(true), true), false),
-        (Guard::Fallback(Some(false), true), true),
-        (Guard::NullSafe(None), false),
-        (Guard::NullSafe(Some(true)), true),
-        (Guard::NullSafeArguments(None), false),
-        (Guard::NullSafeArguments(Some(false)), false),
-        (Guard::NullSafeArguments(Some(true)), true),
+        (Guard::Branch, false),
     ] {
         let mut program = program.clone();
         let mut relay = template.clone();
         relay.id = mir::FunctionId(program.functions.len());
         relay.name = "conditionalRemove".into();
         let enabled = mir::LocalId(relay.locals.len());
-        let enabled_type = if matches!(guard, Guard::Fallback(..)) {
-            mir::Type::NullableScalar(mir::ScalarType::Bool)
-        } else {
-            result_type
-        };
         relay.locals.push(mir::Local {
             id: enabled,
             name: "enabled".into(),
-            ty: enabled_type,
+            ty: result_type,
             owned: false,
             writable: false,
             synthetic: false,
@@ -1386,168 +1370,62 @@ fn mir_conditional_removal_requires_the_call_to_execute_on_every_path() {
                 )),
             ],
         };
-        let expression = match guard {
-            Guard::Binary(op, value) => {
-                mir::Rvalue::Value(mir::ValueExpression::Bool(mir::BoolExpression::Binary {
-                    op,
-                    left: Box::new(mir::BoolExpression::Use {
-                        operand: value.map_or(mir::Operand::Local(enabled), |value| {
-                            mir::Operand::Scalar(mir::ScalarValue::Bool(value))
-                        }),
-                    }),
-                    right: Box::new(right),
-                }))
-            }
-            Guard::Fallback(present, nested) => {
-                let ty = mir::ScalarType::Bool;
-                let mut left = match present {
-                    None => mir::NullableScalarExpression::Local { local: enabled, ty },
-                    Some(false) => mir::NullableScalarExpression::Null(ty),
-                    Some(true) => mir::NullableScalarExpression::Value(mir::ValueExpression::Bool(
-                        mir::BoolExpression::Use {
-                            operand: mir::Operand::Scalar(mir::ScalarValue::Bool(true)),
-                        },
-                    )),
-                };
-                if nested {
-                    left = mir::NullableScalarExpression::Coalesce {
-                        ty,
-                        left: Box::new(mir::NullableScalarExpression::Null(ty)),
-                        right: Box::new(left),
-                    };
-                }
-                mir::Rvalue::Value(mir::ValueExpression::Bool(mir::BoolExpression::Coalesce {
-                    left: Box::new(left),
-                    right: Box::new(right),
-                }))
-            }
-            Guard::NullSafe(present) => {
-                let mir::BoolExpression::Call {
-                    function,
-                    span,
-                    mut args,
-                } = right
-                else {
-                    unreachable!();
-                };
-                let mir::Rvalue::Class(receiver) = args.remove(0) else {
-                    unreachable!();
-                };
-                let class = receiver.class();
-                program.functions[function.0].method = Some(mir::MethodIdentity {
-                    class,
-                    name: "removeMember".into(),
-                    access: doriac::ast::MemberAccess::External,
-                    direct_entry_of: None,
-                    return_adapter: None,
-                    virtual_family: None,
-                });
-                program.functions[function.0].receiver_mode = Some(mir::ReceiverMode::Writable);
-                let object = match present {
-                    Some(true) => mir::NullableClassExpression::Class(receiver),
-                    Some(false) => mir::NullableClassExpression::Null(class),
-                    None => {
-                        relay.locals[set.0].ty = mir::Type::NullableClass(class);
-                        mir::NullableClassExpression::Local {
-                            class,
-                            local: set,
-                            transfer: false,
-                        }
-                    }
-                };
-                relay.return_type =
-                    mir::ReturnType::Value(mir::Type::NullableScalar(mir::ScalarType::Bool));
-                mir::Rvalue::NullableScalar(mir::NullableScalarExpression::NullSafeCall {
-                    ty: mir::ScalarType::Bool,
-                    object: Box::new(object),
-                    function,
-                    args,
-                    span,
-                })
-            }
-            Guard::NullSafeArguments(present) => {
-                let mir::Type::Class(class) = relay.locals[set.0].ty else {
-                    unreachable!();
-                };
-                let mut probe = template.clone();
-                probe.id = mir::FunctionId(program.functions.len());
-                probe.name = "probe".into();
-                probe.method = Some(mir::MethodIdentity {
-                    class,
-                    name: "probe".into(),
-                    access: doriac::ast::MemberAccess::External,
-                    direct_entry_of: None,
-                    return_adapter: None,
-                    virtual_family: None,
-                });
-                probe.receiver_mode = Some(mir::ReceiverMode::Readonly);
-                probe.parameter_modes[0] = mir::FunctionParameterMode::Readonly;
-                probe.locals[set.0].writable = false;
-                probe.locals[key.0].ty = result_type;
-                probe.structure = doriac::mir::StructurePlan::default();
-                probe.blocks = vec![mir::BasicBlock {
-                    id: mir::BlockId(0),
-                    statements: Vec::new(),
-                    terminator: mir::Terminator::Return(mir::Rvalue::Value(
-                        mir::ValueExpression::Bool(mir::BoolExpression::Use {
-                            operand: mir::Operand::Local(key),
-                        }),
-                    )),
-                }];
-                let function = probe.id;
-                program.functions.push(probe);
-                let receiver = mir::LocalId(relay.locals.len());
-                relay.locals.push(mir::Local {
-                    id: receiver,
-                    name: "receiver".into(),
-                    ty: if present.is_none() {
-                        mir::Type::NullableClass(class)
-                    } else {
-                        mir::Type::Class(class)
-                    },
-                    owned: false,
-                    writable: false,
-                    synthetic: false,
-                    binding: None,
-                });
-                relay.params.push(receiver);
-                relay
-                    .parameter_modes
-                    .push(mir::FunctionParameterMode::Readonly);
-                let object = match present {
-                    Some(false) => mir::NullableClassExpression::Null(class),
-                    Some(true) => {
-                        mir::NullableClassExpression::Class(mir::ClassExpression::Local {
-                            class,
-                            local: receiver,
-                            transfer: false,
-                        })
-                    }
-                    None => mir::NullableClassExpression::Local {
-                        class,
-                        local: receiver,
-                        transfer: false,
-                    },
-                };
-                relay.return_type =
-                    mir::ReturnType::Value(mir::Type::NullableScalar(mir::ScalarType::Bool));
-                mir::Rvalue::NullableScalar(mir::NullableScalarExpression::NullSafeCall {
-                    ty: mir::ScalarType::Bool,
-                    object: Box::new(object),
-                    function,
-                    args: vec![mir::Rvalue::Value(mir::ValueExpression::Bool(right))],
-                    span: relay.source_span,
-                })
-            }
+        let condition = |value: Option<bool>| mir::BoolExpression::Use {
+            operand: value.map_or(mir::Operand::Local(enabled), |value| {
+                mir::Operand::Scalar(mir::ScalarValue::Bool(value))
+            }),
+        };
+        let result =
+            |value| mir::Terminator::Return(mir::Rvalue::Value(mir::ValueExpression::Bool(value)));
+        let terminators = match guard {
+            Guard::Binary(op, value) => vec![result(mir::BoolExpression::Binary {
+                op,
+                left: Box::new(condition(value)),
+                right: Box::new(right),
+            })],
+            Guard::Branch => vec![
+                mir::Terminator::Branch {
+                    condition: condition(None),
+                    then_block: mir::BlockId(1),
+                    else_block: mir::BlockId(2),
+                },
+                result(right),
+                result(condition(Some(false))),
+            ],
         };
         relay.structure = doriac::mir::StructurePlan::default();
-        relay.blocks = vec![mir::BasicBlock {
-            id: mir::BlockId(0),
-            statements: vec![mir::Statement::ControlFlowPlan(
+        if matches!(guard, Guard::Branch) {
+            relay
+                .structure
+                .constructs
+                .push(doriac::mir::StructureConstruct {
+                    origin: doriac::mir::StructureOrigin::If,
+                    span: Default::default(),
+                    shape: doriac::mir::StructureShape::Conditional {
+                        condition: doriac::mir::StructureCondition::test(
+                            mir::BlockId(0),
+                            mir::BlockId(0),
+                        ),
+                        then_entry: mir::BlockId(1),
+                        else_entry: mir::BlockId(2),
+                        merge: None,
+                    },
+                });
+        }
+        relay.blocks = terminators
+            .into_iter()
+            .enumerate()
+            .map(|(id, terminator)| mir::BasicBlock {
+                id: mir::BlockId(id),
+                statements: Vec::new(),
+                terminator,
+            })
+            .collect();
+        relay.blocks[0]
+            .statements
+            .push(mir::Statement::ControlFlowPlan(
                 mir::ControlFlowPlan::RetainedSources(plan),
-            )],
-            terminator: mir::Terminator::Return(expression),
-        }];
+            ));
         relay.id = mir::FunctionId(program.functions.len());
         program.functions.push(relay);
         doriac::mir_validation::validate_program(&program)

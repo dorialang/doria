@@ -4897,21 +4897,6 @@ impl Proof<'_> {
                 flow,
                 &mir::Rvalue::NullableRegion((**value).clone()),
             ),
-            mir::Rvalue::Region(mir::RegionExpression::Coalesce { left, right, .. }) => {
-                let left = mir::Rvalue::NullableRegion((**left).clone());
-                let right_site = Site {
-                    call: site.call + value_call_count(&left),
-                    ..site
-                };
-                let mut result = self.value(context, site, flow, &left)?;
-                result.join(&self.value(
-                    context,
-                    right_site,
-                    flow,
-                    &mir::Rvalue::Region((**right).clone()),
-                )?);
-                Ok(result)
-            }
             mir::Rvalue::NullableRegion(mir::NullableRegionExpression::Present(value)) => {
                 self.value(context, site, flow, &mir::Rvalue::Region(value.clone()))
             }
@@ -5161,84 +5146,6 @@ impl Proof<'_> {
                 value: mir::InterfaceValue::Call { function, args, .. },
                 ..
             }) => self.direct_result(context, site, *function, args, flow),
-            mir::Rvalue::Class(mir::ClassExpression::Coalesce { left, right, .. }) => self
-                .coalesce(
-                    context,
-                    site,
-                    flow,
-                    mir::Rvalue::NullableClass((**left).clone()),
-                    mir::Rvalue::Class((**right).clone()),
-                ),
-            mir::Rvalue::NullableClass(mir::NullableClassExpression::Coalesce {
-                left,
-                right,
-                ..
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullableClass((**left).clone()),
-                mir::Rvalue::NullableClass((**right).clone()),
-            ),
-            mir::Rvalue::NullableCollection(mir::NullableCollectionExpression::Coalesce {
-                left,
-                right,
-                ..
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullableCollection((**left).clone()),
-                mir::Rvalue::NullableCollection((**right).clone()),
-            ),
-            mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Coalesce {
-                left, right, ..
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullablePayloadEnum((**left).clone()),
-                mir::Rvalue::PayloadEnum((**right).clone()),
-            ),
-            mir::Rvalue::NullablePayloadEnum(mir::NullablePayloadEnumExpression::Coalesce {
-                left,
-                right,
-                ..
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullablePayloadEnum((**left).clone()),
-                mir::Rvalue::NullablePayloadEnum((**right).clone()),
-            ),
-            mir::Rvalue::NullableMixed(mir::NullableMixedExpression::Coalesce {
-                left,
-                right,
-                ..
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullableMixed((**left).clone()),
-                mir::Rvalue::NullableMixed((**right).clone()),
-            ),
-            mir::Rvalue::String(mir::StringExpression::Coalesce { left, right }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullableString((**left).clone()),
-                mir::Rvalue::String((**right).clone()),
-            ),
-            mir::Rvalue::NullableString(mir::NullableStringExpression::Coalesce {
-                left,
-                right,
-            }) => self.coalesce(
-                context,
-                site,
-                flow,
-                mir::Rvalue::NullableString((**left).clone()),
-                mir::Rvalue::NullableString((**right).clone()),
-            ),
             mir::Rvalue::PayloadEnum(mir::PayloadEnumExpression::Use {
                 place: mir::PayloadEnumPlace::CollectionIndex { collection, .. },
                 ..
@@ -5293,24 +5200,6 @@ impl Proof<'_> {
             _ if byte_regions::kind(value.ty()).is_some() => Ok(Value::owner(Root::Unknown)),
             _ => Ok(Value::default()),
         }
-    }
-
-    fn coalesce(
-        &mut self,
-        context: usize,
-        site: Site,
-        flow: &Flow,
-        left: mir::Rvalue,
-        right: mir::Rvalue,
-    ) -> Result<Value, BackendError> {
-        let right_site = Site {
-            call: site.call + value_call_count(&left),
-            ..site
-        };
-        let mut value = self.value(context, site, flow, &left)?;
-        value.types.remove(&None);
-        value.join(&self.value(context, right_site, flow, &right)?);
-        Ok(value)
     }
 
     fn collection_value(

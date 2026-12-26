@@ -86,11 +86,6 @@ impl Walk<'_, '_> {
                 ..
             } => self.call(*function, args, *span),
             RegionExpression::AssumePresent { value, .. } => self.nullable_region(value),
-            RegionExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_region(left)?;
-                let right = self.byte_region(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             RegionExpression::CollectionIndex {
                 collection,
                 index,

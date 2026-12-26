@@ -1,0 +1,44 @@
+use Doria\Std\Time\{ClockError, Deadline, Duration};
+
+enum Level: int
+{
+    case Low = 1;
+    case High = 2;
+}
+
+function level(bool $present): ?Level
+{
+    if ($present) {
+        return Level::High;
+    }
+    return null;
+}
+
+function lowest(): Level
+{
+    echo "lowest\n";
+    return Level::Low;
+}
+
+function soon(): Deadline throws ClockError
+{
+    echo "soon\n";
+    return Deadline::fromNow(Duration::fromNanoseconds(0));
+}
+
+function main(): void
+{
+    echo (level(true) ?? lowest())->value;
+    echo "\n";
+    echo (level(false) ?? lowest())->value;
+    echo "\n";
+    let $deadline = Deadline::fromNow(Duration::fromNanoseconds(1));
+    ?Deadline $present = $deadline;
+    ?Deadline $absent = null;
+    if (($present ?? soon()) == $deadline) {
+        echo "kept\n";
+    }
+    if (($absent ?? soon()) != $deadline) {
+        echo "replaced\n";
+    }
+}

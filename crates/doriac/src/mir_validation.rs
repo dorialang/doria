@@ -3801,12 +3801,6 @@ fn validate_statement(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::Statement::CallNullSafe {
-            object,
-            function: callee,
-            args,
-            ..
-        } => validate_null_safe_statement_call(program, function, object, *callee, args),
         mir::Statement::Printf(format) => validate_format_expression(program, function, format),
         mir::Statement::WriteStderr(value) => validate_string_expression(program, function, value),
         mir::Statement::AssignProperty {
@@ -6414,13 +6408,6 @@ fn validate_integer_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::IntegerExpression::Coalesce { ty, left, right } => {
-            if left.ty() != mir::ScalarType::Integer(*ty) || right.ty() != *ty {
-                return Err(malformed_mir("integer coalesce has incompatible operands"));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_integer_expression(program, function, right)
-        }
         mir::IntegerExpression::EnumBacking { enum_id, value } => {
             let definition = enum_in(program, *enum_id)?;
             if definition.backing_type != Some(crate::enums::EnumBackingType::Int) {
@@ -6675,15 +6662,6 @@ fn validate_inline_value_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::InlineValueExpression::Coalesce { left, right, .. } => {
-            if left.ty() != scalar || right.ty() != expression.ty() {
-                return Err(malformed_mir(
-                    "inline value coalesce has incompatible nominal types",
-                ));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_inline_value_expression(program, function, right)
-        }
     }
 }
 
@@ -6728,17 +6706,6 @@ fn validate_enum_expression(
                 ));
             }
             validate_call_args(program, function, callee, args)
-        }
-        mir::EnumExpression::Coalesce {
-            enum_id,
-            left,
-            right,
-        } => {
-            if left.ty() != mir::ScalarType::Enum(*enum_id) || right.enum_id() != *enum_id {
-                return Err(malformed_mir("enum coalesce has incompatible operands"));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_enum_expression(program, function, right)
         }
     }
 }
@@ -8136,19 +8103,6 @@ fn validate_payload_enum_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::PayloadEnumExpression::Coalesce {
-            left, right, mode, ..
-        } => {
-            reject_copy_handoff_without_local(*mode)?;
-            validate_payload_enum_use_mode(ty, *mode)?;
-            if left.ty() != ty || right.ty() != ty {
-                return Err(malformed_mir(
-                    "payload enum coalesce operands have another enum type",
-                ));
-            }
-            validate_nullable_payload_enum_expression(program, function, left)?;
-            validate_payload_enum_expression(program, function, right)
-        }
     }
 }
 
@@ -8247,19 +8201,6 @@ fn validate_nullable_payload_enum_expression(
                 mir::Type::PayloadEnum(ty),
                 *access,
             )
-        }
-        mir::NullablePayloadEnumExpression::Coalesce {
-            left, right, mode, ..
-        } => {
-            reject_copy_handoff_without_local(*mode)?;
-            validate_payload_enum_use_mode(ty, *mode)?;
-            if left.ty() != ty || right.ty() != ty {
-                return Err(malformed_mir(
-                    "nullable payload enum coalesce operands have another enum type",
-                ));
-            }
-            validate_nullable_payload_enum_expression(program, function, left)?;
-            validate_nullable_payload_enum_expression(program, function, right)
         }
     }
 }
@@ -9734,10 +9675,6 @@ fn validate_nullable_mixed_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::NullableMixedExpression::Coalesce { left, right, .. } => {
-            validate_nullable_mixed_expression(program, function, left)?;
-            validate_nullable_mixed_expression(program, function, right)
-        }
     }
 }
 
@@ -10257,18 +10194,6 @@ fn validate_nullable_collection_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::NullableCollectionExpression::Coalesce {
-            left,
-            right,
-            collection: nested,
-            ..
-        } => {
-            if *nested != collection {
-                return Err(malformed_mir("nullable collection coalesce type mismatch"));
-            }
-            validate_nullable_collection_expression(program, function, left)?;
-            validate_nullable_collection_expression(program, function, right)
-        }
     }
 }
 
@@ -10764,10 +10689,6 @@ fn require_writable_nullable_collection(
         }
         E::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
-        E::Coalesce { left, right, .. } => {
-            require_writable_nullable_collection(program, function, left)?;
-            return require_writable_nullable_collection(program, function, right);
-        }
     };
     if !writable {
         return Err(malformed_mir(
@@ -11019,20 +10940,6 @@ fn require_owned_class_expression(
             "{destination} receives borrowed nullable class local local{}",
             local.0
         ))),
-        mir::ClassExpression::Coalesce {
-            left,
-            right,
-            transfer: true,
-            ..
-        } => {
-            require_owned_nullable_class_expression(left, destination)?;
-            require_owned_class_expression(right, destination)
-        }
-        mir::ClassExpression::Coalesce {
-            transfer: false, ..
-        } => Err(malformed_mir(format!(
-            "{destination} receives a borrowed class coalesce result"
-        ))),
         mir::ClassExpression::CollectionIndex { transfer: true, .. } => Ok(()),
         mir::ClassExpression::CollectionIndex {
             transfer: false, ..
@@ -11078,15 +10985,6 @@ fn require_owned_nullable_class_expression(
                 }),
             ..
         }
-        | mir::NullableClassExpression::NullSafeCall {
-            return_borrow:
-                None
-                | Some(mir::ReturnBorrow {
-                    kind: mir::ReturnBorrowKind::Retained,
-                    ..
-                }),
-            ..
-        }
         | mir::NullableClassExpression::Local { transfer: true, .. } => Ok(()),
         mir::NullableClassExpression::Local {
             local,
@@ -11096,22 +10994,11 @@ fn require_owned_nullable_class_expression(
             "{destination} receives borrowed nullable class local local{}",
             local.0
         ))),
-        mir::NullableClassExpression::Property { property, .. }
-        | mir::NullableClassExpression::NullSafeProperty { property, .. } => {
-            Err(malformed_mir(format!(
-                "{destination} receives borrowed nullable class property{}",
-                property.index
-            )))
-        }
+        mir::NullableClassExpression::Property { property, .. } => Err(malformed_mir(format!(
+            "{destination} receives borrowed nullable class property{}",
+            property.index
+        ))),
         mir::NullableClassExpression::Call {
-            return_borrow:
-                Some(mir::ReturnBorrow {
-                    kind: mir::ReturnBorrowKind::Value,
-                    ..
-                }),
-            ..
-        }
-        | mir::NullableClassExpression::NullSafeCall {
             return_borrow:
                 Some(mir::ReturnBorrow {
                     kind: mir::ReturnBorrowKind::Value,
@@ -11120,20 +11007,6 @@ fn require_owned_nullable_class_expression(
             ..
         } => Err(malformed_mir(format!(
             "{destination} receives a borrowed nullable class call result"
-        ))),
-        mir::NullableClassExpression::Coalesce {
-            left,
-            right,
-            transfer: true,
-            ..
-        } => {
-            require_owned_nullable_class_expression(left, destination)?;
-            require_owned_nullable_class_expression(right, destination)
-        }
-        mir::NullableClassExpression::Coalesce {
-            transfer: false, ..
-        } => Err(malformed_mir(format!(
-            "{destination} receives a borrowed nullable class coalesce result"
         ))),
         mir::NullableClassExpression::DictionaryGet {
             access:
@@ -11538,75 +11411,11 @@ fn infer_nullable_expression_return_borrow(
             return_borrow: Some(return_borrow),
             ..
         } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
-        mir::NullableClassExpression::NullSafeProperty { object, .. } => Ok(
-            infer_nullable_expression_return_borrow(program, function, trace, object)?.map(
-                |borrow| mir::ReturnBorrow {
-                    writable: false,
-                    ..borrow
-                },
-            ),
-        ),
-        mir::NullableClassExpression::NullSafeCall {
-            object,
-            function: _,
-            args,
-            return_borrow: Some(return_borrow),
-            ..
-        } => {
-            let source = match return_borrow.source {
-                mir::BorrowSource::Receiver => {
-                    return infer_nullable_expression_return_borrow(
-                        program, function, trace, object,
-                    )
-                    .map(|borrow| {
-                        borrow.map(|borrow| mir::ReturnBorrow {
-                            kind: return_borrow.kind,
-                            lifetime: return_borrow.lifetime.join(borrow.lifetime),
-                            writable: return_borrow.kind.compose_writable(
-                                borrow.kind,
-                                borrow.writable,
-                                return_borrow.writable,
-                            ),
-                            ..borrow
-                        })
-                    });
-                }
-                mir::BorrowSource::Parameter(index) => args.get(index),
-            };
-            let Some(source) = source else {
-                return Err(malformed_mir(
-                    "null-safe borrowed call has no source argument",
-                ));
-            };
-            infer_call_source_return_borrow(program, function, trace, source, *return_borrow)
-        }
         mir::NullableClassExpression::Local { transfer: true, .. }
         | mir::NullableClassExpression::Call {
             return_borrow: None,
             ..
-        }
-        | mir::NullableClassExpression::NullSafeCall {
-            return_borrow: None,
-            ..
         } => Ok(None),
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            let left_borrow =
-                infer_nullable_expression_return_borrow(program, function, trace, left)?;
-            let right_borrow =
-                infer_nullable_expression_return_borrow(program, function, trace, right)?;
-            match (left_borrow, right_borrow) {
-                (left, right) if left == right => Ok(left),
-                (None, right) if matches!(**left, mir::NullableClassExpression::Null(_)) => {
-                    Ok(right)
-                }
-                (left, None) if matches!(**right, mir::NullableClassExpression::Null(_)) => {
-                    Ok(left)
-                }
-                _ => Err(malformed_mir(
-                    "nullable class coalesce mixes owned and borrowed results",
-                )),
-            }
-        }
         mir::NullableClassExpression::DictionaryGet { access, .. } if access.removes_element() => {
             Ok(None)
         }
@@ -11976,26 +11785,7 @@ fn infer_payload_enum_return_borrow(
             return_borrow: Some(borrow),
             ..
         } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
-        E::Coalesce {
-            left,
-            right,
-            mode: mir::PayloadEnumUseMode::Borrow,
-            ..
-        } => {
-            let right_borrow = infer_payload_enum_return_borrow(program, function, trace, right)?;
-            if matches!(**left, mir::NullablePayloadEnumExpression::Null(_)) {
-                return Ok(right_borrow);
-            }
-            let left_borrow =
-                infer_nullable_payload_enum_return_borrow(program, function, trace, left)?;
-            if left_borrow != right_borrow {
-                return Err(malformed_mir(
-                    "payload enum coalesce has incompatible return borrows",
-                ));
-            }
-            Ok(left_borrow)
-        }
-        E::Construct { .. } | E::Use { .. } | E::Call { .. } | E::Coalesce { .. } => Ok(None),
+        E::Construct { .. } | E::Use { .. } | E::Call { .. } => Ok(None),
     }
 }
 
@@ -12031,30 +11821,7 @@ fn infer_nullable_payload_enum_return_borrow(
                 }
             }),
         ),
-        E::Coalesce {
-            left,
-            right,
-            mode: mir::PayloadEnumUseMode::Borrow,
-            ..
-        } => {
-            let left_borrow =
-                infer_nullable_payload_enum_return_borrow(program, function, trace, left)?;
-            let right_borrow =
-                infer_nullable_payload_enum_return_borrow(program, function, trace, right)?;
-            match (left_borrow, right_borrow) {
-                (left, right) if left == right => Ok(left),
-                (None, right) if matches!(**left, E::Null(_)) => Ok(right),
-                (left, None) if matches!(**right, E::Null(_)) => Ok(left),
-                _ => Err(malformed_mir(
-                    "nullable payload enum coalesce has incompatible return borrows",
-                )),
-            }
-        }
-        E::Null(_)
-        | E::Use { .. }
-        | E::Call { .. }
-        | E::CollectionGet { .. }
-        | E::Coalesce { .. } => Ok(None),
+        E::Null(_) | E::Use { .. } | E::Call { .. } | E::CollectionGet { .. } => Ok(None),
     }
 }
 
@@ -12194,20 +11961,6 @@ fn infer_nullable_collection_return_borrow(
             return_borrow: Some(borrow),
             ..
         } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *borrow),
-        E::Coalesce { left, right, .. } => {
-            let left_borrow =
-                infer_nullable_collection_return_borrow(program, function, trace, left)?;
-            let right_borrow =
-                infer_nullable_collection_return_borrow(program, function, trace, right)?;
-            match (left_borrow, right_borrow) {
-                (left, right) if left == right => Ok(left),
-                (None, right) if matches!(**left, E::Null(_)) => Ok(right),
-                (left, None) if matches!(**right, E::Null(_)) => Ok(left),
-                _ => Err(malformed_mir(
-                    "nullable collection coalesce mixes owned and borrowed results",
-                )),
-            }
-        }
     }
 }
 
@@ -12322,19 +12075,6 @@ fn infer_nullable_mixed_expression_return_borrow(
             return_borrow: Some(return_borrow),
             ..
         } => infer_borrowed_rvalue_source(program, function, trace, *callee, args, *return_borrow),
-        mir::NullableMixedExpression::Coalesce { left, right, .. } => {
-            let left_borrow =
-                infer_nullable_mixed_expression_return_borrow(program, function, trace, left)?;
-            let right_borrow =
-                infer_nullable_mixed_expression_return_borrow(program, function, trace, right)?;
-            if left_borrow == right_borrow {
-                Ok(left_borrow)
-            } else {
-                Err(malformed_mir(
-                    "nullable mixed coalesce mixes owned and borrowed results",
-                ))
-            }
-        }
         mir::NullableMixedExpression::Local { transfer: true, .. }
         | mir::NullableMixedExpression::CollectionIndex { transfer: true, .. }
         | mir::NullableMixedExpression::Call {
@@ -12470,7 +12210,6 @@ fn infer_expression_return_borrow(
         | mir::ClassExpression::New { .. }
         | mir::ClassExpression::MixedPayload { transfer: true, .. }
         | mir::ClassExpression::SharedPayload { .. } => Ok(None),
-        mir::ClassExpression::Coalesce { .. } => Ok(None),
     }
 }
 
@@ -13002,13 +12741,6 @@ fn require_writable_class_expression(
         mir::ClassExpression::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
         mir::ClassExpression::New { .. } => true,
-        mir::ClassExpression::Coalesce { left, right, .. } => {
-            require_writable_nullable_class_expression(program, function, left, destination)
-                .and_then(|()| {
-                    require_writable_class_expression(program, function, right, destination)
-                })
-                .is_ok()
-        }
         mir::ClassExpression::CollectionIndex { collection, .. } => {
             local_in(function, *collection)?.writes_elements()
         }
@@ -13065,28 +12797,14 @@ fn require_writable_nullable_class_expression(
             property_receiver_allows_writable(program, function, object)?
                 && property_in(program, class, *property)?.permits_write_through()
         }
-        mir::NullableClassExpression::Call { return_borrow, .. }
-        | mir::NullableClassExpression::NullSafeCall { return_borrow, .. } => return_borrow
+        mir::NullableClassExpression::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            require_writable_nullable_class_expression(program, function, left, destination)
-                .and_then(|()| {
-                    require_writable_nullable_class_expression(
-                        program,
-                        function,
-                        right,
-                        destination,
-                    )
-                })
-                .is_ok()
-        }
         mir::NullableClassExpression::DictionaryGet {
             collection,
             access: mir::NullableCollectionAccess::Index | mir::NullableCollectionAccess::At,
             ..
         } => local_in(function, *collection)?.writes_elements(),
         mir::NullableClassExpression::Local { transfer: true, .. }
-        | mir::NullableClassExpression::NullSafeProperty { .. }
         | mir::NullableClassExpression::DictionaryGet { .. } => false,
     };
     if writable {
@@ -13104,8 +12822,7 @@ fn class_expression_transfers_receiver(expression: &mir::ClassExpression) -> boo
         mir::ClassExpression::InterfacePayload { transfer, .. }
         | mir::ClassExpression::InterfaceReceiver { transfer, .. } => *transfer,
         mir::ClassExpression::Local { transfer, .. }
-        | mir::ClassExpression::NullableLocalAssumeNonNull { transfer, .. }
-        | mir::ClassExpression::Coalesce { transfer, .. } => *transfer,
+        | mir::ClassExpression::NullableLocalAssumeNonNull { transfer, .. } => *transfer,
         mir::ClassExpression::FileReadinessSource { .. }
         | mir::ClassExpression::StandardReadinessSource { .. }
         | mir::ClassExpression::Property { .. }
@@ -13116,49 +12833,6 @@ fn class_expression_transfers_receiver(expression: &mir::ClassExpression) -> boo
         | mir::ClassExpression::SharedPayload { .. }
         | mir::ClassExpression::SharedAccessPayload { .. } => false,
     }
-}
-
-fn nullable_class_expression_transfers_receiver(expression: &mir::NullableClassExpression) -> bool {
-    match expression {
-        mir::NullableClassExpression::Upcast { value, .. } => {
-            nullable_class_expression_transfers_receiver(value)
-        }
-        mir::NullableClassExpression::Class(value) => class_expression_transfers_receiver(value),
-        mir::NullableClassExpression::Local { transfer, .. }
-        | mir::NullableClassExpression::Coalesce { transfer, .. } => *transfer,
-        mir::NullableClassExpression::Null(_)
-        | mir::NullableClassExpression::SharedPayload { .. }
-        | mir::NullableClassExpression::Property { .. }
-        | mir::NullableClassExpression::Call { .. }
-        | mir::NullableClassExpression::NullSafeProperty { .. }
-        | mir::NullableClassExpression::NullSafeCall { .. }
-        | mir::NullableClassExpression::DictionaryGet { .. } => false,
-    }
-}
-
-fn validate_null_safe_method_receiver(
-    program: &mir::Program,
-    caller: &mir::Function,
-    callee: &mir::Function,
-    object: &mir::NullableClassExpression,
-) -> Result<(), BackendError> {
-    if callee.receiver_mode == Some(mir::ReceiverMode::Consuming) {
-        require_owned_nullable_class_expression(object, "consuming null-safe method receiver")?;
-    } else if nullable_class_expression_transfers_receiver(object) {
-        return Err(malformed_mir(format!(
-            "null-safe call to {} transfers its receiver",
-            callee.name
-        )));
-    }
-    if callee.receiver_mode == Some(mir::ReceiverMode::Writable) {
-        require_writable_nullable_class_expression(
-            program,
-            caller,
-            object,
-            &format!("null-safe call to {}", callee.name),
-        )?;
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -13311,26 +12985,6 @@ impl<'a> ClassLocalAccesses<'a> {
         if let Some(span) = span {
             self.immediate_calls.push((self.accesses.len(), span));
         }
-        self.accesses.push(ClassLocalAccess::Call(
-            CallTarget::Direct {
-                function,
-                parameter_offset: 1,
-            },
-            args,
-        ));
-        self.direct_calls += 1;
-    }
-
-    fn method_call(
-        &mut self,
-        function: mir::FunctionId,
-        object: &'a mir::NullableClassExpression,
-        args: &'a [mir::Rvalue],
-        span: Span,
-    ) {
-        self.immediate_calls.push((self.accesses.len(), span));
-        self.method_receivers
-            .push((self.accesses.len(), function, object));
         self.accesses.push(ClassLocalAccess::Call(
             CallTarget::Direct {
                 function,
@@ -13777,15 +13431,6 @@ fn collect_payload_enum_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::PayloadEnumExpression::Coalesce { left, right, .. } => {
-            collect_nullable_payload_enum_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_payload_enum_expression_presence(left).map(|present| !present),
-                |accesses| {
-                    collect_payload_enum_class_local_accesses(right, accesses);
-                },
-            );
-        }
     }
 }
 
@@ -13819,15 +13464,6 @@ fn collect_nullable_payload_enum_class_local_accesses<'a>(
         } => {
             collect_rvalue_class_local_accesses(key, accesses);
             accesses.collection_access(*collection, access.removes_element());
-        }
-        mir::NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-            collect_nullable_payload_enum_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_payload_enum_expression_presence(left).map(|present| !present),
-                |accesses| {
-                    collect_nullable_payload_enum_class_local_accesses(right, accesses);
-                },
-            );
         }
     }
 }
@@ -14174,16 +13810,6 @@ fn collect_nullable_collection_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::NullableCollectionExpression::Coalesce { left, right, .. } => {
-            collect_nullable_collection_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_collection_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_nullable_collection_class_local_accesses(right, accesses);
-                },
-            );
-        }
         mir::NullableCollectionExpression::Local {
             local, transfer, ..
         } => {
@@ -14421,15 +14047,6 @@ fn collect_nullable_mixed_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::NullableMixedExpression::Coalesce { left, right, .. } => {
-            collect_nullable_mixed_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_mixed_expression_presence(left).map(|present| !present),
-                |accesses| {
-                    collect_nullable_mixed_class_local_accesses(right, accesses);
-                },
-            );
-        }
         mir::NullableMixedExpression::Local { local, .. } => accesses.resource_read(*local),
         mir::NullableMixedExpression::Property { object, .. } => accesses.borrow(*object),
         mir::NullableMixedExpression::Null => {}
@@ -14492,16 +14109,6 @@ fn collect_inline_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::InlineValueExpression::Coalesce { left, right, .. } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_inline_class_local_accesses(right, accesses);
-                },
-            );
-        }
     }
 }
 
@@ -14523,16 +14130,6 @@ fn collect_enum_class_local_accesses<'a>(
             accesses.begin_call();
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
-        }
-        mir::EnumExpression::Coalesce { left, right, .. } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_enum_class_local_accesses(right, accesses);
-                },
-            );
         }
     }
 }
@@ -14624,16 +14221,6 @@ fn collect_integer_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::IntegerExpression::Coalesce { left, right, .. } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_integer_class_local_accesses(right, accesses);
-                },
-            );
-        }
         mir::IntegerExpression::EnumBacking { value, .. } => {
             collect_enum_class_local_accesses(value, accesses)
         }
@@ -14678,16 +14265,6 @@ fn collect_float_class_local_accesses<'a>(
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
         }
-        mir::FloatExpression::Coalesce { left, right, .. } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_float_class_local_accesses(right, accesses);
-                },
-            );
-        }
     }
 }
 
@@ -14717,16 +14294,6 @@ fn collect_string_class_local_accesses<'a>(
         }
         mir::StringExpression::Format(format) => {
             collect_format_class_local_accesses(format, accesses);
-        }
-        mir::StringExpression::Coalesce { left, right } => {
-            collect_nullable_string_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_string_class_local_accesses(right, accesses);
-                },
-            );
         }
         mir::StringExpression::CollectionIndex {
             collection,
@@ -14801,36 +14368,6 @@ fn collect_nullable_string_class_local_accesses<'a>(
         mir::NullableStringExpression::Null | mir::NullableStringExpression::Static(_) => {}
         mir::NullableStringExpression::Property { object, property } => {
             accesses.borrow_property(*object, *property);
-        }
-        mir::NullableStringExpression::NullSafeProperty { object, .. } => {
-            collect_nullable_class_local_accesses(object, accesses);
-        }
-        mir::NullableStringExpression::NullSafeCall {
-            object,
-            function,
-            span,
-            args,
-            ..
-        } => {
-            collect_nullable_class_local_accesses(object, accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::default()),
-                |accesses| {
-                    accesses.begin_call();
-                    collect_rvalue_args_class_local_accesses(args, accesses);
-                    accesses.method_call(*function, object, args, *span);
-                },
-            );
-        }
-        mir::NullableStringExpression::Coalesce { left, right } => {
-            collect_nullable_string_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_string_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_nullable_string_class_local_accesses(right, accesses);
-                },
-            );
         }
         mir::NullableStringExpression::DictionaryGet {
             index_span: _,
@@ -14952,16 +14489,6 @@ fn collect_class_expression_local_accesses<'a>(
             if let Some(function) = constructor {
                 accesses.constructor_call(*function, args, Some(*span));
             }
-        }
-        mir::ClassExpression::Coalesce { left, right, .. } => {
-            collect_nullable_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_class_expression_local_accesses(right, accesses);
-                },
-            );
         }
         mir::ClassExpression::CollectionIndex {
             collection,
@@ -15138,16 +14665,6 @@ fn collect_bool_class_local_accesses<'a>(
             accesses.contents_access(*left, false);
             accesses.contents_access(*right, false);
         }
-        mir::BoolExpression::Coalesce { left, right } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_bool_class_local_accesses(right, accesses);
-                },
-            );
-        }
         mir::BoolExpression::CollectionHas {
             collection,
             value,
@@ -15201,36 +14718,6 @@ fn collect_nullable_scalar_class_local_accesses<'a>(
         }
         mir::NullableScalarExpression::EnumBacking { value, .. } => {
             collect_nullable_scalar_class_local_accesses(value, accesses)
-        }
-        mir::NullableScalarExpression::NullSafeProperty { object, .. } => {
-            collect_nullable_class_local_accesses(object, accesses)
-        }
-        mir::NullableScalarExpression::NullSafeCall {
-            object,
-            function,
-            span,
-            args,
-            ..
-        } => {
-            collect_nullable_class_local_accesses(object, accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::default()),
-                |accesses| {
-                    accesses.begin_call();
-                    collect_rvalue_args_class_local_accesses(args, accesses);
-                    accesses.method_call(*function, object, args, *span);
-                },
-            );
-        }
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-            collect_nullable_scalar_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_scalar_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_nullable_scalar_class_local_accesses(right, accesses);
-                },
-            );
         }
         mir::NullableScalarExpression::DictionaryGet {
             collection,
@@ -15295,36 +14782,6 @@ fn collect_nullable_class_local_accesses<'a>(
             accesses.begin_call();
             collect_rvalue_args_class_local_accesses(args, accesses);
             accesses.call(*function, args, Some(*span));
-        }
-        mir::NullableClassExpression::NullSafeProperty { object, .. } => {
-            collect_nullable_class_local_accesses(object, accesses)
-        }
-        mir::NullableClassExpression::NullSafeCall {
-            object,
-            function,
-            span,
-            args,
-            ..
-        } => {
-            collect_nullable_class_local_accesses(object, accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::default()),
-                |accesses| {
-                    accesses.begin_call();
-                    collect_rvalue_args_class_local_accesses(args, accesses);
-                    accesses.method_call(*function, object, args, *span);
-                },
-            );
-        }
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            collect_nullable_class_local_accesses(left, accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(left, &HashSet::default())
-                    .map(|present| !present),
-                |accesses| {
-                    collect_nullable_class_local_accesses(right, accesses);
-                },
-            );
         }
         mir::NullableClassExpression::DictionaryGet {
             collection,
@@ -15532,23 +14989,6 @@ fn collect_statement_class_local_accesses(statement: &mir::Statement) -> ClassLo
             accesses.begin_call();
             collect_rvalue_args_class_local_accesses(args, &mut accesses);
             accesses.call(*function, args, Some(*span));
-        }
-        mir::Statement::CallNullSafe {
-            object,
-            function,
-            args,
-            span,
-            ..
-        } => {
-            collect_nullable_class_local_accesses(object, &mut accesses);
-            accesses.conditional(
-                nullable_class_expression_presence(object, &HashSet::default()),
-                |accesses| {
-                    accesses.begin_call();
-                    collect_rvalue_args_class_local_accesses(args, accesses);
-                    accesses.method_call(*function, object, args, *span);
-                },
-            );
         }
         mir::Statement::Printf(format) => {
             collect_format_class_local_accesses(format, &mut accesses);
@@ -19669,15 +19109,6 @@ fn nullable_class_expression_is_present(
     nullable_class_expression_presence(expression, present) == Some(true)
 }
 
-fn coalesced_presence(left: Option<bool>, right: Option<bool>) -> Option<bool> {
-    match left {
-        Some(true) => Some(true),
-        Some(false) => right,
-        None if right == Some(true) => Some(true),
-        None => None,
-    }
-}
-
 fn nullable_class_expression_presence(
     expression: &mir::NullableClassExpression,
     present: &HashSet<mir::LocalId>,
@@ -19691,15 +19122,9 @@ fn nullable_class_expression_presence(
         mir::NullableClassExpression::Local { local, .. } => {
             present.contains(local).then_some(true)
         }
-        mir::NullableClassExpression::Coalesce { left, right, .. } => coalesced_presence(
-            nullable_class_expression_presence(left, present),
-            nullable_class_expression_presence(right, present),
-        ),
         mir::NullableClassExpression::SharedPayload { .. }
         | mir::NullableClassExpression::Property { .. }
         | mir::NullableClassExpression::Call { .. }
-        | mir::NullableClassExpression::NullSafeProperty { .. }
-        | mir::NullableClassExpression::NullSafeCall { .. }
         | mir::NullableClassExpression::DictionaryGet { .. } => None,
     }
 }
@@ -19726,10 +19151,6 @@ fn nullable_collection_expression_presence(
         | mir::NullableCollectionExpression::CollectionGet { .. }
         | mir::NullableCollectionExpression::TryForeignString { .. }
         | mir::NullableCollectionExpression::Call { .. } => None,
-        mir::NullableCollectionExpression::Coalesce { left, right, .. } => coalesced_presence(
-            nullable_collection_expression_presence(left, present),
-            nullable_collection_expression_presence(right, present),
-        ),
     }
 }
 
@@ -19789,10 +19210,6 @@ fn nullable_scalar_expression_presence(
         mir::NullableScalarExpression::Local { local, .. } => {
             present.contains(local).then_some(true)
         }
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => coalesced_presence(
-            nullable_scalar_expression_presence(left, present),
-            nullable_scalar_expression_presence(right, present),
-        ),
         mir::NullableScalarExpression::EnumBacking { value, .. } => {
             nullable_scalar_expression_presence(value, present)
         }
@@ -19800,8 +19217,6 @@ fn nullable_scalar_expression_presence(
         | mir::NullableScalarExpression::TransferGroupKey { .. }
         | mir::NullableScalarExpression::Static { .. }
         | mir::NullableScalarExpression::Call { .. }
-        | mir::NullableScalarExpression::NullSafeProperty { .. }
-        | mir::NullableScalarExpression::NullSafeCall { .. }
         | mir::NullableScalarExpression::DictionaryGet { .. }
         | mir::NullableScalarExpression::CollectionIndexOf { .. }
         | mir::NullableScalarExpression::Parse { .. }
@@ -19825,10 +19240,6 @@ fn nullable_string_expression_presence(
         mir::NullableStringExpression::String(_) => Some(true),
         mir::NullableStringExpression::Null => Some(false),
         mir::NullableStringExpression::Local(local) => present.contains(local).then_some(true),
-        mir::NullableStringExpression::Coalesce { left, right } => coalesced_presence(
-            nullable_string_expression_presence(left, present),
-            nullable_string_expression_presence(right, present),
-        ),
         mir::NullableStringExpression::EnumBacking { value, .. } => {
             nullable_scalar_expression_presence(value, present)
         }
@@ -19836,8 +19247,6 @@ fn nullable_string_expression_presence(
         | mir::NullableStringExpression::Static(_)
         | mir::NullableStringExpression::ReadLine { .. }
         | mir::NullableStringExpression::Call { .. }
-        | mir::NullableStringExpression::NullSafeProperty { .. }
-        | mir::NullableStringExpression::NullSafeCall { .. }
         | mir::NullableStringExpression::DictionaryGet { .. }
         | mir::NullableStringExpression::Intrinsic(_) => None,
     }
@@ -19852,10 +19261,6 @@ fn nullable_payload_enum_expression_is_present(
             place: mir::PayloadEnumPlace::Local(local),
             ..
         } => present.contains(local),
-        mir::NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum_expression_is_present(left, present)
-                || nullable_payload_enum_expression_is_present(right, present)
-        }
         _ => nullable_payload_enum_expression_presence(value) == Some(true),
     }
 }
@@ -19866,25 +19271,6 @@ fn nullable_payload_enum_expression_presence(
     match value {
         mir::NullablePayloadEnumExpression::Null(_) => Some(false),
         mir::NullablePayloadEnumExpression::Value(_) => Some(true),
-        mir::NullablePayloadEnumExpression::Coalesce { left, right, .. } => coalesced_presence(
-            nullable_payload_enum_expression_presence(left),
-            nullable_payload_enum_expression_presence(right),
-        ),
-        _ => None,
-    }
-}
-
-fn nullable_mixed_expression_presence(value: &mir::NullableMixedExpression) -> Option<bool> {
-    match value {
-        mir::NullableMixedExpression::Null => Some(false),
-        mir::NullableMixedExpression::Mixed(_) => Some(true),
-        mir::NullableMixedExpression::BoxNullablePayloadEnum(value) => {
-            nullable_payload_enum_expression_presence(value)
-        }
-        mir::NullableMixedExpression::Coalesce { left, right, .. } => coalesced_presence(
-            nullable_mixed_expression_presence(left),
-            nullable_mixed_expression_presence(right),
-        ),
         _ => None,
     }
 }
@@ -20745,13 +20131,6 @@ fn validate_class_expression(
             }
             Ok(())
         }
-        mir::ClassExpression::Coalesce { left, right, .. } => {
-            if left.class() != class || right.class() != class {
-                return Err(malformed_mir("class coalesce has incompatible operands"));
-            }
-            validate_nullable_class_expression(program, function, left)?;
-            validate_class_expression(program, function, right)
-        }
         mir::ClassExpression::CollectionIndex {
             collection,
             index,
@@ -21474,12 +20853,6 @@ fn statement_observes_property(
         mir::Statement::CallVoid { args, .. } | mir::Statement::CallBorrowed { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::Statement::CallNullSafe { object, args, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-                || args
-                    .iter()
-                    .any(|value| rvalue_observes_property(value, receiver, property))
-        }
         mir::Statement::Printf(format) => format_observes_property(format, receiver, property),
         mir::Statement::AssignProperty { value, .. } => {
             rvalue_observes_property(value, receiver, property)
@@ -21823,10 +21196,6 @@ fn payload_enum_observes_property(
         mir::PayloadEnumExpression::Use { place, .. } => {
             payload_enum_place_observes_property(place, receiver, property)
         }
-        mir::PayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum_observes_property(left, receiver, property)
-                || payload_enum_observes_property(right, receiver, property)
-        }
     }
 }
 
@@ -21848,10 +21217,6 @@ fn nullable_payload_enum_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::NullablePayloadEnumExpression::CollectionGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
-        }
-        mir::NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum_observes_property(left, receiver, property)
-                || nullable_payload_enum_observes_property(right, receiver, property)
         }
     }
 }
@@ -22205,10 +21570,6 @@ fn inline_value_observes_property(
         mir::InlineValueExpression::Call { args, .. } => args
             .iter()
             .any(|arg| rvalue_observes_property(arg, receiver, property)),
-        mir::InlineValueExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || inline_value_observes_property(right, receiver, property)
-        }
     }
 }
 
@@ -22225,10 +21586,6 @@ fn enum_observes_property(
         mir::EnumExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::EnumExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || enum_observes_property(right, receiver, property)
-        }
     }
 }
 
@@ -22305,10 +21662,6 @@ fn nullable_collection_observes_property(
         mir::NullableCollectionExpression::Call { args, .. } => args
             .iter()
             .any(|argument| rvalue_observes_property(argument, receiver, property)),
-        mir::NullableCollectionExpression::Coalesce { left, right, .. } => {
-            nullable_collection_observes_property(left, receiver, property)
-                || nullable_collection_observes_property(right, receiver, property)
-        }
         mir::NullableCollectionExpression::TryForeignString { text, .. } => {
             string_observes_property(text, receiver, property)
         }
@@ -22441,10 +21794,6 @@ fn nullable_mixed_observes_property(
         mir::NullableMixedExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::NullableMixedExpression::Coalesce { left, right, .. } => {
-            nullable_mixed_observes_property(left, receiver, property)
-                || nullable_mixed_observes_property(right, receiver, property)
-        }
         mir::NullableMixedExpression::Null
         | mir::NullableMixedExpression::Local { .. }
         | mir::NullableMixedExpression::Property { .. } => false,
@@ -22492,10 +21841,6 @@ fn integer_observes_property(
         mir::IntegerExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::IntegerExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || integer_observes_property(right, receiver, property)
-        }
         mir::IntegerExpression::EnumBacking { value, .. } => {
             enum_observes_property(value, receiver, property)
         }
@@ -22533,10 +21878,6 @@ fn float_observes_property(
         mir::FloatExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::FloatExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || float_observes_property(right, receiver, property)
-        }
     }
 }
 
@@ -22559,10 +21900,6 @@ fn string_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::StringExpression::Format(format) => {
             format_observes_property(format, receiver, property)
-        }
-        mir::StringExpression::Coalesce { left, right } => {
-            nullable_string_observes_property(left, receiver, property)
-                || string_observes_property(right, receiver, property)
         }
         mir::StringExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
@@ -22607,19 +21944,6 @@ fn nullable_string_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::NullableStringExpression::EnumBacking { value, .. } => {
             nullable_scalar_observes_property(value, receiver, property)
-        }
-        mir::NullableStringExpression::NullSafeProperty { object, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-        }
-        mir::NullableStringExpression::NullSafeCall { object, args, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-                || args
-                    .iter()
-                    .any(|value| rvalue_observes_property(value, receiver, property))
-        }
-        mir::NullableStringExpression::Coalesce { left, right } => {
-            nullable_string_observes_property(left, receiver, property)
-                || nullable_string_observes_property(right, receiver, property)
         }
         mir::NullableStringExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
@@ -22674,10 +21998,6 @@ fn class_observes_property(
             }) || args
                 .iter()
                 .any(|value| rvalue_observes_property(value, receiver, property))
-        }
-        mir::ClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_observes_property(left, receiver, property)
-                || class_observes_property(right, receiver, property)
         }
         mir::ClassExpression::CollectionIndex { index, .. } => {
             rvalue_observes_property(index, receiver, property)
@@ -22787,10 +22107,6 @@ fn bool_observes_property(
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::BoolExpression::CollectionEqual { .. } => false,
-        mir::BoolExpression::Coalesce { left, right } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || bool_observes_property(right, receiver, property)
-        }
         mir::BoolExpression::CollectionHas { value, .. } => {
             rvalue_observes_property(value, receiver, property)
         }
@@ -22820,19 +22136,6 @@ fn nullable_scalar_observes_property(
             .any(|value| rvalue_observes_property(value, receiver, property)),
         mir::NullableScalarExpression::EnumBacking { value, .. } => {
             nullable_scalar_observes_property(value, receiver, property)
-        }
-        mir::NullableScalarExpression::NullSafeProperty { object, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-        }
-        mir::NullableScalarExpression::NullSafeCall { object, args, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-                || args
-                    .iter()
-                    .any(|value| rvalue_observes_property(value, receiver, property))
-        }
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-            nullable_scalar_observes_property(left, receiver, property)
-                || nullable_scalar_observes_property(right, receiver, property)
         }
         mir::NullableScalarExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
@@ -22879,19 +22182,6 @@ fn nullable_class_observes_property(
         mir::NullableClassExpression::Call { args, .. } => args
             .iter()
             .any(|value| rvalue_observes_property(value, receiver, property)),
-        mir::NullableClassExpression::NullSafeProperty { object, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-        }
-        mir::NullableClassExpression::NullSafeCall { object, args, .. } => {
-            nullable_class_observes_property(object, receiver, property)
-                || args
-                    .iter()
-                    .any(|value| rvalue_observes_property(value, receiver, property))
-        }
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_observes_property(left, receiver, property)
-                || nullable_class_observes_property(right, receiver, property)
-        }
         mir::NullableClassExpression::DictionaryGet { key, .. } => {
             rvalue_observes_property(key, receiver, property)
         }
@@ -22964,13 +22254,6 @@ fn validate_float_expression(
                 ));
             }
             validate_call_args(program, function, callee, args)
-        }
-        mir::FloatExpression::Coalesce { ty, left, right } => {
-            if left.ty() != mir::ScalarType::Float(*ty) || right.ty() != *ty {
-                return Err(malformed_mir("float coalesce has incompatible operands"));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_float_expression(program, function, right)
         }
     }
 }
@@ -23717,16 +23000,6 @@ fn escaping_payload_enum_local_borrows(
             program,
             borrowed_call_rvalue_source(program, *function, args, *borrow)?,
         ),
-        E::Coalesce {
-            left,
-            right,
-            mode: mir::PayloadEnumUseMode::Borrow,
-            ..
-        } => {
-            let mut borrows = escaping_nullable_payload_enum_local_borrows(program, left)?;
-            borrows.extend(escaping_payload_enum_local_borrows(program, right)?);
-            Ok(borrows)
-        }
         _ => Ok(Vec::new()),
     }
 }
@@ -23757,18 +23030,6 @@ fn escaping_nullable_payload_enum_local_borrows(
             mode: mir::PayloadEnumUseMode::Borrow,
             ..
         } => Ok(vec![*collection]),
-        E::Coalesce {
-            left,
-            right,
-            mode: mir::PayloadEnumUseMode::Borrow,
-            ..
-        } => {
-            let mut borrows = escaping_nullable_payload_enum_local_borrows(program, left)?;
-            borrows.extend(escaping_nullable_payload_enum_local_borrows(
-                program, right,
-            )?);
-            Ok(borrows)
-        }
         _ => Ok(Vec::new()),
     }
 }
@@ -23838,19 +23099,6 @@ fn escaping_nullable_collection_local_borrows(
             program,
             borrowed_call_rvalue_source(program, *function, args, *borrow)?,
         ),
-        E::Coalesce {
-            left,
-            right,
-            transfer: false,
-            ..
-        } => {
-            let mut locals = escaping_nullable_collection_local_borrows(program, left)?;
-            extend_unique_locals(
-                &mut locals,
-                escaping_nullable_collection_local_borrows(program, right)?,
-            );
-            Ok(locals)
-        }
         _ => Ok(Vec::new()),
     }
 }
@@ -23953,18 +23201,6 @@ fn escaping_nullable_mixed_local_borrows(
             program,
             borrowed_call_rvalue_source(program, *function, args, *borrow)?,
         ),
-        mir::NullableMixedExpression::Coalesce {
-            left,
-            right,
-            transfer: false,
-        } => {
-            let mut locals = escaping_nullable_mixed_local_borrows(program, left)?;
-            extend_unique_locals(
-                &mut locals,
-                escaping_nullable_mixed_local_borrows(program, right)?,
-            );
-            Ok(locals)
-        }
         _ => Ok(Vec::new()),
     }
 }
@@ -24109,19 +23345,6 @@ fn escaping_class_expression_local_borrows(
             program,
             borrowed_call_rvalue_source(program, *function, args, *return_borrow)?,
         ),
-        mir::ClassExpression::Coalesce {
-            left,
-            right,
-            transfer: false,
-            ..
-        } => {
-            let mut locals = escaping_nullable_class_expression_local_borrows(program, left)?;
-            extend_unique_locals(
-                &mut locals,
-                escaping_class_expression_local_borrows(program, right)?,
-            );
-            Ok(locals)
-        }
         mir::ClassExpression::Local { transfer: true, .. }
         | mir::ClassExpression::NullableLocalAssumeNonNull { transfer: true, .. }
         | mir::ClassExpression::Call {
@@ -24129,7 +23352,6 @@ fn escaping_class_expression_local_borrows(
             ..
         }
         | mir::ClassExpression::New { .. }
-        | mir::ClassExpression::Coalesce { transfer: true, .. }
         | mir::ClassExpression::CollectionIndex { transfer: true, .. }
         | mir::ClassExpression::MixedPayload { transfer: true, .. } => Ok(Vec::new()),
         mir::ClassExpression::SharedAccessPayload { access, .. } => Ok(vec![*access]),
@@ -24169,57 +23391,12 @@ fn escaping_nullable_class_expression_local_borrows(
             program,
             borrowed_call_rvalue_source(program, *function, args, *return_borrow)?,
         ),
-        mir::NullableClassExpression::NullSafeProperty { object, .. } => {
-            escaping_nullable_class_expression_local_borrows(program, object)
-        }
-        mir::NullableClassExpression::NullSafeCall {
-            object,
-            args,
-            return_borrow: Some(return_borrow),
-            ..
-        } => match return_borrow.source {
-            mir::BorrowSource::Receiver => {
-                escaping_nullable_class_expression_local_borrows(program, object)
-            }
-            mir::BorrowSource::Parameter(index) => {
-                let source = args.get(index).ok_or_else(|| {
-                    malformed_mir("null-safe borrowed call has no source argument")
-                })?;
-                escaping_class_local_borrows(program, source)
-            }
-        },
-        mir::NullableClassExpression::Coalesce {
-            left,
-            right,
-            transfer: false,
-            ..
-        } => {
-            let mut locals = escaping_nullable_class_expression_local_borrows(program, left)?;
-            extend_unique_locals(
-                &mut locals,
-                escaping_nullable_class_expression_local_borrows(program, right)?,
-            );
-            Ok(locals)
-        }
         mir::NullableClassExpression::DictionaryGet { collection, .. } => Ok(vec![*collection]),
         mir::NullableClassExpression::Local { transfer: true, .. }
         | mir::NullableClassExpression::Call {
             return_borrow: None,
             ..
-        }
-        | mir::NullableClassExpression::NullSafeCall {
-            return_borrow: None,
-            ..
-        }
-        | mir::NullableClassExpression::Coalesce { transfer: true, .. } => Ok(Vec::new()),
-    }
-}
-
-fn extend_unique_locals(target: &mut Vec<mir::LocalId>, incoming: Vec<mir::LocalId>) {
-    for local in incoming {
-        if !target.contains(&local) {
-            target.push(local);
-        }
+        } => Ok(Vec::new()),
     }
 }
 
@@ -24462,13 +23639,6 @@ fn validate_condition(
                 return Err(malformed_mir("bool call targets a non-bool function"));
             }
             validate_call_args(program, function, callee, args)
-        }
-        mir::BoolExpression::Coalesce { left, right } => {
-            if left.ty() != mir::ScalarType::Bool {
-                return Err(malformed_mir("bool coalesce has a non-bool left operand"));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_condition(program, function, right)
         }
         mir::BoolExpression::CollectionHas {
             collection,
@@ -25074,10 +24244,6 @@ fn validate_string_expression(
         mir::StringExpression::Format(format) => {
             validate_format_expression(program, function, format)
         }
-        mir::StringExpression::Coalesce { left, right } => {
-            validate_nullable_string_expression(program, function, left)?;
-            validate_string_expression(program, function, right)
-        }
         mir::StringExpression::Intrinsic(call) => {
             validate_string_intrinsic(program, function, call, mir::Type::String)
         }
@@ -25155,25 +24321,6 @@ fn validate_nullable_string_expression(
                 ));
             }
             validate_nullable_scalar_expression(program, function, value)
-        }
-        mir::NullableStringExpression::NullSafeProperty { object, property } => {
-            let class = object.class();
-            validate_nullable_class_expression(program, function, object)?;
-            property_in(program, class, *property).and_then(|definition| {
-                (matches!(definition.ty, mir::Type::String | mir::Type::NullableString))
-                    .then_some(())
-                    .ok_or_else(|| malformed_mir("null-safe property has another type"))
-            })
-        }
-        mir::NullableStringExpression::NullSafeCall {
-            object,
-            function: callee,
-            args,
-            ..
-        } => validate_null_safe_call(program, function, object, *callee, args, mir::Type::String),
-        mir::NullableStringExpression::Coalesce { left, right } => {
-            validate_nullable_string_expression(program, function, left)?;
-            validate_nullable_string_expression(program, function, right)
         }
         mir::NullableStringExpression::DictionaryGet {
             collection,
@@ -25259,43 +24406,6 @@ fn validate_nullable_scalar_expression(
                 ));
             }
             validate_nullable_scalar_expression(program, function, value)
-        }
-        mir::NullableScalarExpression::NullSafeProperty {
-            object, property, ..
-        } => {
-            let class = object.class();
-            validate_nullable_class_expression(program, function, object)?;
-            property_in(program, class, *property).and_then(|definition| {
-                (matches!(
-                    definition.ty,
-                    mir::Type::Scalar(actual) | mir::Type::NullableScalar(actual)
-                        if actual == ty
-                ))
-                .then_some(())
-                .ok_or_else(|| malformed_mir("null-safe property has another scalar type"))
-            })
-        }
-        mir::NullableScalarExpression::NullSafeCall {
-            object,
-            function: callee,
-            args,
-            ..
-        } => validate_null_safe_call(
-            program,
-            function,
-            object,
-            *callee,
-            args,
-            mir::Type::Scalar(ty),
-        ),
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-            if left.ty() != ty || right.ty() != ty {
-                return Err(malformed_mir(
-                    "nullable scalar coalesce operands have another type",
-                ));
-            }
-            validate_nullable_scalar_expression(program, function, left)?;
-            validate_nullable_scalar_expression(program, function, right)
         }
         mir::NullableScalarExpression::DictionaryGet {
             collection,
@@ -25440,52 +24550,6 @@ fn validate_nullable_class_expression(
             }
             validate_call_args(program, function, callee, args)
         }
-        mir::NullableClassExpression::NullSafeProperty {
-            object, property, ..
-        } => {
-            let receiver = object.class();
-            validate_nullable_class_expression(program, function, object)?;
-            property_in(program, receiver, *property).and_then(|definition| {
-                (matches!(
-                    definition.ty,
-                    mir::Type::Class(actual) | mir::Type::NullableClass(actual)
-                        if actual == class
-                ))
-                .then_some(())
-                .ok_or_else(|| malformed_mir("null-safe property has another class type"))
-            })
-        }
-        mir::NullableClassExpression::NullSafeCall {
-            object,
-            function: callee,
-            args,
-            return_borrow,
-            ..
-        } => {
-            let callee_definition = function_in(program, *callee)?;
-            if *return_borrow != callee_definition.return_borrow {
-                return Err(malformed_mir(
-                    "null-safe class call has inconsistent ownership",
-                ));
-            }
-            validate_null_safe_call(
-                program,
-                function,
-                object,
-                *callee,
-                args,
-                mir::Type::Class(class),
-            )
-        }
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            if left.class() != class || right.class() != class {
-                return Err(malformed_mir(
-                    "nullable class coalesce operands have another class",
-                ));
-            }
-            validate_nullable_class_expression(program, function, left)?;
-            validate_nullable_class_expression(program, function, right)
-        }
         mir::NullableClassExpression::DictionaryGet {
             collection,
             key,
@@ -25503,140 +24567,6 @@ fn validate_nullable_class_expression(
             Err(malformed_mir("nullable class wraps another class type"))
         }
     }
-}
-
-fn validate_null_safe_call(
-    program: &mir::Program,
-    caller: &mir::Function,
-    object: &mir::NullableClassExpression,
-    callee: mir::FunctionId,
-    args: &[mir::Rvalue],
-    return_type: mir::Type,
-) -> Result<(), BackendError> {
-    validate_nullable_class_expression(program, caller, object)?;
-    let callee = function_in(program, callee)?;
-    if !callee.checked_effects.is_empty() {
-        return Err(malformed_mir(
-            "checked null-safe value call was not lowered to explicit checked control flow",
-        ));
-    }
-    let Some(method) = &callee.method else {
-        return Err(malformed_mir("null-safe call targets a free function"));
-    };
-    let nullable_return_type = match return_type {
-        mir::Type::Scalar(ty) => mir::Type::NullableScalar(ty),
-        mir::Type::String => mir::Type::NullableString,
-        mir::Type::Mixed => mir::Type::NullableMixed,
-        mir::Type::Interface(interface) => mir::Type::NullableInterface(interface),
-        mir::Type::Class(class) => mir::Type::NullableClass(class),
-        mir::Type::SharedReference(class) => mir::Type::NullableSharedReference(class),
-        mir::Type::WeakReference(class) => mir::Type::NullableWeakReference(class),
-        mir::Type::WritableSharedReference(payload) => {
-            mir::Type::NullableWritableSharedReference(payload)
-        }
-        mir::Type::WritableWeakReference(payload) => {
-            mir::Type::NullableWritableWeakReference(payload)
-        }
-        mir::Type::ReadonlySharedReferenceAccess(_)
-        | mir::Type::WritableSharedReferenceAccess(_)
-        | mir::Type::NullableReadonlySharedReferenceAccess(_)
-        | mir::Type::NullableWritableSharedReferenceAccess(_) => {
-            return Err(malformed_mir(
-                "null-safe calls cannot return shared access objects because nullable access types do not exist",
-            ));
-        }
-        mir::Type::Collection(collection) => mir::Type::NullableCollection(collection),
-        mir::Type::Region(kind) => mir::Type::NullableRegion(kind),
-        mir::Type::PayloadEnum(payload) => mir::Type::NullablePayloadEnum(payload),
-        mir::Type::Function(function_type) => mir::Type::NullableFunction(function_type),
-        mir::Type::ForeignAggregate(ty) => mir::Type::NullableForeignAggregate(ty),
-        mir::Type::ClosureEnvironment(_) => {
-            return Err(malformed_mir(
-                "null-safe calls cannot expose closure environments",
-            ));
-        }
-        mir::Type::NullableScalar(_)
-        | mir::Type::NullableRegion(_)
-        | mir::Type::NullableString
-        | mir::Type::NullableMixed
-        | mir::Type::NullableInterface(_)
-        | mir::Type::NullableClass(_)
-        | mir::Type::NullableCollection(_)
-        | mir::Type::NullableFunction(_)
-        | mir::Type::NullablePayloadEnum(_)
-        | mir::Type::NullableForeignAggregate(_)
-        | mir::Type::NullableSharedReference(_)
-        | mir::Type::NullableWeakReference(_)
-        | mir::Type::NullableWritableSharedReference(_)
-        | mir::Type::NullableWritableWeakReference(_) => {
-            return Err(malformed_mir(
-                "null-safe call validator requires a non-null result type",
-            ));
-        }
-    };
-    if method.class != object.class()
-        || !matches!(
-            callee.return_type,
-            mir::ReturnType::Value(actual)
-                if actual == return_type || actual == nullable_return_type
-        )
-    {
-        return Err(malformed_mir(
-            "null-safe call has an incompatible signature",
-        ));
-    }
-    let Some((receiver, parameters)) = callee.params.split_first() else {
-        return Err(malformed_mir("null-safe method has no receiver"));
-    };
-    if local_in(callee, *receiver)?.ty != mir::Type::Class(object.class()) {
-        return Err(malformed_mir("null-safe method has another receiver type"));
-    }
-    validate_null_safe_method_receiver(program, caller, callee, object)?;
-    validate_call_args_for_params(program, caller, callee, parameters, args, None)
-}
-
-fn validate_null_safe_statement_call(
-    program: &mir::Program,
-    caller: &mir::Function,
-    object: &mir::NullableClassExpression,
-    callee: mir::FunctionId,
-    args: &[mir::Rvalue],
-) -> Result<(), BackendError> {
-    validate_nullable_class_expression(program, caller, object)?;
-    let callee = function_in(program, callee)?;
-    if !callee.checked_effects.is_empty() {
-        return Err(malformed_mir(
-            "checked null-safe statement call was not lowered to explicit checked control flow",
-        ));
-    }
-    let Some(method) = &callee.method else {
-        return Err(malformed_mir(
-            "null-safe statement call targets a free function",
-        ));
-    };
-    let discards_borrow = matches!(
-        callee.return_type,
-        mir::ReturnType::Value(mir::Type::Class(_) | mir::Type::NullableClass(_))
-    ) && callee
-        .return_borrow
-        .is_some_and(|borrow| borrow.kind == mir::ReturnBorrowKind::Value);
-    if method.class != object.class()
-        || (!matches!(callee.return_type, mir::ReturnType::Void) && !discards_borrow)
-    {
-        return Err(malformed_mir(
-            "null-safe statement call has an incompatible signature",
-        ));
-    }
-    let Some((receiver, parameters)) = callee.params.split_first() else {
-        return Err(malformed_mir("null-safe statement method has no receiver"));
-    };
-    if local_in(callee, *receiver)?.ty != mir::Type::Class(object.class()) {
-        return Err(malformed_mir(
-            "null-safe statement method has another receiver type",
-        ));
-    }
-    validate_null_safe_method_receiver(program, caller, callee, object)?;
-    validate_call_args_for_params(program, caller, callee, parameters, args, None)
 }
 
 fn validate_format_expression(

@@ -464,21 +464,6 @@ impl State {
                 Ok(Some(result))
             }
             E::Use { place, .. } => Ok(self.exact_payload_place(place)),
-            E::Coalesce { left, right, .. } => {
-                match nullable_payload_enum_expression_presence(left) {
-                    Some(true) => return self.exact_nullable_payload(program, left),
-                    Some(false) => return self.exact_payload_expression(program, right),
-                    None => {}
-                }
-                let Some(mut left) = self.exact_nullable_payload(program, left)? else {
-                    return Ok(None);
-                };
-                let Some(right) = self.exact_payload_expression(program, right)? else {
-                    return Ok(None);
-                };
-                merge_payload_loans(&mut left, &right);
-                Ok(Some(left))
-            }
             E::Call { .. } => Ok(None),
         }
     }
@@ -493,21 +478,6 @@ impl State {
             E::Null(_) => Ok(Some(HashMap::default())),
             E::Value(value) => self.exact_payload_expression(program, value),
             E::Use { place, .. } => Ok(self.exact_payload_place(place)),
-            E::Coalesce { left, right, .. } => {
-                match nullable_payload_enum_expression_presence(left) {
-                    Some(true) => return self.exact_nullable_payload(program, left),
-                    Some(false) => return self.exact_nullable_payload(program, right),
-                    None => {}
-                }
-                let Some(mut left) = self.exact_nullable_payload(program, left)? else {
-                    return Ok(None);
-                };
-                let Some(right) = self.exact_nullable_payload(program, right)? else {
-                    return Ok(None);
-                };
-                merge_payload_loans(&mut left, &right);
-                Ok(Some(left))
-            }
             E::Call { .. } | E::CollectionGet { .. } => Ok(None),
         }
     }

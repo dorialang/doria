@@ -896,10 +896,6 @@ fn region(value: &RegionExpression, flows: &mut Vec<LocalId>, reads: &mut Vec<Lo
         }
         RegionExpression::Local { local, .. } => flows.push(*local),
         RegionExpression::AssumePresent { value, .. } => nullable_region(value, flows, reads),
-        RegionExpression::Coalesce { left, right, .. } => {
-            nullable_region(left, flows, reads);
-            region(right, flows, reads);
-        }
         RegionExpression::Property { .. }
         | RegionExpression::CollectionIndex { .. }
         | RegionExpression::Call { .. }
@@ -939,10 +935,6 @@ fn payload_enum(value: &PayloadEnumExpression, flows: &mut Vec<LocalId>, reads: 
             }
         }
         PayloadEnumExpression::Use { place, .. } => payload_place(place, flows),
-        PayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum(left, flows, reads);
-            payload_enum(right, flows, reads);
-        }
         PayloadEnumExpression::Call { .. } => {}
     }
 }
@@ -955,10 +947,6 @@ fn nullable_payload_enum(
     match value {
         NullablePayloadEnumExpression::Value(value) => payload_enum(value, flows, reads),
         NullablePayloadEnumExpression::Use { place, .. } => payload_place(place, flows),
-        NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-            nullable_payload_enum(left, flows, reads);
-            nullable_payload_enum(right, flows, reads);
-        }
         NullablePayloadEnumExpression::Null(_)
         | NullablePayloadEnumExpression::Call { .. }
         | NullablePayloadEnumExpression::CollectionGet { .. } => {}

@@ -610,14 +610,10 @@ fn forwarded(value: &mir::Rvalue) -> bool {
     matches!(
         value,
         Rvalue::NullableScalar(
-            NullableScalarExpression::Value(_)
-                | NullableScalarExpression::Call { .. }
-                | NullableScalarExpression::Coalesce { .. }
+            NullableScalarExpression::Value(_) | NullableScalarExpression::Call { .. }
         ) | Rvalue::NullableString(
-            NullableStringExpression::String(_)
-                | NullableStringExpression::Call { .. }
-                | NullableStringExpression::Coalesce { .. }
-        ) | Rvalue::String(StringExpression::Call { .. } | StringExpression::Coalesce { .. })
+            NullableStringExpression::String(_) | NullableStringExpression::Call { .. }
+        ) | Rvalue::String(StringExpression::Call { .. })
             | Rvalue::Value(
                 ValueExpression::Integer(IntegerExpression::Call { .. })
                     | ValueExpression::Float(FloatExpression::Call { .. })
@@ -625,17 +621,14 @@ fn forwarded(value: &mir::Rvalue) -> bool {
                     | ValueExpression::Enum(EnumExpression::Call { .. })
                     | ValueExpression::Inline(InlineValueExpression::Call { .. })
             )
-            | Rvalue::Class(ClassExpression::Call { .. } | ClassExpression::Coalesce { .. })
+            | Rvalue::Class(ClassExpression::Call { .. })
             | Rvalue::NullableClass(
-                NullableClassExpression::Class(_)
-                    | NullableClassExpression::Call { .. }
-                    | NullableClassExpression::Coalesce { .. }
+                NullableClassExpression::Class(_) | NullableClassExpression::Call { .. }
             )
             | Rvalue::Collection(CollectionExpression::Call { .. })
             | Rvalue::NullableCollection(
                 NullableCollectionExpression::Collection(_)
                     | NullableCollectionExpression::Call { .. }
-                    | NullableCollectionExpression::Coalesce { .. }
             )
             | Rvalue::Function(
                 FunctionExpression::Call { .. } | FunctionExpression::AssumePresent { .. }
@@ -659,22 +652,15 @@ fn forwarded(value: &mir::Rvalue) -> bool {
             })
             | Rvalue::Mixed(MixedExpression::Call { .. })
             | Rvalue::NullableMixed(
-                NullableMixedExpression::Mixed(_)
-                    | NullableMixedExpression::Call { .. }
-                    | NullableMixedExpression::Coalesce { .. }
+                NullableMixedExpression::Mixed(_) | NullableMixedExpression::Call { .. }
             )
-            | Rvalue::PayloadEnum(
-                PayloadEnumExpression::Call { .. } | PayloadEnumExpression::Coalesce { .. }
-            )
+            | Rvalue::PayloadEnum(PayloadEnumExpression::Call { .. })
             | Rvalue::NullablePayloadEnum(
                 NullablePayloadEnumExpression::Value(_)
                     | NullablePayloadEnumExpression::Call { .. }
-                    | NullablePayloadEnumExpression::Coalesce { .. }
             )
             | Rvalue::Region(
-                RegionExpression::Call { .. }
-                    | RegionExpression::AssumePresent { .. }
-                    | RegionExpression::Coalesce { .. }
+                RegionExpression::Call { .. } | RegionExpression::AssumePresent { .. }
             )
             | Rvalue::NullableRegion(
                 NullableRegionExpression::Present(_) | NullableRegionExpression::Call { .. }

@@ -4996,15 +4996,6 @@ fn lower_statement(
         } => {
             let _ = lower_function_call_at(builder, *function, args, *span, resources)?;
         }
-        mir::Statement::CallNullSafe {
-            object,
-            function,
-            args,
-            span,
-        } => {
-            set_active_panic_site(builder, *span, resources);
-            lower_null_safe_statement_call(builder, object, *function, args, *span, resources)?
-        }
         mir::Statement::WriteStderr(value) => {
             let (string, owned) = lower_string_operand(builder, value, true, resources)?;
             let pointer = resources.module.target_config().pointer_type();
@@ -9067,21 +9058,6 @@ fn lower_inline_expression(
             }
             lower_scalar_call(builder, *function, args, *span, resources)
         }
-        mir::InlineValueExpression::Coalesce { left, right, .. } => {
-            if left.ty() != mir::ScalarType::Inline(ty) || right.ty() != ty {
-                return Err(malformed_mir("inline coalesce uses another nominal type"));
-            }
-            let (present, payload) =
-                lower_nullable_scalar_expression(builder, left, resources)?.nullable()?;
-            lower_coalesce_value(
-                builder,
-                present,
-                payload,
-                clif_scalar_type(mir::ScalarType::Inline(ty)),
-                resources,
-                |builder, resources| lower_inline_expression(builder, right, resources),
-            )
-        }
     }
 }
 
@@ -9105,18 +9081,6 @@ fn lower_enum_expression(
         } => lower_function_call_at(builder, *function, args, *span, resources)?
             .ok_or_else(|| malformed_mir("enum call produced no result"))?
             .single(),
-        mir::EnumExpression::Coalesce { left, right, .. } => {
-            let left = lower_nullable_scalar_expression(builder, left, resources)?;
-            let (present, payload) = left.nullable()?;
-            lower_coalesce_value(
-                builder,
-                present,
-                payload,
-                types::I32,
-                resources,
-                |builder, resources| lower_enum_expression(builder, right, resources),
-            )
-        }
     }
 }
 
@@ -9512,28 +9476,6 @@ fn lower_byte_region_expression(
                     .insert(value.borrow_identity(), home);
             }
             Ok(value)
-        }
-        mir::RegionExpression::Coalesce { left, right, .. } => {
-            let (present, data, length) =
-                lower_nullable_byte_region_expression(builder, left, resources)?
-                    .nullable_byte_region()?;
-            let present = builder.ins().icmp_imm_u(IntCC::NotEqual, present, 0);
-            let fallback = builder.create_block();
-            let done = builder.create_block();
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            builder
-                .ins()
-                .brif(present, done, &[data.into(), length.into()], fallback, &[]);
-            builder.switch_to_block(fallback);
-            let (data, length) =
-                lower_byte_region_expression(builder, right, resources)?.byte_region()?;
-            builder.ins().jump(done, &[data.into(), length.into()]);
-            builder.switch_to_block(done);
-            Ok(LoweredValue::ByteRegion {
-                data: builder.block_params(done)[0],
-                length: builder.block_params(done)[1],
-            })
         }
     }
 }
@@ -12209,67 +12151,6 @@ fn lower_payload_enum_expression(
         } => lower_function_call_at(builder, *function, args, *span, resources)?
             .ok_or_else(|| malformed_mir("payload enum call returned void"))?
             .single(),
-        mir::PayloadEnumExpression::Coalesce {
-            left, right, mode, ..
-        } => {
-            let left = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullablePayloadEnum((**left).clone()),
-                resources,
-            )?
-            .single()?;
-            let left_home = resources.evaluated_borrow_homes.get(&left).copied();
-            let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-            let present = builder.ins().load(types::I8, flags, left, 0);
-            let zero = builder.ins().iconst(types::I8, 0);
-            let is_present = builder.ins().icmp(IntCC::NotEqual, present, zero);
-            let left_block = builder.create_block();
-            let right_block = builder.create_block();
-            let done = builder.create_block();
-            let pointer = resources.module.target_config().pointer_type();
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            let no_home = builder.ins().iconst(pointer, 0);
-            builder
-                .ins()
-                .brif(is_present, left_block, &[], right_block, &[]);
-            builder.switch_to_block(left_block);
-            let payload = builder
-                .ins()
-                .iadd_imm_u(left, i64::from(ty.nullable_payload_offset));
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(payload),
-                    BlockArg::Value(left_home.unwrap_or(no_home)),
-                ],
-            );
-            builder.switch_to_block(right_block);
-            let right = lower_rvalue(
-                builder,
-                &mir::Rvalue::PayloadEnum((**right).clone()),
-                resources,
-            )?
-            .single()?;
-            let right_home = resources.evaluated_borrow_homes.get(&right).copied();
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(right),
-                    BlockArg::Value(right_home.unwrap_or(no_home)),
-                ],
-            );
-            builder.switch_to_block(done);
-            if *mode == mir::PayloadEnumUseMode::Borrow
-                && left_home.is_some()
-                && right_home.is_some()
-            {
-                resources
-                    .evaluated_borrow_homes
-                    .insert(builder.block_params(done)[0], builder.block_params(done)[1]);
-            }
-            Ok(builder.block_params(done)[0])
-        }
     }
 }
 
@@ -12348,64 +12229,6 @@ fn lower_nullable_payload_enum_expression(
             *mode,
             resources,
         ),
-        mir::NullablePayloadEnumExpression::Coalesce {
-            left, right, mode, ..
-        } => {
-            let left = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullablePayloadEnum((**left).clone()),
-                resources,
-            )?
-            .single()?;
-            let left_home = resources.evaluated_borrow_homes.get(&left).copied();
-            let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-            let present = builder.ins().load(types::I8, flags, left, 0);
-            let zero = builder.ins().iconst(types::I8, 0);
-            let is_present = builder.ins().icmp(IntCC::NotEqual, present, zero);
-            let left_block = builder.create_block();
-            let right_block = builder.create_block();
-            let done = builder.create_block();
-            let pointer = resources.module.target_config().pointer_type();
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            let no_home = builder.ins().iconst(pointer, 0);
-            builder
-                .ins()
-                .brif(is_present, left_block, &[], right_block, &[]);
-            builder.switch_to_block(left_block);
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(left),
-                    BlockArg::Value(left_home.unwrap_or(no_home)),
-                ],
-            );
-            builder.switch_to_block(right_block);
-            let right = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullablePayloadEnum((**right).clone()),
-                resources,
-            )?
-            .single()?;
-            let right_home = resources.evaluated_borrow_homes.get(&right).copied();
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(right),
-                    BlockArg::Value(right_home.unwrap_or(no_home)),
-                ],
-            );
-            builder.switch_to_block(done);
-            if *mode == mir::PayloadEnumUseMode::Borrow
-                && left_home.is_some()
-                && right_home.is_some()
-            {
-                resources
-                    .evaluated_borrow_homes
-                    .insert(builder.block_params(done)[0], builder.block_params(done)[1]);
-            }
-            Ok(builder.block_params(done)[0])
-        }
     }
 }
 
@@ -14921,79 +14744,6 @@ fn lower_nullable_collection_expression(
             resources,
         )
         .map(|(_, payload)| payload),
-        mir::NullableCollectionExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            collection,
-        } => {
-            let left_owned = left.owned_temporary_collection().is_some();
-            let right_owned = right.owned_temporary_collection().is_some();
-            let left = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableCollection((**left).clone()),
-                resources,
-            )?
-            .single()?;
-            let left_home = resources.evaluated_borrow_homes.get(&left).copied();
-            let zero = builder.ins().iconst(pointer, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, left, zero);
-            let left_block = builder.create_block();
-            let right_block = builder.create_block();
-            let done = builder.create_block();
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            builder
-                .ins()
-                .brif(present, left_block, &[], right_block, &[]);
-            builder.switch_to_block(left_block);
-            let left_temporary = if left_owned && !transfer { left } else { zero };
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(left),
-                    BlockArg::Value(left_temporary),
-                    BlockArg::Value(left_home.unwrap_or(zero)),
-                ],
-            );
-            builder.switch_to_block(right_block);
-            let right = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableCollection((**right).clone()),
-                resources,
-            )?
-            .single()?;
-            let right_home = resources.evaluated_borrow_homes.get(&right).copied();
-            let right_temporary = if right_owned && !transfer {
-                right
-            } else {
-                zero
-            };
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(right),
-                    BlockArg::Value(right_temporary),
-                    BlockArg::Value(right_home.unwrap_or(zero)),
-                ],
-            );
-            builder.switch_to_block(done);
-            if !transfer && left_home.is_some() && right_home.is_some() {
-                resources
-                    .evaluated_borrow_homes
-                    .insert(builder.block_params(done)[0], builder.block_params(done)[2]);
-            }
-            if !transfer && (left_owned || right_owned) {
-                defer_or_drop_collection_temporary(
-                    builder,
-                    builder.block_params(done)[1],
-                    *collection,
-                    resources,
-                )?;
-            }
-            Ok(builder.block_params(done)[0])
-        }
     }
 }
 
@@ -17557,109 +17307,6 @@ fn lower_class_expression_with_storage(
             }
             class_value_for_static_type(builder, object, None, *class, *concrete_class, resources)
         }
-        mir::ClassExpression::Coalesce {
-            left,
-            right,
-            transfer,
-            ..
-        } => {
-            let left_owned = left.owned_temporary_class().is_some();
-            let right_owned = right.owned_temporary_class().is_some();
-            let left = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableClass((**left).clone()),
-                resources,
-            )?;
-            let left_home = resources
-                .evaluated_borrow_homes
-                .get(&left.borrow_identity())
-                .copied();
-            let (left_object, left_descriptor) = left.class_parts()?;
-            let zero = builder.ins().iconst(pointer_type, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, left_object, zero);
-            let left_block = builder.create_block();
-            let right_block = builder.create_block();
-            let done = builder.create_block();
-            builder.append_block_param(done, pointer_type);
-            builder.append_block_param(done, pointer_type);
-            builder.append_block_param(done, pointer_type);
-            builder.append_block_param(done, pointer_type);
-            builder.append_block_param(done, pointer_type);
-            builder
-                .ins()
-                .brif(present, left_block, &[], right_block, &[]);
-            builder.switch_to_block(left_block);
-            let left_temporary = if left_owned { left_object } else { zero };
-            let left_descriptor = left_descriptor.unwrap_or(class_descriptor_address(
-                builder,
-                expression.class(),
-                resources,
-            )?);
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(left_object),
-                    BlockArg::Value(left_temporary),
-                    BlockArg::Value(left_descriptor),
-                    BlockArg::Value(if left_owned { left_descriptor } else { zero }),
-                    BlockArg::Value(left_home.unwrap_or(zero)),
-                ],
-            );
-            builder.switch_to_block(right_block);
-            let right = lower_rvalue(builder, &mir::Rvalue::Class((**right).clone()), resources)?;
-            let right_home = resources
-                .evaluated_borrow_homes
-                .get(&right.borrow_identity())
-                .copied();
-            let (right_object, right_descriptor) = right.class_parts()?;
-            let right_temporary = if right_owned { right_object } else { zero };
-            let right_descriptor = right_descriptor.unwrap_or(class_descriptor_address(
-                builder,
-                expression.class(),
-                resources,
-            )?);
-            builder.ins().jump(
-                done,
-                &[
-                    BlockArg::Value(right_object),
-                    BlockArg::Value(right_temporary),
-                    BlockArg::Value(right_descriptor),
-                    BlockArg::Value(if right_owned { right_descriptor } else { zero }),
-                    BlockArg::Value(right_home.unwrap_or(zero)),
-                ],
-            );
-            builder.switch_to_block(done);
-            let result = builder.block_params(done)[0];
-            if !transfer && left_home.is_some() && right_home.is_some() {
-                resources
-                    .evaluated_borrow_homes
-                    .insert(result, builder.block_params(done)[4]);
-            }
-            if !transfer && (left_owned || right_owned) {
-                let temporary = class_value_for_static_type(
-                    builder,
-                    builder.block_params(done)[1],
-                    Some(builder.block_params(done)[3]),
-                    expression.class(),
-                    expression.class(),
-                    resources,
-                )?;
-                defer_or_drop_class_carrier_temporary(
-                    builder,
-                    temporary,
-                    expression.class(),
-                    resources,
-                )?;
-            }
-            class_value_for_static_type(
-                builder,
-                result,
-                Some(builder.block_params(done)[2]),
-                expression.class(),
-                expression.class(),
-                resources,
-            )
-        }
         mir::ClassExpression::CollectionIndex {
             index_span,
             collection,
@@ -18581,181 +18228,6 @@ fn lower_nullable_class_expression(
             let (object, descriptor) = value.class_parts()?;
             class_value_for_static_type(builder, object, descriptor, *class, actual, resources)
         }
-        mir::NullableClassExpression::NullSafeProperty {
-            class,
-            object,
-            property,
-        } => {
-            let owned_receiver = object.owned_temporary_class();
-            let receiver = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableClass((**object).clone()),
-                resources,
-            )?;
-            lower_null_safe_class(
-                builder,
-                receiver,
-                *class,
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    let (object, _) = receiver.class_parts()?;
-                    let address =
-                        lower_property_address_from_value(builder, object, *property, resources)?;
-                    let ty = property_definition(resources.program, *property)?.ty;
-                    let value =
-                        load_lowered_from_address(builder, resources.program, ty, address, pointer);
-                    let source_type = builder
-                        .ins()
-                        .iconst(pointer, native_closure_abi::borrow_home_type_key(ty) as i64);
-                    let home = borrow_home_descriptor(
-                        builder,
-                        BorrowHome {
-                            address,
-                            source_type,
-                        },
-                        pointer,
-                    );
-                    resources
-                        .evaluated_borrow_homes
-                        .insert(value.borrow_identity(), home);
-                    Ok(value)
-                },
-            )
-        }
-        mir::NullableClassExpression::NullSafeCall {
-            class,
-            object,
-            function,
-            args,
-            span,
-            ..
-        } => {
-            let owned_receiver = object.owned_temporary_class().filter(|_| {
-                resources.program.functions[function.0].receiver_mode
-                    != Some(mir::ReceiverMode::Consuming)
-            });
-            let receiver = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableClass((**object).clone()),
-                resources,
-            )?;
-            lower_null_safe_class(
-                builder,
-                receiver,
-                *class,
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    lower_method_call_with_receiver(
-                        builder, receiver, *function, args, *span, resources,
-                    )?
-                    .ok_or_else(|| malformed_mir("null-safe class call produced no result"))
-                },
-            )
-        }
-        mir::NullableClassExpression::Coalesce {
-            class,
-            left,
-            right,
-            transfer,
-        } => {
-            let left_owned = left.owned_temporary_class().is_some();
-            let right_owned = right.owned_temporary_class().is_some();
-            let left = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableClass((**left).clone()),
-                resources,
-            )?;
-            let left_home = resources
-                .evaluated_borrow_homes
-                .get(&left.borrow_identity())
-                .copied();
-            let (left_object, left_descriptor) = left.class_parts()?;
-            let zero = builder.ins().iconst(pointer, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, left_object, zero);
-            let left_block = builder.create_block();
-            let right_block = builder.create_block();
-            let done = builder.create_block();
-            builder.append_block_param(done, pointer);
-            builder.append_block_param(done, pointer);
-            let open = class_uses_open_carrier(resources.program, *class);
-            if open {
-                builder.append_block_param(done, pointer);
-                builder.append_block_param(done, pointer);
-            }
-            builder.append_block_param(done, pointer);
-            builder
-                .ins()
-                .brif(present, left_block, &[], right_block, &[]);
-            builder.switch_to_block(left_block);
-            let left_temporary = if left_owned { left_object } else { zero };
-            let mut left_args = vec![
-                BlockArg::Value(left_object),
-                BlockArg::Value(left_temporary),
-            ];
-            if open {
-                let descriptor = left_descriptor.ok_or_else(|| {
-                    malformed_mir("open nullable coalesce value has no class descriptor")
-                })?;
-                left_args.push(BlockArg::Value(descriptor));
-                left_args.push(BlockArg::Value(if left_owned { descriptor } else { zero }));
-            }
-            left_args.push(BlockArg::Value(left_home.unwrap_or(zero)));
-            builder.ins().jump(done, &left_args);
-            builder.switch_to_block(right_block);
-            let right = lower_rvalue(
-                builder,
-                &mir::Rvalue::NullableClass((**right).clone()),
-                resources,
-            )?;
-            let right_home = resources
-                .evaluated_borrow_homes
-                .get(&right.borrow_identity())
-                .copied();
-            let (right_object, right_descriptor) = right.class_parts()?;
-            let right_temporary = if right_owned { right_object } else { zero };
-            let mut right_args = vec![
-                BlockArg::Value(right_object),
-                BlockArg::Value(right_temporary),
-            ];
-            if open {
-                let descriptor = right_descriptor.ok_or_else(|| {
-                    malformed_mir("open nullable coalesce fallback has no class descriptor")
-                })?;
-                right_args.push(BlockArg::Value(descriptor));
-                right_args.push(BlockArg::Value(if right_owned { descriptor } else { zero }));
-            }
-            right_args.push(BlockArg::Value(right_home.unwrap_or(zero)));
-            builder.ins().jump(done, &right_args);
-            builder.switch_to_block(done);
-            let result = if open {
-                LoweredValue::OpenClass {
-                    object: builder.block_params(done)[0],
-                    descriptor: builder.block_params(done)[2],
-                }
-            } else {
-                LoweredValue::Single(builder.block_params(done)[0])
-            };
-            if !transfer && left_home.is_some() && right_home.is_some() {
-                resources.evaluated_borrow_homes.insert(
-                    result.borrow_identity(),
-                    builder.block_params(done)[if open { 4 } else { 2 }],
-                );
-            }
-            if !transfer && (left_owned || right_owned) {
-                let temporary = if open {
-                    LoweredValue::OpenClass {
-                        object: builder.block_params(done)[1],
-                        descriptor: builder.block_params(done)[3],
-                    }
-                } else {
-                    LoweredValue::Single(builder.block_params(done)[1])
-                };
-                defer_or_drop_class_carrier_temporary(builder, temporary, *class, resources)?;
-            }
-            Ok(result)
-        }
         mir::NullableClassExpression::DictionaryGet {
             index_span,
             class,
@@ -18784,74 +18256,6 @@ fn lower_nullable_class_expression(
             )?;
             class_value_for_static_type(builder, payload, None, *class, *class, resources)
         }
-    }
-}
-
-fn lower_null_safe_class(
-    builder: &mut FunctionBuilder,
-    receiver: LoweredValue,
-    result_class: crate::class_layout::ClassId,
-    owned_receiver: Option<crate::class_layout::ClassId>,
-    resources: &mut LoweringResources<'_, '_>,
-    present_value: impl FnOnce(
-        &mut FunctionBuilder,
-        &mut LoweringResources<'_, '_>,
-    ) -> Result<LoweredValue, BackendError>,
-) -> Result<LoweredValue, BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let (object, _) = receiver.class_parts()?;
-    if let Some(class) = owned_receiver {
-        defer_or_drop_class_carrier_temporary(builder, receiver, class, resources)?;
-    }
-    let zero = builder.ins().iconst(pointer, 0);
-    let present = builder.ins().icmp(IntCC::NotEqual, object, zero);
-    let some = builder.create_block();
-    let none = builder.create_block();
-    let done = builder.create_block();
-    builder.append_block_param(done, pointer);
-    let open = class_uses_open_carrier(resources.program, result_class);
-    if open {
-        builder.append_block_param(done, pointer);
-    }
-    builder.append_block_param(done, pointer);
-    let absent_home = absent_borrow_home_descriptor(builder, resources);
-    builder.ins().brif(present, some, &[], none, &[]);
-    builder.switch_to_block(some);
-    let value = present_value(builder, resources)?;
-    let present_home = resources
-        .evaluated_borrow_homes
-        .get(&value.borrow_identity())
-        .copied();
-    let (value_object, descriptor) = value.class_parts()?;
-    let mut args = vec![BlockArg::Value(value_object)];
-    if open {
-        args.push(BlockArg::Value(descriptor.ok_or_else(|| {
-            malformed_mir("open null-safe class result has no descriptor")
-        })?));
-    }
-    args.push(BlockArg::Value(present_home.unwrap_or(zero)));
-    builder.ins().jump(done, &args);
-    builder.switch_to_block(none);
-    let mut args = vec![BlockArg::Value(zero)];
-    if open {
-        args.push(BlockArg::Value(zero));
-    }
-    args.push(BlockArg::Value(absent_home));
-    builder.ins().jump(done, &args);
-    builder.switch_to_block(done);
-    if present_home.is_some() {
-        resources.evaluated_borrow_homes.insert(
-            builder.block_params(done)[0],
-            builder.block_params(done)[if open { 2 } else { 1 }],
-        );
-    }
-    if open {
-        Ok(LoweredValue::OpenClass {
-            object: builder.block_params(done)[0],
-            descriptor: builder.block_params(done)[1],
-        })
-    } else {
-        Ok(LoweredValue::Single(builder.block_params(done)[0]))
     }
 }
 
@@ -20029,41 +19433,6 @@ fn lower_nullable_mixed_expression(
                 value.ok_or_else(|| malformed_mir("nullable mixed call produced no result"))
             })
             .and_then(LoweredValue::single),
-        mir::NullableMixedExpression::Coalesce {
-            left,
-            right,
-            transfer,
-        } => {
-            let left_ownership = left.ownership();
-            let right_ownership = right.ownership();
-            let left = lower_nullable_mixed_expression(builder, left, resources)?;
-            let left_block = builder.create_block();
-            let fallback_block = builder.create_block();
-            let done_block = builder.create_block();
-            let result = builder.append_block_param(done_block, pointer);
-            let zero = builder.ins().iconst(pointer, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, left, zero);
-            builder
-                .ins()
-                .brif(present, left_block, &[], fallback_block, &[]);
-            builder.switch_to_block(left_block);
-            let left = if *transfer {
-                left
-            } else {
-                lower_own_mixed_value(builder, left, left_ownership, resources)?
-            };
-            builder.ins().jump(done_block, &[left.into()]);
-            builder.switch_to_block(fallback_block);
-            let right = lower_nullable_mixed_expression(builder, right, resources)?;
-            let right = if *transfer {
-                right
-            } else {
-                lower_own_nullable_mixed_value(builder, right, right_ownership, resources)?
-            };
-            builder.ins().jump(done_block, &[right.into()]);
-            builder.switch_to_block(done_block);
-            Ok(result)
-        }
     }
 }
 
@@ -20555,18 +19924,6 @@ fn lower_string_expression(
         mir::StringExpression::Format(format) => {
             lower_format_expression(builder, format, resources)
         }
-        mir::StringExpression::Coalesce { left, right } => {
-            let left = lower_nullable_string_expression(builder, left, resources)?;
-            let (present, payload) = left.nullable()?;
-            lower_coalesce_value(
-                builder,
-                present,
-                payload,
-                pointer,
-                resources,
-                |builder, resources| lower_string_expression(builder, right, resources),
-            )
-        }
         mir::StringExpression::CollectionIndex {
             index_span,
             positional,
@@ -20776,71 +20133,6 @@ fn lower_nullable_string_expression(
                 },
             )
         }
-        mir::NullableStringExpression::NullSafeProperty { object, property } => {
-            let owned_receiver = object.owned_temporary_class();
-            let object = lower_nullable_class_expression(builder, object, resources)?;
-            lower_null_safe_nullable(
-                builder,
-                object,
-                pointer,
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    let (object, _) = object.class_parts()?;
-                    let address =
-                        lower_property_address_from_value(builder, object, *property, resources)?;
-                    let ty = property_definition(resources.program, *property)?.ty;
-                    let value =
-                        load_lowered_from_address(builder, resources.program, ty, address, pointer);
-                    match value {
-                        LoweredValue::Single(payload) => Ok(LoweredValue::Single(retain_string(
-                            builder, payload, resources,
-                        )?)),
-                        LoweredValue::Nullable { present, payload } => Ok(LoweredValue::Nullable {
-                            present,
-                            payload: retain_string(builder, payload, resources)?,
-                        }),
-                        LoweredValue::OpenClass { .. }
-                        | LoweredValue::ByteRegion { .. }
-                        | LoweredValue::NullableByteRegion { .. } => Err(malformed_mir(
-                            "aggregate carrier reached nullable string lowering",
-                        )),
-                    }
-                },
-            )
-        }
-        mir::NullableStringExpression::NullSafeCall {
-            object,
-            function,
-            args,
-            span,
-            ..
-        } => {
-            let owned_receiver = object.owned_temporary_class().filter(|_| {
-                resources.program.functions[function.0].receiver_mode
-                    != Some(mir::ReceiverMode::Consuming)
-            });
-            let object = lower_nullable_class_expression(builder, object, resources)?;
-            lower_null_safe_nullable(
-                builder,
-                object,
-                pointer,
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    lower_method_call_with_receiver(
-                        builder, object, *function, args, *span, resources,
-                    )?
-                    .ok_or_else(|| malformed_mir("null-safe string call produced no result"))
-                },
-            )
-        }
-        mir::NullableStringExpression::Coalesce { left, right } => {
-            let left = lower_nullable_string_expression(builder, left, resources)?;
-            lower_nullable_coalesce(builder, left, pointer, resources, |builder, resources| {
-                lower_nullable_string_expression(builder, right, resources)
-            })
-        }
         mir::NullableStringExpression::DictionaryGet {
             index_span,
             collection,
@@ -20993,68 +20285,6 @@ fn lower_nullable_scalar_expression(
                 |builder, tag, resources| {
                     lower_integer_enum_backing_from_tag(builder, *enum_id, tag, resources)
                 },
-            )
-        }
-        mir::NullableScalarExpression::NullSafeProperty {
-            object, property, ..
-        } => {
-            let owned_receiver = object.owned_temporary_class();
-            let object = lower_nullable_class_expression(builder, object, resources)?;
-            lower_null_safe_nullable(
-                builder,
-                object,
-                clif_scalar_type(ty),
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    let (object, _) = object.class_parts()?;
-                    let address =
-                        lower_property_address_from_value(builder, object, *property, resources)?;
-                    let property_ty = property_definition(resources.program, *property)?.ty;
-                    Ok(load_lowered_from_address(
-                        builder,
-                        resources.program,
-                        property_ty,
-                        address,
-                        pointer,
-                    ))
-                },
-            )
-        }
-        mir::NullableScalarExpression::NullSafeCall {
-            object,
-            function,
-            args,
-            span,
-            ..
-        } => {
-            let owned_receiver = object.owned_temporary_class().filter(|_| {
-                resources.program.functions[function.0].receiver_mode
-                    != Some(mir::ReceiverMode::Consuming)
-            });
-            let object = lower_nullable_class_expression(builder, object, resources)?;
-            lower_null_safe_nullable(
-                builder,
-                object,
-                clif_scalar_type(ty),
-                owned_receiver,
-                resources,
-                |builder, resources| {
-                    lower_method_call_with_receiver(
-                        builder, object, *function, args, *span, resources,
-                    )?
-                    .ok_or_else(|| malformed_mir("null-safe scalar call produced no result"))
-                },
-            )
-        }
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-            let left = lower_nullable_scalar_expression(builder, left, resources)?;
-            lower_nullable_coalesce(
-                builder,
-                left,
-                clif_scalar_type(ty),
-                resources,
-                |builder, resources| lower_nullable_scalar_expression(builder, right, resources),
             )
         }
         mir::NullableScalarExpression::DictionaryGet {
@@ -21249,157 +20479,6 @@ fn clif_zero(builder: &mut FunctionBuilder, ty: ClifType) -> Value {
     } else {
         builder.ins().iconst(ty, 0)
     }
-}
-
-fn lower_null_safe_nullable(
-    builder: &mut FunctionBuilder,
-    receiver: LoweredValue,
-    payload_type: ClifType,
-    owned_receiver: Option<crate::class_layout::ClassId>,
-    resources: &mut LoweringResources<'_, '_>,
-    present_value: impl FnOnce(
-        &mut FunctionBuilder,
-        &mut LoweringResources<'_, '_>,
-    ) -> Result<LoweredValue, BackendError>,
-) -> Result<LoweredValue, BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    if let Some(class) = owned_receiver {
-        defer_or_drop_class_carrier_temporary(builder, receiver, class, resources)?;
-    }
-    let (object, _) = receiver.class_parts()?;
-    let present = presence_word(builder, object, pointer);
-    let zero = builder.ins().iconst(pointer, 0);
-    let is_present = builder.ins().icmp(IntCC::NotEqual, present, zero);
-    let some = builder.create_block();
-    let none = builder.create_block();
-    let done = builder.create_block();
-    builder.append_block_param(done, pointer);
-    builder.append_block_param(done, payload_type);
-    builder.ins().brif(is_present, some, &[], none, &[]);
-    builder.switch_to_block(some);
-    let value = present_value(builder, resources)?;
-    let (present, payload) = match value {
-        LoweredValue::Single(payload) => (builder.ins().iconst(pointer, 1), payload),
-        LoweredValue::Nullable { present, payload } => (present, payload),
-        LoweredValue::OpenClass { .. }
-        | LoweredValue::ByteRegion { .. }
-        | LoweredValue::NullableByteRegion { .. } => {
-            return Err(malformed_mir(
-                "aggregate carrier reached nullable scalar lowering",
-            ))
-        }
-    };
-    builder
-        .ins()
-        .jump(done, &[BlockArg::Value(present), BlockArg::Value(payload)]);
-    builder.switch_to_block(none);
-    let absent = builder.ins().iconst(pointer, 0);
-    let payload = clif_zero(builder, payload_type);
-    builder
-        .ins()
-        .jump(done, &[BlockArg::Value(absent), BlockArg::Value(payload)]);
-    builder.switch_to_block(done);
-    let result = LoweredValue::Nullable {
-        present: builder.block_params(done)[0],
-        payload: builder.block_params(done)[1],
-    };
-    Ok(result)
-}
-
-fn lower_null_safe_statement_call(
-    builder: &mut FunctionBuilder,
-    object: &mir::NullableClassExpression,
-    function: mir::FunctionId,
-    args: &[mir::Rvalue],
-    span: crate::source::Span,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<(), BackendError> {
-    let receiver = lower_nullable_class_expression(builder, object, resources)?;
-    if let Some(class) = object.owned_temporary_class().filter(|_| {
-        resources.program.functions[function.0].receiver_mode != Some(mir::ReceiverMode::Consuming)
-    }) {
-        defer_or_drop_class_carrier_temporary(builder, receiver, class, resources)?;
-    }
-    let (object, _) = receiver.class_parts()?;
-    let pointer = resources.module.target_config().pointer_type();
-    let zero = builder.ins().iconst(pointer, 0);
-    let present = builder.ins().icmp(IntCC::NotEqual, object, zero);
-    let call_block = builder.create_block();
-    let done = builder.create_block();
-    builder.ins().brif(present, call_block, &[], done, &[]);
-    builder.switch_to_block(call_block);
-    let _ = lower_method_call_with_receiver(builder, receiver, function, args, span, resources)?;
-    builder.ins().jump(done, &[]);
-    builder.switch_to_block(done);
-    Ok(())
-}
-
-fn lower_coalesce_value(
-    builder: &mut FunctionBuilder,
-    present: Value,
-    payload: Value,
-    result_type: ClifType,
-    resources: &mut LoweringResources<'_, '_>,
-    fallback: impl FnOnce(
-        &mut FunctionBuilder,
-        &mut LoweringResources<'_, '_>,
-    ) -> Result<Value, BackendError>,
-) -> Result<Value, BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let zero = builder.ins().iconst(pointer, 0);
-    let has_value = builder.ins().icmp(IntCC::NotEqual, present, zero);
-    let some = builder.create_block();
-    let none = builder.create_block();
-    let done = builder.create_block();
-    builder.append_block_param(done, result_type);
-    builder.ins().brif(has_value, some, &[], none, &[]);
-    builder.switch_to_block(some);
-    builder.ins().jump(done, &[BlockArg::Value(payload)]);
-    builder.switch_to_block(none);
-    let fallback = fallback(builder, resources)?;
-    builder.ins().jump(done, &[BlockArg::Value(fallback)]);
-    builder.switch_to_block(done);
-    Ok(builder.block_params(done)[0])
-}
-
-fn lower_nullable_coalesce(
-    builder: &mut FunctionBuilder,
-    left: LoweredValue,
-    payload_type: ClifType,
-    resources: &mut LoweringResources<'_, '_>,
-    fallback: impl FnOnce(
-        &mut FunctionBuilder,
-        &mut LoweringResources<'_, '_>,
-    ) -> Result<LoweredValue, BackendError>,
-) -> Result<LoweredValue, BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let (present, payload) = left.nullable()?;
-    let zero = builder.ins().iconst(pointer, 0);
-    let has_value = builder.ins().icmp(IntCC::NotEqual, present, zero);
-    let some = builder.create_block();
-    let none = builder.create_block();
-    let done = builder.create_block();
-    builder.append_block_param(done, pointer);
-    builder.append_block_param(done, payload_type);
-    builder.ins().brif(has_value, some, &[], none, &[]);
-    builder.switch_to_block(some);
-    builder
-        .ins()
-        .jump(done, &[BlockArg::Value(present), BlockArg::Value(payload)]);
-    builder.switch_to_block(none);
-    let (fallback_present, fallback_payload) = fallback(builder, resources)?.nullable()?;
-    builder.ins().jump(
-        done,
-        &[
-            BlockArg::Value(fallback_present),
-            BlockArg::Value(fallback_payload),
-        ],
-    );
-    builder.switch_to_block(done);
-    Ok(LoweredValue::Nullable {
-        present: builder.block_params(done)[0],
-        payload: builder.block_params(done)[1],
-    })
 }
 
 fn lower_format_expression(
@@ -21640,18 +20719,6 @@ fn lower_integer_expression(
             span,
             ..
         } => lower_integer_call(builder, *ty, *function, args, *span, resources),
-        mir::IntegerExpression::Coalesce { ty, left, right } => {
-            let left = lower_nullable_scalar_expression(builder, left, resources)?;
-            let (present, payload) = left.nullable()?;
-            lower_coalesce_value(
-                builder,
-                present,
-                payload,
-                clif_integer_type(*ty),
-                resources,
-                |builder, resources| lower_integer_expression(builder, right, resources),
-            )
-        }
         mir::IntegerExpression::CopyRegion {
             destination,
             source,
@@ -23490,18 +22557,6 @@ fn lower_float_expression(
             span,
             ..
         } => lower_scalar_call(builder, *function, args, *span, resources),
-        mir::FloatExpression::Coalesce { ty, left, right } => {
-            let left = lower_nullable_scalar_expression(builder, left, resources)?;
-            let (present, payload) = left.nullable()?;
-            lower_coalesce_value(
-                builder,
-                present,
-                payload,
-                clif_scalar_type(mir::ScalarType::Float(*ty)),
-                resources,
-                |builder, resources| lower_float_expression(builder, right, resources),
-            )
-        }
     }
 }
 
@@ -24612,177 +23667,6 @@ fn defer_or_drop_owned_shared_temporary(
     }
 }
 
-fn lower_method_call_with_receiver(
-    builder: &mut FunctionBuilder,
-    receiver: LoweredValue,
-    function: mir::FunctionId,
-    args: &[mir::Rvalue],
-    span: crate::source::Span,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<Option<LoweredValue>, BackendError> {
-    let lowered = lower_call_args(builder, args, resources)?;
-    let definition = function_in(resources.program, function)?;
-    let physical_return = crate::native_abi::call_return_type(
-        definition,
-        definition.virtual_slot.is_some() && receiver.class_parts()?.1.is_some(),
-    );
-    let mut values = vec![resources.current_frame];
-    let slot_result =
-        ordinary_call_outputs(builder, definition, physical_return, &mut values, resources)?;
-    if let Some(borrow) = definition.return_borrow.filter(|_| {
-        native_closure_abi::NativeCallableSignaturePlan::direct(definition)
-            .index_of(native_closure_abi::NativeCallableHiddenInput::BorrowHome)
-            .is_some()
-    }) {
-        let home = match borrow.source {
-            mir::BorrowSource::Receiver => *resources
-                .evaluated_borrow_homes
-                .get(&receiver.borrow_identity())
-                .ok_or_else(|| {
-                    malformed_mir("borrowed method receiver has no exact source place")
-                })?,
-            mir::BorrowSource::Parameter(index) => evaluated_rvalue_borrow_home(
-                builder,
-                args.get(index)
-                    .ok_or_else(|| malformed_mir("borrowed method source is absent"))?,
-                *lowered
-                    .arguments
-                    .get(index)
-                    .ok_or_else(|| malformed_mir("borrowed method value is absent"))?,
-                resources,
-            )?,
-        };
-        values.push(home);
-    }
-    let returned_home = result_borrow_home_output(
-        builder,
-        definition.return_type,
-        definition.return_borrow,
-        None,
-        resources,
-    )?;
-    values.extend(returned_home);
-    let receiver_ty = local_in(definition, definition.params[0])?.ty;
-    append_parameter_borrow_homes(
-        builder,
-        &native_closure_abi::NativeCallableSignaturePlan::direct(definition),
-        args,
-        &lowered,
-        Some((receiver, receiver_ty)),
-        &mut values,
-        resources,
-    )?;
-    if definition.uses_virtual_receiver_abi() {
-        let class = definition
-            .method
-            .as_ref()
-            .ok_or_else(|| malformed_mir("virtual callable has no method identity"))?
-            .class;
-        append_virtual_receiver_abi(builder, receiver, class, &mut values, resources)?;
-    } else {
-        receiver.append_to(&mut values);
-    }
-    values.extend(lowered.abi_values.iter().copied());
-    set_active_panic_site(builder, span, resources);
-    let call = if let Some(slot) = definition.virtual_slot {
-        if let Some(descriptor) = receiver.class_parts()?.1 {
-            let pointer = resources.module.target_config().pointer_type();
-            let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-            let vtable =
-                builder
-                    .ins()
-                    .load(pointer, flags, descriptor, (pointer.bytes() * 3) as i32);
-            let entry = builder
-                .ins()
-                .load(pointer, flags, vtable, (pointer.bytes() * slot) as i32);
-            let signature = function_signature_with_return(
-                resources.module,
-                resources.program,
-                definition,
-                physical_return,
-            )?;
-            let signature = builder.import_signature(signature);
-            builder.ins().call_indirect(signature, entry, &values)
-        } else {
-            let callee = declared_function(builder, resources, function)?;
-            builder.ins().call(callee, &values)
-        }
-    } else {
-        let callee = declared_function(builder, resources, function)?;
-        builder.ins().call(callee, &values)
-    };
-    let results = builder.inst_results(call).to_vec();
-    let result = if slot_result.is_some() || definition.has_checked_transport() {
-        ordinary_slot_result(builder, physical_return, slot_result, resources)?
-    } else {
-        match physical_return {
-            mir::ReturnType::Void => None,
-            mir::ReturnType::Value(ty) => Some(lowered_from_direct_results(
-                builder,
-                resources.program,
-                ty,
-                &results,
-            )?),
-        }
-    };
-    let result = adapt_covariant_call_result(
-        builder,
-        result,
-        physical_return,
-        definition.return_type,
-        resources,
-    )?;
-    if let (Some(result), Some(home)) = (result, returned_home) {
-        resources
-            .evaluated_borrow_homes
-            .insert(result.borrow_identity(), home);
-    }
-    for (_, string) in lowered.owned_strings {
-        release_string(builder, string, resources)?;
-    }
-    for index in ordered_owned_argument_indices(args) {
-        let argument = &args[index];
-        let parameter = *definition.params.get(index + 1).ok_or_else(|| {
-            malformed_mir(format!(
-                "method function{} is missing parameter {}",
-                function.0,
-                index + 1
-            ))
-        })?;
-        if !local_in(definition, parameter)?.owned {
-            let value = lowered.arguments[index];
-            if let Some(class) = argument.owned_temporary_class() {
-                defer_or_drop_class_carrier_temporary(builder, value, class, resources)?;
-            } else if let Some(collection) = argument.owned_temporary_collection() {
-                defer_or_drop_collection_temporary(
-                    builder,
-                    value.single()?,
-                    collection,
-                    resources,
-                )?;
-            } else if let Some(shared) = argument.owned_temporary_shared() {
-                defer_or_drop_owned_shared_temporary(builder, value, shared, resources)?;
-            } else if let Some((payload, nullable)) = argument.owned_temporary_payload_enum() {
-                defer_or_drop_payload_enum_temporary(
-                    builder,
-                    value.single()?,
-                    payload,
-                    nullable,
-                    resources,
-                )?;
-            } else if argument.mixed_ownership().has_shell() {
-                defer_or_cleanup_mixed_temporary(
-                    builder,
-                    value.single()?,
-                    argument.mixed_ownership(),
-                    resources,
-                )?;
-            }
-        }
-    }
-    Ok(result)
-}
-
 fn lower_scalar_call(
     builder: &mut FunctionBuilder,
     function: mir::FunctionId,
@@ -25375,22 +24259,6 @@ fn lower_condition_to_branch(
         mir::BoolExpression::MixedIs { mixed, tag } => {
             let value = lower_mixed_is(builder, mixed, *tag, resources)?;
             builder.ins().brif(value, then_block, &[], else_block, &[]);
-        }
-        mir::BoolExpression::Coalesce { left, right } => {
-            let left = lower_nullable_scalar_expression(builder, left, resources)?;
-            let (present, payload) = left.nullable()?;
-            let pointer = resources.module.target_config().pointer_type();
-            let zero = builder.ins().iconst(pointer, 0);
-            let present = builder.ins().icmp(IntCC::NotEqual, present, zero);
-            let use_left = builder.create_block();
-            let use_right = builder.create_block();
-            builder.ins().brif(present, use_left, &[], use_right, &[]);
-            builder.switch_to_block(use_left);
-            builder
-                .ins()
-                .brif(payload, then_block, &[], else_block, &[]);
-            builder.switch_to_block(use_right);
-            lower_condition_to_branch(builder, right, then_block, else_block, resources)?;
         }
         mir::BoolExpression::CollectionHas {
             collection,
@@ -26158,7 +25026,6 @@ fn resolve_string_expression_from_definitions(
         | mir::StringExpression::Display(_)
         | mir::StringExpression::Call { .. }
         | mir::StringExpression::Format(_)
-        | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
         | mir::StringExpression::CollectionKeyAt { .. }
         | mir::StringExpression::ErrorMessage(_) => {
@@ -26206,7 +25073,6 @@ fn resolve_string_expression(
         | mir::StringExpression::Display(_)
         | mir::StringExpression::Call { .. }
         | mir::StringExpression::Format(_)
-        | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
         | mir::StringExpression::CollectionKeyAt { .. }
         | mir::StringExpression::ErrorMessage(_) => {

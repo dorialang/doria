@@ -303,11 +303,6 @@ impl<'a> Walk<'_, 'a> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            E::Coalesce { left, right, .. } => {
-                let left = self.nullable_collection(left)?;
-                let right = self.nullable_collection(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
             E::Index {
                 source,
                 index,

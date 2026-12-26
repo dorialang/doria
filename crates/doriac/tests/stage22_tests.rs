@@ -680,15 +680,6 @@ function main(): void throws Doria\Std\Io\IoError
             block.terminator,
             doriac::mir::Terminator::CheckedCall { function, .. } if function == label
         )));
-    assert!(!program
-        .functions
-        .iter()
-        .flat_map(|function| &function.blocks)
-        .flat_map(|block| &block.statements)
-        .any(|statement| matches!(
-            statement,
-            doriac::mir::Statement::CallNullSafe { function, .. } if *function == label
-        )));
     doriac::mir_validation::validate_program(&program)
         .expect("checked null-safe MIR should validate");
     assert!(!doriac::codegen_cranelift::lower_mir_to_object(&program)
@@ -2521,4 +2512,18 @@ function main(): void
             "expected {code}, got {found:?}"
         );
     }
+}
+
+#[test]
+fn coalesce_runs_its_fallback_only_for_null() {
+    let program = doriac::lower_source_to_mir(
+        "coalesce-fallback.doria",
+        include_str!("../../../examples/native/main_coalesce_fallback.doria"),
+    )
+    .expect("coalesced enum and inline values should lower");
+    let output = doriac::mir_interpreter::interpret(&program).expect("the fallbacks should run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        include_str!("fixtures/native_io/main_coalesce_fallback/expected_stdout"),
+    );
 }
