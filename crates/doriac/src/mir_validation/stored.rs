@@ -16,6 +16,10 @@ impl Stored {
         self.0.is_empty()
     }
 
+    pub(super) fn root_count(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) fn roots(&self) -> impl Iterator<Item = Root> + '_ {
         self.0.keys().copied()
     }

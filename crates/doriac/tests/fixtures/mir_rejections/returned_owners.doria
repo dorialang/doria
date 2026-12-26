@@ -1,0 +1,21 @@
+class Shape
+{
+    function __construct(string $name)
+    {
+    }
+}
+
+function replace(Shape $shown, bool $first): Shape
+{
+    if ($first) {
+        return new Shape("first");
+    }
+    return new Shape("second");
+}
+
+function main(): void
+{
+    let $shape = new Shape("shown");
+    let $replaced = replace($shape, true);
+    echo "{$replaced->name}\n";
+}

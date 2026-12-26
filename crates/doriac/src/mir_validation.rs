@@ -2496,8 +2496,9 @@ fn validate_function(program: &mir::Program, function: &mir::Function) -> Result
         for statement in &block.statements {
             validate_statement(program, function, statement)?;
         }
-        validate_terminator(program, function, &block.terminator, reachable[block.id.0])?;
+        validate_terminator(program, function, &block.terminator)?;
     }
+    validate_returned_ownership(program, function, &reachable)?;
     validate_borrowed_user_locals(function, &reachable)?;
     // A region entry runs the blocks of the function it was planned from, and
     // the plan is derived from that function again, so each presence the entry
@@ -3789,7 +3790,8 @@ fn validate_statement(
                         | mir::Type::Mixed
                         | mir::Type::NullableMixed
                 )
-            ) || !function_return_borrow_contract(program, callee)?
+            ) || !callee
+                .return_borrow
                 .is_some_and(|borrow| borrow.kind == mir::ReturnBorrowKind::Value)
             {
                 return Err(malformed_mir(format!(
@@ -4783,11 +4785,190 @@ fn grouped_move_rvalue_is_null(ty: mir::Type, value: &mir::Rvalue) -> bool {
     }
 }
 
+/// Proves the ownership a function declares for its result, once for the whole
+/// function and after all of its body is checked. A caller relies on the
+/// declaration and never reads the body.
+fn validate_returned_ownership(
+    program: &mir::Program,
+    function: &mir::Function,
+    reachable: &[bool],
+) -> Result<(), BackendError> {
+    let mir::ReturnType::Value(return_type) = function.return_type else {
+        return Ok(());
+    };
+    let region = byte_regions::kind(return_type).is_some();
+    // A byte region names every source it retains in its plan, which its own
+    // proof checks. A Copy value without cleanup is its own bits: it has no
+    // owner to lend it.
+    let expected = if region || !return_type.requires_owned_cleanup() {
+        None
+    } else {
+        infer_function_return_borrow(program, function)?
+    };
+    if !region && !return_borrow_is_compatible(expected, function.return_borrow) {
+        return Err(malformed_mir(format!(
+            "move-value return loses its declared borrow provenance in {}: inferred {:?}, declared {:?}",
+            function.name, expected, function.return_borrow,
+        )));
+    }
+    for block in function.blocks.iter().filter(|block| reachable[block.id.0]) {
+        let mir::Terminator::Return(expression) = &block.terminator else {
+            continue;
+        };
+        if function.return_borrow.is_none() {
+            require_owned_inline_claim(expression)?;
+        }
+        let absent = expression.is_null_value();
+        if byte_regions::kind(return_type).is_some_and(mir::RegionType::is_writable)
+            && expression.borrows_move_value()
+            && !absent
+        {
+            return Err(malformed_mir(
+                "writable byte region return borrows rather than transfers its descriptor",
+            ));
+        }
+        if (matches!(
+            return_type,
+            mir::Type::NullableCollection(_)
+                | mir::Type::PayloadEnum(_)
+                | mir::Type::NullablePayloadEnum(_)
+                | mir::Type::NullableMixed
+        ) || crate::native_shared::Expression::from_rvalue(expression).is_some())
+            && return_type.has_move_ownership()
+            && !absent
+        {
+            let actual = infer_rvalue_return_borrow(
+                program,
+                function,
+                &mut BorrowTrace::default(),
+                expression,
+            )?;
+            if !return_borrow_is_compatible(actual, expected)
+                || (expected.is_none() && expression.borrows_move_value())
+            {
+                return Err(malformed_mir("move return has inconsistent ownership"));
+            }
+        }
+        if matches!(
+            return_type,
+            mir::Type::Interface(_) | mir::Type::NullableInterface(_)
+        ) && !absent
+            && expected.is_none()
+            && expression.borrows_move_value()
+        {
+            return Err(malformed_mir(
+                "owning interface return receives a borrowed view",
+            ));
+        }
+        if let (mir::Type::Class(_), mir::Rvalue::Class(class)) = (return_type, expression) {
+            let actual = infer_expression_return_borrow(
+                program,
+                function,
+                &mut BorrowTrace::default(),
+                class,
+            )?;
+            if !return_borrow_is_compatible(actual, expected) {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent class ownership",
+                    function.name
+                )));
+            }
+            if expected.is_none() {
+                require_owned_class_expression(class, &format!("return from {}", function.name))?;
+            }
+        } else if let (mir::Type::NullableClass(_), mir::Rvalue::NullableClass(class)) =
+            (return_type, expression)
+        {
+            let actual = infer_nullable_expression_return_borrow(
+                program,
+                function,
+                &mut BorrowTrace::default(),
+                class,
+            )?;
+            if !absent && !return_borrow_is_compatible(actual, expected) {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent nullable class ownership",
+                    function.name
+                )));
+            }
+            if !absent && expected.is_none() {
+                require_owned_nullable_class_expression(
+                    class,
+                    &format!("return from {}", function.name),
+                )?;
+            }
+        } else if let (mir::Type::Collection(_), mir::Rvalue::Collection(collection)) =
+            (return_type, expression)
+        {
+            let actual = infer_collection_expression_return_borrow(
+                program,
+                function,
+                &mut BorrowTrace::default(),
+                collection,
+            )?;
+            if !return_borrow_is_compatible(actual, expected) {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent collection ownership",
+                    function.name
+                )));
+            }
+            if expected.is_none() && collection.owned_temporary_collection().is_none() {
+                return Err(malformed_mir(format!(
+                    "return from {} receives a borrowed collection value",
+                    function.name
+                )));
+            }
+        } else if let (mir::Type::Mixed, mir::Rvalue::Mixed(mixed)) = (return_type, expression) {
+            let actual = infer_mixed_expression_return_borrow(
+                program,
+                function,
+                &mut BorrowTrace::default(),
+                mixed,
+            )?;
+            if !return_borrow_is_compatible(actual, expected) {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent mixed ownership",
+                    function.name
+                )));
+            }
+            if expected.is_none() && expression.borrows_move_value() {
+                return Err(malformed_mir(format!(
+                    "return from {} receives a borrowed mixed value",
+                    function.name
+                )));
+            }
+        } else if let (mir::Type::Function(_), mir::Rvalue::Function(value)) =
+            (return_type, expression)
+        {
+            if function_expression_is_borrowed(value)
+                != return_type.borrows_returned_value(function.return_borrow)
+            {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent function carrier ownership",
+                    function.name
+                )));
+            }
+        } else if let (mir::Type::NullableFunction(_), mir::Rvalue::NullableFunction(value)) =
+            (return_type, expression)
+        {
+            if !absent
+                && nullable_function_expression_is_borrowed(value)
+                    != return_type.borrows_returned_value(function.return_borrow)
+            {
+                return Err(malformed_mir(format!(
+                    "return from {} has inconsistent nullable function carrier ownership",
+                    function.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_terminator(
     program: &mir::Program,
     function: &mir::Function,
     terminator: &mir::Terminator,
-    validate_return_ownership: bool,
 ) -> Result<(), BackendError> {
     match terminator {
         mir::Terminator::Return(expression) => {
@@ -4806,192 +4987,6 @@ fn validate_terminator(
                 )));
             }
             validate_rvalue(program, function, expression)?;
-            if validate_return_ownership {
-                if function.return_borrow.is_none() {
-                    require_owned_inline_claim(expression)?;
-                }
-                let absent = expression.is_null_value();
-                if byte_regions::kind(return_type).is_some_and(mir::RegionType::is_writable)
-                    && expression.borrows_move_value()
-                    && !absent
-                {
-                    return Err(malformed_mir(
-                        "writable byte region return borrows rather than transfers its descriptor",
-                    ));
-                }
-                if return_type.has_move_ownership()
-                    && byte_regions::kind(return_type).is_none()
-                    && !return_borrow_is_compatible(
-                        infer_function_return_borrow(program, function)?,
-                        function.return_borrow,
-                    )
-                {
-                    return Err(malformed_mir(format!(
-                        "move-value return loses its declared borrow provenance in {}: inferred {:?}, declared {:?}",
-                        function.name,
-                        infer_function_return_borrow(program, function)?,
-                        function.return_borrow,
-                    )));
-                }
-                if (matches!(
-                    return_type,
-                    mir::Type::NullableCollection(_)
-                        | mir::Type::PayloadEnum(_)
-                        | mir::Type::NullablePayloadEnum(_)
-                        | mir::Type::NullableMixed
-                ) || crate::native_shared::Expression::from_rvalue(expression).is_some())
-                    && return_type.has_move_ownership()
-                {
-                    let expected = infer_function_return_borrow(program, function)?;
-                    if !return_borrow_is_compatible(expected, function.return_borrow) {
-                        return Err(malformed_mir(
-                            "move return loses its declared borrow provenance",
-                        ));
-                    }
-                    if !absent {
-                        let actual = infer_rvalue_return_borrow(
-                            program,
-                            function,
-                            &mut BorrowTrace::default(),
-                            expression,
-                        )?;
-                        if !return_borrow_is_compatible(actual, expected)
-                            || (expected.is_none() && expression.borrows_move_value())
-                        {
-                            return Err(malformed_mir("move return has inconsistent ownership"));
-                        }
-                    }
-                }
-                if matches!(
-                    return_type,
-                    mir::Type::Interface(_) | mir::Type::NullableInterface(_)
-                ) {
-                    let inferred = infer_function_return_borrow(program, function)?;
-                    if !return_borrow_is_compatible(inferred, function.return_borrow) {
-                        return Err(malformed_mir(
-                            "interface return loses its declared borrow provenance",
-                        ));
-                    }
-                    if !absent && inferred.is_none() && expression.borrows_move_value() {
-                        return Err(malformed_mir(
-                            "owning interface return receives a borrowed view",
-                        ));
-                    }
-                }
-                if let (mir::Type::Class(_), mir::Rvalue::Class(class)) = (return_type, expression)
-                {
-                    let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_expression_return_borrow(
-                        program,
-                        function,
-                        &mut BorrowTrace::default(),
-                        class,
-                    )?;
-                    if !return_borrow_is_compatible(actual, expected) {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent class ownership",
-                            function.name
-                        )));
-                    }
-                    if expected.is_none() {
-                        require_owned_class_expression(
-                            class,
-                            &format!("return from {}", function.name),
-                        )?;
-                    }
-                } else if let (mir::Type::NullableClass(_), mir::Rvalue::NullableClass(class)) =
-                    (return_type, expression)
-                {
-                    let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_nullable_expression_return_borrow(
-                        program,
-                        function,
-                        &mut BorrowTrace::default(),
-                        class,
-                    )?;
-                    if !absent && !return_borrow_is_compatible(actual, expected) {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent nullable class ownership",
-                            function.name
-                        )));
-                    }
-                    if !absent && expected.is_none() {
-                        require_owned_nullable_class_expression(
-                            class,
-                            &format!("return from {}", function.name),
-                        )?;
-                    }
-                } else if let (mir::Type::Collection(_), mir::Rvalue::Collection(collection)) =
-                    (return_type, expression)
-                {
-                    let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_collection_expression_return_borrow(
-                        program,
-                        function,
-                        &mut BorrowTrace::default(),
-                        collection,
-                    )?;
-                    if !return_borrow_is_compatible(actual, expected) {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent collection ownership",
-                            function.name
-                        )));
-                    }
-                    if expected.is_none() && collection.owned_temporary_collection().is_none() {
-                        return Err(malformed_mir(format!(
-                            "return from {} receives a borrowed collection value",
-                            function.name
-                        )));
-                    }
-                } else if let (mir::Type::Mixed, mir::Rvalue::Mixed(mixed)) =
-                    (return_type, expression)
-                {
-                    let expected = infer_function_return_borrow(program, function)?;
-                    let actual = infer_mixed_expression_return_borrow(
-                        program,
-                        function,
-                        &mut BorrowTrace::default(),
-                        mixed,
-                    )?;
-                    if !return_borrow_is_compatible(actual, expected) {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent mixed ownership",
-                            function.name
-                        )));
-                    }
-                    if expected.is_none() && expression.borrows_move_value() {
-                        return Err(malformed_mir(format!(
-                            "return from {} receives a borrowed mixed value",
-                            function.name
-                        )));
-                    }
-                } else if let (mir::Type::Function(_), mir::Rvalue::Function(value)) =
-                    (return_type, expression)
-                {
-                    if function_expression_is_borrowed(value)
-                        != return_type.borrows_returned_value(function.return_borrow)
-                    {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent function carrier ownership",
-                            function.name
-                        )));
-                    }
-                } else if let (
-                    mir::Type::NullableFunction(_),
-                    mir::Rvalue::NullableFunction(value),
-                ) = (return_type, expression)
-                {
-                    if !absent
-                        && nullable_function_expression_is_borrowed(value)
-                            != return_type.borrows_returned_value(function.return_borrow)
-                    {
-                        return Err(malformed_mir(format!(
-                            "return from {} has inconsistent nullable function carrier ownership",
-                            function.name
-                        )));
-                    }
-                }
-            }
             Ok(())
         }
         mir::Terminator::ReturnVoid => {
@@ -7520,7 +7515,7 @@ fn validate_function_expression(
         } => {
             let callee = function_in(program, *callee)?;
             if callee.return_type != mir::ReturnType::Value(mir::Type::Function(expected))
-                || *return_borrow != function_return_borrow_contract(program, callee)?
+                || *return_borrow != callee.return_borrow
             {
                 return Err(malformed_mir(
                     "direct call function-value result disagrees with its callee",
@@ -7624,7 +7619,7 @@ fn validate_nullable_function_expression(
         } => {
             let callee = function_in(program, *callee)?;
             if callee.return_type != mir::ReturnType::Value(mir::Type::NullableFunction(expected))
-                || *return_borrow != function_return_borrow_contract(program, callee)?
+                || *return_borrow != callee.return_borrow
             {
                 return Err(malformed_mir(
                     "direct call nullable-function result disagrees with its callee",
@@ -7877,7 +7872,7 @@ fn validate_interface_value(
         } => {
             let callee = function_in(program, *callee)?;
             if callee.return_type != mir::ReturnType::Value(expected)
-                || *return_borrow != function_return_borrow_contract(program, callee)?
+                || *return_borrow != callee.return_borrow
             {
                 return Err(malformed_mir("Error call has an incompatible result"));
             }
@@ -7994,7 +7989,7 @@ fn validate_nullable_interface_value(
         } => {
             let callee = function_in(program, *callee)?;
             if callee.return_type != mir::ReturnType::Value(expected)
-                || *return_borrow != function_return_borrow_contract(program, callee)?
+                || *return_borrow != callee.return_borrow
             {
                 return Err(malformed_mir(
                     "nullable Error call has an incompatible result",
@@ -8134,7 +8129,7 @@ fn validate_payload_enum_expression(
                     "payload enum call targets a function with another return type",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(
                     "payload enum call has inconsistent return ownership",
                 ));
@@ -8196,7 +8191,7 @@ fn validate_nullable_payload_enum_expression(
                     "nullable payload enum call targets a function with another return type",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(
                     "nullable payload enum call has inconsistent return ownership",
                 ));
@@ -9542,7 +9537,7 @@ fn validate_mixed_expression(
             if callee.return_type != mir::ReturnType::Value(mir::Type::Mixed) {
                 return Err(malformed_mir("mixed call targets a non-mixed function"));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(format!(
                     "mixed call disagrees with function {} return ownership",
                     callee.name
@@ -9731,7 +9726,7 @@ fn validate_nullable_mixed_expression(
                     "nullable mixed call targets a non-nullable-mixed function",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(format!(
                     "nullable mixed call disagrees with function {} return ownership",
                     callee.name
@@ -10104,7 +10099,7 @@ fn validate_collection_expression(
                     "collection call targets a function with another return type",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(format!(
                     "collection call disagrees with function {} return ownership",
                     callee.name
@@ -10254,7 +10249,7 @@ fn validate_nullable_collection_expression(
                     "nullable collection call targets a function with another return type",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(format!(
                     "nullable collection call disagrees with function {} return ownership",
                     callee.name
@@ -11155,24 +11150,6 @@ fn require_owned_nullable_class_expression(
     }
 }
 
-fn function_return_borrow_contract(
-    program: &mir::Program,
-    function: &mir::Function,
-) -> Result<Option<mir::ReturnBorrow>, BackendError> {
-    if matches!(function.return_type, mir::ReturnType::Value(ty) if byte_regions::kind(ty).is_some())
-    {
-        return byte_regions::return_contract(function);
-    }
-    let actual = infer_function_return_borrow(program, function)?;
-    if !return_borrow_is_compatible(actual, function.return_borrow) {
-        return Err(malformed_mir(format!(
-            "move-value return loses its declared borrow provenance in {}: inferred {:?}, declared {:?}",
-            function.name, actual, function.return_borrow,
-        )));
-    }
-    Ok(function.return_borrow)
-}
-
 fn infer_function_return_borrow(
     program: &mir::Program,
     function: &mir::Function,
@@ -11791,9 +11768,7 @@ fn validate_shared_return_ownership(
         ..
     } = value.operation()
     {
-        if return_borrow
-            != function_return_borrow_contract(program, function_in(program, function)?)?
-        {
+        if return_borrow != function_in(program, function)?.return_borrow {
             return Err(malformed_mir(
                 "shared call has inconsistent return ownership",
             ));
@@ -12697,7 +12672,7 @@ fn infer_terminator_result_borrow(
             ..
         } if *target == local => {
             let callee = function_in(program, *callee)?;
-            match function_return_borrow_contract(program, callee)? {
+            match callee.return_borrow {
                 Some(borrow) => {
                     infer_borrowed_rvalue_source(program, function, trace, callee.id, args, borrow)?
                 }
@@ -20474,8 +20449,7 @@ fn validate_class_expression(
                     class.0, actual.0
                 )));
             }
-            let expected_return_borrow = function_return_borrow_contract(program, callee)?;
-            if *return_borrow != expected_return_borrow {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(format!(
                     "class#{} call disagrees with function {} return ownership",
                     class.0, callee.name
@@ -25459,7 +25433,7 @@ fn validate_nullable_class_expression(
                     "nullable class call returns an unrelated class type",
                 ));
             }
-            if *return_borrow != function_return_borrow_contract(program, callee)? {
+            if *return_borrow != callee.return_borrow {
                 return Err(malformed_mir(
                     "nullable class call has inconsistent ownership",
                 ));
@@ -25489,7 +25463,7 @@ fn validate_nullable_class_expression(
             ..
         } => {
             let callee_definition = function_in(program, *callee)?;
-            if *return_borrow != function_return_borrow_contract(program, callee_definition)? {
+            if *return_borrow != callee_definition.return_borrow {
                 return Err(malformed_mir(
                     "null-safe class call has inconsistent ownership",
                 ));
@@ -25643,7 +25617,8 @@ fn validate_null_safe_statement_call(
     let discards_borrow = matches!(
         callee.return_type,
         mir::ReturnType::Value(mir::Type::Class(_) | mir::Type::NullableClass(_))
-    ) && function_return_borrow_contract(program, callee)?
+    ) && callee
+        .return_borrow
         .is_some_and(|borrow| borrow.kind == mir::ReturnBorrowKind::Value);
     if method.class != object.class()
         || (!matches!(callee.return_type, mir::ReturnType::Void) && !discards_borrow)
