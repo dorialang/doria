@@ -310,7 +310,8 @@ mod tests {
             };
             let mut accesses = ClassLocalAccesses::default();
             collect_rvalue_class_local_accesses(&borrowed, &mut accesses);
-            let mut ended = HashSet::default();
+            let none = LocalSet::new(function.locals.len(), |_| false);
+            let mut ended = none.clone();
             apply_class_local_accesses(&function, &accesses, &mut ended, true).unwrap();
             apply_class_local_state(
                 &function,
@@ -325,7 +326,7 @@ mod tests {
             )
             .unwrap();
             assert!(apply_class_local_accesses(&function, &accesses, &mut ended, true).is_err());
-            ended.clear();
+            ended = none;
             let mut handoff = ClassLocalAccesses::default();
             handoff.transfer(mir::LocalId(0));
             apply_class_local_accesses(&function, &handoff, &mut ended, true).unwrap();

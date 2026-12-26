@@ -1,6 +1,7 @@
 //! Shared optimizer proofs derived from validated MIR, never source modifiers alone.
 
 use super::*;
+use std::cell::OnceCell;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ParameterFacts {
@@ -117,6 +118,11 @@ pub(crate) fn optimization_facts_with_metrics(
         .iter()
         .map(|function| vec![Effects::default(); function.params.len()])
         .collect();
+    let uses: Vec<OnceCell<RootUses<'_>>> =
+        program.functions.iter().map(|_| OnceCell::new()).collect();
+    let uses_of = |function: &'_ mir::Function| {
+        uses[function.id.0].get_or_init(|| RootUses::of(&program.functions[function.id.0]))
+    };
     // Start with no observed effects and propagate them through direct calls.
     // This finite lattice also handles mutually recursive noncapturing calls.
     loop {
@@ -124,7 +130,7 @@ pub(crate) fn optimization_facts_with_metrics(
         for function in &program.functions {
             for (index, parameter) in function.params.iter().enumerate() {
                 effects[function.id.0][index] =
-                    root_effects(program, function, *parameter, &previous);
+                    root_effects(program, function, uses_of(function), *parameter, &previous);
             }
         }
         if effects == previous {
@@ -210,9 +216,10 @@ pub(crate) fn optimization_facts_with_metrics(
                         || program.classes[class.0].is_open
                         || program.classes[class.0].runtime_payload.is_some()
                         || !function.locals[target.0].owned
-                        || assignment_count(function, *target) != 1
+                        || uses_of(function).assignments[target.0] != 1
                         || !ends_before_next_construction(function, block.id, index, *target)
-                        || root_effects(program, function, *target, &effects).captures
+                        || root_effects(program, function, uses_of(function), *target, &effects)
+                            .captures
                         || constructor.is_some_and(|id| effects[id.0][0].captures)
                     {
                         continue;
@@ -354,12 +361,124 @@ fn ends_before_next_construction(
     true
 }
 
-fn assignment_count(function: &mir::Function, local: mir::LocalId) -> usize {
-    let mut count = 0;
-    for block in &function.blocks {
-        for_each_assigned_local(block, |target| count += usize::from(target == local));
+/// Where one function uses each of its locals, so that following one value
+/// reads only the places that name it.
+struct RootUses<'function> {
+    /// How many places give each local a value.
+    assignments: Vec<usize>,
+    /// The unowned locals that each local is copied to.
+    aliases: HashMap<mir::LocalId, Vec<mir::LocalId>>,
+    places: Vec<RootUse<'function>>,
+    /// The indices in `places` that name each local, in ascending order.
+    by_local: HashMap<mir::LocalId, Vec<usize>>,
+}
+
+enum RootUse<'function> {
+    /// A class owner is destroyed.
+    Destruction {
+        class: ClassId,
+        runs_destructor: bool,
+    },
+    Statement(&'function mir::Statement, ClassLocalAccesses<'function>),
+    Terminator(&'function mir::Terminator, ClassLocalAccesses<'function>),
+}
+
+impl<'function> RootUses<'function> {
+    fn of(function: &'function mir::Function) -> Self {
+        let mut uses = Self {
+            assignments: vec![0; function.locals.len()],
+            aliases: HashMap::default(),
+            places: Vec::new(),
+            by_local: HashMap::default(),
+        };
+        for block in &function.blocks {
+            for_each_assigned_local(block, |target| uses.assignments[target.0] += 1);
+            for statement in &block.statements {
+                match statement {
+                    mir::Statement::DropClass {
+                        local,
+                        class,
+                        runs_destructor,
+                    } => {
+                        uses.destruction(*local, *class, *runs_destructor);
+                        continue;
+                    }
+                    mir::Statement::CleanupConstructorPhase { object, class } => {
+                        uses.destruction(*object, *class, false);
+                        continue;
+                    }
+                    mir::Statement::AssignLocal { target, value }
+                        if !function.locals[target.0].owned =>
+                    {
+                        if let Some(source) = local_alias(value) {
+                            uses.aliases.entry(source).or_default().push(*target);
+                        }
+                    }
+                    _ => {}
+                }
+                let accesses = collect_statement_class_local_accesses(statement);
+                uses.name(&accesses);
+                uses.places.push(RootUse::Statement(statement, accesses));
+            }
+            let accesses = collect_terminator_class_local_accesses(&block.terminator);
+            uses.name(&accesses);
+            uses.places
+                .push(RootUse::Terminator(&block.terminator, accesses));
+        }
+        uses
     }
-    count
+
+    fn destruction(&mut self, local: mir::LocalId, class: ClassId, runs_destructor: bool) {
+        self.by_local
+            .entry(local)
+            .or_default()
+            .push(self.places.len());
+        self.places.push(RootUse::Destruction {
+            class,
+            runs_destructor,
+        });
+    }
+
+    /// Records that the next place names the locals `accesses` touches.
+    fn name(&mut self, accesses: &ClassLocalAccesses<'_>) {
+        let place = self.places.len();
+        for local in touched(accesses) {
+            let places = self.by_local.entry(local).or_default();
+            if places.last() != Some(&place) {
+                places.push(place);
+            }
+        }
+    }
+
+    /// `root` and every unowned local its value is copied to.
+    fn roots(&self, root: mir::LocalId) -> HashSet<mir::LocalId> {
+        let mut roots = HashSet::from_iter([root]);
+        let mut pending = vec![root];
+        while let Some(local) = pending.pop() {
+            for target in self.aliases.get(&local).into_iter().flatten() {
+                if roots.insert(*target) {
+                    pending.push(*target);
+                }
+            }
+        }
+        roots
+    }
+
+    /// Every place that names one of `roots`, once.
+    fn naming(&self, roots: &HashSet<mir::LocalId>) -> Vec<&RootUse<'function>> {
+        let mut places = roots
+            .iter()
+            .filter_map(|root| self.by_local.get(root))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        places.sort_unstable();
+        places.dedup();
+        places
+            .into_iter()
+            .map(|place| &self.places[place])
+            .collect()
+    }
 }
 
 /// Names each local that a statement or the terminator gives a value.
@@ -416,13 +535,19 @@ fn local_alias(value: &mir::Rvalue) -> Option<mir::LocalId> {
     }
 }
 
-fn touches(accesses: &ClassLocalAccesses<'_>, roots: &HashSet<mir::LocalId>) -> bool {
+/// The locals whose value `accesses` reads, borrows or moves.
+fn touched<'accesses>(
+    accesses: &'accesses ClassLocalAccesses<'_>,
+) -> impl Iterator<Item = mir::LocalId> + 'accesses {
     accesses
         .borrowed()
         .chain(accesses.transferred())
         .chain(accesses.resource_reads.iter().copied())
         .chain(accesses.resource_transfers.iter().copied())
-        .any(|local| roots.contains(&local))
+}
+
+fn touches(accesses: &ClassLocalAccesses<'_>, roots: &HashSet<mir::LocalId>) -> bool {
+    touched(accesses).any(|local| roots.contains(&local))
 }
 
 fn value_touches(value: &mir::Rvalue, roots: &HashSet<mir::LocalId>) -> bool {
@@ -498,101 +623,74 @@ fn call_effects(
 fn root_effects(
     program: &mir::Program,
     function: &mir::Function,
+    uses: &RootUses<'_>,
     root: mir::LocalId,
     summaries: &[Vec<Effects>],
 ) -> Effects {
-    let mut roots = HashSet::from_iter([root]);
-    loop {
-        let count = roots.len();
-        for statement in function.blocks.iter().flat_map(|block| &block.statements) {
-            if let mir::Statement::AssignLocal { target, value } = statement {
-                if local_alias(value).is_some_and(|source| roots.contains(&source))
-                    && !function.locals[target.0].owned
-                {
-                    roots.insert(*target);
-                }
-            }
-        }
-        if count == roots.len() {
-            break;
-        }
-    }
-    if roots.iter().any(|local| {
-        assignment_count(function, *local) > usize::from(!function.params.contains(local))
-    }) {
+    let roots = uses.roots(root);
+    if roots
+        .iter()
+        .any(|local| uses.assignments[local.0] > usize::from(!function.params.contains(local)))
+    {
         return Effects::UNKNOWN;
     }
     let mut result = Effects::default();
-    for block in &function.blocks {
-        for statement in &block.statements {
-            let destruction = match statement {
-                mir::Statement::DropClass {
-                    local,
-                    class,
-                    runs_destructor,
-                } => Some((*local, *class, *runs_destructor)),
-                mir::Statement::CleanupConstructorPhase { object, class } => {
-                    Some((*object, *class, false))
+    for place in uses.naming(&roots) {
+        match place {
+            RootUse::Destruction {
+                class,
+                runs_destructor,
+            } => {
+                result.writes = true;
+                let mut run_destructor = *runs_destructor;
+                let mut phase = Some(*class);
+                while let Some(class) = phase {
+                    let definition = &program.classes[class.0];
+                    if let Some(destructor) = definition.destructor.filter(|_| run_destructor) {
+                        result.include(summaries[destructor.0][0]);
+                    }
+                    phase = definition.parent;
+                    run_destructor = true;
                 }
-                _ => None,
-            };
-            if let Some((local, class, mut run_destructor)) = destruction {
-                if roots.contains(&local) {
-                    result.writes = true;
-                    let mut phase = Some(class);
-                    while let Some(class) = phase {
-                        let definition = &program.classes[class.0];
-                        if let Some(destructor) = definition.destructor.filter(|_| run_destructor) {
-                            result.include(summaries[destructor.0][0]);
+            }
+            RootUse::Statement(statement, accesses) => {
+                result.include(call_effects(program, accesses, &roots, summaries));
+                match statement {
+                    mir::Statement::AssignLocal { target, value }
+                        if roots.contains(target)
+                            && local_alias(value).is_some_and(|local| roots.contains(&local)) => {}
+                    mir::Statement::AssignLocal { value, .. }
+                    | mir::Statement::AssignLocalGroup { value, .. }
+                    | mir::Statement::AssignStatic { value, .. }
+                        if copied_result(value) => {}
+                    mir::Statement::AssignProperty { object, value, .. } => {
+                        result.writes |= roots.contains(object);
+                        if value_touches(value, &roots) && !copied_result(value) {
+                            result.include(Effects::UNKNOWN);
                         }
-                        phase = definition.parent;
-                        run_destructor = true;
                     }
+                    mir::Statement::CallVoid { .. }
+                    | mir::Statement::EchoString(_)
+                    | mir::Statement::WriteStderr(_)
+                    | mir::Statement::Printf(_) => {}
+                    _ => result.include(Effects::UNKNOWN),
                 }
-                continue;
             }
-            let accesses = collect_statement_class_local_accesses(statement);
-            if !touches(&accesses, &roots) {
-                continue;
-            }
-            result.include(call_effects(program, &accesses, &roots, summaries));
-            match statement {
-                mir::Statement::AssignLocal { target, value }
-                    if roots.contains(target)
-                        && local_alias(value).is_some_and(|local| roots.contains(&local)) => {}
-                mir::Statement::AssignLocal { value, .. }
-                | mir::Statement::AssignLocalGroup { value, .. }
-                | mir::Statement::AssignStatic { value, .. }
-                    if copied_result(value) => {}
-                mir::Statement::AssignProperty { object, value, .. } => {
-                    result.writes |= roots.contains(object);
-                    if value_touches(value, &roots) && !copied_result(value) {
-                        result.include(Effects::UNKNOWN);
+            RootUse::Terminator(terminator, accesses) => {
+                result.include(call_effects(program, accesses, &roots, summaries));
+                match terminator {
+                    mir::Terminator::CheckedCancellationRequest { source, .. } => {
+                        result.writes |= roots.contains(source);
                     }
+                    mir::Terminator::Return(value) if copied_result(value) => {}
+                    mir::Terminator::Branch { .. }
+                    | mir::Terminator::Panic { .. }
+                    | mir::Terminator::CheckedCall { .. }
+                    | mir::Terminator::CheckedIo { .. }
+                    | mir::Terminator::CheckedDeadlineFromNow { .. } => {}
+                    _ => result.include(Effects::UNKNOWN),
                 }
-                mir::Statement::CallVoid { .. }
-                | mir::Statement::EchoString(_)
-                | mir::Statement::WriteStderr(_)
-                | mir::Statement::Printf(_) => {}
-                _ => result.include(Effects::UNKNOWN),
             }
-        }
-        let accesses = collect_terminator_class_local_accesses(&block.terminator);
-        if !touches(&accesses, &roots) {
-            continue;
-        }
-        result.include(call_effects(program, &accesses, &roots, summaries));
-        match &block.terminator {
-            mir::Terminator::CheckedCancellationRequest { source, .. } => {
-                result.writes |= roots.contains(source);
-            }
-            mir::Terminator::Return(value) if copied_result(value) => {}
-            mir::Terminator::Branch { .. }
-            | mir::Terminator::Panic { .. }
-            | mir::Terminator::CheckedCall { .. }
-            | mir::Terminator::CheckedIo { .. }
-            | mir::Terminator::CheckedDeadlineFromNow { .. } => {}
-            _ => result.include(Effects::UNKNOWN),
         }
     }
     result

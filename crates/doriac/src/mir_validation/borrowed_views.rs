@@ -62,15 +62,30 @@ impl Hold {
 }
 
 /// The remaining uses of every tracked local that is live at one point.
-pub(super) type Holds = HashMap<mir::LocalId, Hold>;
+pub(super) type Holds = LocalMap<Option<Hold>>;
+
+impl LocalEntry for Option<Hold> {
+    fn is_idle(&self, _: usize) -> bool {
+        self.is_none()
+    }
+}
 
 fn merge_holds(target: &mut Holds, incoming: &Holds) {
-    for (local, hold) in incoming {
-        target
-            .entry(*local)
-            .and_modify(|existing| existing.merge(hold))
-            .or_insert_with(|| hold.clone());
-    }
+    target.join_settled(incoming, |_, own, other| merged_hold(own, other));
+}
+
+/// `own` with the uses of `other`, unless it has them already.
+fn merged_hold(own: &Option<Hold>, other: &Option<Hold>) -> Option<Option<Hold>> {
+    let merged = match (own, other) {
+        (_, None) => return None,
+        (None, Some(other)) => other.clone(),
+        (Some(own), Some(other)) => {
+            let mut merged = own.clone();
+            merged.merge(other);
+            merged
+        }
+    };
+    (own.as_ref() != Some(&merged)).then_some(Some(merged))
 }
 
 /// A writable borrow of `written` can restructure storage below it but cannot
@@ -182,9 +197,10 @@ pub(super) struct State {
     parents: byte_regions::Parents,
     view_parents: LocalMap<HashSet<mir::LocalId>>,
     view_access: LocalMap<Option<bool>>,
-    /// Field-only claims of live synthetic carriers at the current point; a
-    /// live view absent here claims its whole object.
-    carrier_fields: HashMap<mir::LocalId, HashMap<crate::class_layout::PropertyId, FieldUse>>,
+    /// The remaining uses at the current point. A live synthetic carrier that
+    /// is held for fields alone claims those; any other live view claims its
+    /// whole object.
+    holds: Holds,
     ended: LocalSet,
     storage: stored_owners::Storage,
 }
@@ -226,7 +242,7 @@ impl State {
             parents: LocalMap::new(function.locals.len(), HashSet::default()),
             view_parents: LocalMap::new(function.locals.len(), HashSet::default()),
             view_access: LocalMap::new(function.locals.len(), None),
-            carrier_fields: HashMap::default(),
+            holds: Holds::new(function.locals.len(), None),
             ended: LocalSet::new(function.locals.len(), |index| {
                 let local = &function.locals[index];
                 byte_regions::kind(local.ty).is_some()
@@ -254,29 +270,21 @@ impl State {
             .view_access
             .active()
             .map(|(local, _)| local)
-            .filter(|local| !holds.contains_key(&mir::LocalId(*local)))
+            .filter(|local| holds[*local].is_none())
             .collect::<Vec<_>>();
         for local in unused {
             self.view_access[local] = None;
         }
-        self.carrier_fields = holds
-            .iter()
-            .filter_map(|(local, hold)| match hold {
-                Hold::Fields(fields) => Some((*local, fields.clone())),
-                Hold::Whole => None,
-            })
-            .collect();
+        self.holds = holds.clone();
         // An alias or borrowed capture can be the only later use of a carrier.
         // Follow the ownership graph before expiring its underlying loans,
         // rather than copying those loans into a different source contract.
-        let mut live = holds.keys().copied().collect::<HashSet<_>>();
-        live.extend(
-            function
-                .params
-                .iter()
-                .copied()
-                .filter(|id| !function.locals[id.0].owned),
-        );
+        let held = |local: mir::LocalId| {
+            holds[local.0].is_some()
+                || !function.locals[local.0].owned && function.params.contains(&local)
+        };
+        // What is live beyond those.
+        let mut live = HashSet::default();
         // What a cleanup still needs is live whether or not its holder is.
         for (local, loans) in self.loans.active() {
             if !self.ended.contains(&mir::LocalId(local)) {
@@ -287,6 +295,16 @@ impl State {
             }
         }
         let mut pending = live.iter().copied().collect::<Vec<_>>();
+        // Only these held locals lead on to another one.
+        pending.extend(
+            self.roots
+                .active()
+                .map(|(local, _)| local)
+                .chain(self.parents.active().map(|(local, _)| local))
+                .chain(self.loans.active().map(|(local, _)| local))
+                .map(mir::LocalId)
+                .filter(|local| held(*local)),
+        );
         while let Some(local) = pending.pop() {
             if self.ended.contains(&local) {
                 continue;
@@ -297,9 +315,10 @@ impl State {
                     .map(|place| place.local)
                     .chain(self.parents[local.0].iter().map(|source| source.local))
                     .chain(self.loans[local.0].iter().map(|source| source.local))
-                    .filter(|used| live.insert(*used)),
+                    .filter(|used| !held(*used) && live.insert(*used)),
             );
         }
+        let is_live = |local: &mir::LocalId| held(*local) || live.contains(local);
         // Only these locals hold something that can expire.
         let mut holders = self
             .loans
@@ -310,7 +329,7 @@ impl State {
         holders.extend(self.payload_loans.keys());
         for local in holders {
             let ty = function.locals[local.0].ty;
-            if LastUseLiveness::tracks(program, ty) && !live.contains(&local) {
+            if LastUseLiveness::tracks(program, ty) && !is_live(&local) {
                 let cleanup = |source: &Source| source.lifetime == mir::RetainedLifetime::Cleanup;
                 if !self.loans[local.0].iter().all(cleanup) {
                     self.loans[local.0].retain(cleanup);
@@ -322,7 +341,7 @@ impl State {
             }
         }
         for local in self.storage.region_locals() {
-            if !live.contains(local) && self.loans[local.0].is_empty() {
+            if !is_live(local) && self.loans[local.0].is_empty() {
                 self.ended.insert(*local);
             }
         }
@@ -539,7 +558,7 @@ impl State {
         exclusive: bool,
     ) -> bool {
         let roots = &self.roots[local.0];
-        let Some(fields) = self.carrier_fields.get(&local) else {
+        let Some(Hold::Fields(fields)) = &self.holds[local.0] else {
             return (exclusive || writable) && roots.iter().any(|root| root.overlaps(place));
         };
         roots.iter().any(|root| {
@@ -2007,14 +2026,14 @@ impl LastUseLiveness {
         function: &mir::Function,
         accesses: &ClassLocalAccesses<'_>,
         store: Option<(mir::LocalId, crate::class_layout::PropertyId)>,
-    ) -> Holds {
+    ) -> Uses {
         let definition = |local: mir::LocalId| {
             function
                 .locals
                 .get(local.0)
                 .filter(|definition| Self::tracks(program, definition.ty))
         };
-        let mut holds = Holds::default();
+        let mut holds = Uses::default();
         let mut field_use =
             |local: mir::LocalId, field: Option<(crate::class_layout::PropertyId, FieldUse)>| {
                 let Some(definition) = definition(local) else {
@@ -2026,7 +2045,10 @@ impl LastUseLiveness {
                     }
                     _ => Hold::Whole,
                 };
-                merge_holds(&mut holds, &HashMap::from_iter([(local, hold)]));
+                holds
+                    .entry(local)
+                    .and_modify(|held: &mut Hold| held.merge(&hold))
+                    .or_insert(hold);
             };
         for local in accesses
             .resource_reads
@@ -2056,13 +2078,14 @@ impl LastUseLiveness {
         holds
     }
 
-    fn before_block(
-        program: &mir::Program,
+    /// What is still used at the end of `block`, before its terminator.
+    fn at_terminator(
         function: &mir::Function,
         block: &mir::BasicBlock,
+        uses: &Uses,
         entries: &[Holds],
-    ) -> Result<(Vec<Holds>, Holds), BackendError> {
-        let mut live = Holds::default();
+    ) -> Result<Holds, BackendError> {
+        let mut live = None::<Holds>;
         for target in analysis_terminator_targets(&block.terminator, true) {
             block_in(function, target)?;
             let mut incoming = entries[target.0].clone();
@@ -2103,71 +2126,90 @@ impl LastUseLiveness {
                 _ => None,
             };
             if let Some(result) = defined {
-                incoming.remove(&result);
+                incoming.set(result.0, None);
             }
-            merge_holds(&mut live, &incoming);
-        }
-        merge_holds(
-            &mut live,
-            &Self::uses(
-                program,
-                function,
-                &collect_terminator_class_local_accesses(&block.terminator),
-                None,
-            ),
-        );
-        let terminator = live.clone();
-        let mut statements = vec![Holds::default(); block.statements.len()];
-        for (index, statement) in block.statements.iter().enumerate().rev() {
-            match statement {
-                mir::Statement::AssignLocal { target, .. }
-                | mir::Statement::ExtractErrorObject { target, .. }
-                | mir::Statement::TakeProperty { target, .. } => {
-                    live.remove(target);
-                }
-                mir::Statement::AssignLocalGroup { targets, .. }
-                | mir::Statement::BindPayloadEnumFields { targets, .. } => {
-                    for target in targets {
-                        live.remove(target);
-                    }
-                }
-                mir::Statement::CoreCollection { operation, .. } => {
-                    for target in operation.outputs() {
-                        live.remove(&target);
-                    }
-                }
-                _ => {}
+            match &mut live {
+                Some(live) => merge_holds(live, &incoming),
+                None => live = Some(incoming),
             }
-            let store = match statement {
-                mir::Statement::AssignProperty {
-                    object, property, ..
-                } => Some((*object, *property)),
-                _ => None,
-            };
-            merge_holds(
-                &mut live,
-                &Self::uses(
-                    program,
-                    function,
-                    &collect_statement_class_local_accesses(statement),
-                    store,
-                ),
-            );
-            statements[index] = live.clone();
         }
-        Ok((statements, terminator))
+        let mut live = live.unwrap_or_else(|| Holds::new(function.locals.len(), None));
+        use_locals(&mut live, uses);
+        Ok(live)
+    }
+
+    /// Goes back over `statement`: what it gives a value was not used before
+    /// it, and what it uses was.
+    fn before_statement(live: &mut Holds, statement: &mir::Statement, uses: &Uses) {
+        match statement {
+            mir::Statement::AssignLocal { target, .. }
+            | mir::Statement::ExtractErrorObject { target, .. }
+            | mir::Statement::TakeProperty { target, .. } => live.set(target.0, None),
+            mir::Statement::AssignLocalGroup { targets, .. }
+            | mir::Statement::BindPayloadEnumFields { targets, .. } => {
+                for target in targets {
+                    live.set(target.0, None);
+                }
+            }
+            mir::Statement::CoreCollection { operation, .. } => {
+                for target in operation.outputs() {
+                    live.set(target.0, None);
+                }
+            }
+            _ => {}
+        }
+        use_locals(live, uses);
     }
 
     fn new(program: &mir::Program, function: &mir::Function) -> Result<Self, BackendError> {
-        let mut entries = vec![Holds::default(); function.blocks.len()];
+        let count = function.locals.len();
+        let uses = function
+            .blocks
+            .iter()
+            .map(|block| {
+                let statements = block
+                    .statements
+                    .iter()
+                    .map(|statement| {
+                        let store = match statement {
+                            mir::Statement::AssignProperty {
+                                object, property, ..
+                            } => Some((*object, *property)),
+                            _ => None,
+                        };
+                        Self::uses(
+                            program,
+                            function,
+                            &collect_statement_class_local_accesses(statement),
+                            store,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let terminator = Self::uses(
+                    program,
+                    function,
+                    &collect_terminator_class_local_accesses(&block.terminator),
+                    None,
+                );
+                (statements, terminator)
+            })
+            .collect::<Vec<_>>();
+        // A block is read after the blocks it goes on to, except across a
+        // loop's back edge, so one pass settles a body without loops.
+        let mut blocks = function.blocks.iter().collect::<Vec<_>>();
+        let order = BlockOrder::new(function)?;
+        blocks.sort_by_key(|block| std::cmp::Reverse(order.ranks[block.id.0]));
+        let mut entries = vec![Holds::new(count, None); function.blocks.len()];
         loop {
             let mut changed = false;
-            for block in function.blocks.iter().rev() {
-                let (statements, terminator) =
-                    Self::before_block(program, function, block, &entries)?;
-                let incoming = statements.first().unwrap_or(&terminator);
-                if entries[block.id.0] != *incoming {
-                    entries[block.id.0] = incoming.clone();
+            for block in &blocks {
+                let (statements, terminator) = &uses[block.id.0];
+                let mut live = Self::at_terminator(function, block, terminator, &entries)?;
+                for (statement, uses) in block.statements.iter().zip(statements).rev() {
+                    Self::before_statement(&mut live, statement, uses);
+                }
+                if entries[block.id.0] != live {
+                    entries[block.id.0] = live;
                     changed = true;
                 }
             }
@@ -2179,12 +2221,30 @@ impl LastUseLiveness {
             statements: Vec::new(),
             terminators: Vec::new(),
         };
-        for block in &function.blocks {
-            let (statements, terminator) = Self::before_block(program, function, block, &entries)?;
+        for (block, (uses, terminator)) in function.blocks.iter().zip(&uses) {
+            let terminator = Self::at_terminator(function, block, terminator, &entries)?;
+            let mut live = terminator.clone();
+            let mut statements = Vec::with_capacity(uses.len());
+            for (statement, uses) in block.statements.iter().zip(uses).rev() {
+                Self::before_statement(&mut live, statement, uses);
+                statements.push(live.clone());
+            }
+            statements.reverse();
             result.statements.push(statements);
             result.terminators.push(terminator);
         }
         Ok(result)
+    }
+}
+
+/// What one statement or terminator uses.
+type Uses = HashMap<mir::LocalId, Hold>;
+
+fn use_locals(live: &mut Holds, uses: &Uses) {
+    for (local, hold) in uses {
+        if let Some(merged) = merged_hold(&live[local.0], &Some(hold.clone())) {
+            live[local.0] = merged;
+        }
     }
 }
 
