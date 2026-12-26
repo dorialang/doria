@@ -213,6 +213,14 @@ pub(super) fn lower_expression_with_ownership(
     {
         return Ok(value);
     }
+    if is_branching_expr(expr) {
+        let mir::Rvalue::Value(mir::ValueExpression::Inline(value)) =
+            lower_branching_rvalue(expr, expected, owned, context)?
+        else {
+            unreachable!("inline value branch lowering returned another MIR type");
+        };
+        return Ok(value);
+    }
     if let Some((collection, index, actual)) = lower_list_remove_at(expr, context)? {
         if actual != expected {
             return Err(vec![unsupported(
@@ -242,26 +250,6 @@ pub(super) fn lower_expression_with_ownership(
         }
         hir::Expr::Grouped { expr, .. } => {
             return lower_expression_with_ownership(expr, ty, owned, context)
-        }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => {
-            return match context.coalesce_selection(left) {
-                CoalesceSelection::Left => {
-                    lower_expression_with_ownership(left, ty, owned, context)
-                }
-                CoalesceSelection::Right => {
-                    lower_expression_with_ownership(right, ty, owned, context)
-                }
-                CoalesceSelection::Dynamic => Ok(mir::InlineValueExpression::Coalesce {
-                    ty,
-                    left: Box::new(lower_nullable_inline_expression(left, ty, owned, context)?),
-                    right: Box::new(lower_expression_with_ownership(right, ty, owned, context)?),
-                }),
-            };
         }
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;

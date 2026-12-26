@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "edition": "2026",
+  "rootPackage": "acme/tests",
+  "selectedTarget": {
+    "package": "acme/tests",
+    "name": "tests",
+    "kind": "binary",
+    "entrySource": "acme/tests:main.doria",
+    "activeScopes": ["main", "development"]
+  },
+  "packages": [
+    {
+      "identity": "acme/tests",
+      "root": ".",
+      "namespaceMappings": [
+        { "prefix": "", "path": "", "scope": "development", "generatedFor": null }
+      ],
+      "sources": [
+        {
+          "identity": "acme/tests:main.doria",
+          "path": "main.doria",
+          "scope": "development",
+          "origin": "entry",
+          "generatedFor": null
+        }
+      ],
+      "dependencies": []
+    }
+  ],
+  "compiler": {
+    "target": "debug",
+    "nativeProfile": null,
+    "targetTriple": null
+  }
+}

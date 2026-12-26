@@ -1245,11 +1245,6 @@ fn region_sources(
             call_sources(program, *function, args, false, roots, loans)
         }
         E::AssumePresent { value, .. } => nullable_region_sources(program, value, roots, loans),
-        E::Coalesce { left, right, .. } => {
-            let mut sources = nullable_region_sources(program, left, roots, loans)?;
-            sources.extend(region_sources(program, right, roots, loans)?);
-            Ok(sources)
-        }
     }
 }
 
@@ -1571,21 +1566,6 @@ pub(super) fn value_sources(
         mir::Rvalue::Value(mir::ValueExpression::Inline(
             mir::InlineValueExpression::InterfaceReceiver { receiver, .. },
         )) => Ok(loans[receiver.0].clone()),
-        mir::Rvalue::Class(mir::ClassExpression::Coalesce { left, right, .. }) => {
-            let mut sources = value_sources(
-                program,
-                &mir::Rvalue::NullableClass((**left).clone()),
-                roots,
-                loans,
-            )?;
-            sources.extend(value_sources(
-                program,
-                &mir::Rvalue::Class((**right).clone()),
-                roots,
-                loans,
-            )?);
-            Ok(sources)
-        }
         mir::Rvalue::Interface(mir::InterfaceExpression {
             value: mir::InterfaceValue::FromNullableClass { object, .. },
             ..
@@ -1705,16 +1685,6 @@ fn payload_enum_sources(
         E::Call { function, args, .. } => {
             call_sources(program, *function, args, false, roots, loans)
         }
-        E::Coalesce { left, right, .. } => {
-            match nullable_payload_enum_expression_presence(left) {
-                Some(true) => return nullable_payload_enum_sources(program, left, roots, loans),
-                Some(false) => return payload_enum_sources(program, right, roots, loans),
-                None => {}
-            }
-            let mut sources = nullable_payload_enum_sources(program, left, roots, loans)?;
-            sources.extend(payload_enum_sources(program, right, roots, loans)?);
-            Ok(sources)
-        }
         E::Use { place, .. } => Ok(payload_enum_place_sources(place, loans)),
     }
 }
@@ -1734,16 +1704,6 @@ fn nullable_payload_enum_sources(
         }
         E::Use { place, .. } => Ok(payload_enum_place_sources(place, loans)),
         E::CollectionGet { collection, .. } => Ok(loans[collection.0].clone()),
-        E::Coalesce { left, right, .. } => {
-            match nullable_payload_enum_expression_presence(left) {
-                Some(true) => return nullable_payload_enum_sources(program, left, roots, loans),
-                Some(false) => return nullable_payload_enum_sources(program, right, roots, loans),
-                None => {}
-            }
-            let mut sources = nullable_payload_enum_sources(program, left, roots, loans)?;
-            sources.extend(nullable_payload_enum_sources(program, right, roots, loans)?);
-            Ok(sources)
-        }
     }
 }
 

@@ -3168,21 +3168,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         ))
     }
 
-    /// A stored or returned value of type `ty` with a `?T` in pair form, so
-    /// that a null-safe access can tell a nullable result from its payload.
-    fn nullable_scalar_result(
-        &self,
-        ty: mir::Type,
-        value: BasicValueEnum<'ctx>,
-    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        match ty {
-            mir::Type::NullableScalar(scalar) => {
-                Ok(self.nullable_scalar_pair(scalar, value)?.into())
-            }
-            _ => Ok(value),
-        }
-    }
-
     fn byte_region_value(
         &self,
         data: PointerValue<'ctx>,
@@ -3557,14 +3542,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let projected = self.nullable_parts(value)?.1.into_struct_value();
                 self.forward_evaluated_borrow_home(value.into(), projected.into());
                 Ok(projected)
-            }
-            mir::RegionExpression::Coalesce { left, right, .. } => {
-                let left = self.lower_nullable_byte_region_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_byte_region_expression(right)?.into())
-                    })?
-                    .into_struct_value())
             }
         }
     }
@@ -4126,40 +4103,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if let Some(home) = self.evaluated_borrow_homes.get(&source).copied() {
             self.evaluated_borrow_homes.insert(projected, home);
         }
-    }
-
-    fn merge_evaluated_borrow_homes(
-        &mut self,
-        result: BasicValueEnum<'ctx>,
-        branches: &[(BasicValueEnum<'ctx>, BasicBlock<'ctx>)],
-    ) -> Result<(), BackendError> {
-        let homes = branches
-            .iter()
-            .map(|(value, _)| self.evaluated_borrow_homes.get(value).copied())
-            .collect::<Option<Vec<_>>>();
-        let Some(homes) = homes else {
-            return Ok(());
-        };
-        let address = build(self.builder.build_phi(
-            self.context.ptr_type(AddressSpace::default()),
-            "borrow.result.address",
-        ))?;
-        let key = build(self.builder.build_phi(
-            self.context.ptr_sized_int_type(self.target_data, None),
-            "borrow.result.type",
-        ))?;
-        for (home, (_, block)) in homes.iter().zip(branches) {
-            address.add_incoming(&[(&home.address, *block)]);
-            key.add_incoming(&[(&home.source_type, *block)]);
-        }
-        self.evaluated_borrow_homes.insert(
-            result,
-            BorrowHome {
-                address: address.as_basic_value().into_pointer_value(),
-                source_type: key.as_basic_value().into_int_value(),
-            },
-        );
-        Ok(())
     }
 
     fn absent_borrow_home(&self) -> BorrowHome<'ctx> {
@@ -4971,7 +4914,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         };
         if return_borrow.source == mir::BorrowSource::Receiver && receiver_present {
             return receiver_home.map(Some).ok_or_else(|| {
-                malformed_mir("borrow-returning null-safe method call has no stable receiver place")
+                malformed_mir("borrow-returning method call has no stable receiver place")
             });
         }
         let index = match return_borrow.source {
@@ -6546,15 +6489,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 span,
             } => {
                 let _ = self.lower_call_at(*function, args, false, *span)?;
-            }
-            mir::Statement::CallNullSafe {
-                object,
-                function,
-                args,
-                span,
-            } => {
-                self.set_active_panic_site(*span)?;
-                self.lower_null_safe_statement_call(object, *function, args, *span)?
             }
             mir::Statement::WriteStderr(value) => {
                 let (value, owned) = self.lower_string_operand(value, true)?;
@@ -9895,17 +9829,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     .ok_or_else(|| malformed_mir("inline call produced no result"))?
                     .into_int_value())
             }
-            mir::InlineValueExpression::Coalesce { left, right, .. } => {
-                if left.ty() != mir::ScalarType::Inline(ty) || right.ty() != ty {
-                    return Err(malformed_mir("inline coalesce uses another nominal type"));
-                }
-                let left = self.lower_nullable_scalar_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_inline_expression(right)?.into())
-                    })?
-                    .into_int_value())
-            }
         }
     }
 
@@ -9930,14 +9853,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .lower_call_at(*function, args, true, *span)?
                 .ok_or_else(|| malformed_mir("enum call produced no result"))?
                 .into_int_value()),
-            mir::EnumExpression::Coalesce { left, right, .. } => {
-                let left = self.lower_nullable_scalar_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_enum_expression(right)?.into())
-                    })?
-                    .into_int_value())
-            }
         }
     }
 
@@ -10005,72 +9920,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .lower_call_at(*function, args, true, *span)?
                 .ok_or_else(|| malformed_mir("payload enum call returned void"))?
                 .into_pointer_value()),
-            mir::PayloadEnumExpression::Coalesce {
-                left, right, mode, ..
-            } => {
-                let left = self.lower_nullable_payload_enum_expression(left)?;
-                let present = build(self.builder.build_load(
-                    self.context.i8_type(),
-                    left,
-                    "payload.enum.coalesce.present",
-                ))?
-                .into_int_value();
-                let function = current_function(&self.builder)?;
-                let use_left = self
-                    .context
-                    .append_basic_block(function, "payload.coalesce.left");
-                let use_right = self
-                    .context
-                    .append_basic_block(function, "payload.coalesce.right");
-                let done = self
-                    .context
-                    .append_basic_block(function, "payload.coalesce.done");
-                let is_present = build(self.builder.build_int_compare(
-                    IntPredicate::NE,
-                    present,
-                    self.context.i8_type().const_zero(),
-                    "payload.coalesce.is-present",
-                ))?;
-                build(
-                    self.builder
-                        .build_conditional_branch(is_present, use_left, use_right),
-                )?;
-                self.builder.position_at_end(use_left);
-                let left_payload =
-                    self.byte_offset(left, ty.nullable_payload_offset, "payload.coalesce.value")?;
-                if let Some(home) = self.evaluated_borrow_homes.get(&left.into()).copied() {
-                    self.evaluated_borrow_homes
-                        .insert(left_payload.into(), home);
-                }
-                build(self.builder.build_unconditional_branch(done))?;
-                let left_end = self.builder.get_insert_block().expect("payload left block");
-                self.builder.position_at_end(use_right);
-                let right = self.lower_payload_enum_expression(right)?;
-                build(self.builder.build_unconditional_branch(done))?;
-                let right_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("payload right block");
-                self.builder.position_at_end(done);
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let phi = build(self.builder.build_phi(pointer, "payload.coalesce.result"))?;
-                phi.add_incoming(&[(&left_payload, left_end), (&right, right_end)]);
-                let result = phi.as_basic_value().into_pointer_value();
-                if matches!(mode, mir::PayloadEnumUseMode::Borrow) {
-                    self.merge_evaluated_borrow_homes(
-                        result.into(),
-                        &[(left_payload.into(), left_end), (right.into(), right_end)],
-                    )?;
-                    Ok(result)
-                } else {
-                    let owned = self.entry_payload_alloca(ty, false, "payload.coalesce.owned")?;
-                    self.copy_payload_bytes(owned, result, ty, false)?;
-                    if matches!(mode, mir::PayloadEnumUseMode::Copy) {
-                        self.retain_payload_enum_at(owned, ty, false)?;
-                    }
-                    Ok(owned)
-                }
-            }
         }
     }
 
@@ -10151,72 +10000,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 *access,
                 *mode,
             ),
-            mir::NullablePayloadEnumExpression::Coalesce {
-                left, right, mode, ..
-            } => {
-                let left = self.lower_nullable_payload_enum_expression(left)?;
-                let present = build(self.builder.build_load(
-                    self.context.i8_type(),
-                    left,
-                    "nullable.payload.coalesce.present",
-                ))?
-                .into_int_value();
-                let function = current_function(&self.builder)?;
-                let use_left = self
-                    .context
-                    .append_basic_block(function, "nullable.payload.coalesce.left");
-                let use_right = self
-                    .context
-                    .append_basic_block(function, "nullable.payload.coalesce.right");
-                let done = self
-                    .context
-                    .append_basic_block(function, "nullable.payload.coalesce.done");
-                let is_present = build(self.builder.build_int_compare(
-                    IntPredicate::NE,
-                    present,
-                    self.context.i8_type().const_zero(),
-                    "nullable.payload.coalesce.is-present",
-                ))?;
-                build(
-                    self.builder
-                        .build_conditional_branch(is_present, use_left, use_right),
-                )?;
-                self.builder.position_at_end(use_left);
-                build(self.builder.build_unconditional_branch(done))?;
-                let left_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable left block");
-                self.builder.position_at_end(use_right);
-                let right = self.lower_nullable_payload_enum_expression(right)?;
-                build(self.builder.build_unconditional_branch(done))?;
-                let right_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable right block");
-                self.builder.position_at_end(done);
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let phi = build(
-                    self.builder
-                        .build_phi(pointer, "nullable.payload.coalesce.result"),
-                )?;
-                phi.add_incoming(&[(&left, left_end), (&right, right_end)]);
-                let result = phi.as_basic_value().into_pointer_value();
-                if matches!(mode, mir::PayloadEnumUseMode::Borrow) {
-                    self.merge_evaluated_borrow_homes(
-                        result.into(),
-                        &[(left.into(), left_end), (right.into(), right_end)],
-                    )?;
-                    Ok(result)
-                } else {
-                    let owned = self.entry_payload_alloca(ty, true, "nullable.payload.owned")?;
-                    self.copy_payload_bytes(owned, result, ty, true)?;
-                    if matches!(mode, mir::PayloadEnumUseMode::Copy) {
-                        self.retain_payload_enum_at(owned, ty, true)?;
-                    }
-                    Ok(owned)
-                }
-            }
         }
     }
 
@@ -14923,70 +14706,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     *access,
                 )
                 .map(|(_, payload)| payload.into_pointer_value()),
-            mir::NullableCollectionExpression::Coalesce {
-                collection,
-                left,
-                right,
-                transfer,
-            } => {
-                let left_owned = left.owned_temporary_collection().is_some();
-                let right_owned = right.owned_temporary_collection().is_some();
-                let left = self.lower_nullable_collection_expression(left)?;
-                let function = current_function(&self.builder)?;
-                let some = self
-                    .context
-                    .append_basic_block(function, "nullable-collection.coalesce.some");
-                let none = self
-                    .context
-                    .append_basic_block(function, "nullable-collection.coalesce.none");
-                let done = self
-                    .context
-                    .append_basic_block(function, "nullable-collection.coalesce.done");
-                let present = build(
-                    self.builder
-                        .build_is_not_null(left, "nullable-collection.coalesce.present"),
-                )?;
-                build(self.builder.build_conditional_branch(present, some, none))?;
-                self.builder.position_at_end(some);
-                build(self.builder.build_unconditional_branch(done))?;
-                let some_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable collection coalesce some block");
-                self.builder.position_at_end(none);
-                let right = self.lower_nullable_collection_expression(right)?;
-                build(self.builder.build_unconditional_branch(done))?;
-                let none_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable collection coalesce none block");
-                self.builder.position_at_end(done);
-                let result = build(
-                    self.builder
-                        .build_phi(pointer, "nullable-collection.coalesce"),
-                )?;
-                result.add_incoming(&[(&left, some_end), (&right, none_end)]);
-                self.merge_evaluated_borrow_homes(
-                    result.as_basic_value(),
-                    &[(left.into(), some_end), (right.into(), none_end)],
-                )?;
-                if !transfer && (left_owned || right_owned) {
-                    let temporary = build(
-                        self.builder
-                            .build_phi(pointer, "nullable-collection.coalesce.temporary"),
-                    )?;
-                    let null = pointer.const_null();
-                    let left_temporary = if left_owned { left } else { null };
-                    let right_temporary = if right_owned { right } else { null };
-                    temporary
-                        .add_incoming(&[(&left_temporary, some_end), (&right_temporary, none_end)]);
-                    self.defer_or_drop_collection_temporary(
-                        temporary.as_basic_value().into_pointer_value(),
-                        *collection,
-                    )?;
-                }
-                Ok(result.as_basic_value().into_pointer_value())
-            }
         }
     }
 
@@ -18047,66 +17766,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
                 self.class_value_for_static_type(object, None, *class, *concrete_class)
             }
-            mir::ClassExpression::Coalesce {
-                left,
-                right,
-                transfer,
-                class,
-            } => {
-                let left_owned = left.owned_temporary_class().is_some();
-                let right_owned = right.owned_temporary_class().is_some();
-                let left = self.lower_nullable_class_expression(left)?;
-                let function = current_function(&self.builder)?;
-                let some = self
-                    .context
-                    .append_basic_block(function, "class.coalesce.some");
-                let none = self
-                    .context
-                    .append_basic_block(function, "class.coalesce.none");
-                let done = self
-                    .context
-                    .append_basic_block(function, "class.coalesce.done");
-                let left_object = self.class_object(left, *class)?;
-                let present = build(
-                    self.builder
-                        .build_is_not_null(left_object, "class.coalesce.present"),
-                )?;
-                build(self.builder.build_conditional_branch(present, some, none))?;
-                self.builder.position_at_end(some);
-                build(self.builder.build_unconditional_branch(done))?;
-                let some_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("coalesce some block");
-                self.builder.position_at_end(none);
-                let right = self.lower_class_expression(right)?;
-                build(self.builder.build_unconditional_branch(done))?;
-                let none_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("coalesce none block");
-                self.builder.position_at_end(done);
-                let ty = llvm_type(
-                    self.context,
-                    self.target_data,
-                    self.program,
-                    mir::Type::Class(*class),
-                );
-                let phi = build(self.builder.build_phi(ty, "class.coalesce"))?;
-                phi.add_incoming(&[(&left, some_end), (&right, none_end)]);
-                let result = phi.as_basic_value();
-                self.merge_evaluated_borrow_homes(result, &[(left, some_end), (right, none_end)])?;
-                if !transfer && (left_owned || right_owned) {
-                    let temporary = build(self.builder.build_phi(ty, "class.coalesce.temporary"))?;
-                    let null = ty.const_zero();
-                    let left_temporary = if left_owned { left } else { null };
-                    let right_temporary = if right_owned { right } else { null };
-                    temporary
-                        .add_incoming(&[(&left_temporary, some_end), (&right_temporary, none_end)]);
-                    self.defer_or_drop_class_temporary(temporary.as_basic_value(), *class)?;
-                }
-                Ok(result)
-            }
             mir::ClassExpression::CollectionIndex {
                 index_span,
                 class,
@@ -18771,148 +18430,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.forward_evaluated_borrow_home(value, result);
                 Ok(result)
             }
-            mir::NullableClassExpression::NullSafeProperty {
-                class,
-                object,
-                property,
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let receiver_class = object.class();
-                let receiver = self.lower_nullable_class_expression(object)?;
-                self.lower_null_safe_class_value(
-                    receiver,
-                    receiver_class,
-                    owned_receiver,
-                    *class,
-                    |lowerer, receiver| {
-                        let property_ty = property_definition(lowerer.program, *property)?.ty;
-                        let address =
-                            lowerer.lower_property_address_from_value(receiver, *property)?;
-                        let value = build(lowerer.builder.build_load(
-                            llvm_type(
-                                lowerer.context,
-                                lowerer.target_data,
-                                lowerer.program,
-                                property_ty,
-                            ),
-                            address,
-                            "null-safe.class.property",
-                        ))?;
-                        let actual = match property_ty {
-                            mir::Type::Class(class) | mir::Type::NullableClass(class) => class,
-                            _ => {
-                                return Err(malformed_mir(
-                                    "null-safe class property has another type",
-                                ));
-                            }
-                        };
-                        let (object, descriptor) = lowerer.class_parts(value, actual)?;
-                        let result = lowerer
-                            .class_value_for_static_type(object, descriptor, *class, actual)?;
-                        lowerer.evaluated_borrow_homes.insert(
-                            result,
-                            BorrowHome {
-                                address,
-                                source_type: lowerer.borrow_home_type_key(property_ty),
-                            },
-                        );
-                        Ok(result)
-                    },
-                )
-            }
-            mir::NullableClassExpression::NullSafeCall {
-                class,
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class().filter(|_| {
-                    self.program.functions[function.0].receiver_mode
-                        != Some(mir::ReceiverMode::Consuming)
-                });
-                let receiver_class = object.class();
-                let receiver = self.lower_nullable_class_expression(object)?;
-                self.lower_null_safe_class_value(
-                    receiver,
-                    receiver_class,
-                    owned_receiver,
-                    *class,
-                    |lowerer, _| {
-                        // Nullable and non-null class carriers share a layout.
-                        // Reuse the evaluated carrier so its dynamic descriptor
-                        // and exact borrow home survive null-safe dispatch.
-                        lowerer
-                            .lower_method_call(receiver, *function, args, true, *span)?
-                            .ok_or_else(|| malformed_mir("null-safe class call produced no result"))
-                    },
-                )
-            }
-            mir::NullableClassExpression::Coalesce {
-                class,
-                left,
-                right,
-                transfer,
-            } => {
-                let left_owned = left.owned_temporary_class().is_some();
-                let right_owned = right.owned_temporary_class().is_some();
-                let left = self.lower_nullable_class_expression(left)?;
-                let function = current_function(&self.builder)?;
-                let some = self
-                    .context
-                    .append_basic_block(function, "nullable-class.coalesce.some");
-                let none = self
-                    .context
-                    .append_basic_block(function, "nullable-class.coalesce.none");
-                let done = self
-                    .context
-                    .append_basic_block(function, "nullable-class.coalesce.done");
-                let present = build(self.builder.build_is_not_null(
-                    self.class_object(left, *class)?,
-                    "nullable-class.coalesce.present",
-                ))?;
-                build(self.builder.build_conditional_branch(present, some, none))?;
-                self.builder.position_at_end(some);
-                build(self.builder.build_unconditional_branch(done))?;
-                let some_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable coalesce some block");
-                self.builder.position_at_end(none);
-                let right = self.lower_nullable_class_expression(right)?;
-                build(self.builder.build_unconditional_branch(done))?;
-                let none_end = self
-                    .builder
-                    .get_insert_block()
-                    .expect("nullable coalesce none block");
-                self.builder.position_at_end(done);
-                let ty = llvm_type(
-                    self.context,
-                    self.target_data,
-                    self.program,
-                    mir::Type::NullableClass(*class),
-                );
-                let result = build(self.builder.build_phi(ty, "nullable-class.coalesce"))?;
-                result.add_incoming(&[(&left, some_end), (&right, none_end)]);
-                self.merge_evaluated_borrow_homes(
-                    result.as_basic_value(),
-                    &[(left, some_end), (right, none_end)],
-                )?;
-                if !transfer && (left_owned || right_owned) {
-                    let temporary = build(
-                        self.builder
-                            .build_phi(ty, "nullable-class.coalesce.temporary"),
-                    )?;
-                    let null = ty.const_zero();
-                    let left_temporary = if left_owned { left } else { null };
-                    let right_temporary = if right_owned { right } else { null };
-                    temporary
-                        .add_incoming(&[(&left_temporary, some_end), (&right_temporary, none_end)]);
-                    self.defer_or_drop_class_temporary(temporary.as_basic_value(), *class)?;
-                }
-                Ok(result.as_basic_value())
-            }
             mir::NullableClassExpression::DictionaryGet {
                 index_span,
                 class,
@@ -18941,71 +18458,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
             }
         }
-    }
-
-    fn lower_null_safe_class_value(
-        &mut self,
-        receiver: BasicValueEnum<'ctx>,
-        receiver_class: crate::class_layout::ClassId,
-        owned_receiver: Option<crate::class_layout::ClassId>,
-        result_class: crate::class_layout::ClassId,
-        present_value: impl FnOnce(
-            &mut Self,
-            PointerValue<'ctx>,
-        ) -> Result<BasicValueEnum<'ctx>, BackendError>,
-    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let object = self.class_object(receiver, receiver_class)?;
-        self.forward_evaluated_borrow_home(receiver, object.into());
-        if let Some(class) = owned_receiver {
-            self.defer_or_drop_class_temporary(receiver, class)?;
-        }
-        let function = current_function(&self.builder)?;
-        let some = self
-            .context
-            .append_basic_block(function, "null-safe.class.some");
-        let none = self
-            .context
-            .append_basic_block(function, "null-safe.class.none");
-        let done = self
-            .context
-            .append_basic_block(function, "null-safe.class.done");
-        let present = build(
-            self.builder
-                .build_is_not_null(object, "null-safe.class.present"),
-        )?;
-        build(self.builder.build_conditional_branch(present, some, none))?;
-        self.builder.position_at_end(some);
-        let value = present_value(self, object)?;
-        build(self.builder.build_unconditional_branch(done))?;
-        let some_end = self
-            .builder
-            .get_insert_block()
-            .expect("null-safe class some block");
-        self.builder.position_at_end(none);
-        let absent = self.null_class_value(result_class);
-        self.evaluated_borrow_homes
-            .insert(absent, self.absent_borrow_home());
-        build(self.builder.build_unconditional_branch(done))?;
-        let none_end = self
-            .builder
-            .get_insert_block()
-            .expect("null-safe class none block");
-        self.builder.position_at_end(done);
-        let phi = build(self.builder.build_phi(
-            llvm_type(
-                self.context,
-                self.target_data,
-                self.program,
-                mir::Type::NullableClass(result_class),
-            ),
-            "null-safe.class.value",
-        ))?;
-        phi.add_incoming(&[(&value, some_end), (&absent, none_end)]);
-        self.merge_evaluated_borrow_homes(
-            phi.as_basic_value(),
-            &[(value, some_end), (absent, none_end)],
-        )?;
-        Ok(phi.as_basic_value())
     }
 
     fn lower_property_address(
@@ -19201,77 +18653,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     Ok(lowerer
                         .lower_string_enum_backing_from_tag(*enum_id, tag.into_int_value())?
                         .into())
-                })
-            }
-            mir::NullableStringExpression::NullSafeProperty { object, property } => {
-                let owned_receiver = object.owned_temporary_class();
-                let receiver_class = object.class();
-                let receiver = self.lower_nullable_class_expression(object)?;
-                let object = self.class_object(receiver, receiver_class)?;
-                self.lower_null_safe_nullable(
-                    pointer.into(),
-                    receiver,
-                    receiver_class,
-                    owned_receiver,
-                    |lowerer| {
-                        let property = property_definition(lowerer.program, *property)?;
-                        let value = build(lowerer.builder.build_load(
-                            llvm_type(
-                                lowerer.context,
-                                lowerer.target_data,
-                                lowerer.program,
-                                property.ty,
-                            ),
-                            lowerer.lower_property_address_from_value(object, property.id)?,
-                            "null-safe.string.property",
-                        ))?;
-                        if property.ty == mir::Type::NullableString {
-                            let (present, payload) =
-                                lowerer.nullable_parts(value.into_struct_value())?;
-                            Ok(lowerer
-                                .nullable_value(
-                                    present,
-                                    lowerer.retain_string(payload.into_pointer_value())?.into(),
-                                )?
-                                .into())
-                        } else {
-                            Ok(lowerer.retain_string(value.into_pointer_value())?.into())
-                        }
-                    },
-                )
-            }
-            mir::NullableStringExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class().filter(|_| {
-                    self.program.functions[function.0].receiver_mode
-                        != Some(mir::ReceiverMode::Consuming)
-                });
-                let receiver = self.lower_nullable_class_expression(object)?;
-                self.lower_null_safe_nullable(
-                    pointer.into(),
-                    receiver,
-                    object.class(),
-                    owned_receiver,
-                    |lowerer| {
-                        lowerer
-                            .lower_method_call(receiver, *function, args, true, *span)?
-                            .ok_or_else(|| {
-                                malformed_mir("null-safe string call produced no result")
-                            })
-                    },
-                )
-            }
-            mir::NullableStringExpression::Coalesce { left, right } => {
-                let left = self.lower_nullable_string_expression(left)?;
-                self.lower_nullable_coalesce(left, |lowerer| {
-                    lowerer
-                        .lower_nullable_string_expression(right)
-                        .map(BasicValueEnum::from)
                 })
             }
             mir::NullableStringExpression::DictionaryGet {
@@ -19473,72 +18854,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     },
                 )
             }
-            mir::NullableScalarExpression::NullSafeProperty {
-                object, property, ..
-            } => {
-                let owned_receiver = object.owned_temporary_class();
-                let receiver_class = object.class();
-                let receiver = self.lower_nullable_class_expression(object)?;
-                let object = self.class_object(receiver, receiver_class)?;
-                self.lower_null_safe_nullable(
-                    payload_type,
-                    receiver,
-                    receiver_class,
-                    owned_receiver,
-                    |lowerer| {
-                        let property = property_definition(lowerer.program, *property)?;
-                        let value = build(lowerer.builder.build_load(
-                            llvm_type(
-                                lowerer.context,
-                                lowerer.target_data,
-                                lowerer.program,
-                                property.ty,
-                            ),
-                            lowerer.lower_property_address_from_value(object, property.id)?,
-                            "null-safe.scalar.property",
-                        ))?;
-                        lowerer.nullable_scalar_result(property.ty, value)
-                    },
-                )
-            }
-            mir::NullableScalarExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                span,
-                ..
-            } => {
-                let owned_receiver = object.owned_temporary_class().filter(|_| {
-                    self.program.functions[function.0].receiver_mode
-                        != Some(mir::ReceiverMode::Consuming)
-                });
-                let receiver = self.lower_nullable_class_expression(object)?;
-                self.lower_null_safe_nullable(
-                    payload_type,
-                    receiver,
-                    object.class(),
-                    owned_receiver,
-                    |lowerer| {
-                        let value = lowerer
-                            .lower_method_call(receiver, *function, args, true, *span)?
-                            .ok_or_else(|| {
-                                malformed_mir("null-safe scalar call produced no result")
-                            })?;
-                        match lowerer.program.functions[function.0].return_type {
-                            mir::ReturnType::Value(ty) => lowerer.nullable_scalar_result(ty, value),
-                            _ => Ok(value),
-                        }
-                    },
-                )
-            }
-            mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-                let left = self.lower_nullable_scalar_expression(left)?;
-                self.lower_nullable_coalesce(left, |lowerer| {
-                    lowerer
-                        .lower_nullable_scalar_expression(right)
-                        .map(BasicValueEnum::from)
-                })
-            }
             mir::NullableScalarExpression::DictionaryGet {
                 index_span,
                 collection,
@@ -19689,56 +19004,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
     }
 
-    fn lower_null_safe_nullable(
-        &mut self,
-        payload_type: BasicTypeEnum<'ctx>,
-        receiver: BasicValueEnum<'ctx>,
-        receiver_class: crate::class_layout::ClassId,
-        owned_receiver: Option<crate::class_layout::ClassId>,
-        present_value: impl FnOnce(&mut Self) -> Result<BasicValueEnum<'ctx>, BackendError>,
-    ) -> Result<StructValue<'ctx>, BackendError> {
-        let object = self.class_object(receiver, receiver_class)?;
-        if let Some(class) = owned_receiver {
-            self.defer_or_drop_class_temporary(receiver, class)?;
-        }
-        let function = current_function(&self.builder)?;
-        let some = self.context.append_basic_block(function, "null-safe.some");
-        let none = self.context.append_basic_block(function, "null-safe.none");
-        let done = self.context.append_basic_block(function, "null-safe.done");
-        let present = build(self.builder.build_is_not_null(object, "null-safe.present"))?;
-        build(self.builder.build_conditional_branch(present, some, none))?;
-        self.builder.position_at_end(some);
-        let payload = present_value(self)?;
-        let value = match payload {
-            BasicValueEnum::StructValue(value)
-                if value.get_type() == self.nullable_type(payload_type) =>
-            {
-                value
-            }
-            payload => self.nullable_value(self.present_word(true), payload)?,
-        };
-        build(self.builder.build_unconditional_branch(done))?;
-        let some_end = self
-            .builder
-            .get_insert_block()
-            .expect("null-safe some block");
-        self.builder.position_at_end(none);
-        let absent = self.nullable_value(self.present_word(false), payload_type.const_zero())?;
-        build(self.builder.build_unconditional_branch(done))?;
-        let none_end = self
-            .builder
-            .get_insert_block()
-            .expect("null-safe none block");
-        self.builder.position_at_end(done);
-        let phi = build(
-            self.builder
-                .build_phi(self.nullable_type(payload_type), "null-safe.nullable"),
-        )?;
-        phi.add_incoming(&[(&value, some_end), (&absent, none_end)]);
-        let result = phi.as_basic_value().into_struct_value();
-        Ok(result)
-    }
-
     fn lower_nullable_value_map(
         &mut self,
         payload_type: BasicTypeEnum<'ctx>,
@@ -19791,42 +19056,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         )?;
         phi.add_incoming(&[(&value, some_end), (&absent, none_end)]);
         Ok(phi.as_basic_value().into_struct_value())
-    }
-
-    fn lower_null_safe_statement_call(
-        &mut self,
-        object: &mir::NullableClassExpression,
-        function: mir::FunctionId,
-        args: &[mir::Rvalue],
-        span: crate::source::Span,
-    ) -> Result<(), BackendError> {
-        let receiver = self.lower_nullable_class_expression(object)?;
-        let receiver_object = self.class_object(receiver, object.class())?;
-        if let Some(class) = object.owned_temporary_class().filter(|_| {
-            self.program.functions[function.0].receiver_mode != Some(mir::ReceiverMode::Consuming)
-        }) {
-            self.defer_or_drop_class_temporary(receiver, class)?;
-        }
-        let current = current_function(&self.builder)?;
-        let call_block = self.context.append_basic_block(current, "null-safe.call");
-        let done = self.context.append_basic_block(current, "null-safe.done");
-        let present = build(
-            self.builder
-                .build_is_not_null(receiver_object, "null-safe.present"),
-        )?;
-        build(
-            self.builder
-                .build_conditional_branch(present, call_block, done),
-        )?;
-        self.builder.position_at_end(call_block);
-        let expects_result = !matches!(
-            function_in(self.program, function)?.return_type,
-            mir::ReturnType::Void
-        );
-        let _ = self.lower_method_call(receiver, function, args, expects_result, span)?;
-        build(self.builder.build_unconditional_branch(done))?;
-        self.builder.position_at_end(done);
-        Ok(())
     }
 
     fn runtime_function(
@@ -21315,82 +20544,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .lower_call_at(*function, args, true, *span)?
                 .ok_or_else(|| malformed_mir("nullable-mixed call produced no result"))?
                 .into_pointer_value()),
-            mir::NullableMixedExpression::Coalesce {
-                left,
-                right,
-                transfer,
-            } => {
-                let left_ownership = left.ownership();
-                let right_ownership = right.ownership();
-                let left = self.lower_nullable_mixed_expression(left)?;
-                self.lower_nullable_mixed_coalesce(
-                    left,
-                    !transfer,
-                    left_ownership,
-                    right_ownership,
-                    |lowerer| Ok(lowerer.lower_nullable_mixed_expression(right)?.into()),
-                )
-            }
         }
-    }
-
-    fn lower_nullable_mixed_coalesce(
-        &mut self,
-        left: PointerValue<'ctx>,
-        normalize_ownership: bool,
-        left_ownership: mir::MixedOwnership,
-        right_ownership: mir::MixedOwnership,
-        fallback: impl FnOnce(&mut Self) -> Result<BasicValueEnum<'ctx>, BackendError>,
-    ) -> Result<PointerValue<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let function = current_function(&self.builder)?;
-        let some = self
-            .context
-            .append_basic_block(function, "nullable-mixed.coalesce.some");
-        let none = self
-            .context
-            .append_basic_block(function, "nullable-mixed.coalesce.none");
-        let done = self
-            .context
-            .append_basic_block(function, "nullable-mixed.coalesce.done");
-        let present = build(
-            self.builder
-                .build_is_not_null(left, "nullable-mixed.present"),
-        )?;
-        build(self.builder.build_conditional_branch(present, some, none))?;
-        self.builder.position_at_end(some);
-        let left = if normalize_ownership {
-            self.own_mixed_value(left, left_ownership)?
-        } else {
-            left
-        };
-        build(self.builder.build_unconditional_branch(done))?;
-        let some_end = self
-            .builder
-            .get_insert_block()
-            .expect("nullable-mixed coalesce some block");
-        self.builder.position_at_end(none);
-        let fallback = fallback(self)?.into_pointer_value();
-        let fallback = if normalize_ownership {
-            self.own_nullable_mixed_value(fallback, right_ownership)?
-        } else {
-            fallback
-        };
-        build(self.builder.build_unconditional_branch(done))?;
-        let none_end = self
-            .builder
-            .get_insert_block()
-            .expect("nullable-mixed coalesce none block");
-        self.builder.position_at_end(done);
-        let phi = build(self.builder.build_phi(pointer, "nullable-mixed.coalesce"))?;
-        phi.add_incoming(&[(&left, some_end), (&fallback, none_end)]);
-        if !normalize_ownership {
-            self.merge_evaluated_borrow_homes(
-                phi.as_basic_value(),
-                &[(left.into(), some_end), (fallback.into(), none_end)],
-            )?;
-        }
-        Ok(phi.as_basic_value().into_pointer_value())
     }
 
     fn lower_mixed_payload(
@@ -22955,14 +22109,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| malformed_mir("string call produced no result"))?
                 .into_pointer_value()),
             mir::StringExpression::Format(format) => self.lower_format_expression(format),
-            mir::StringExpression::Coalesce { left, right } => {
-                let left = self.lower_nullable_string_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_string_expression(right)?.into())
-                    })?
-                    .into_pointer_value())
-            }
             mir::StringExpression::CollectionIndex {
                 index_span,
                 positional,
@@ -23077,89 +22223,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .collect::<Vec<_>>();
         phi.add_incoming(&incoming_refs);
         Ok(phi.as_basic_value().into_pointer_value())
-    }
-
-    fn lower_coalesce_payload(
-        &mut self,
-        nullable: StructValue<'ctx>,
-        fallback: impl FnOnce(&mut Self) -> Result<BasicValueEnum<'ctx>, BackendError>,
-    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let (present, payload) = self.nullable_parts(nullable)?;
-        let function = current_function(&self.builder)?;
-        let some = self.context.append_basic_block(function, "coalesce.some");
-        let none = self.context.append_basic_block(function, "coalesce.none");
-        let done = self.context.append_basic_block(function, "coalesce.done");
-        let present = build(self.builder.build_int_compare(
-            IntPredicate::NE,
-            present,
-            self.present_word(false),
-            "coalesce.present",
-        ))?;
-        build(self.builder.build_conditional_branch(present, some, none))?;
-        self.builder.position_at_end(some);
-        build(self.builder.build_unconditional_branch(done))?;
-        let some_end = self
-            .builder
-            .get_insert_block()
-            .expect("coalesce some block");
-        self.builder.position_at_end(none);
-        let fallback = fallback(self)?;
-        build(self.builder.build_unconditional_branch(done))?;
-        let none_end = self
-            .builder
-            .get_insert_block()
-            .expect("coalesce none block");
-        self.builder.position_at_end(done);
-        let phi = build(self.builder.build_phi(payload.get_type(), "coalesce.value"))?;
-        phi.add_incoming(&[(&payload, some_end), (&fallback, none_end)]);
-        Ok(phi.as_basic_value())
-    }
-
-    fn lower_nullable_coalesce(
-        &mut self,
-        left: StructValue<'ctx>,
-        fallback: impl FnOnce(&mut Self) -> Result<BasicValueEnum<'ctx>, BackendError>,
-    ) -> Result<StructValue<'ctx>, BackendError> {
-        let (present, _) = self.nullable_parts(left)?;
-        let function = current_function(&self.builder)?;
-        let some = self
-            .context
-            .append_basic_block(function, "nullable.coalesce.some");
-        let none = self
-            .context
-            .append_basic_block(function, "nullable.coalesce.none");
-        let done = self
-            .context
-            .append_basic_block(function, "nullable.coalesce.done");
-        let present = build(self.builder.build_int_compare(
-            IntPredicate::NE,
-            present,
-            self.present_word(false),
-            "nullable.coalesce.present",
-        ))?;
-        build(self.builder.build_conditional_branch(present, some, none))?;
-        self.builder.position_at_end(some);
-        build(self.builder.build_unconditional_branch(done))?;
-        let some_end = self
-            .builder
-            .get_insert_block()
-            .expect("nullable coalesce some block");
-        self.builder.position_at_end(none);
-        let fallback = fallback(self)?.into_struct_value();
-        if fallback.get_type() != left.get_type() {
-            return Err(malformed_mir(
-                "nullable coalesce operands have different MIR types",
-            ));
-        }
-        build(self.builder.build_unconditional_branch(done))?;
-        let none_end = self
-            .builder
-            .get_insert_block()
-            .expect("nullable coalesce none block");
-        self.builder.position_at_end(done);
-        let phi = build(self.builder.build_phi(left.get_type(), "nullable.coalesce"))?;
-        phi.add_incoming(&[(&left, some_end), (&fallback, none_end)]);
-        Ok(phi.as_basic_value().into_struct_value())
     }
 
     fn lower_format_expression(
@@ -23396,14 +22459,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     .lower_call_at(*function, args, true, *span)?
                     .ok_or_else(|| malformed_mir("scalar call produced no result"))?;
                 Ok(result.into_int_value())
-            }
-            mir::IntegerExpression::Coalesce { left, right, .. } => {
-                let left = self.lower_nullable_scalar_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_integer_expression(right)?.into())
-                    })?
-                    .into_int_value())
             }
             mir::IntegerExpression::CopyRegion {
                 destination,
@@ -25016,14 +24071,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     .ok_or_else(|| malformed_mir("float call produced no result"))?;
                 Ok(result.into_float_value())
             }
-            mir::FloatExpression::Coalesce { left, right, .. } => {
-                let left = self.lower_nullable_scalar_expression(left)?;
-                Ok(self
-                    .lower_coalesce_payload(left, |lowerer| {
-                        Ok(lowerer.lower_float_expression(right)?.into())
-                    })?
-                    .into_float_value())
-            }
         }
     }
 
@@ -25437,30 +24484,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             value
         };
         Ok(Some(value))
-    }
-
-    fn lower_method_call(
-        &mut self,
-        receiver: BasicValueEnum<'ctx>,
-        function: mir::FunctionId,
-        args: &[mir::Rvalue],
-        expects_result: bool,
-        span: crate::source::Span,
-    ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
-        let receiver_home = self
-            .evaluated_borrow_homes
-            .get(&receiver)
-            .copied()
-            .map(|home| self.borrow_home_argument(home))
-            .transpose()?;
-        self.lower_call_with_receiver(
-            function,
-            args,
-            expects_result,
-            Some(receiver),
-            receiver_home,
-            span,
-        )
     }
 
     fn lower_call_with_receiver(
@@ -26532,41 +25555,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     self.builder
                         .build_conditional_branch(condition, then_block, else_block),
                 )?;
-            }
-            mir::BoolExpression::Coalesce { left, right } => {
-                let left = self.lower_nullable_scalar_expression(left)?;
-                let (present, payload) = self.nullable_parts(left)?;
-                let function = current_function(&self.builder)?;
-                let use_left = self
-                    .context
-                    .append_basic_block(function, "bool.coalesce.left");
-                let use_right = self
-                    .context
-                    .append_basic_block(function, "bool.coalesce.right");
-                let present = build(self.builder.build_int_compare(
-                    IntPredicate::NE,
-                    present,
-                    self.present_word(false),
-                    "bool.coalesce.present",
-                ))?;
-                build(
-                    self.builder
-                        .build_conditional_branch(present, use_left, use_right),
-                )?;
-                self.builder.position_at_end(use_left);
-                let payload = payload.into_int_value();
-                let payload = build(self.builder.build_int_compare(
-                    IntPredicate::NE,
-                    payload,
-                    self.context.i8_type().const_zero(),
-                    "bool.coalesce.value",
-                ))?;
-                build(
-                    self.builder
-                        .build_conditional_branch(payload, then_block, else_block),
-                )?;
-                self.builder.position_at_end(use_right);
-                self.lower_condition_to_branch(right, then_block, else_block)?;
             }
             mir::BoolExpression::CollectionHas {
                 collection,
@@ -28392,7 +27380,6 @@ fn resolve_string_expression_from_definitions(
         | mir::StringExpression::MixedPayload(_)
         | mir::StringExpression::NullableLocalAssumeNonNull(_)
         | mir::StringExpression::Format(_)
-        | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
         | mir::StringExpression::CollectionKeyAt { .. }
         | mir::StringExpression::ErrorMessage(_) => {
@@ -28432,7 +27419,6 @@ fn resolve_string_expression(
         | mir::StringExpression::MixedPayload(_)
         | mir::StringExpression::NullableLocalAssumeNonNull(_)
         | mir::StringExpression::Format(_)
-        | mir::StringExpression::Coalesce { .. }
         | mir::StringExpression::CollectionIndex { .. }
         | mir::StringExpression::CollectionKeyAt { .. }
         | mir::StringExpression::ErrorMessage(_) => {

@@ -392,15 +392,6 @@ impl Walker<'_, '_> {
             }
             Statement::CallVoid { function, args, .. }
             | Statement::CallBorrowed { function, args, .. } => self.call(*function, args),
-            Statement::CallNullSafe {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                self.nullable_class(object);
-                self.call(*function, args);
-            }
             Statement::Printf(format) => {
                 (self.host)(HostReach::Io);
                 self.format(format);
@@ -1065,10 +1056,6 @@ impl Walker<'_, '_> {
             IntegerExpression::Convert { value, .. } => self.integer(value),
             IntegerExpression::FloatToInt { value, .. } => self.float(value),
             IntegerExpression::Call { function, args, .. } => self.call(*function, args),
-            IntegerExpression::Coalesce { left, right, .. } => {
-                self.nullable_scalar(left);
-                self.integer(right);
-            }
             IntegerExpression::EnumBacking { value, .. } => self.enumeration(value),
             IntegerExpression::CopyRegion {
                 destination,
@@ -1117,10 +1104,6 @@ impl Walker<'_, '_> {
             }
             FloatExpression::IntToFloat { value } => self.integer(value),
             FloatExpression::Call { function, args, .. } => self.call(*function, args),
-            FloatExpression::Coalesce { left, right, .. } => {
-                self.nullable_scalar(left);
-                self.float(right);
-            }
         }
     }
 
@@ -1129,10 +1112,6 @@ impl Walker<'_, '_> {
             EnumExpression::Use { operand, .. } => self.operand(operand),
             EnumExpression::Case(_) => {}
             EnumExpression::Call { function, args, .. } => self.call(*function, args),
-            EnumExpression::Coalesce { left, right, .. } => {
-                self.nullable_scalar(left);
-                self.enumeration(right);
-            }
         }
     }
 
@@ -1145,10 +1124,6 @@ impl Walker<'_, '_> {
             InlineValueExpression::CancellationToken { source, .. } => self.read(*source),
             InlineValueExpression::Use { operand, .. } => self.operand(operand),
             InlineValueExpression::Call { function, args, .. } => self.call(*function, args),
-            InlineValueExpression::Coalesce { left, right, .. } => {
-                self.nullable_scalar(left);
-                self.inline(right);
-            }
         }
     }
 
@@ -1225,10 +1200,6 @@ impl Walker<'_, '_> {
                 self.bool(right);
             }
             BoolExpression::Call { function, args, .. } => self.call(*function, args),
-            BoolExpression::Coalesce { left, right } => {
-                self.nullable_scalar(left);
-                self.bool(right);
-            }
             BoolExpression::CollectionHas {
                 collection, value, ..
             } => {
@@ -1257,10 +1228,6 @@ impl Walker<'_, '_> {
             StringExpression::Display(value) => self.value(value),
             StringExpression::Call { function, args, .. } => self.call(*function, args),
             StringExpression::Format(format) => self.format(format),
-            StringExpression::Coalesce { left, right } => {
-                self.nullable_string(left);
-                self.string(right);
-            }
             StringExpression::CollectionIndex {
                 collection,
                 index,
@@ -1290,23 +1257,7 @@ impl Walker<'_, '_> {
             NullableStringExpression::Property { object, .. } => self.read(*object),
             NullableStringExpression::ReadLine { prompt, .. } => self.string(prompt),
             NullableStringExpression::Call { function, args, .. } => self.call(*function, args),
-            NullableStringExpression::NullSafeProperty { object, .. } => {
-                self.nullable_class(object)
-            }
-            NullableStringExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                self.nullable_class(object);
-                self.call(*function, args);
-            }
             NullableStringExpression::EnumBacking { value, .. } => self.nullable_scalar(value),
-            NullableStringExpression::Coalesce { left, right } => {
-                self.nullable_string(left);
-                self.nullable_string(right);
-            }
             NullableStringExpression::DictionaryGet {
                 collection, key, ..
             } => {
@@ -1328,22 +1279,6 @@ impl Walker<'_, '_> {
             NullableScalarExpression::Local { local, .. } => self.read(*local),
             NullableScalarExpression::Property { object, .. } => self.read(*object),
             NullableScalarExpression::Call { function, args, .. } => self.call(*function, args),
-            NullableScalarExpression::NullSafeProperty { object, .. } => {
-                self.nullable_class(object)
-            }
-            NullableScalarExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                self.nullable_class(object);
-                self.call(*function, args);
-            }
-            NullableScalarExpression::Coalesce { left, right, .. } => {
-                self.nullable_scalar(left);
-                self.nullable_scalar(right);
-            }
             NullableScalarExpression::DictionaryGet {
                 collection, key, ..
             } => {
@@ -1400,10 +1335,6 @@ impl Walker<'_, '_> {
             } => self.local(*local, *transfer),
             RegionExpression::Call { function, args, .. } => self.call(*function, args),
             RegionExpression::AssumePresent { value, .. } => self.nullable_region(value),
-            RegionExpression::Coalesce { left, right, .. } => {
-                self.nullable_region(left);
-                self.region(right);
-            }
             RegionExpression::Foreign {
                 owner,
                 data,
@@ -1502,10 +1433,6 @@ impl Walker<'_, '_> {
             }
             NullableMixedExpression::Property { object, .. } => self.read(*object),
             NullableMixedExpression::Call { function, args, .. } => self.call(*function, args),
-            NullableMixedExpression::Coalesce { left, right, .. } => {
-                self.nullable_mixed(left);
-                self.nullable_mixed(right);
-            }
         }
     }
 
@@ -1614,10 +1541,6 @@ impl Walker<'_, '_> {
                     None => self.arguments(args),
                 }
             }
-            ClassExpression::Coalesce { left, right, .. } => {
-                self.nullable_class(left);
-                self.class(right);
-            }
             ClassExpression::CollectionIndex {
                 collection,
                 index,
@@ -1645,20 +1568,6 @@ impl Walker<'_, '_> {
             } => self.local(*local, *transfer),
             NullableClassExpression::Property { object, .. } => self.read(*object),
             NullableClassExpression::Call { function, args, .. } => self.call(*function, args),
-            NullableClassExpression::NullSafeProperty { object, .. } => self.nullable_class(object),
-            NullableClassExpression::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                self.nullable_class(object);
-                self.call(*function, args);
-            }
-            NullableClassExpression::Coalesce { left, right, .. } => {
-                self.nullable_class(left);
-                self.nullable_class(right);
-            }
             NullableClassExpression::DictionaryGet {
                 collection, key, ..
             } => {
@@ -2024,10 +1933,6 @@ impl Walker<'_, '_> {
             }
             NullableCollectionExpression::Property { object, .. } => self.read(*object),
             NullableCollectionExpression::Call { function, args, .. } => self.call(*function, args),
-            NullableCollectionExpression::Coalesce { left, right, .. } => {
-                self.nullable_collection(left);
-                self.nullable_collection(right);
-            }
         }
     }
 
@@ -2062,10 +1967,6 @@ impl Walker<'_, '_> {
             }
             PayloadEnumExpression::Use { place, .. } => self.payload_place(place),
             PayloadEnumExpression::Call { function, args, .. } => self.call(*function, args),
-            PayloadEnumExpression::Coalesce { left, right, .. } => {
-                self.nullable_payload_enum(left);
-                self.payload_enum(right);
-            }
         }
     }
 
@@ -2088,10 +1989,6 @@ impl Walker<'_, '_> {
             } => {
                 self.rvalue(key);
                 self.write(*collection);
-            }
-            NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-                self.nullable_payload_enum(left);
-                self.nullable_payload_enum(right);
             }
         }
     }

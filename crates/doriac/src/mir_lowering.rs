@@ -13815,19 +13815,6 @@ fn lower_string_expression(
         });
     }
     match expr {
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_string_expression(left, context),
-            CoalesceSelection::Right => lower_string_expression(right, context),
-            CoalesceSelection::Dynamic => Ok(mir::StringExpression::Coalesce {
-                left: Box::new(lower_nullable_string_expression(left, context)?),
-                right: Box::new(lower_string_expression(right, context)?),
-            }),
-        },
         hir::Expr::String { value, .. } => Ok(mir::StringExpression::Literal(value.clone())),
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
@@ -14110,19 +14097,6 @@ fn lower_nullable_string_expression(
             Err(unsafe_region::bypassed(*span))
         }
         hir::Expr::Grouped { expr, .. } => lower_nullable_string_expression(expr, context),
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_nullable_string_expression(left, context),
-            CoalesceSelection::Right => lower_nullable_string_expression(right, context),
-            CoalesceSelection::Dynamic => Ok(mir::NullableStringExpression::Coalesce {
-                left: Box::new(lower_nullable_string_expression(left, context)?),
-                right: Box::new(lower_nullable_string_expression(right, context)?),
-            }),
-        },
         hir::Expr::PropertyAccess {
             object,
             property,
@@ -14167,18 +14141,7 @@ fn lower_nullable_string_expression(
                 .expect("nullable Error message has a result");
                 return Ok(mir::NullableStringExpression::Local(local));
             }
-            let (object, property, ty) =
-                lower_null_safe_property(object, property, *span, context)?;
-            if !matches!(ty, mir::Type::String | mir::Type::NullableString) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe property does not produce ?string",
-                )]);
-            }
-            Ok(mir::NullableStringExpression::NullSafeProperty {
-                object: Box::new(object),
-                property,
-            })
+            Err(null_safe_bypassed(*span))
         }
         hir::Expr::PropertyAccess {
             object, property, ..
@@ -14301,30 +14264,10 @@ fn lower_nullable_string_expression(
             }
         }
         hir::Expr::MethodCall {
-            object,
-            method,
-            args,
-            span,
             null_safe: true,
-        } => {
-            let (object, signature, args) =
-                lower_null_safe_method_call(object, method, args, *span, context)?;
-            if !matches!(
-                signature.return_type,
-                mir::ReturnType::Value(mir::Type::String | mir::Type::NullableString)
-            ) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe method does not produce ?string",
-                )]);
-            }
-            Ok(mir::NullableStringExpression::NullSafeCall {
-                span: expr.span(),
-                object: Box::new(object),
-                function: signature.id,
-                args,
-            })
-        }
+            span,
+            ..
+        } => Err(null_safe_bypassed(*span)),
         hir::Expr::MethodCall {
             object,
             method,
@@ -14431,19 +14374,10 @@ fn own_nullable_inline_expression(
     if value.owned_inline_temporary() || matches!(value, mir::NullableScalarExpression::Null(_)) {
         return value;
     }
-    match value {
-        mir::NullableScalarExpression::Coalesce { left, right, .. } => {
-            mir::NullableScalarExpression::Coalesce {
-                ty: mir::ScalarType::Inline(ty),
-                left: Box::new(own_nullable_inline_expression(*left, ty)),
-                right: Box::new(own_nullable_inline_expression(*right, ty)),
-            }
-        }
-        value => mir::NullableScalarExpression::InlineClaim {
-            ty,
-            value: Box::new(value),
-            mode: mir::InlineValueUseMode::Copy,
-        },
+    mir::NullableScalarExpression::InlineClaim {
+        ty,
+        value: Box::new(value),
+        mode: mir::InlineValueUseMode::Copy,
     }
 }
 
@@ -14581,20 +14515,6 @@ fn lower_nullable_scalar_expression(
         hir::Expr::Grouped { expr, .. } => {
             lower_nullable_scalar_expression(expr, expected, context)
         }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_nullable_scalar_expression(left, expected, context),
-            CoalesceSelection::Right => lower_nullable_scalar_expression(right, expected, context),
-            CoalesceSelection::Dynamic => Ok(mir::NullableScalarExpression::Coalesce {
-                ty: expected,
-                left: Box::new(lower_nullable_scalar_expression(left, expected, context)?),
-                right: Box::new(lower_nullable_scalar_expression(right, expected, context)?),
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             match context.local_type(local) {
@@ -14621,30 +14541,10 @@ fn lower_nullable_scalar_expression(
             }
         }
         hir::Expr::PropertyAccess {
-            object,
-            property,
             null_safe: true,
             span,
             ..
-        } => {
-            let (object, property, ty) =
-                lower_null_safe_property(object, property, *span, context)?;
-            if !matches!(
-                ty,
-                mir::Type::Scalar(actual) | mir::Type::NullableScalar(actual)
-                    if actual == expected
-            ) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe property has another scalar type",
-                )]);
-            }
-            Ok(mir::NullableScalarExpression::NullSafeProperty {
-                ty: expected,
-                object: Box::new(object),
-                property,
-            })
-        }
+        } => Err(null_safe_bypassed(*span)),
         hir::Expr::PropertyAccess { .. } => {
             let (object, property, ty) = lower_property_place(expr, context)?;
             match ty {
@@ -14743,33 +14643,10 @@ fn lower_nullable_scalar_expression(
             }
         }
         hir::Expr::MethodCall {
-            object,
-            method,
-            args,
-            span,
             null_safe: true,
-        } => {
-            let (object, signature, args) =
-                lower_null_safe_method_call(object, method, args, *span, context)?;
-            if !matches!(
-                signature.return_type,
-                mir::ReturnType::Value(
-                    mir::Type::Scalar(actual) | mir::Type::NullableScalar(actual)
-                ) if actual == expected
-            ) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe method has another scalar return type",
-                )]);
-            }
-            Ok(mir::NullableScalarExpression::NullSafeCall {
-                ty: expected,
-                object: Box::new(object),
-                function: signature.id,
-                args,
-                span: *span,
-            })
-        }
+            span,
+            ..
+        } => Err(null_safe_bypassed(*span)),
         hir::Expr::MethodCall {
             object,
             method,
@@ -14981,29 +14858,6 @@ fn lower_nullable_class_expression(
         hir::Expr::Grouped { expr, .. } => {
             lower_nullable_class_expression(expr, expected, transfer, context)
         }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => {
-                lower_nullable_class_expression(left, expected, transfer, context)
-            }
-            CoalesceSelection::Right => {
-                lower_nullable_class_expression(right, expected, transfer, context)
-            }
-            CoalesceSelection::Dynamic => Ok(mir::NullableClassExpression::Coalesce {
-                class: expected,
-                left: Box::new(lower_nullable_class_expression(
-                    left, expected, transfer, context,
-                )?),
-                right: Box::new(lower_nullable_class_expression(
-                    right, expected, transfer, context,
-                )?),
-                transfer,
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             match context.local_type(local) {
@@ -15066,30 +14920,10 @@ fn lower_nullable_class_expression(
             lower_nullable_payload_expression(object, expected, context)
         }
         hir::Expr::PropertyAccess {
-            object,
-            property,
             null_safe: true,
             span,
             ..
-        } => {
-            let (object, property, ty) =
-                lower_null_safe_property(object, property, *span, context)?;
-            if !matches!(
-                ty,
-                mir::Type::Class(actual) | mir::Type::NullableClass(actual)
-                    if context.class_is_subtype(actual, expected)
-            ) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe property has another class type",
-                )]);
-            }
-            Ok(mir::NullableClassExpression::NullSafeProperty {
-                class: expected,
-                object: Box::new(object),
-                property,
-            })
-        }
+        } => Err(null_safe_bypassed(*span)),
         hir::Expr::PropertyAccess { span, .. } => {
             if transfer {
                 return Err(vec![unsupported(
@@ -15169,34 +15003,10 @@ fn lower_nullable_class_expression(
             }
         }
         hir::Expr::MethodCall {
-            object,
-            method,
-            args,
-            span,
             null_safe: true,
-        } => {
-            let (object, signature, args) =
-                lower_null_safe_method_call(object, method, args, *span, context)?;
-            if !matches!(
-                signature.return_type,
-                mir::ReturnType::Value(
-                    mir::Type::Class(actual) | mir::Type::NullableClass(actual)
-                ) if context.class_is_subtype(actual, expected)
-            ) {
-                return Err(vec![unsupported(
-                    *span,
-                    "null-safe method has another class return type",
-                )]);
-            }
-            Ok(mir::NullableClassExpression::NullSafeCall {
-                span: expr.span(),
-                class: expected,
-                object: Box::new(object),
-                function: signature.id,
-                args,
-                return_borrow: signature.return_borrow,
-            })
-        }
+            span,
+            ..
+        } => Err(null_safe_bypassed(*span)),
         hir::Expr::MethodCall {
             object,
             method,
@@ -15347,31 +15157,14 @@ fn lower_null_safe_property(
     ))
 }
 
-fn lower_null_safe_method_call(
-    object: &hir::Expr,
-    method: &str,
-    args: &[hir::Argument],
-    span: Span,
-    context: &mut LoweringContext,
-) -> DiagnosticResult<(
-    mir::NullableClassExpression,
-    FunctionSignature,
-    Vec<mir::Rvalue>,
-)> {
-    let (class, signature) = lookup_null_safe_method(object, method, span, context)?;
-    let object = if signature.receiver_mode == Some(mir::ReceiverMode::Consuming) {
-        let value = lower_nullable_class_expression(object, class, true, context)?;
-        let local = materialize_call_receiver(mir::Rvalue::NullableClass(value), false, context);
-        mir::NullableClassExpression::Local {
-            class,
-            local,
-            transfer: true,
-        }
-    } else {
-        lower_nullable_payload_expression(object, class, context)?
-    };
-    let args = lower_call_args_with_ownership(method, args, signature.clone(), span, context)?;
-    Ok((object, signature, args))
+/// `materialize_checked_call` turns every `?->` on an object into branches
+/// before an expression of the result's type is lowered.
+fn null_safe_bypassed(span: Span) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(
+        "I2901",
+        "null-safe access was not lowered to explicit control flow",
+        span,
+    )]
 }
 
 fn lookup_null_safe_method(
@@ -16863,10 +16656,6 @@ fn class_view_source_allows_writable(
         mir::ClassExpression::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
         mir::ClassExpression::New { .. } => true,
-        mir::ClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_view_source_allows_writable(left, context)
-                && class_view_source_allows_writable(right, context)
-        }
         mir::ClassExpression::SharedAccessPayload { writable, .. } => *writable,
         mir::ClassExpression::FileReadinessSource { .. }
         | mir::ClassExpression::StandardReadinessSource { .. }
@@ -16890,16 +16679,10 @@ fn nullable_class_view_source_allows_writable(
         mir::NullableClassExpression::Property {
             object, property, ..
         } => property_view_source_allows_writable(*object, *property, context),
-        mir::NullableClassExpression::Call { return_borrow, .. }
-        | mir::NullableClassExpression::NullSafeCall { return_borrow, .. } => return_borrow
+        mir::NullableClassExpression::Call { return_borrow, .. } => return_borrow
             .is_none_or(|borrow| borrow.kind == mir::ReturnBorrowKind::Retained || borrow.writable),
-        mir::NullableClassExpression::Coalesce { left, right, .. } => {
-            nullable_class_view_source_allows_writable(left, context)
-                && nullable_class_view_source_allows_writable(right, context)
-        }
         mir::NullableClassExpression::Null(_)
         | mir::NullableClassExpression::SharedPayload { .. }
-        | mir::NullableClassExpression::NullSafeProperty { .. }
         | mir::NullableClassExpression::DictionaryGet { .. } => false,
     }
 }
@@ -19009,23 +18792,6 @@ fn lower_condition(
         });
     }
     match expr {
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_condition(left, context),
-            CoalesceSelection::Right => lower_condition(right, context),
-            CoalesceSelection::Dynamic => Ok(mir::BoolExpression::Coalesce {
-                left: Box::new(lower_nullable_scalar_expression(
-                    left,
-                    mir::ScalarType::Bool,
-                    context,
-                )?),
-                right: Box::new(lower_condition(right, context)?),
-            }),
-        },
         hir::Expr::IsType { expr, span, .. } => lower_is_condition(expr, *span, context),
         hir::Expr::Bool { value, .. } => Ok(mir::BoolExpression::Use {
             operand: mir::Operand::Scalar(mir::ScalarValue::Bool(*value)),
@@ -20378,6 +20144,18 @@ fn lower_enum_expression(
     )? {
         return Ok(value);
     }
+    if is_branching_expr(expr) {
+        let mir::Rvalue::Value(mir::ValueExpression::Enum(value)) = lower_branching_rvalue(
+            expr,
+            mir::Type::Scalar(mir::ScalarType::Enum(enum_id)),
+            false,
+            context,
+        )?
+        else {
+            unreachable!("enum branch lowering returned another MIR type");
+        };
+        return Ok(value);
+    }
     if let Some(crate::const_eval::ConstValue::Enum(value)) = context.constant_value(expr) {
         let case = resolve_const_enum(value, enum_id, &context.semantic_info.enums, expr.span())?;
         return Ok(mir::EnumExpression::Case(crate::enums::EnumValue {
@@ -20403,24 +20181,6 @@ fn lower_enum_expression(
             Err(unsafe_region::bypassed(*span))
         }
         hir::Expr::Grouped { expr, .. } => lower_enum_expression(expr, enum_id, context),
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_enum_expression(left, enum_id, context),
-            CoalesceSelection::Right => lower_enum_expression(right, enum_id, context),
-            CoalesceSelection::Dynamic => Ok(mir::EnumExpression::Coalesce {
-                enum_id,
-                left: Box::new(lower_nullable_scalar_expression(
-                    left,
-                    mir::ScalarType::Enum(enum_id),
-                    context,
-                )?),
-                right: Box::new(lower_enum_expression(right, enum_id, context)?),
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             let operand = match context.local_type(local) {
@@ -23729,26 +23489,6 @@ fn lower_payload_enum_expression(
     if let hir::Expr::Grouped { expr, .. } = expr {
         return lower_payload_enum_expression(expr, ty, transfer, context);
     }
-    if let hir::Expr::Binary {
-        left,
-        op: hir::BinaryOp::Coalesce,
-        right,
-        ..
-    } = expr
-    {
-        return match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_payload_enum_expression(left, ty, transfer, context),
-            CoalesceSelection::Right => lower_payload_enum_expression(right, ty, transfer, context),
-            CoalesceSelection::Dynamic => Ok(mir::PayloadEnumExpression::Coalesce {
-                ty,
-                left: Box::new(lower_nullable_payload_enum_expression(
-                    left, ty, transfer, context,
-                )?),
-                right: Box::new(lower_payload_enum_expression(right, ty, transfer, context)?),
-                mode: payload_enum_use_mode(ty, transfer),
-            }),
-        };
-    }
     if let Some(case) = context
         .semantic_info
         .enum_case_values
@@ -24045,32 +23785,6 @@ fn lower_nullable_payload_enum_expression(
     if context.expression_type(expr)? == mir::Type::PayloadEnum(ty) {
         return lower_payload_enum_expression(expr, ty, transfer, context)
             .map(mir::NullablePayloadEnumExpression::Value);
-    }
-    if let hir::Expr::Binary {
-        left,
-        op: hir::BinaryOp::Coalesce,
-        right,
-        ..
-    } = expr
-    {
-        return match context.coalesce_selection(left) {
-            CoalesceSelection::Left => {
-                lower_nullable_payload_enum_expression(left, ty, transfer, context)
-            }
-            CoalesceSelection::Right => {
-                lower_nullable_payload_enum_expression(right, ty, transfer, context)
-            }
-            CoalesceSelection::Dynamic => Ok(mir::NullablePayloadEnumExpression::Coalesce {
-                ty,
-                left: Box::new(lower_nullable_payload_enum_expression(
-                    left, ty, transfer, context,
-                )?),
-                right: Box::new(lower_nullable_payload_enum_expression(
-                    right, ty, transfer, context,
-                )?),
-                mode: payload_enum_use_mode(ty, transfer),
-            }),
-        };
     }
     if let Some((collection, index, value_type)) = lower_list_remove_at(expr, context)? {
         if value_type == mir::Type::NullablePayloadEnum(ty) {
@@ -24651,20 +24365,6 @@ fn lower_nullable_mixed_expression(
                 remove: false,
             })
         }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_nullable_mixed_expression(left, transfer, context),
-            CoalesceSelection::Right => lower_nullable_mixed_expression(right, transfer, context),
-            CoalesceSelection::Dynamic => Ok(mir::NullableMixedExpression::Coalesce {
-                left: Box::new(lower_nullable_mixed_expression(left, transfer, context)?),
-                right: Box::new(lower_nullable_mixed_expression(right, transfer, context)?),
-                transfer,
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             match context.local_type(local) {
@@ -25273,29 +24973,6 @@ fn lower_nullable_collection_expression(
                 transfer: false,
             })
         }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => {
-                lower_nullable_collection_expression(left, expected, transfer, context)
-            }
-            CoalesceSelection::Right => {
-                lower_nullable_collection_expression(right, expected, transfer, context)
-            }
-            CoalesceSelection::Dynamic => Ok(mir::NullableCollectionExpression::Coalesce {
-                collection: expected,
-                left: Box::new(lower_nullable_collection_expression(
-                    left, expected, transfer, context,
-                )?),
-                right: Box::new(lower_nullable_collection_expression(
-                    right, expected, transfer, context,
-                )?),
-                transfer,
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             match context.local_type(local) {
@@ -27800,23 +27477,6 @@ fn lower_class_expression(
                 args,
             })
         }
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_class_expression(left, expected, transfer, context),
-            CoalesceSelection::Right => lower_class_expression(right, expected, transfer, context),
-            CoalesceSelection::Dynamic => Ok(mir::ClassExpression::Coalesce {
-                class: expected,
-                left: Box::new(lower_nullable_class_expression(
-                    left, expected, transfer, context,
-                )?),
-                right: Box::new(lower_class_expression(right, expected, transfer, context)?),
-                transfer,
-            }),
-        },
         _ => Err(vec![unsupported(
             expr.span(),
             "this class expression is not supported by native compilation",
@@ -28178,24 +27838,6 @@ fn lower_float_expression(
         });
     }
     match expr {
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_float_expression(left, context),
-            CoalesceSelection::Right => lower_float_expression(right, context),
-            CoalesceSelection::Dynamic => Ok(mir::FloatExpression::Coalesce {
-                ty,
-                left: Box::new(lower_nullable_scalar_expression(
-                    left,
-                    mir::ScalarType::Float(ty),
-                    context,
-                )?),
-                right: Box::new(lower_float_expression(right, context)?),
-            }),
-        },
         hir::Expr::Float { value, .. } => FloatValue::parse_decimal(ty, value)
             .map(mir::FloatExpression::constant)
             .ok_or_else(|| {
@@ -28549,24 +28191,6 @@ fn lower_integer_expression(
 
     let ty = context.integer_type(expr)?;
     match expr {
-        hir::Expr::Binary {
-            left,
-            op: hir::BinaryOp::Coalesce,
-            right,
-            ..
-        } => match context.coalesce_selection(left) {
-            CoalesceSelection::Left => lower_integer_expression(left, context),
-            CoalesceSelection::Right => lower_integer_expression(right, context),
-            CoalesceSelection::Dynamic => Ok(mir::IntegerExpression::Coalesce {
-                ty,
-                left: Box::new(lower_nullable_scalar_expression(
-                    left,
-                    mir::ScalarType::Integer(ty),
-                    context,
-                )?),
-                right: Box::new(lower_integer_expression(right, context)?),
-            }),
-        },
         hir::Expr::Variable { name, span } => {
             let local = context.lookup_local(name, *span)?;
             match context.local_type(local) {

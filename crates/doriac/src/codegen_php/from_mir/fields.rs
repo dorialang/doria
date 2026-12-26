@@ -611,13 +611,6 @@ impl Walk<'_, '_> {
             RegionExpression::AssumePresent { value, .. } => {
                 self.nullable_region_fields(value, into)
             }
-            RegionExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_region_fields(left, None)?;
-                let left = self.stable(left);
-                let right = self.region_fields(right, None)?;
-                let right = self.stable(right);
-                Ok(self.coalesced(left, right))
-            }
             RegionExpression::Property { .. }
             | RegionExpression::CollectionIndex { .. }
             | RegionExpression::Foreign { .. } => {
@@ -669,13 +662,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call_fields(*function, args, *span, into),
-            PayloadEnumExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_payload_fields(left, None)?;
-                let left = self.stable(left);
-                let right = self.payload_fields(right, None)?;
-                let right = self.stable(right);
-                Ok(self.coalesced(left, right))
-            }
         }
     }
 
@@ -702,13 +688,6 @@ impl Walk<'_, '_> {
             NullablePayloadEnumExpression::CollectionGet { .. } => {
                 let object = self.nullable_payload_enum(value)?;
                 self.unbox(Type::NullablePayloadEnum(value.ty()), &object, into)
-            }
-            NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_payload_fields(left, None)?;
-                let left = self.stable(left);
-                let right = self.nullable_payload_fields(right, None)?;
-                let right = self.stable(right);
-                Ok(self.coalesced(left, right))
             }
         }
     }
@@ -787,16 +766,6 @@ impl Walk<'_, '_> {
         }
         stable[0] = format!("__doria_first({})", evaluated.join(", "));
         stable
-    }
-
-    /// `left ?? right`, both stable.
-    fn coalesced(&mut self, left: Vec<String>, right: Vec<String>) -> Vec<String> {
-        let present = format!("${}", self.temporary("present"));
-        let mut fields = vec![format!("(({present} = {}) ?? {})", left[0], right[0])];
-        for (left, right) in left.iter().zip(&right).skip(1) {
-            fields.push(format!("({present} !== null ? {left} : {right})"));
-        }
-        fields
     }
 
     /// The lines that assign `fields` to the variables `targets`, in
@@ -1010,9 +979,6 @@ impl Walk<'_, '_> {
                 .context
                 .returns_fields(self.context.call_target(*function)),
             RegionExpression::AssumePresent { value, .. } => self.nullable_region_prefers(value),
-            RegionExpression::Coalesce { left, right, .. } => {
-                self.nullable_region_prefers(left) || self.region_prefers(right)
-            }
             RegionExpression::Property { .. }
             | RegionExpression::CollectionIndex { .. }
             | RegionExpression::Foreign { .. } => false,
@@ -1042,9 +1008,6 @@ impl Walk<'_, '_> {
             PayloadEnumExpression::Call { function, .. } => self
                 .context
                 .returns_fields(self.context.call_target(*function)),
-            PayloadEnumExpression::Coalesce { left, right, .. } => {
-                self.nullable_payload_prefers(left) || self.payload_prefers(right)
-            }
         }
     }
 
@@ -1059,9 +1022,6 @@ impl Walk<'_, '_> {
                 .context
                 .returns_fields(self.context.call_target(*function)),
             NullablePayloadEnumExpression::CollectionGet { .. } => false,
-            NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-                self.nullable_payload_prefers(left) || self.nullable_payload_prefers(right)
-            }
         }
     }
 

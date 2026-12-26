@@ -266,11 +266,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            InlineValueExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_scalar(left)?;
-                let right = self.inline_value(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
         }
     }
 

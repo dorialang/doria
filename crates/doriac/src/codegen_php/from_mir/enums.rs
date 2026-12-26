@@ -236,11 +236,6 @@ impl Walk<'_, '_> {
                 span,
                 ..
             } => self.call(*function, args, *span),
-            PayloadEnumExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_payload_enum(left)?;
-                let right = self.payload_enum(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
         }
     }
 
@@ -268,11 +263,6 @@ impl Walk<'_, '_> {
                 access,
                 ..
             } => self.optional_element(*collection, key, *access, *index_span),
-            NullablePayloadEnumExpression::Coalesce { left, right, .. } => {
-                let left = self.nullable_payload_enum(left)?;
-                let right = self.nullable_payload_enum(right)?;
-                Ok(format!("({left} ?? {right})"))
-            }
         }
     }
 

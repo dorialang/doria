@@ -4518,27 +4518,18 @@ pub enum PayloadEnumExpression {
         span: Span,
         return_borrow: Option<ReturnBorrow>,
     },
-    Coalesce {
-        ty: PayloadEnumType,
-        left: Box<NullablePayloadEnumExpression>,
-        right: Box<PayloadEnumExpression>,
-        mode: PayloadEnumUseMode,
-    },
 }
 
 impl PayloadEnumExpression {
     pub const fn ty(&self) -> PayloadEnumType {
         match self {
-            Self::Construct { ty, .. }
-            | Self::Use { ty, .. }
-            | Self::Call { ty, .. }
-            | Self::Coalesce { ty, .. } => *ty,
+            Self::Construct { ty, .. } | Self::Use { ty, .. } | Self::Call { ty, .. } => *ty,
         }
     }
 
     pub const fn use_mode(&self) -> Option<PayloadEnumUseMode> {
         match self {
-            Self::Use { mode, .. } | Self::Coalesce { mode, .. } => Some(*mode),
+            Self::Use { mode, .. } => Some(*mode),
             Self::Construct { .. } | Self::Call { .. } => None,
         }
     }
@@ -4553,9 +4544,7 @@ impl PayloadEnumExpression {
                     ..
                 })
             ),
-            Self::Use { mode, .. } | Self::Coalesce { mode, .. } => {
-                !matches!(mode, PayloadEnumUseMode::Borrow)
-            }
+            Self::Use { mode, .. } => !matches!(mode, PayloadEnumUseMode::Borrow),
         }
     }
 }
@@ -4585,12 +4574,6 @@ pub enum NullablePayloadEnumExpression {
         stored_nullable: bool,
         mode: PayloadEnumUseMode,
     },
-    Coalesce {
-        ty: PayloadEnumType,
-        left: Box<NullablePayloadEnumExpression>,
-        right: Box<NullablePayloadEnumExpression>,
-        mode: PayloadEnumUseMode,
-    },
 }
 
 impl NullablePayloadEnumExpression {
@@ -4599,8 +4582,7 @@ impl NullablePayloadEnumExpression {
             Self::Null(ty)
             | Self::Use { ty, .. }
             | Self::Call { ty, .. }
-            | Self::CollectionGet { ty, .. }
-            | Self::Coalesce { ty, .. } => *ty,
+            | Self::CollectionGet { ty, .. } => *ty,
             Self::Value(value) => value.ty(),
         }
     }
@@ -4616,9 +4598,9 @@ impl NullablePayloadEnumExpression {
                     ..
                 })
             ),
-            Self::Use { mode, .. }
-            | Self::CollectionGet { mode, .. }
-            | Self::Coalesce { mode, .. } => !matches!(mode, PayloadEnumUseMode::Borrow),
+            Self::Use { mode, .. } | Self::CollectionGet { mode, .. } => {
+                !matches!(mode, PayloadEnumUseMode::Borrow)
+            }
         }
     }
 }
@@ -5547,11 +5529,6 @@ pub enum RegionExpression {
         kind: RegionType,
         value: Box<NullableRegionExpression>,
     },
-    Coalesce {
-        kind: RegionType,
-        left: Box<NullableRegionExpression>,
-        right: Box<RegionExpression>,
-    },
     /// A region over foreign memory (Decision 0148 section 10): `length`
     /// elements at `data`, a pointer local a
     /// [`PointerOperation::ForeignRange`] checked. The region borrows
@@ -5574,7 +5551,6 @@ impl RegionExpression {
             | Self::AssumePresent { kind, .. }
             | Self::CollectionIndex { kind, .. }
             | Self::Property { kind, .. }
-            | Self::Coalesce { kind, .. }
             | Self::Foreign { kind, .. } => *kind,
         }
     }
@@ -5585,9 +5561,6 @@ impl RegionExpression {
                 Self::Local { transfer, .. } => !transfer,
                 Self::CollectionIndex { remove, .. } => !remove,
                 Self::AssumePresent { value, .. } => value.borrows_descriptor(),
-                Self::Coalesce { left, right, .. } => {
-                    left.borrows_descriptor() || right.borrows_descriptor()
-                }
                 Self::Property { .. } => true,
                 Self::Region { .. } | Self::Call { .. } | Self::Foreign { .. } => false,
             }
@@ -5812,12 +5785,6 @@ pub enum NullableCollectionExpression {
         span: Span,
         return_borrow: Option<ReturnBorrow>,
     },
-    Coalesce {
-        collection: CollectionTypeId,
-        left: Box<NullableCollectionExpression>,
-        right: Box<NullableCollectionExpression>,
-        transfer: bool,
-    },
 }
 
 impl NullableCollectionExpression {
@@ -5829,8 +5796,7 @@ impl NullableCollectionExpression {
             | Self::Index { collection, .. }
             | Self::CollectionGet { collection, .. }
             | Self::Property { collection, .. }
-            | Self::Call { collection, .. }
-            | Self::Coalesce { collection, .. } => *collection,
+            | Self::Call { collection, .. } => *collection,
             Self::Collection(value) => value.collection(),
         }
     }
@@ -5858,11 +5824,6 @@ impl NullableCollectionExpression {
                     }),
                 ..
             }
-            | Self::Coalesce {
-                collection,
-                transfer: true,
-                ..
-            }
             | Self::TryForeignString { collection, .. } => Some(*collection),
             Self::CollectionGet {
                 collection, access, ..
@@ -5872,8 +5833,7 @@ impl NullableCollectionExpression {
             | Self::Index { .. }
             | Self::CollectionGet { .. }
             | Self::Property { .. }
-            | Self::Call { .. }
-            | Self::Coalesce { .. } => None,
+            | Self::Call { .. } => None,
         }
     }
 }
@@ -6207,11 +6167,6 @@ pub enum NullableMixedExpression {
         span: Span,
         return_borrow: Option<ReturnBorrow>,
     },
-    Coalesce {
-        left: Box<NullableMixedExpression>,
-        right: Box<NullableMixedExpression>,
-        transfer: bool,
-    },
 }
 
 impl NullableMixedExpression {
@@ -6226,9 +6181,9 @@ impl NullableMixedExpression {
             }
             Self::Mixed(value) => value.ownership(),
             Self::BoxNullablePayloadEnum(_) => MixedOwnership::Owned,
-            Self::Local { transfer: true, .. }
-            | Self::CollectionIndex { transfer: true, .. }
-            | Self::Coalesce { .. } => MixedOwnership::Owned,
+            Self::Local { transfer: true, .. } | Self::CollectionIndex { transfer: true, .. } => {
+                MixedOwnership::Owned
+            }
             Self::Call {
                 return_borrow:
                     None
@@ -6290,26 +6245,9 @@ pub enum NullableScalarExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    NullSafeProperty {
-        ty: ScalarType,
-        object: Box<NullableClassExpression>,
-        property: PropertyId,
-    },
-    NullSafeCall {
-        ty: ScalarType,
-        object: Box<NullableClassExpression>,
-        function: FunctionId,
-        args: Vec<Rvalue>,
-        span: Span,
-    },
     EnumBacking {
         enum_id: EnumId,
         value: Box<NullableScalarExpression>,
-    },
-    Coalesce {
-        ty: ScalarType,
-        left: Box<NullableScalarExpression>,
-        right: Box<NullableScalarExpression>,
     },
     DictionaryGet {
         index_span: Span,
@@ -6350,9 +6288,6 @@ impl NullableScalarExpression {
             | Self::Property { ty, .. }
             | Self::Static { ty, .. }
             | Self::Call { ty, .. }
-            | Self::NullSafeProperty { ty, .. }
-            | Self::NullSafeCall { ty, .. }
-            | Self::Coalesce { ty, .. }
             | Self::DictionaryGet { ty, .. }
             | Self::StringIntrinsic { ty, .. }
             | Self::Parse { ty, .. } => *ty,
@@ -6377,15 +6312,7 @@ impl NullableScalarExpression {
             Self::Call {
                 ty: ScalarType::Inline(ty),
                 ..
-            }
-            | Self::NullSafeCall {
-                ty: ScalarType::Inline(ty),
-                ..
             } => ty.requires_owned_cleanup(),
-            Self::Coalesce { left, right, .. } => {
-                (left.owned_inline_temporary() || matches!(**left, Self::Null(_)))
-                    && (right.owned_inline_temporary() || matches!(**right, Self::Null(_)))
-            }
             _ => false,
         }
     }
@@ -6450,12 +6377,6 @@ pub enum ClassExpression {
         local: LocalId,
         transfer: bool,
     },
-    Coalesce {
-        class: ClassId,
-        left: Box<NullableClassExpression>,
-        right: Box<ClassExpression>,
-        transfer: bool,
-    },
     CollectionIndex {
         index_span: Span,
         class: ClassId,
@@ -6508,7 +6429,6 @@ impl ClassExpression {
             | Self::Call { class, .. }
             | Self::New { class, .. }
             | Self::NullableLocalAssumeNonNull { class, .. }
-            | Self::Coalesce { class, .. }
             | Self::CollectionIndex { class, .. }
             | Self::MixedPayload { class, .. }
             | Self::SharedPayload { class, .. }
@@ -6561,7 +6481,6 @@ impl ClassExpression {
             }
             | Self::Property { .. }
             | Self::NullableLocalAssumeNonNull { .. }
-            | Self::Coalesce { .. }
             | Self::CollectionIndex { .. }
             | Self::MixedPayload { .. }
             | Self::SharedPayload { .. }
@@ -6584,7 +6503,6 @@ impl ClassExpression {
             | Self::InterfaceReceiver { transfer, .. }
             | Self::Local { transfer, .. }
             | Self::NullableLocalAssumeNonNull { transfer, .. }
-            | Self::Coalesce { transfer, .. }
             | Self::CollectionIndex { transfer, .. }
             | Self::MixedPayload { transfer, .. } => !*transfer,
             Self::FileReadinessSource { .. }
@@ -6692,11 +6610,6 @@ pub enum InlineValueExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    Coalesce {
-        ty: crate::inline_value::InlineValueType,
-        left: Box<NullableScalarExpression>,
-        right: Box<InlineValueExpression>,
-    },
 }
 
 impl InlineValueExpression {
@@ -6706,8 +6619,7 @@ impl InlineValueExpression {
             | Self::CancellationToken { ty, .. }
             | Self::InterfaceReceiver { ty, .. }
             | Self::Use { ty, .. }
-            | Self::Call { ty, .. }
-            | Self::Coalesce { ty, .. } => *ty,
+            | Self::Call { ty, .. } => *ty,
         }
     }
 
@@ -6719,11 +6631,6 @@ impl InlineValueExpression {
             Self::InterfaceReceiver { transfer, .. } => *transfer,
             Self::Use { mode, .. } => mode.owns_claim(),
             Self::CancellationToken { .. } | Self::Call { .. } => true,
-            Self::Coalesce { left, right, .. } => {
-                (left.owned_inline_temporary()
-                    || matches!(**left, NullableScalarExpression::Null(_)))
-                    && right.owned_temporary()
-            }
             Self::FromWord { .. } => false,
         }
     }
@@ -6742,19 +6649,12 @@ pub enum EnumExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    Coalesce {
-        enum_id: EnumId,
-        left: Box<NullableScalarExpression>,
-        right: Box<EnumExpression>,
-    },
 }
 
 impl EnumExpression {
     pub const fn enum_id(&self) -> EnumId {
         match self {
-            Self::Use { enum_id, .. }
-            | Self::Call { enum_id, .. }
-            | Self::Coalesce { enum_id, .. } => *enum_id,
+            Self::Use { enum_id, .. } | Self::Call { enum_id, .. } => *enum_id,
             Self::Case(value) => value.enum_id,
         }
     }
@@ -6826,11 +6726,6 @@ pub enum IntegerExpression {
         function: FunctionId,
         args: Vec<Rvalue>,
         span: Span,
-    },
-    Coalesce {
-        ty: IntegerType,
-        left: Box<NullableScalarExpression>,
-        right: Box<IntegerExpression>,
     },
     EnumBacking {
         enum_id: EnumId,
@@ -6955,18 +6850,6 @@ impl PartialEq for IntegerExpression {
                 },
             ) => left_ty == right_ty && left_function == right_function && left_args == right_args,
             (
-                Self::Coalesce {
-                    ty: left_ty,
-                    left: left_left,
-                    right: left_right,
-                },
-                Self::Coalesce {
-                    ty: right_ty,
-                    left: right_left,
-                    right: right_right,
-                },
-            ) => left_ty == right_ty && left_left == right_left && left_right == right_right,
-            (
                 Self::EnumBacking {
                     enum_id: left_enum,
                     value: left,
@@ -7005,8 +6888,7 @@ impl IntegerExpression {
             | Self::Unary { ty, .. }
             | Self::Binary { ty, .. }
             | Self::Convert { ty, .. }
-            | Self::Call { ty, .. }
-            | Self::Coalesce { ty, .. } => *ty,
+            | Self::Call { ty, .. } => *ty,
             Self::FloatToInt { .. } | Self::InlineWord(_) | Self::LastSystemCode => {
                 IntegerType::Int64
             }
@@ -7061,11 +6943,6 @@ pub enum FloatExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    Coalesce {
-        ty: FloatType,
-        left: Box<NullableScalarExpression>,
-        right: Box<FloatExpression>,
-    },
 }
 
 impl FloatExpression {
@@ -7074,8 +6951,7 @@ impl FloatExpression {
             Self::Use { ty, .. }
             | Self::Negate { ty, .. }
             | Self::Binary { ty, .. }
-            | Self::Call { ty, .. }
-            | Self::Coalesce { ty, .. } => *ty,
+            | Self::Call { ty, .. } => *ty,
             Self::IntToFloat { .. } => FloatType::Float64,
         }
     }
@@ -7113,10 +6989,6 @@ pub enum StringExpression {
         span: Span,
     },
     Format(Box<FormatExpression>),
-    Coalesce {
-        left: Box<NullableStringExpression>,
-        right: Box<StringExpression>,
-    },
     CollectionIndex {
         index_span: Span,
         collection: LocalId,
@@ -7178,23 +7050,9 @@ pub enum NullableStringExpression {
         args: Vec<Rvalue>,
         span: Span,
     },
-    NullSafeProperty {
-        object: Box<NullableClassExpression>,
-        property: PropertyId,
-    },
-    NullSafeCall {
-        object: Box<NullableClassExpression>,
-        function: FunctionId,
-        args: Vec<Rvalue>,
-        span: Span,
-    },
     EnumBacking {
         enum_id: EnumId,
         value: Box<NullableScalarExpression>,
-    },
-    Coalesce {
-        left: Box<NullableStringExpression>,
-        right: Box<NullableStringExpression>,
     },
     DictionaryGet {
         index_span: Span,
@@ -7234,25 +7092,6 @@ pub enum NullableClassExpression {
         return_borrow: Option<ReturnBorrow>,
         span: Span,
     },
-    NullSafeProperty {
-        class: ClassId,
-        object: Box<NullableClassExpression>,
-        property: PropertyId,
-    },
-    NullSafeCall {
-        class: ClassId,
-        object: Box<NullableClassExpression>,
-        function: FunctionId,
-        args: Vec<Rvalue>,
-        span: Span,
-        return_borrow: Option<ReturnBorrow>,
-    },
-    Coalesce {
-        class: ClassId,
-        left: Box<NullableClassExpression>,
-        right: Box<NullableClassExpression>,
-        transfer: bool,
-    },
     DictionaryGet {
         index_span: Span,
         class: ClassId,
@@ -7286,9 +7125,6 @@ impl NullableClassExpression {
             | Self::Local { class, .. }
             | Self::Property { class, .. }
             | Self::Call { class, .. }
-            | Self::NullSafeProperty { class, .. }
-            | Self::NullSafeCall { class, .. }
-            | Self::Coalesce { class, .. }
             | Self::DictionaryGet { class, .. } => *class,
             Self::Class(value) => value.class(),
         }
@@ -7315,16 +7151,6 @@ impl NullableClassExpression {
                         ..
                     }),
                 ..
-            }
-            | Self::NullSafeCall {
-                class,
-                return_borrow:
-                    None
-                    | Some(ReturnBorrow {
-                        kind: ReturnBorrowKind::Retained,
-                        ..
-                    }),
-                ..
             } => Some(*class),
             Self::Null(_)
             | Self::SharedPayload { .. }
@@ -7340,17 +7166,7 @@ impl NullableClassExpression {
                     }),
                 ..
             }
-            | Self::NullSafeProperty { .. }
-            | Self::Coalesce { .. }
-            | Self::DictionaryGet { .. }
-            | Self::NullSafeCall {
-                return_borrow:
-                    Some(ReturnBorrow {
-                        kind: ReturnBorrowKind::Value,
-                        ..
-                    }),
-                ..
-            } => None,
+            | Self::DictionaryGet { .. } => None,
         }
     }
 
@@ -7358,19 +7174,10 @@ impl NullableClassExpression {
         match self {
             Self::Upcast { value, .. } => value.borrows_class_value(),
             Self::Class(value) => value.borrows_class_value(),
-            Self::Local { transfer, .. } | Self::Coalesce { transfer, .. } => !*transfer,
+            Self::Local { transfer, .. } => !*transfer,
             Self::Property { .. }
             | Self::SharedPayload { .. }
-            | Self::NullSafeProperty { .. }
             | Self::Call {
-                return_borrow:
-                    Some(ReturnBorrow {
-                        kind: ReturnBorrowKind::Value,
-                        ..
-                    }),
-                ..
-            }
-            | Self::NullSafeCall {
                 return_borrow:
                     Some(ReturnBorrow {
                         kind: ReturnBorrowKind::Value,
@@ -7381,15 +7188,6 @@ impl NullableClassExpression {
             Self::DictionaryGet { access, .. } => !access.removes_element(),
             Self::Null(_)
             | Self::Call {
-                return_borrow:
-                    None
-                    | Some(ReturnBorrow {
-                        kind: ReturnBorrowKind::Retained,
-                        ..
-                    }),
-                ..
-            }
-            | Self::NullSafeCall {
                 return_borrow:
                     None
                     | Some(ReturnBorrow {
@@ -7494,10 +7292,6 @@ pub enum BoolExpression {
         function: FunctionId,
         args: Vec<Rvalue>,
         span: Span,
-    },
-    Coalesce {
-        left: Box<NullableScalarExpression>,
-        right: Box<BoolExpression>,
     },
     CollectionHas {
         collection: LocalId,
@@ -7634,12 +7428,6 @@ pub enum Statement {
         span: Span,
     },
     CallBorrowed {
-        function: FunctionId,
-        args: Vec<Rvalue>,
-        span: Span,
-    },
-    CallNullSafe {
-        object: NullableClassExpression,
         function: FunctionId,
         args: Vec<Rvalue>,
         span: Span,
@@ -10290,7 +10078,6 @@ impl fmt::Display for RegionExpression {
                     .join(", ")
             ),
             Self::AssumePresent { value, .. } => write!(formatter, "present({value})"),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
         }
     }
 }
@@ -10538,7 +10325,6 @@ impl fmt::Display for ClassExpression {
                 local.0,
                 class.0
             ),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::CollectionIndex {
                 index_span: _,
                 positional: _,
@@ -10819,7 +10605,6 @@ impl fmt::Display for NullableMixedExpression {
                 object.0, property.class.0, property.index
             ),
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
         }
     }
 }
@@ -10896,7 +10681,6 @@ impl fmt::Display for InlineValueExpression {
                 }
             }
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
         }
     }
 }
@@ -10919,11 +10703,6 @@ impl fmt::Display for EnumExpression {
                 write_call(formatter, *function, args)?;
                 write!(formatter, ": enum#{}", enum_id.0)
             }
-            Self::Coalesce {
-                enum_id,
-                left,
-                right,
-            } => write!(formatter, "({left} ?? {right}): enum#{}", enum_id.0),
         }
     }
 }
@@ -11034,9 +10813,6 @@ impl fmt::Display for IntegerExpression {
                 write_call(formatter, *function, args)?;
                 write!(formatter, ": {ty}")
             }
-            IntegerExpression::Coalesce { ty, left, right } => {
-                write!(formatter, "({left} ?? {right}): {ty}")
-            }
             IntegerExpression::EnumBacking { enum_id, value } => {
                 write!(formatter, "enum_backing<{:?}>({value})", enum_id)
             }
@@ -11136,9 +10912,6 @@ impl fmt::Display for FloatExpression {
                 write_call(formatter, *function, args)?;
                 write!(formatter, ": {ty}")
             }
-            Self::Coalesce { ty, left, right } => {
-                write!(formatter, "({left} ?? {right}): {ty}")
-            }
         }
     }
 }
@@ -11184,9 +10957,6 @@ impl fmt::Display for StringExpression {
             StringExpression::Display(value) => write!(formatter, "display({value})"),
             StringExpression::Call { function, args, .. } => write_call(formatter, *function, args),
             StringExpression::Format(format) => write!(formatter, "format({format})"),
-            StringExpression::Coalesce { left, right } => {
-                write!(formatter, "({left} ?? {right})")
-            }
             StringExpression::CollectionIndex {
                 collection, index, ..
             } => {
@@ -11219,22 +10989,9 @@ impl fmt::Display for NullableStringExpression {
             Self::Static(id) => write!(formatter, "static{}", id.0),
             Self::ReadLine { prompt, .. } => write!(formatter, "read_line({prompt})"),
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
-            Self::NullSafeProperty { object, property } => {
-                write!(formatter, "{object}?->property{}", property.index)
-            }
-            Self::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                write!(formatter, "{object}?->")?;
-                write_call(formatter, *function, args)
-            }
             Self::EnumBacking { enum_id, value } => {
                 write!(formatter, "nullable_enum_backing<{enum_id:?}>({value})")
             }
-            Self::Coalesce { left, right } => write!(formatter, "({left} ?? {right})"),
             Self::DictionaryGet {
                 collection, key, ..
             } => {
@@ -11393,7 +11150,6 @@ impl fmt::Display for BoolExpression {
                 write!(formatter, "({left}) {op} ({right})")
             }
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
-            Self::Coalesce { left, right } => write!(formatter, "({left} ?? {right})"),
             Self::CollectionHas {
                 collection, value, ..
             } => {
@@ -11442,21 +11198,6 @@ impl fmt::Display for NullableScalarExpression {
                 "try_convert<{ty}, {}>({value})",
                 boundary.short_name()
             ),
-            Self::NullSafeProperty {
-                object, property, ..
-            } => {
-                write!(formatter, "{object}?->property{}", property.index)
-            }
-            Self::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                write!(formatter, "{object}?->")?;
-                write_call(formatter, *function, args)
-            }
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::DictionaryGet {
                 collection, key, ..
             } => {
@@ -11552,21 +11293,6 @@ impl fmt::Display for NullableClassExpression {
                 write!(formatter, "local{}->property{}", object.0, property.index)
             }
             Self::Call { function, args, .. } => write_call(formatter, *function, args),
-            Self::NullSafeProperty {
-                object, property, ..
-            } => {
-                write!(formatter, "{object}?->property{}", property.index)
-            }
-            Self::NullSafeCall {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                write!(formatter, "{object}?->")?;
-                write_call(formatter, *function, args)
-            }
-            Self::Coalesce { left, right, .. } => write!(formatter, "({left} ?? {right})"),
             Self::DictionaryGet {
                 collection, key, ..
             } => {
@@ -11715,15 +11441,6 @@ impl fmt::Display for Statement {
             Statement::EchoString(value) => write!(formatter, "echo {value}"),
             Statement::CallVoid { function, args, .. }
             | Statement::CallBorrowed { function, args, .. } => {
-                write_call(formatter, *function, args)
-            }
-            Statement::CallNullSafe {
-                object,
-                function,
-                args,
-                ..
-            } => {
-                write!(formatter, "null_safe {object} -> ")?;
                 write_call(formatter, *function, args)
             }
             Statement::Printf(format) => write!(formatter, "printf {format}"),
