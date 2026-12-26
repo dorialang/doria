@@ -1,0 +1,50 @@
+use Doria\Std\Test\{AssertionError, expect};
+
+class Failure implements Error
+{
+    function __construct(string $message)
+    {
+    }
+}
+
+function fails(): void throws Failure
+{
+    throw new Failure("boom");
+}
+
+function values(): void
+{
+    List<int> $list = [1, 2, 3];
+    Set<int> $set = Set::from([1, 2]);
+    Dictionary<string, int> $dictionary = ["one" => 1, "two" => 2];
+    ?int $missing = null;
+    expect($list)->toHaveCount(3);
+    expect($list)->toContain(2);
+    expect($set)->not->toContain(5);
+    expect($set)->not->toBeEmpty();
+    expect($dictionary)->toHaveKey("one");
+    expect($dictionary)->toHaveValue(2);
+    expect("alpha")->toStartWith("al");
+    expect("alpha")->toContain("ph");
+    expect("")->toBeEmpty();
+    expect($list->count)->toBeGreaterThan(2);
+    expect($list->count == 3)->toBeTrue();
+    expect($missing)->toBeNull();
+    expect(1.5)->toEqual(1.5);
+}
+
+function errors(): void
+{
+    expect(function (): void { fails(); })->toThrow();
+    expect(function (): void { fails(); })->toThrow(function (Failure $error): void {
+        expect($error->message)->toContain("boom");
+    });
+    expect(function (): void { echo "quiet\n"; })->not->toThrow();
+}
+
+function main(): void
+{
+    values();
+    errors();
+    echo "passed\n";
+}

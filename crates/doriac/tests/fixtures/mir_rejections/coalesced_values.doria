@@ -1,0 +1,127 @@
+enum Level: int
+{
+    case Low = 1;
+    case High = 2;
+}
+
+enum Shape
+{
+    case Dot;
+    case Line(int $length);
+}
+
+enum Letter
+{
+    case Closed;
+    case Open(string $text, List<int> $pages);
+}
+
+class Tag
+{
+    function __construct(string $name)
+    {
+    }
+}
+
+function level(bool $present): ?Level
+{
+    if ($present) {
+        return Level::High;
+    }
+    return null;
+}
+
+function shape(bool $present): ?Shape
+{
+    if ($present) {
+        return Shape::Line(3);
+    }
+    return null;
+}
+
+function letter(bool $present): ?Letter
+{
+    if ($present) {
+        return Letter::Open("hello", [1]);
+    }
+    return null;
+}
+
+function tag(bool $present): ?Tag
+{
+    if ($present) {
+        return new Tag("made");
+    }
+    return null;
+}
+
+function numbers(bool $present): ?List<int>
+{
+    if ($present) {
+        return [1, 2];
+    }
+    return null;
+}
+
+function anything(bool $present): ?mixed
+{
+    if ($present) {
+        return 5;
+    }
+    return null;
+}
+
+function number(bool $present): ?int
+{
+    if ($present) {
+        return 7;
+    }
+    return null;
+}
+
+function ratio(bool $present): ?float
+{
+    if ($present) {
+        return 0.5;
+    }
+    return null;
+}
+
+function flag(bool $present): ?bool
+{
+    if ($present) {
+        return true;
+    }
+    return null;
+}
+
+function main(): void
+{
+    let $level = level(false) ?? Level::Low;
+    let $maybeLevel = level(false) ?? level(true);
+    let $shape = shape(false) ?? Shape::Dot;
+    let $maybeShape = shape(false) ?? shape(true);
+    let $letter = letter(false) ?? Letter::Closed;
+    let $maybeLetter = letter(false) ?? letter(true);
+    let $tag = tag(false) ?? new Tag("other");
+    let $maybeTag = tag(false) ?? tag(true);
+    List<int> $numbers = numbers(false) ?? [3];
+    let $maybeNumbers = numbers(false) ?? numbers(true);
+    let $anything = anything(false) ?? 6;
+    let $again = anything(true) ?? "text";
+    let $number = number(false) ?? 1;
+    let $maybeNumber = number(false) ?? number(true);
+    let $ratio = ratio(false) ?? 1.5;
+    let $maybeRatio = ratio(false) ?? ratio(true);
+    let $flag = flag(false) ?? false;
+    let $maybeFlag = flag(false) ?? flag(true);
+    if ($maybeShape == $maybeShape and $shape == Shape::Dot) {
+        echo "same\n";
+    }
+    if ($maybeLevel != null and $maybeLetter != null and $maybeNumbers != null) {
+        echo "present\n";
+    }
+    echo "{$level->value} {$tag->name} {$numbers->count} {$number} {$ratio} {$flag}\n";
+    echo ($maybeTag?->name ?? "none") . "\n";
+    echo ($maybeNumber ?? 0) . " " . ($maybeRatio ?? 0.0) . " " . ($maybeFlag ?? false) . "\n";
+}

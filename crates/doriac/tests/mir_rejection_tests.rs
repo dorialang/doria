@@ -142,16 +142,22 @@ fn variants(value: &Value, place: &str, change: Change<'_>) -> Vec<Value> {
     variants
 }
 
-/// The valid program of an example, or of a test program under `fixtures/`.
+/// The valid program of an example, of a test program under `fixtures/`, or
+/// of a build plan there.
 fn lowered(example: &str) -> Program {
     let directory = if example.starts_with("fixtures/") {
         "tests"
     } else {
         "../../examples/native"
     };
-    let path = format!("{}/{directory}/{example}.doria", env!("CARGO_MANIFEST_DIR"));
-    let source = std::fs::read_to_string(path).unwrap();
-    let program = doriac::lower_source_to_mir("rejected.doria", &source).unwrap();
+    let path = format!("{}/{directory}/{example}", env!("CARGO_MANIFEST_DIR"));
+    let program = if example.ends_with(".json") {
+        doriac::lower_build_plan_file_to_mir(path)
+    } else {
+        let source = std::fs::read_to_string(path + ".doria").unwrap();
+        doriac::lower_source_to_mir("rejected.doria", &source)
+    }
+    .unwrap();
     doriac::mir_validation::validate_program(&program).unwrap();
     program
 }
