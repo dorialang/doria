@@ -15320,6 +15320,28 @@ fn reachable_blocks_and_predecessors(
     Ok((reachable, predecessors))
 }
 
+/// Records that `local` no longer owns or views its value. A constructor's
+/// ownership is also checked where an object is created, which can come before
+/// its own locals are.
+fn end_local(
+    function: &mir::Function,
+    moved: &mut LocalSet,
+    local: mir::LocalId,
+) -> Result<(), BackendError> {
+    moved.insert(local_in(function, local)?.id);
+    Ok(())
+}
+
+/// Records that `local` was given a value.
+fn renew_local(
+    function: &mir::Function,
+    moved: &mut LocalSet,
+    local: mir::LocalId,
+) -> Result<(), BackendError> {
+    moved.remove(&local_in(function, local)?.id);
+    Ok(())
+}
+
 fn apply_class_local_state(
     function: &mir::Function,
     statement: &mir::Statement,
@@ -15348,32 +15370,32 @@ fn apply_class_local_state(
     {
         for invalidation in alias_invalidations {
             if invalidation.receiver == *object && invalidation.property == *property {
-                moved.insert(invalidation.alias);
+                end_local(function, moved, invalidation.alias)?;
             }
         }
     }
     match statement {
         mir::Statement::AssignLocal { target, .. } => {
-            moved.remove(target);
+            renew_local(function, moved, *target)?;
         }
         mir::Statement::CoreCollection { operation, .. } => {
             for output in operation.outputs() {
-                moved.remove(&output);
+                renew_local(function, moved, output)?;
             }
         }
         mir::Statement::AssignLocalGroup { targets, .. } => {
             for target in targets {
-                moved.remove(target);
+                renew_local(function, moved, *target)?;
             }
         }
         mir::Statement::BindPayloadEnumFields { targets, .. } => {
             for target in targets {
-                moved.remove(target);
+                renew_local(function, moved, *target)?;
             }
         }
         mir::Statement::ExtractErrorObject { target, .. }
         | mir::Statement::TakeProperty { target, .. } => {
-            moved.remove(target);
+            renew_local(function, moved, *target)?;
         }
         mir::Statement::CleanupConstructorPhase { object: local, .. }
         | mir::Statement::DropClass { local, .. }
@@ -15384,7 +15406,7 @@ fn apply_class_local_state(
         | mir::Statement::DropWritableWeakReference { local, .. }
         | mir::Statement::DropSharedReferenceAccess { local, .. }
         | mir::Statement::DropInlineValue { local, .. } => {
-            moved.insert(*local);
+            end_local(function, moved, *local)?;
         }
         _ => {}
     }
@@ -15408,6 +15430,7 @@ fn apply_class_local_accesses(
             | ClassLocalAccess::BeginConditional
             | ClassLocalAccess::EndConditional => continue,
         };
+        local_in(function, local)?;
         if validate && moved.contains(&local) {
             return Err(malformed_mir(format!(
                 "function {} {action} class local local{} after its ownership ended",
@@ -15415,7 +15438,7 @@ fn apply_class_local_accesses(
             )));
         }
         if matches!(access, ClassLocalAccess::Transfer(_)) {
-            moved.insert(local);
+            end_local(function, moved, local)?;
         }
     }
     Ok(())
@@ -19623,7 +19646,7 @@ fn class_local_state_on_edge(
         _ => None,
     };
     if let Some(local) = initialized {
-        state.remove(&local);
+        renew_local(function, &mut state, local)?;
     }
     Ok(state)
 }

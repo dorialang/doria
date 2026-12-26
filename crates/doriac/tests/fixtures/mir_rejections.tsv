@@ -1024,3 +1024,4 @@ main_write_stderr	main	/structure/exits/*	repeat	two exits leave here
 main_write_transfer_plan	Doria\Std\Io\TransferPlan::andReadFrom	/blocks/*/terminator/CheckedIo/operation/ConfigureTransferPlan/reading	set false	transfer configuration has an incompatible byte-region loan
 main_shared_object_storage	main	/structure/releases/0	other-number	a release block goes on to one place
 main_shared_object_storage	main	/structure/releases/0	other-number	a release block does more than release
+main_nullable_class_upcasts	Holder::__construct	/blocks/*/statements/*/AssignProperty/value/NullableClass/Local/local	other-number	LocalId local{} does not exist
