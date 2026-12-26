@@ -10,6 +10,10 @@ fixtures/consuming_field_extraction_layouts	main	/blocks/*/statements/*/AssignLo
 fixtures/defaulted_copy_parameter_homes	Counter::__construct	/blocks/*/terminator/CheckedIndirectCall/callee/Closure	set {"Create":{"captures":[{"BorrowLocal":{"local":1,"writable":true}}],"descriptor":0,"function_type":0,"span":{"end":216,"expansion":0,"source":0,"start":106}}}	writable indirect call does not use a borrowed local carrier
 fixtures/field_callback_transport	main	/blocks/*/statements/*	set {"AssignLocal":{"target":74,"value":{"Function":{"Local":{"function_type":5,"local":73,"transfer":true}}}}}	pending once-call carrier is overwritten before its ownership handoff
 fixtures/file_locks	-	/classes/*/declaration_name	set "L"	stream callback has no canonical IoError
+fixtures/finally_replaced_exits	visit	/blocks/*/statements/*/ControlFlowPlan/Finalizer/completion	other-number	finalizer completion has a malformed continuation dispatch
+fixtures/finally_replaced_exits	visit	/blocks/*/terminator/Branch/condition/Compare/right/Integer/Use/operand/Scalar/Integer/bits	other-number	finalizer completion dispatch disagrees with its exit table
+fixtures/finally_replaced_exits	visit	/blocks/*/terminator/Branch/else_block	other-number	finalizer replacement has a malformed case dispatch
+fixtures/finally_replaced_exits	visit	/blocks/*/terminator/Jump	other-number	checked Error from a finalizer re-enters the same finalizer region
 fixtures/managed_copy_parameter_capture	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/mode	set "Borrow"	inline Copy local local{} has inconsistent claim ownership
 fixtures/managed_copy_parameter_capture	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/operand	set {"Scalar":{"Bool":true}}	managed inline Copy state cannot be fabricated from constant bits
 fixtures/managed_copy_parameter_capture	main	/blocks/*/statements/*/AssignLocal/value/Value/Inline/Use/operand	set {"Static":0}	inline Copy handoff requires an owned local or removed element
@@ -270,10 +274,7 @@ main_ffi_string_nul_panic	main	/blocks/*/statements/*/AssignLocal/value/Nullable
 main_ffi_string_nul_panic	main	/blocks/*/terminator/CheckedIo/operation/WriteStream/contents/String/Display/Bool/Not/NullableCollectionIsPresent/Local/local	other-number	nullable collection local expression type mismatch
 main_file_copy	-	/global_symbols/references/*/source_identity	set "Int"	global reference `{}` references a missing source
 main_finally_panic_do_body	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/completion	other-number	finalizer region has an invalid body boundary
-main_finally_panic_when_condition	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/completion	other-number	finalizer completion has a malformed continuation dispatch
-main_finally_panic_when_condition	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/exits/*/continuation	other-number	finalizer region repeats a continuation block
 main_finally_panic_when_condition	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/exits/*/kind/WhenYield/result	other-number	structured value exit enters a finalizer before acquiring its value
-main_finally_panic_when_condition	main	/blocks/*/terminator/Branch/condition/Compare/right/Integer/Use/operand/Scalar/Integer/bits	other-number	finalizer completion dispatch disagrees with its exit table
 main_finally_panic_while_body	main	/blocks/*/statements/*	repeat	finalizer region identifiers are duplicated within the function
 main_finally_panic_while_body	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/completion	other-number	finalizer without exits has an executable completion
 main_finally_panic_while_body	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/entry	other-number	finalizer body does not identify its entry block
@@ -304,6 +305,7 @@ main_graphemes_without_io	cells	/blocks/*/terminator/CheckedIndirectCall/success
 main_graphemes_without_io	cells	/locals/*/synthetic	set false	public foreach has invalid source, cursor, or element ownership
 main_if_else_42	main	/blocks/*/terminator/Branch/then_block	other-number	its outcome does not reach block{}
 main_if_finally	main	/blocks/*/statements/*	remove	checked-error exit enters a finalizer before acquiring its carrier
+main_if_finally	main	/blocks/*/statements/*/ControlFlowPlan/Finalizer/exits/*/continuation	other-number	finalizer region repeats a continuation block
 main_indexed_foreach	Window::render	/blocks/*/statements/*/ControlFlowPlan/Foreach/continue_sources/*	other-number	foreach continue does not advance through the shared update block
 main_int8_negation_overflow_panic	negate	/blocks/*/terminator/Return/Value/Integer/Unary/operand/Use/ty	set "Int64"	{} unary expression contains {} operand
 main_int_helper_echo_success	main	/blocks/*/terminator/CheckedCall/failure	other-number	checked call success and error edges are identical
@@ -721,7 +723,6 @@ main_stage35_interface_ancestor_views	-	/interface_types/*/ancestors/*	repeat	in
 main_stage35_interface_ancestor_views	borrowView	/blocks/*/terminator/Return/Interface/value/Upcast/source/interface	other-number	interface upcast does not name a declared ancestor view
 main_stage35_interface_builtin_iteration	optional	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromValue	set {"value":{"Collection":{"Local":{"assume_non_null":false,"collection":3,"local":16,"transfer":false}}},"vtable":2}	value conversion has the wrong implementing type or interface
 main_stage35_interface_builtin_iteration	optional	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromValue/value/NullableCollection/Local/collection	other-number	nullable interface conversion has another implementing type
-main_stage35_interface_cleanup	main	/blocks/*/terminator/Branch/else_block	other-number	finalizer replacement has a malformed case dispatch
 main_stage35_interface_clone_failure	main	/blocks/*/statements/*/CollectionAdd/op	set "Initialize"	sequence initialization has no bounded fill proof
 main_stage35_interface_closure_lifetimes	main	/blocks/*/statements/*	remove	finalizer replacement Error is not forwarded after payload destruction
 main_stage35_interface_closure_lifetimes	main	/blocks/*/statements/*	remove	finalizer replacement does not destroy its superseded payload exactly once
@@ -778,7 +779,6 @@ main_stage35_interface_filter	main	/blocks/*/statements/*/ControlFlowPlan/ListAl
 main_stage35_interface_filter	main	/blocks/*/statements/*/ControlFlowPlan/ListAlgorithm/output	other-number	List algorithm result local has incompatible type or ownership
 main_stage35_interface_filter	main	/blocks/*/terminator/CheckedCall/args/*/Class/Local/local	other-number	core operation invokes a different receiver from its selection proof
 main_stage35_interface_filter	main	/locals/*/synthetic	set false	core operation lacks a readonly nominal contract selection
-main_stage35_interface_finalizer_returns	interrupted	/blocks/*/terminator/Jump	other-number	checked Error from a finalizer re-enters the same finalizer region
 main_stage35_interface_finalizer_returns	interruptedWhen	/blocks/*/statements/*/ControlFlowPlan/Finalizer/replacements/*/replacement_error	other-number	finalizer replacement Error is not acquired exactly once before dispatch
 main_stage35_interface_finalizer_returns	interruptedWhen	/locals/*/synthetic	set false	finalizer replacement does not own a synthetic Error carrier
 main_stage35_interface_generic_closures	-	/closure_descriptors/*/source_instance/Callable	other-number	duplicate source closure in one callable or property instance

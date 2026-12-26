@@ -4678,7 +4678,9 @@ fn validate_statement(
                     block_in(function, *body)?;
                 }
                 for exit in &plan.exits {
-                    block_in(function, exit.source)?;
+                    for source in &exit.sources {
+                        block_in(function, *source)?;
+                    }
                     block_in(function, exit.continuation)?;
                     match exit.kind {
                         mir::StructuredExitKind::WhenYield { result } => {
@@ -17711,7 +17713,14 @@ fn validate_finalizer_plan(
     let mut planned_sources = HashSet::default();
     let mut planned_continuations = HashSet::default();
     for exit in &plan.exits {
-        if !planned_sources.insert(exit.source) {
+        if exit.sources.is_empty() {
+            return Err(malformed_mir("finalizer region has an exit nothing takes"));
+        }
+        if !exit
+            .sources
+            .iter()
+            .all(|source| planned_sources.insert(*source))
+        {
             return Err(malformed_mir(
                 "finalizer region repeats a structured-exit source",
             ));
@@ -17733,8 +17742,13 @@ fn validate_finalizer_plan(
             "finalizer entry edges disagree with its structured-exit table",
         ));
     }
-    for (index, exit) in plan.exits.iter().enumerate() {
-        let source = block_in(function, exit.source)?;
+    let entries = plan.exits.iter().enumerate().flat_map(|(index, exit)| {
+        exit.sources
+            .iter()
+            .map(move |source| (index, exit, *source))
+    });
+    for (index, exit, source_id) in entries {
+        let source = block_in(function, source_id)?;
         if !matches!(source.terminator, mir::Terminator::Jump(target) if target == plan.entry) {
             return Err(malformed_mir(
                 "structured exit does not enter its finalizer region",
@@ -17774,8 +17788,8 @@ fn validate_finalizer_plan(
                     .statements
                     .iter()
                     .any(|statement| matches!(statement, mir::Statement::AssignLocal { target, .. } if *target == result))
-                    && !structured_exit_forwarded_from_child_finalizer(
-                        function, plan.id, exit.source, exit.kind,
+                    && !structured_exit_forwarded_from_inner_finalizer(
+                        function, plan.id, source_id, exit.kind,
                     )
                 {
                     return Err(malformed_mir(
@@ -17805,10 +17819,10 @@ fn validate_finalizer_plan(
                     matches!(statement, mir::Statement::AssignLocal { target, .. } if *target == error_id)
                 });
                 if !acquired_here
-                    && !structured_exit_forwarded_from_child_finalizer(
+                    && !structured_exit_forwarded_from_inner_finalizer(
                         function,
                         plan.id,
-                        exit.source,
+                        source_id,
                         exit.kind,
                     )
                 {
@@ -17828,25 +17842,48 @@ fn validate_finalizer_plan(
     Ok(())
 }
 
-fn structured_exit_forwarded_from_child_finalizer(
+/// Whether a finalizer inside `region` hands its own exit on at
+/// `continuation`. An Error that replaces what a `finally` was running for
+/// passes over that `finally`, so the one handing on may be further inside.
+fn structured_exit_forwarded_from_inner_finalizer(
     function: &mir::Function,
-    parent: mir::FinalizerRegionId,
+    region: mir::FinalizerRegionId,
     continuation: mir::BlockId,
     kind: mir::StructuredExitKind,
 ) -> bool {
-    function.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            let mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::Finalizer(child)) = statement
-            else {
-                return false;
-            };
-            child.parent == Some(parent)
-                && child
-                    .exits
-                    .iter()
-                    .any(|exit| exit.continuation == continuation && exit.kind == kind)
-        })
-    })
+    let plans = || {
+        function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|statement| match statement {
+                mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::Finalizer(plan)) => {
+                    Some(plan)
+                }
+                _ => None,
+            })
+    };
+    let Some(inner) = plans().find(|plan| {
+        plan.exits
+            .iter()
+            .any(|exit| exit.continuation == continuation && exit.kind == kind)
+    }) else {
+        return false;
+    };
+    let mut parent = inner.parent;
+    let mut passed = HashSet::default();
+    while let Some(id) = parent {
+        if id == region {
+            return true;
+        }
+        if !passed.insert(id) {
+            return false;
+        }
+        parent = plans()
+            .find(|plan| plan.id == id)
+            .and_then(|plan| plan.parent);
+    }
+    false
 }
 
 fn validate_finalizer_dispatch(
@@ -18025,7 +18062,9 @@ fn validate_finalizer_replacements(
                     "finalizer replacement Error is not forwarded after payload destruction",
                 ));
             }
-            if cfg_reaches(function, case.entry, plan.entry)? {
+            // A loop around the protected code may start it again.
+            if iteration::cfg_reaches_without(function, case.entry, plan.entry, &[plan.activation])?
+            {
                 return Err(malformed_mir(
                     "checked Error from a finalizer re-enters the same finalizer region",
                 ));
@@ -18252,42 +18291,53 @@ fn validate_conditional_error_exit(
 /// Finalizer exits selected along a path. A finalizer body is shared by every
 /// exit that runs it, and its completion dispatches on the discriminator each
 /// exit's source block set. A path that passed through an exit source
-/// continues only at that exit's continuation; without a known source (for
-/// example a replacement path) every continuation stays possible.
+/// continues only at that exit's continuation; without a known source every
+/// continuation stays possible. A selection ends where the path leaves that
+/// finalizer, so finalizers passed one after another do not multiply.
 pub(super) struct FinalizerExits<'a> {
-    plans: Vec<&'a mir::FinalizerRegionPlan>,
+    /// Each finalizer by its completion.
+    plans: HashMap<mir::BlockId, &'a mir::FinalizerRegionPlan>,
+    /// The completion and exit that each source block selects.
+    sources: HashMap<mir::BlockId, (mir::BlockId, usize)>,
 }
 
 pub(super) type FinalizerSelections = Vec<(mir::BlockId, usize)>;
 
 impl<'a> FinalizerExits<'a> {
     pub(super) fn of(function: &'a mir::Function) -> Self {
-        Self {
-            plans: function
-                .blocks
-                .iter()
-                .flat_map(|block| &block.statements)
-                .filter_map(|statement| match statement {
-                    mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::Finalizer(plan)) => {
-                        Some(plan)
-                    }
-                    _ => None,
-                })
-                .collect(),
+        let mut exits = Self {
+            plans: HashMap::default(),
+            sources: HashMap::default(),
+        };
+        for statement in function.blocks.iter().flat_map(|block| &block.statements) {
+            let mir::Statement::ControlFlowPlan(mir::ControlFlowPlan::Finalizer(plan)) = statement
+            else {
+                continue;
+            };
+            exits.plans.insert(plan.completion, plan);
+            for (index, exit) in plan.exits.iter().enumerate() {
+                for source in &exit.sources {
+                    exits.sources.insert(*source, (plan.completion, index));
+                }
+            }
         }
+        exits
     }
 
-    /// Records the exit whose source is `block`, replacing an earlier
-    /// selection for the same finalizer.
+    /// Forgets the selections of finalizers that `block` is outside of, then
+    /// records the exit whose source is `block`.
     pub(super) fn enter(&self, block: mir::BlockId, selections: &mut FinalizerSelections) {
-        if let Some(selection) = self.plans.iter().find_map(|plan| {
-            plan.exits
-                .iter()
-                .position(|exit| exit.source == block)
-                .map(|index| (plan.completion, index))
-        }) {
+        selections.retain(|(completion, _)| {
+            *completion == block
+                || self.plans.get(completion).is_some_and(|plan| {
+                    plan.body_blocks
+                        .binary_search_by_key(&block.0, |body| body.0)
+                        .is_ok()
+                })
+        });
+        if let Some(selection) = self.sources.get(&block) {
             selections.retain(|(completion, _)| *completion != selection.0);
-            selections.push(selection);
+            selections.push(*selection);
         }
     }
 
@@ -18301,13 +18351,7 @@ impl<'a> FinalizerExits<'a> {
         let (_, index) = selections
             .iter()
             .find(|(completion, _)| *completion == block)?;
-        let continuation = self
-            .plans
-            .iter()
-            .find(|plan| plan.completion == block)?
-            .exits
-            .get(*index)?
-            .continuation;
+        let continuation = self.plans.get(&block)?.exits.get(*index)?.continuation;
         let mut remaining = selections.clone();
         remaining.retain(|(completion, _)| *completion != block);
         Some((continuation, remaining))

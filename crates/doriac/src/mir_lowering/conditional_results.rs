@@ -301,7 +301,7 @@ function main(): void throws Error {
         plan.parent.as_ref()?;
         plan.exits.iter().find_map(|exit| {
             let crate::mir::StructuredExitKind::WhenYield { result } = exit.kind else { return None; };
-            function.blocks[exit.source.0].statements.iter().any(|statement| matches!(statement, crate::mir::Statement::AssignLocal { target, .. } if *target == result)).then_some((exit.source, result))
+            exit.sources.iter().copied().find(|source| function.blocks[source.0].statements.iter().any(|statement| matches!(statement, crate::mir::Statement::AssignLocal { target, .. } if *target == result))).map(|source| (source, result))
         })
     }).expect("nested finalizer with an acquired yielded value");
     function.blocks[source.0].statements.retain(|statement| !matches!(statement, crate::mir::Statement::AssignLocal { target, .. } if *target == result));

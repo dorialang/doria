@@ -1,0 +1,36 @@
+class Interruption implements Error
+{
+    function __construct(string $message) {}
+}
+
+function close(int $number): void throws Interruption
+{
+    if ($number == 4) { throw new Interruption("closing {$number}"); }
+}
+
+function visit(List<int> $numbers): int throws Interruption
+{
+    let writable $total = 0;
+    foreach ($numbers as int $number) {
+        try {
+            if ($number == 2) { continue; }
+            if ($number == 5) { break; }
+            if ($number == 9) { return $total; }
+            $total += $number;
+        } finally {
+            close($number);
+        }
+    }
+    return $total;
+}
+
+function main(): void
+{
+    foreach ([[1, 2, 3], [3, 5, 7], [6, 9], [1, 4]] as List<int> $numbers) {
+        try {
+            echo "total {visit($numbers)}\n";
+        } catch (Interruption $interruption) {
+            echo "{$interruption->message}\n";
+        }
+    }
+}

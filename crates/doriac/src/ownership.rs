@@ -3603,6 +3603,29 @@ struct ExceptionalExit {
 struct ExceptionScope {
     lexical_depth: usize,
     exits: Vec<ExceptionalExit>,
+    places: HashMap<(Span, crate::types::ResolvedType), usize>,
+}
+
+impl ExceptionScope {
+    /// Adds an Error on its way out. A `finally` is checked once for every way
+    /// into it, so one place in it can raise the same Error many times over:
+    /// those leave as one, from any of the states the place was reached in.
+    fn add(&mut self, exit: ExceptionalExit) {
+        match self.places.entry((exit.site, exit.effect.clone())) {
+            std::collections::hash_map::Entry::Vacant(place) => {
+                place.insert(self.exits.len());
+                self.exits.push(exit);
+            }
+            std::collections::hash_map::Entry::Occupied(place) => {
+                let known = &mut self.exits[*place.get()];
+                known.values.extend(exit.values);
+                if known.scopes != exit.scopes {
+                    let left = known.scopes.clone();
+                    known.scopes.merge_from(&left, &exit.scopes);
+                }
+            }
+        }
+    }
 }
 
 impl Flow {
@@ -3939,6 +3962,7 @@ impl Checker<'_> {
         self.exception_scopes.push(ExceptionScope {
             lexical_depth: scopes.lexical_depth(),
             exits: Vec::new(),
+            places: HashMap::default(),
         });
     }
 
@@ -4005,8 +4029,7 @@ impl Checker<'_> {
             self.exception_scopes
                 .last_mut()
                 .expect("exception scope")
-                .exits
-                .push(ExceptionalExit {
+                .add(ExceptionalExit {
                     effect: effect.clone(),
                     site: span,
                     values,
@@ -4030,8 +4053,7 @@ impl Checker<'_> {
             self.exception_scopes
                 .last_mut()
                 .expect("parent exception scope")
-                .exits
-                .push(exit);
+                .add(exit);
         }
     }
 

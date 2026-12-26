@@ -287,7 +287,7 @@ fn dominates(
         || !cfg_reaches_without(function, function.entry_block, use_block, &[proof])?)
 }
 
-fn cfg_reaches_without(
+pub(super) fn cfg_reaches_without(
     function: &mir::Function,
     start: mir::BlockId,
     target: mir::BlockId,

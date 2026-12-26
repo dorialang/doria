@@ -8585,10 +8585,11 @@ pub enum StructuredExitKind {
     CheckedError { error: LocalId },
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+/// One way out through a `finally`, shared by every place that leaves alike.
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct FinalizerExitPlan {
     pub kind: StructuredExitKind,
-    pub source: BlockId,
+    pub sources: Vec<BlockId>,
     pub continuation: BlockId,
     /// Owned payload that must be destroyed if this pending exit is replaced
     /// by a checked Error raised by the finalizer.
@@ -11914,7 +11915,15 @@ impl fmt::Display for ControlFlowPlan {
                 plan.completion.0,
                 plan.exits
                     .iter()
-                    .map(|exit| format!("{:?}:block{}", exit.kind, exit.source.0))
+                    .map(|exit| format!(
+                        "{:?}:{}",
+                        exit.kind,
+                        exit.sources
+                            .iter()
+                            .map(|source| format!("block{}", source.0))
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    ))
                     .collect::<Vec<_>>()
                     .join(", "),
                 plan.replacements
