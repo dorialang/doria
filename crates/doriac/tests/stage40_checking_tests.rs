@@ -2481,3 +2481,23 @@ function main(): void
         "{found:#?}"
     );
 }
+
+#[test]
+fn a_source_in_use_is_explained_by_the_value_that_needs_it_longest() {
+    // `$alias` needs the array until its last use, `$holder` until it is
+    // destroyed. Only ending `$holder` frees the array.
+    let holder = "class Holder { function __construct(ArrayRegion<int> $items) {} }";
+    for values in [
+        "let $holder = new Holder($numbers->getRegion(0, 2)); let $alias = $holder->items;",
+        "let $region = $numbers->getRegion(0, 2); let $alias = $region; let $holder = new Holder($region);",
+    ] {
+        let source = format!(
+            "{holder} function main(): void {{ writable int[] $numbers = [1, 2]; {values} $numbers[0] = 7; echo $alias[0]; }}"
+        );
+        let found = format!("{:?}", only(&source, "E0763"));
+        assert!(found.contains("when that value is destroyed"), "{found}");
+    }
+    let source = "function main(): void { writable int[] $numbers = [1, 2]; let $alias = $numbers->getRegion(0, 2); $numbers[0] = 7; echo $alias[0]; }";
+    let found = format!("{:?}", only(source, "E0763"));
+    assert!(found.contains("is used again later"), "{found}");
+}

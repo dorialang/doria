@@ -1,5 +1,6 @@
 //! Source loans carried by iterators and byte regions, independently of carrier ownership.
 
+use super::live::BindingSet;
 use super::*;
 use crate::class_layout::PropertyId;
 
@@ -185,7 +186,7 @@ enum Work {
 struct Settled {
     findings: HashMap<(Span, Option<String>), Findings>,
     callables: HashMap<Span, RetainedCallableInfo>,
-    live_bindings: HashMap<Span, HashMap<Span, HashSet<BindingId>>>,
+    live_bindings: HashMap<Span, HashMap<Span, BindingSet>>,
     binding_ownership: HashMap<BindingId, BindingOwnership>,
     writable_borrow_sources: HashSet<Span>,
     cleanup: cleanup::Analysis,
@@ -226,7 +227,7 @@ pub(super) struct Analysis {
     pub current: Option<FunctionContext>,
     pub expression_values: HashMap<Span, RetainedValueState>,
     pub yielded_values: Vec<Option<RetainedValueState>>,
-    live_bindings: super::summaries::Layered<HashMap<Span, HashSet<BindingId>>>,
+    live_bindings: super::summaries::Layered<HashMap<Span, BindingSet>>,
     pub(super) failed_storage_calls: HashMap<Span, Scopes>,
     /// What the last visit to each body found.
     pub(super) findings: HashMap<(Span, Option<String>), Findings>,
@@ -725,8 +726,8 @@ impl Checker<'_> {
             .iter()
             .map(|node| {
                 use crate::control_flow::NodeAction;
-                let mut uses = HashSet::default();
-                let mut definitions = HashSet::default();
+                let mut uses = Vec::new();
+                let mut definitions = Vec::new();
                 let mut excluded = Vec::<Span>::new();
                 let assignment = match &node.action {
                     NodeAction::Statement(Stmt::Assignment(assignment))
@@ -815,24 +816,21 @@ impl Checker<'_> {
                 (uses, definitions)
             })
             .collect::<Vec<_>>();
-        let mut live = actions
-            .iter()
-            .map(|(uses, _)| uses.clone())
-            .collect::<Vec<_>>();
+        let mut live = vec![BindingSet::default(); actions.len()];
         loop {
             let mut changed = false;
             for node in graph.nodes.iter().rev() {
                 let (uses, definitions) = &actions[node.id.0];
-                let mut incoming = uses.clone();
+                let mut incoming = BindingSet::default();
                 for successor in &node.successors {
-                    incoming.extend(
-                        live[successor.0]
-                            .iter()
-                            .filter(|id| !definitions.contains(id))
-                            .copied(),
-                    );
+                    incoming.add_all(&live[successor.0]);
                 }
-                if incoming != live[node.id.0] {
+                for definition in definitions {
+                    incoming.remove(*definition);
+                }
+                incoming.extend(uses.iter().copied());
+                // What is live at a node only grows.
+                if incoming.len() != live[node.id.0].len() {
                     live[node.id.0] = incoming;
                     changed = true;
                 }
@@ -841,19 +839,19 @@ impl Checker<'_> {
                 break;
             }
         }
-        let mut sites = HashMap::<Span, HashSet<BindingId>>::default();
+        let mut sites = HashMap::<Span, BindingSet>::default();
         for node in &graph.nodes {
             // Finalizers can appear along several edges. Releasing a loan at
             // their shared source site requires it to be dead on every edge.
             let site = sites.entry(node.span).or_default();
             for entry in &node.evaluation_entries {
-                site.extend(live[entry.0].iter().copied());
+                site.add_all(&live[entry.0]);
             }
         }
         self.retained.live_bindings.insert(declaration, sites);
     }
 
-    pub(super) fn retained_live_bindings(&self, site: Span) -> Option<HashSet<BindingId>> {
+    pub(super) fn retained_live_bindings(&self, site: Span) -> Option<BindingSet> {
         let current = self.retained.current.as_ref()?;
         let mut live = self
             .retained

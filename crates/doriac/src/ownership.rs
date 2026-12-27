@@ -23,6 +23,8 @@ use crate::types::{
 
 pub mod cleanup;
 mod instances;
+mod later_uses;
+mod live;
 pub(crate) mod owned_storage;
 mod pending;
 mod property_hooks;
@@ -1078,6 +1080,14 @@ impl Binding {
     fn is_iterated(&self) -> bool {
         !self.iterated.is_empty()
     }
+
+    /// Whether the binding borrows or holds something of another place.
+    fn is_dependent(&self) -> bool {
+        self.borrow_root.is_some()
+            || !self.borrow_parents.is_empty()
+            || self.retained_value.is_some()
+            || self.is_iterated()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1142,6 +1152,18 @@ impl RetainedValueState {
         for loan in self.leases.iter_mut().chain(self.storage.loans_mut()) {
             loan.lifetime = RetainedLifetime::LastUse;
         }
+    }
+
+    /// Whether anything here ends with the last use of the value.
+    fn uses_a_source(&self) -> bool {
+        let used = |loan: &RetainedLoan| loan.lifetime == RetainedLifetime::LastUse;
+        self.leases.iter().any(used)
+            || self.storage.held_loans().any(used)
+            || self
+                .enum_payloads
+                .iter()
+                .flat_map(HashMap::values)
+                .any(Self::uses_a_source)
     }
 
     fn retain_cleanup_loans(&mut self) {
@@ -1424,12 +1446,7 @@ impl Scopes {
     }
 
     fn get(&self, name: &str) -> Option<&Binding> {
-        for scope in self.0.iter().rev() {
-            if let Some(binding) = scope.get(name) {
-                return binding;
-            }
-        }
-        None
+        self.0.iter().rev().find_map(|scope| scope.get(name))
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Binding> {
@@ -1441,11 +1458,13 @@ impl Scopes {
         None
     }
 
-    fn get_by_slot(&self, id: OwnershipSlotId) -> Option<&Binding> {
+    /// The binding at `id`, when it depends on another place.
+    fn dependent_at(&self, id: OwnershipSlotId) -> Option<&Binding> {
         self.0
             .iter()
             .rev()
-            .flat_map(|scope| scope.bindings())
+            .flat_map(|scope| scope.dependent())
+            .map(|(_, binding)| binding)
             .find(|binding| binding.id == id)
     }
 
@@ -1459,13 +1478,13 @@ impl Scopes {
         let mut parents = through.to_vec();
         while let Some(id) = parents.pop() {
             if ancestors.insert(id) {
-                if let Some(binding) = self.get_by_slot(id) {
+                if let Some(binding) = self.dependent_at(id) {
                     parents.extend_from_slice(&binding.borrow_parents);
                 }
             }
         }
         self.0.iter().rev().find_map(|scope| {
-            scope.iter().find_map(|(name, binding)| {
+            scope.dependent().find_map(|(name, binding)| {
                 (!ancestors.contains(&binding.id)
                     && (matches!(mode, UseMode::Write | UseMode::Give)
                         || (binding.borrowed_place && binding.writable))
@@ -1478,6 +1497,29 @@ impl Scopes {
                 .then_some(name)
             })
         })
+    }
+
+    /// The binding whose storage `owner` names.
+    fn place(&self, owner: &str) -> Option<&Binding> {
+        let (id, name) = place_binding_key(owner)?;
+        self.0
+            .iter()
+            .rev()
+            .filter_map(|scope| scope.get(name))
+            .find(|binding| id.is_none_or(|id| binding.id == id))
+    }
+
+    fn place_mut(&mut self, owner: &str) -> Option<&mut Binding> {
+        let (id, name) = place_binding_key(owner)?;
+        self.0
+            .iter_mut()
+            .rev()
+            .find(|scope| {
+                scope
+                    .get(name)
+                    .is_some_and(|binding| id.is_none_or(|id| binding.id == id))
+            })?
+            .get_mut(name)
     }
 
     fn get_by_canonical(&self, id: BindingId) -> Option<(&str, &Binding)> {
@@ -1497,7 +1539,7 @@ impl Scopes {
 
     fn active_retained_loans(&self) -> impl Iterator<Item = (RetainedValueKind, &RetainedLoan)> {
         self.0.iter().flat_map(|scope| {
-            scope.bindings().flat_map(|binding| {
+            scope.dependent().flat_map(|(_, binding)| {
                 let available = matches!(
                     binding.state,
                     State::Owned
@@ -1519,13 +1561,17 @@ impl Scopes {
         &self,
         mut conflicts: impl FnMut(&RetainedLoan) -> bool,
     ) -> Option<(RetainedValueKind, &RetainedLoan)> {
-        // Hashed binding order must not choose a diagnostic's source or category.
+        // The order of declaration must not choose a diagnostic's source or
+        // category.
         self.active_retained_loans()
             .filter(|(_, loan)| conflicts(loan))
             .min_by_key(|(kind, loan)| {
                 (
                     loan.capture_span,
                     *kind,
+                    // A value that needs its source until it is destroyed
+                    // outlasts one that only uses it.
+                    loan.lifetime == RetainedLifetime::LastUse,
                     loan.access == BorrowAccess::Writable,
                 )
             })
@@ -1533,11 +1579,26 @@ impl Scopes {
 
     fn release_unused_retained_loans(
         &mut self,
-        remaining: &[Stmt],
+        position: usize,
+        later: &mut later_uses::LaterUses<'_>,
         current_scope_only: bool,
-        live_bindings: Option<HashSet<BindingId>>,
+        live_bindings: impl FnOnce() -> Option<live::BindingSet>,
     ) {
-        let mut required = live_bindings;
+        let releasable = |binding: &Binding| {
+            binding
+                .retained_value
+                .as_ref()
+                .is_some_and(RetainedValueState::uses_a_source)
+        };
+        if !self
+            .0
+            .iter()
+            .flat_map(|scope| scope.dependent())
+            .any(|(_, binding)| releasable(binding))
+        {
+            return;
+        }
+        let mut required = live_bindings();
         if let Some(required) = &mut required {
             // A live borrowed carrier keeps its source carrier's dependencies
             // live too, even when that source is never invoked directly again.
@@ -1545,19 +1606,19 @@ impl Scopes {
             loop {
                 let before = required.len();
                 let mut viewed = HashSet::default();
-                for binding in self.0.iter().flat_map(|scope| scope.bindings()) {
+                for (_, binding) in self.0.iter().flat_map(|scope| scope.dependent()) {
                     if matches!(binding.state, State::Given { .. }) {
                         continue;
                     }
-                    let live = binding.canonical_id.is_none_or(|id| required.contains(&id));
-                    viewed.extend(binding.iterated.places().map(|place| &place.owner));
+                    let live = binding.canonical_id.is_none_or(|id| required.contains(id));
+                    viewed.extend(binding.iterated.places().map(|place| &*place.owner));
                     if live {
                         viewed.extend(
                             binding
                                 .borrow_root
                                 .iter()
                                 .flat_map(BorrowSourceRoot::places)
-                                .map(|place| &place.owner),
+                                .map(|place| &*place.owner),
                         );
                     }
                     for loan in binding
@@ -1572,16 +1633,11 @@ impl Scopes {
                         }
                     }
                 }
-                if !viewed.is_empty() {
-                    for (name, binding) in self.0.iter().flat_map(|scope| scope.iter()) {
-                        if let Some(id) = binding
-                            .canonical_id
-                            .filter(|_| viewed.contains(&binding_identity_key(binding.id, name)))
-                        {
-                            required.insert(id);
-                        }
-                    }
-                }
+                required.extend(
+                    viewed
+                        .into_iter()
+                        .filter_map(|owner| self.place(owner)?.canonical_id),
+                );
                 if before == required.len() {
                     break;
                 }
@@ -1596,15 +1652,15 @@ impl Scopes {
         // Owned captured carriers may still observe their sources
         // during ordinary cleanup, so preserve those dependencies.
         for scope in &mut self.0[start..] {
-            scope.update(
+            scope.update_dependent(
                 |name, binding| {
-                    binding.retained_value.is_some()
+                    releasable(binding)
                         && required.as_ref().map_or_else(
-                            || !statements_use_variable(remaining, name),
+                            || !later.contain(position, name),
                             |required| {
                                 binding
                                     .canonical_id
-                                    .is_some_and(|id| !required.contains(&id))
+                                    .is_some_and(|id| !required.contains(id))
                             },
                         )
                 },
@@ -1617,17 +1673,20 @@ impl Scopes {
         }
     }
 
-    fn release_unused_borrows(&mut self, remaining: &[Stmt], current_scope_only: bool) {
+    fn release_unused_borrows(
+        &mut self,
+        position: usize,
+        later: &mut later_uses::LaterUses<'_>,
+        current_scope_only: bool,
+    ) {
         let start = if current_scope_only {
             self.0.len().saturating_sub(1)
         } else {
             0
         };
         for scope in &mut self.0[start..] {
-            scope.update(
-                |name, binding| {
-                    binding.borrow_root.is_some() && !statements_use_variable(remaining, name)
-                },
+            scope.update_dependent(
+                |name, binding| binding.borrow_root.is_some() && !later.contain(position, name),
                 |binding| binding.borrow_root = None,
             );
         }
@@ -1661,13 +1720,13 @@ impl Scopes {
     /// Whether a binding holds something here that it holds in none of `known`.
     fn stores_beyond(&self, known: &[Self]) -> bool {
         self.0.iter().enumerate().any(|(index, scope)| {
-            scope.iter().any(|(name, binding)| {
+            scope.dependent().any(|(name, binding)| {
                 let Some(value) = binding.retained_value.as_ref() else {
                     return false;
                 };
                 let known = known
                     .iter()
-                    .filter_map(|state| state.0.get(index)?.get(name)?)
+                    .filter_map(|state| state.0.get(index)?.get(name))
                     .filter_map(|binding| binding.retained_value.as_ref())
                     .collect::<Vec<_>>();
                 value.holds_beyond(&known)
@@ -4412,16 +4471,15 @@ impl Checker<'_> {
             scopes.push();
         }
         let mut flow = Flow::fallthrough();
+        let mut later = later_uses::LaterUses::new(block);
         for (index, statement) in block.statements.iter().enumerate() {
             if !flow.falls_through {
                 break;
             }
-            scopes.release_unused_borrows(&block.statements[index..], nested);
-            scopes.release_unused_retained_loans(
-                &block.statements[index..],
-                nested,
-                self.retained_live_bindings(cleanup::statement_span(statement)),
-            );
+            scopes.release_unused_borrows(index, &mut later, nested);
+            scopes.release_unused_retained_loans(index, &mut later, nested, || {
+                self.retained_live_bindings(cleanup::statement_span(statement))
+            });
             let borrow_depth = self.active_borrows.len();
             self.active_borrows.extend(scopes.1.borrows());
             let mut statement_flow = self.check_statement(statement, scopes, return_move_type);
@@ -11504,6 +11562,16 @@ fn binding_identity_key(id: OwnershipSlotId, name: &str) -> String {
     format!("binding:{}:{name}", id.0)
 }
 
+/// The binding a place's owner names, as [`binding_identity_key`] writes it.
+/// The receiver also stands for itself, whatever its slot.
+fn place_binding_key(owner: &str) -> Option<(Option<OwnershipSlotId>, &str)> {
+    if owner == "$this" {
+        return Some((None, "this"));
+    }
+    let (id, name) = owner.strip_prefix("binding:")?.split_once(':')?;
+    Some((Some(OwnershipSlotId(id.parse().ok()?)), name))
+}
+
 fn binding_roots(binding: &Binding, name: &str) -> Vec<BorrowPlace> {
     binding
         .borrow_root
@@ -11530,256 +11598,6 @@ fn display_place_owner(place: &BorrowPlace) -> String {
     }
 }
 
-fn statements_use_variable(statements: &[Stmt], name: &str) -> bool {
-    for statement in statements {
-        if statement_uses_variable(statement, name) {
-            return true;
-        }
-        if matches!(
-            statement,
-            Stmt::VarDecl(declaration)
-                if declaration
-                    .bindings
-                    .iter()
-                    .any(|binding| binding.name == name)
-        ) {
-            return false;
-        }
-    }
-    false
-}
-
-fn if_uses_variable(statement: &ast::IfStmt, name: &str) -> bool {
-    statement
-        .given
-        .as_ref()
-        .is_some_and(|given| statements_use_variable(&given.block.statements, name))
-        || expr_uses_variable(&statement.condition, name)
-        || statements_use_variable(&statement.then_block.statements, name)
-        || statement
-            .else_branch
-            .as_ref()
-            .is_some_and(|branch| match branch {
-                ast::ElseBranch::If(statement) => if_uses_variable(statement, name),
-                ast::ElseBranch::Block(block) => statements_use_variable(&block.statements, name),
-            })
-        || statement
-            .finally
-            .as_ref()
-            .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
-}
-
-fn statement_uses_variable(statement: &Stmt, name: &str) -> bool {
-    match statement {
-        Stmt::Block(block) | Stmt::Unsafe(crate::ast::UnsafeBlock { block, .. }) => {
-            statements_use_variable(&block.statements, name)
-        }
-        Stmt::VarDecl(declaration) => expr_uses_variable(&declaration.initializer, name),
-        Stmt::Assignment(assignment) => {
-            expr_uses_variable(&assignment.target, name)
-                || expr_uses_variable(&assignment.value, name)
-        }
-        Stmt::Echo { expr, .. } | Stmt::Expr { expr, .. } => expr_uses_variable(expr, name),
-        Stmt::Return { expr, .. } => expr
-            .as_ref()
-            .is_some_and(|expr| expr_uses_variable(expr, name)),
-        Stmt::If(statement) => if_uses_variable(statement, name),
-        Stmt::While(statement) => {
-            statement
-                .given
-                .as_ref()
-                .is_some_and(|given| statements_use_variable(&given.block.statements, name))
-                || expr_uses_variable(&statement.condition, name)
-                || statements_use_variable(&statement.body.statements, name)
-                || statement
-                    .finally
-                    .as_ref()
-                    .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
-        }
-        Stmt::DoWhile(statement) => {
-            statements_use_variable(&statement.body.statements, name)
-                || expr_uses_variable(&statement.condition, name)
-                || statement
-                    .finally
-                    .as_ref()
-                    .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
-        }
-        Stmt::For(statement) => {
-            let initializer_uses = statement
-                .initializer
-                .as_ref()
-                .is_some_and(|initializer| for_initializer_uses_variable(initializer, name));
-            let initializer_shadows = matches!(
-                statement.initializer.as_ref(),
-                Some(ast::ForInitializer::VarDecl(declaration))
-                    if declaration
-                        .bindings
-                        .iter()
-                        .any(|binding| binding.name == name)
-            );
-            initializer_uses
-                || (!initializer_shadows
-                    && (statement
-                        .condition
-                        .as_ref()
-                        .is_some_and(|expr| expr_uses_variable(expr, name))
-                        || statement
-                            .increment
-                            .as_ref()
-                            .is_some_and(|increment| for_increment_uses_variable(increment, name))
-                        || statements_use_variable(&statement.body.statements, name)))
-        }
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        Stmt::Foreach(statement) => {
-            expr_uses_variable(&statement.iterable, name)
-                || (statement
-                    .first_binding
-                    .as_ref()
-                    .is_none_or(|first_binding| first_binding.name != name)
-                    && statement.value_binding.name != name
-                    && statements_use_variable(&statement.body.statements, name))
-        }
-        Stmt::Increment(statement) => expr_uses_variable(&statement.target, name),
-        Stmt::Throw(statement) => expr_uses_variable(&statement.expr, name),
-        Stmt::Try(statement) => {
-            statements_use_variable(&statement.body.statements, name)
-                || statement.catches.iter().any(|catch| {
-                    catch
-                        .binding
-                        .as_ref()
-                        .is_none_or(|binding| binding.name != name)
-                        && statements_use_variable(&catch.body.statements, name)
-                })
-                || statement
-                    .finally
-                    .as_ref()
-                    .is_some_and(|finally| statements_use_variable(&finally.body.statements, name))
-        }
-    }
-}
-
-fn for_initializer_uses_variable(initializer: &ast::ForInitializer, name: &str) -> bool {
-    match initializer {
-        ast::ForInitializer::VarDecl(declaration) => {
-            expr_uses_variable(&declaration.initializer, name)
-        }
-        ast::ForInitializer::Assignment(assignment) => {
-            expr_uses_variable(&assignment.target, name)
-                || expr_uses_variable(&assignment.value, name)
-        }
-    }
-}
-
-fn for_increment_uses_variable(increment: &ast::ForIncrement, name: &str) -> bool {
-    match increment {
-        ast::ForIncrement::Increment(increment) => expr_uses_variable(&increment.target, name),
-        ast::ForIncrement::Assignment(assignment) => {
-            expr_uses_variable(&assignment.target, name)
-                || expr_uses_variable(&assignment.value, name)
-        }
-    }
-}
-
-fn expr_uses_variable(expr: &Expr, name: &str) -> bool {
-    match expr {
-        Expr::Variable {
-            name: candidate, ..
-        } => candidate == name,
-        Expr::InterpolatedString { parts, .. } => parts.iter().any(|part| match part {
-            ast::InterpolatedStringPart::Text { .. } => false,
-            ast::InterpolatedStringPart::Expr(expr) => expr_uses_variable(expr, name),
-        }),
-        Expr::Array { elements, .. } => elements.iter().any(|element| {
-            element
-                .key
-                .as_ref()
-                .is_some_and(|key| expr_uses_variable(key, name))
-                || expr_uses_variable(&element.value, name)
-        }),
-        Expr::ArrayRepeat { value, count, .. } => {
-            expr_uses_variable(value, name) || expr_uses_variable(count, name)
-        }
-        Expr::Index {
-            collection, index, ..
-        } => expr_uses_variable(collection, name) || expr_uses_variable(index, name),
-        Expr::PropertyAccess { object, .. }
-        | Expr::MethodCall { object, .. }
-        | Expr::IsType { expr: object, .. }
-        | Expr::Grouped { expr: object, .. }
-        | Expr::Unsafe { expr: object, .. }
-        | Expr::Unary { expr: object, .. } => {
-            expr_uses_variable(object, name)
-                || matches!(expr, Expr::MethodCall { args, .. } if arguments_use_variable(args, name))
-        }
-        Expr::FunctionCall { args, .. }
-        | Expr::StaticCall { args, .. }
-        | Expr::New { args, .. } => arguments_use_variable(args, name),
-        Expr::Binary { left, right, .. }
-        | Expr::Range {
-            start: left,
-            end: right,
-            ..
-        } => expr_uses_variable(left, name) || expr_uses_variable(right, name),
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            expr_uses_variable(scrutinee, name)
-                || arms.iter().any(|arm| {
-                    let pattern_uses = match &arm.pattern {
-                        ast::MatchPattern::Expression(pattern) => expr_uses_variable(pattern, name),
-                        ast::MatchPattern::Default { .. }
-                        | ast::MatchPattern::EnumCase { .. }
-                        | ast::MatchPattern::TypeBinding { .. } => false,
-                    };
-                    pattern_uses
-                        || (!match_pattern_binds(&arm.pattern, name)
-                            && expr_uses_variable(&arm.value, name))
-                })
-        }
-        Expr::When(when) => {
-            when.given
-                .as_ref()
-                .is_some_and(|given| statements_use_variable(&given.block.statements, name))
-                || when.branches.iter().any(|branch| {
-                    branch
-                        .condition
-                        .as_ref()
-                        .is_some_and(|condition| expr_uses_variable(condition, name))
-                        || statements_use_variable(&branch.block.statements, name)
-                })
-                || when
-                    .finally
-                    .as_ref()
-                    .is_some_and(|finally| statements_use_variable(&finally.block.statements, name))
-        }
-        Expr::Closure(closure) => {
-            closure
-                .captures
-                .as_ref()
-                .is_some_and(|clause| clause.captures.iter().any(|capture| capture.name == name))
-                || match &closure.body {
-                    ast::ClosureBody::Expression { expression, .. } => {
-                        expr_uses_variable(expression, name)
-                    }
-                    ast::ClosureBody::Block(block) => {
-                        statements_use_variable(&block.statements, name)
-                    }
-                }
-        }
-        Expr::CallableCall { callee, args, .. } => {
-            expr_uses_variable(callee, name) || arguments_use_variable(args, name)
-        }
-        Expr::This { .. }
-        | Expr::Identifier { .. }
-        | Expr::String { .. }
-        | Expr::Int { .. }
-        | Expr::Float { .. }
-        | Expr::Bool { .. }
-        | Expr::Null { .. }
-        | Expr::StaticMember { .. } => false,
-    }
-}
-
 fn match_pattern_bindings(pattern: &ast::MatchPattern) -> Vec<&ast::MatchBinding> {
     match pattern {
         ast::MatchPattern::EnumCase {
@@ -11791,18 +11609,6 @@ fn match_pattern_bindings(pattern: &ast::MatchPattern) -> Vec<&ast::MatchBinding
         | ast::MatchPattern::Expression(_)
         | ast::MatchPattern::EnumCase { bindings: None, .. } => Vec::new(),
     }
-}
-
-fn match_pattern_binds(pattern: &ast::MatchPattern, name: &str) -> bool {
-    match_pattern_bindings(pattern)
-        .into_iter()
-        .any(|binding| binding.name == name)
-}
-
-fn arguments_use_variable(arguments: &[Argument], name: &str) -> bool {
-    arguments
-        .iter()
-        .any(|argument| expr_uses_variable(&argument.value, name))
 }
 
 fn type_ref_class_name(

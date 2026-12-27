@@ -10,6 +10,8 @@
 
 use std::hash::{BuildHasherDefault, Hasher};
 
+pub(crate) mod shared_table;
+
 pub(crate) type FastBuildHasher = BuildHasherDefault<FastHasher>;
 pub type HashMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
 pub type HashSet<T> = std::collections::HashSet<T, FastBuildHasher>;

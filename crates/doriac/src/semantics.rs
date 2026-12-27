@@ -3224,7 +3224,7 @@ struct CheckedEffectSet {
     /// Effects the scope starts with, before any member (`ordered` holds them too).
     seed: Vec<TypeId>,
     /// The sites and nested regions recorded directly in this scope.
-    members: Vec<executable_effects::Member>,
+    members: executable_effects::Members,
 }
 
 impl CheckedEffectSet {
@@ -9941,7 +9941,7 @@ impl<'program> Checker<'program> {
     fn effect_region(&self, scope: &CheckedEffectSet) -> executable_effects::Region {
         executable_effects::Region {
             seed: self.resolved_effects(&scope.seed),
-            members: scope.members.clone(),
+            members: scope.members.in_order(),
         }
     }
 
@@ -9964,9 +9964,7 @@ impl<'program> Checker<'program> {
             scope.extend(transport.iter().copied());
             scope.extend_reach(reach);
             if let Some(member) = member {
-                if !scope.members.contains(&member) {
-                    scope.members.push(member);
-                }
+                scope.members.insert(member);
             }
             return;
         }
@@ -15148,10 +15146,9 @@ impl<'program> Checker<'program> {
         let region = self.effect_region(&inferred_effects);
         self.effect_regions.roots.insert(closure.span, region);
         if let Some(enclosing) = self.effect_scopes.last_mut() {
-            let member = executable_effects::Member::Closure(closure.span);
-            if !enclosing.members.contains(&member) {
-                enclosing.members.push(member);
-            }
+            enclosing
+                .members
+                .insert(executable_effects::Member::Closure(closure.span));
         }
         self.closure_reach_effects
             .insert(closure_id, inferred_effects.reach.clone());
@@ -24085,12 +24082,11 @@ impl<'program> Checker<'program> {
             return;
         };
 
-        let Some(binding) = scopes.lookup_mut(name) else {
-            return;
-        };
-
-        if matches!(self.types.kind(binding.ty), TypeKind::EmptyCollection) {
-            binding.ty = value_ty;
+        if scopes
+            .lookup(name)
+            .is_some_and(|binding| matches!(self.types.kind(binding.ty), TypeKind::EmptyCollection))
+        {
+            scopes.set_type(name, value_ty);
         }
     }
 
@@ -24103,17 +24099,18 @@ impl<'program> Checker<'program> {
         let Some(name) = Self::assignment_target_variable_name(target) else {
             return;
         };
-        let Some(binding) = scopes.lookup_mut(name) else {
+        let Some(declared_ty) = scopes.lookup(name).map(|binding| binding.declared_ty) else {
             return;
         };
-        let TypeKind::Nullable(inner) = *self.types.kind(binding.declared_ty) else {
+        let TypeKind::Nullable(inner) = *self.types.kind(declared_ty) else {
             return;
         };
-        binding.ty = if value_ty == inner {
+        let ty = if value_ty == inner {
             value_ty
         } else {
-            binding.declared_ty
+            declared_ty
         };
+        scopes.set_type(name, ty);
     }
 
     fn is_expr_assignable(

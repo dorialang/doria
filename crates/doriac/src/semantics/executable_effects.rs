@@ -157,13 +157,33 @@ pub(super) struct Region {
     pub(super) members: Vec<Member>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Member {
     Site(Span),
     Try(Span),
     Finalizer(Span),
     /// A closure body: its own root, contributing nothing to this scope.
     Closure(Span),
+}
+
+/// The members of a scope being checked, each in the place where it first
+/// occurs. Checking a loop again adds none.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Members {
+    ordered: Vec<Member>,
+    known: HashSet<Member>,
+}
+
+impl Members {
+    pub(super) fn insert(&mut self, member: Member) {
+        if self.known.insert(member) {
+            self.ordered.push(member);
+        }
+    }
+
+    pub(super) fn in_order(&self) -> Vec<Member> {
+        self.ordered.clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,6 +667,7 @@ impl Checker<'_> {
             .get(&span)
             .cloned()
             .unwrap_or_default();
+        let mut called = HashSet::default();
         for source in sources {
             match source {
                 SiteSource::Operation(effects) => {
@@ -667,7 +688,7 @@ impl Checker<'_> {
                         Some(selection) => {
                             extend(&mut plan.fixed, automatic(&selection.fixed));
                             for callee in selection.callees {
-                                if !plan.callees.contains(&callee) {
+                                if called.insert(callee.clone()) {
                                     plan.callees.push(callee);
                                 }
                             }

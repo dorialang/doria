@@ -1,4 +1,6 @@
-use crate::collections::HashMap;
+use crate::collections::{shared_table::SharedTable, HashMap};
+
+use std::sync::Arc;
 
 use crate::ast::MemberAccess;
 use crate::numeric::IntegerValue;
@@ -368,20 +370,22 @@ impl ReceiverMode {
     }
 }
 
+/// The bindings of the scopes around a statement, the innermost last. A branch
+/// checks a copy, which shares every binding it does not change.
 #[derive(Debug, Default, Clone)]
 pub struct ScopeStack {
-    scopes: Vec<HashMap<String, Binding>>,
+    scopes: Vec<SharedTable<Arc<str>, Binding>>,
 }
 
 impl ScopeStack {
     pub fn new() -> Self {
         Self {
-            scopes: vec![HashMap::default()],
+            scopes: vec![SharedTable::default()],
         }
     }
 
     pub fn push(&mut self) {
-        self.scopes.push(HashMap::default());
+        self.scopes.push(SharedTable::default());
     }
 
     pub fn pop(&mut self) {
@@ -390,10 +394,10 @@ impl ScopeStack {
 
     pub fn declare(&mut self, name: String, binding: Binding) -> bool {
         if let Some(scope) = self.scopes.last_mut() {
-            if scope.contains_key(&name) {
+            if scope.contains(name.as_str()) {
                 return false;
             }
-            scope.insert(name, binding);
+            scope.insert(name.into(), binding);
             true
         } else {
             false
@@ -401,47 +405,21 @@ impl ScopeStack {
     }
 
     pub fn contains_in_current_scope(&self, name: &str) -> bool {
-        self.scopes
-            .last()
-            .is_some_and(|scope| scope.contains_key(name))
+        self.scopes.last().is_some_and(|scope| scope.contains(name))
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Binding> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Binding> {
-        self.scopes
-            .iter_mut()
-            .rev()
-            .find_map(|scope| scope.get_mut(name))
-    }
-
-    pub fn replace_types_from_branches<F>(&mut self, branches: &[ScopeStack], mut merge_type: F)
-    where
-        F: FnMut(TypeId, TypeId) -> TypeId,
-    {
-        for (scope_index, scope) in self.scopes.iter_mut().enumerate() {
-            for (name, binding) in scope.iter_mut() {
-                let mut merged = None;
-                for branch in branches {
-                    let Some(branch_binding) = branch
-                        .scopes
-                        .get(scope_index)
-                        .and_then(|scope| scope.get(name))
-                    else {
-                        continue;
-                    };
-
-                    merged = Some(match merged {
-                        Some(current) => merge_type(current, branch_binding.ty),
-                        None => branch_binding.ty,
-                    });
+    /// Records the type `name` has from here on.
+    pub fn set_type(&mut self, name: &str, ty: TypeId) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(position) = scope.position(name) {
+                if scope.at(position).1.ty != ty {
+                    scope.at_mut(position).ty = ty;
                 }
-
-                if let Some(ty) = merged {
-                    binding.ty = ty;
-                }
+                return;
             }
         }
     }

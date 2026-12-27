@@ -231,6 +231,14 @@ impl Contents {
         self.held_mut().flatten()
     }
 
+    pub(super) fn held_loans(&self) -> impl Iterator<Item = &RetainedLoan> {
+        self.direct
+            .iter()
+            .chain(self.members.iter().map(|member| &member.loans))
+            .chain(self.selections.iter().map(|(_, loans)| loans))
+            .flatten()
+    }
+
     pub(super) fn retain_cleanup_loans(&mut self) {
         for loans in self.held_mut() {
             loans.retain(|loan| loan.lifetime == RetainedLifetime::Cleanup);
@@ -493,7 +501,8 @@ impl Checker<'_> {
     fn owner_places(&self, places: Vec<BorrowPlace>, scopes: &Scopes) -> Vec<BorrowPlace> {
         let mut owners = Vec::new();
         for place in places {
-            let iterated = place_binding(scopes, &place)
+            let iterated = scopes
+                .place(&place.owner)
                 .into_iter()
                 .flat_map(|binding| binding.iterated.places().cloned())
                 .collect::<Vec<_>>();
@@ -510,7 +519,7 @@ impl Checker<'_> {
     fn value_at(&self, places: &[BorrowPlace], scopes: &Scopes) -> Option<RetainedValueState> {
         let mut held = None;
         for place in places {
-            let owner = match place_binding(scopes, place) {
+            let owner = match scopes.place(&place.owner) {
                 Some(binding) => binding.retained_value.clone(),
                 None if place.owner == "$this" => {
                     let span = Span::default();
@@ -561,7 +570,7 @@ impl Checker<'_> {
         let mut destinations = Destinations::default();
         let mut region = false;
         for place in &places {
-            if let Some(binding) = storage_binding(scopes, place) {
+            if let Some(binding) = scopes.place_mut(&place.owner) {
                 if is_region_binding(binding) {
                     region = true;
                     if element.is_some() {
@@ -604,7 +613,7 @@ impl Checker<'_> {
         let mut values = places
             .iter()
             .filter_map(|place| {
-                let binding = storage_binding(scopes, place)?;
+                let binding = scopes.place_mut(&place.owner)?;
                 is_region_binding(binding).then(|| binding.retained_value.clone())?
             })
             .collect::<Vec<_>>();
@@ -650,7 +659,7 @@ impl Checker<'_> {
                         .any(|other| other.root_key == loan.root_key)
                 })
         };
-        for (name, binding) in scopes.0.iter().flat_map(|scope| scope.iter()) {
+        for (name, binding) in scopes.0.iter().flat_map(|scope| scope.dependent()) {
             if !binding.is_iterated() || !is_region_binding(binding) {
                 continue;
             }
@@ -660,7 +669,7 @@ impl Checker<'_> {
                 || binding
                     .iterated
                     .places()
-                    .filter_map(|place| place_binding(scopes, place))
+                    .filter_map(|place| scopes.place(&place.owner))
                     .any(borrows)
             {
                 destinations.extend(&binding.iterated);
@@ -737,7 +746,7 @@ impl Checker<'_> {
         }
         let id = match loan.root {
             BorrowRoot::Binding(id) => id,
-            _ => storage_binding(scopes, &loan.root_key)?.canonical_id?,
+            _ => scopes.place_mut(&loan.root_key.owner)?.canonical_id?,
         };
         self.binding_resolution
             .declarations_by_id
@@ -774,10 +783,7 @@ impl Checker<'_> {
     fn element_places(&self, target: &Expr, scopes: &mut Scopes) -> Destinations {
         let places = self.borrow_root_keys(target, scopes);
         let mut destinations = Destinations::default();
-        for binding in places
-            .iter()
-            .filter_map(|place| place_binding(scopes, place))
-        {
+        for binding in places.iter().filter_map(|place| scopes.place(&place.owner)) {
             destinations.extend(&binding.iterated);
         }
         destinations.owners.insert(0, Keeper::direct(places));
@@ -805,7 +811,7 @@ impl Checker<'_> {
         if !destinations.is_empty() {
             let mut valid = true;
             for place in destinations.places() {
-                valid &= if let Some(binding) = storage_binding(scopes, place) {
+                valid &= if let Some(binding) = scopes.place_mut(&place.owner) {
                     self.validate_collection_element(value, span, binding.scope_depth)
                 } else {
                     self.validate_owned_function_storage(value, span, "static collection storage")
@@ -826,7 +832,7 @@ impl Checker<'_> {
         site: Span,
         scopes: &mut Scopes,
     ) {
-        let Some(binding) = storage_binding(scopes, &place) else {
+        let Some(binding) = scopes.place_mut(&place.owner) else {
             return;
         };
         if is_region_binding(binding) {
@@ -1017,8 +1023,9 @@ impl Checker<'_> {
                 return;
             }
             let selection = self.storage_selection(collection, &place, vec![Selector::All], branch);
-            if let Some(value) =
-                storage_binding(branch, &place).and_then(|b| b.retained_value.as_mut())
+            if let Some(value) = branch
+                .place_mut(&place.owner)
+                .and_then(|b| b.retained_value.as_mut())
             {
                 value
                     .storage
@@ -1530,7 +1537,8 @@ impl Checker<'_> {
                     branch,
                 );
                 let symbolic = self.storage_selection(input, &place, selectors.clone(), branch);
-                if let Some(value) = storage_binding(branch, &place)
+                if let Some(value) = branch
+                    .place_mut(&place.owner)
                     .and_then(|binding| binding.retained_value.as_mut())
                 {
                     value
@@ -1731,7 +1739,7 @@ impl Checker<'_> {
                 returned = join_retained_value(returned.as_ref(), Some(&selector));
                 return;
             }
-            let Some(binding) = storage_binding(branch, &place) else {
+            let Some(binding) = branch.place_mut(&place.owner) else {
                 return;
             };
             let value = binding
@@ -1816,22 +1824,6 @@ fn is_region_binding(binding: &Binding) -> bool {
         .collection
         .as_ref()
         .is_some_and(|collection| collection.family == crate::types::CollectionFamily::ArrayRegion)
-}
-
-fn storage_binding<'a>(scopes: &'a mut Scopes, place: &BorrowPlace) -> Option<&'a mut Binding> {
-    scopes
-        .0
-        .iter_mut()
-        .rev()
-        .find_map(|scope| scope.find_mut(|name, binding| is_place_owner(name, binding, place)))
-}
-
-fn place_binding<'a>(scopes: &'a Scopes, place: &BorrowPlace) -> Option<&'a Binding> {
-    scopes.0.iter().rev().find_map(|scope| {
-        scope
-            .iter()
-            .find_map(|(name, binding)| is_place_owner(name, binding, place).then_some(binding))
-    })
 }
 
 fn is_place_owner(name: &str, binding: &Binding, place: &BorrowPlace) -> bool {

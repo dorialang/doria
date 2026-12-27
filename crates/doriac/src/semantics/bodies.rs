@@ -422,7 +422,7 @@ unnumbered!(
     WhenSemanticInfo,
     call_type_arguments::StatedTypeArguments,
     callable_contracts::EffectDependency,
-    executable_effects::Member,
+    executable_effects::Members,
     executable_effects::SiteSource,
     reachability::ReachTarget,
 );

@@ -3,7 +3,9 @@
 //! A binding and its owned value have different identities: a transfer can
 //! empty a binding while a pending argument or return still owns that value.
 
-use crate::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::collections::{shared_table::SharedTable, HashMap, HashSet};
 
 use crate::source::Span;
 use crate::symbols::BindingId;
@@ -188,10 +190,57 @@ struct Entry {
     depth: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+impl Entry {
+    fn new(values: HashSet<ValueId>, depth: usize) -> Self {
+        Self {
+            values,
+            borrows: Vec::new(),
+            depth,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.borrows.is_empty()
+    }
+
+    /// Owns what either of two branches left here.
+    fn join(&mut self, other: &Self) {
+        self.values.extend(&other.values);
+        for borrow in &other.borrows {
+            if !self.borrows.contains(borrow) {
+                self.borrows.push(borrow.clone());
+            }
+        }
+        self.depth = self.depth.min(other.depth);
+    }
+}
+
+/// The values each place of a body owns. A branch checks a copy, which shares
+/// what the bindings own until it changes that.
+#[derive(Debug, Clone, Default)]
 pub struct State {
+    /// A binding that owns nothing any more keeps an empty entry.
+    bindings: SharedTable<BindingId, Arc<Entry>>,
+    /// The other places. Few of them own something at a time.
     slots: HashMap<Slot, Entry>,
 }
+
+impl PartialEq for State {
+    fn eq(&self, other: &Self) -> bool {
+        let owns_the_same = |first: &Self, second: &Self| {
+            first.bindings.unshared(&second.bindings).all(|position| {
+                let (binding, entry) = first.bindings.at(position);
+                match second.bindings.get(binding) {
+                    Some(other) => entry == other || entry.is_empty() && other.is_empty(),
+                    None => entry.is_empty(),
+                }
+            })
+        };
+        self.slots == other.slots && owns_the_same(self, other) && owns_the_same(other, self)
+    }
+}
+
+impl Eq for State {}
 
 pub(super) struct CallableContext {
     owner: Option<Span>,
@@ -202,50 +251,63 @@ pub(super) struct CallableContext {
 
 impl State {
     pub fn values(&self, slot: &Slot) -> HashSet<ValueId> {
-        self.slots
-            .get(slot)
-            .map(|entry| entry.values.clone())
-            .unwrap_or_default()
+        match slot {
+            Slot::Binding(binding) => self.bindings.get(binding).map(|entry| &entry.values),
+            slot => self.slots.get(slot).map(|entry| &entry.values),
+        }
+        .cloned()
+        .unwrap_or_default()
     }
 
     pub fn take(&mut self, slot: &Slot) -> HashSet<ValueId> {
+        if let Slot::Binding(binding) = slot {
+            return match self.bindings.position(binding) {
+                Some(position) => self.take_binding(position),
+                None => HashSet::default(),
+            };
+        }
         self.slots
             .remove(slot)
             .map(|entry| entry.values)
             .unwrap_or_default()
     }
 
+    fn take_binding(&mut self, position: usize) -> HashSet<ValueId> {
+        let entry = self.bindings.at(position).1;
+        if entry.is_empty() {
+            return HashSet::default();
+        }
+        let emptied = Arc::new(Entry::new(HashSet::default(), entry.depth));
+        std::mem::replace(self.bindings.at_mut(position), emptied)
+            .values
+            .clone()
+    }
+
     pub fn put(&mut self, slot: Slot, values: HashSet<ValueId>, depth: usize) {
         if values.is_empty() {
-            self.slots.remove(&slot);
+            self.take(&slot);
+        } else if let Slot::Binding(binding) = slot {
+            self.bindings
+                .insert(binding, Arc::new(Entry::new(values, depth)));
         } else {
-            self.slots.insert(
-                slot,
-                Entry {
-                    values,
-                    borrows: Vec::new(),
-                    depth,
-                },
-            );
+            self.slots.insert(slot, Entry::new(values, depth));
         }
     }
 
+    /// Adds borrows to what a place other than a binding owns.
     pub(super) fn put_borrows(
         &mut self,
         slot: Slot,
         borrows: Vec<super::ActiveBorrow>,
         depth: usize,
     ) {
+        debug_assert!(!matches!(slot, Slot::Binding(_)));
         if borrows.is_empty() {
             return;
         }
         self.slots
             .entry(slot)
-            .or_insert_with(|| Entry {
-                values: HashSet::default(),
-                borrows: Vec::new(),
-                depth,
-            })
+            .or_insert_with(|| Entry::new(HashSet::default(), depth))
             .borrows = borrows;
     }
 
@@ -282,29 +344,41 @@ impl State {
         for (slot, incoming) in &right.slots {
             self.slots
                 .entry(*slot)
-                .and_modify(|entry| {
-                    entry.values.extend(&incoming.values);
-                    for borrow in &incoming.borrows {
-                        if !entry.borrows.contains(borrow) {
-                            entry.borrows.push(borrow.clone());
-                        }
-                    }
-                    entry.depth = entry.depth.min(incoming.depth);
-                })
+                .and_modify(|entry| entry.join(incoming))
                 .or_insert_with(|| incoming.clone());
+        }
+        self.bindings = left.bindings.clone();
+        for position in right.bindings.unshared(&left.bindings) {
+            let (binding, incoming) = right.bindings.at(position);
+            if incoming.is_empty() {
+                continue;
+            }
+            let own = self
+                .bindings
+                .position(binding)
+                .filter(|position| !self.bindings.at(*position).1.is_empty());
+            match own {
+                Some(own) if Arc::ptr_eq(self.bindings.at(own).1, incoming) => {}
+                Some(own) => Arc::make_mut(self.bindings.at_mut(own)).join(incoming),
+                None => self.bindings.insert(*binding, incoming.clone()),
+            }
         }
     }
 
     pub fn drain_from_depth(&mut self, depth: usize) -> HashSet<ValueId> {
-        self.drain_matching(|_, entry| entry.depth >= depth)
+        let mut values = self.drain_bindings(|entry| entry.depth >= depth);
+        values.extend(self.drain_matching(|_, entry| entry.depth >= depth));
+        values
     }
 
     pub fn drain_for_exception(&mut self, handler_depth: usize) -> HashSet<ValueId> {
-        self.drain_matching(|slot, entry| {
+        let mut values = self.drain_bindings(|entry| entry.depth > handler_depth);
+        values.extend(self.drain_matching(|slot, entry| {
             entry.depth > handler_depth
                 || (handler_depth == 0
                     && matches!(slot, Slot::PendingReturn(_) | Slot::PendingError(_)))
-        })
+        }));
+        values
     }
 
     pub fn drain_temporaries(&mut self) -> HashSet<ValueId> {
@@ -325,6 +399,22 @@ impl State {
         self.drain_matching(|slot, _| matches!(slot, Slot::PendingError(_)))
     }
 
+    fn drain_bindings(&mut self, mut predicate: impl FnMut(&Entry) -> bool) -> HashSet<ValueId> {
+        let ended = self
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, entry))| !entry.is_empty() && predicate(entry))
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
+        ended
+            .into_iter()
+            .flat_map(|position| self.take_binding(position))
+            .collect()
+    }
+
+    /// Takes the values of the places other than bindings that `predicate`
+    /// accepts.
     fn drain_matching(
         &mut self,
         mut predicate: impl FnMut(&Slot, &Entry) -> bool,
@@ -748,6 +838,43 @@ mod tests {
         state.put(pending, transferred, 1);
         assert!(state.values(&binding).is_empty());
         assert_eq!(state.drain_from_depth(1), HashSet::from_iter([ValueId(0)]));
+    }
+
+    #[test]
+    fn branches_join_what_either_left_in_a_binding() {
+        let binding = |id| Slot::Binding(BindingId(id));
+        let values = |ids: &[usize]| ids.iter().copied().map(ValueId).collect::<HashSet<_>>();
+        let mut before = State::default();
+        for id in 0..40 {
+            before.put(binding(id), values(&[id]), 1);
+        }
+        let (mut left, mut right) = (before.clone(), before.clone());
+        left.take(&binding(3));
+        right.take(&binding(3));
+        right.take(&binding(4));
+        left.put(binding(5), values(&[100]), 1);
+        right.put(binding(50), values(&[50]), 2);
+        assert_ne!(left, before);
+
+        let mut joined = State::default();
+        joined.merge_from(&left, &right);
+        assert_eq!(joined.values(&binding(2)), values(&[2]));
+        assert!(joined.values(&binding(3)).is_empty());
+        assert_eq!(joined.values(&binding(4)), values(&[4]));
+        assert_eq!(joined.values(&binding(5)), values(&[5, 100]));
+        assert_eq!(joined.drain_from_depth(2), values(&[50]));
+        assert_eq!(before.values(&binding(4)), values(&[4]));
+    }
+
+    #[test]
+    fn an_emptied_binding_equals_one_that_never_owned_a_value() {
+        let binding = Slot::Binding(BindingId(1));
+        let mut emptied = State::default();
+        emptied.put(binding, HashSet::from_iter([ValueId(0)]), 1);
+        assert_ne!(emptied, State::default());
+        emptied.take(&binding);
+        assert_eq!(emptied, State::default());
+        assert_eq!(State::default(), emptied);
     }
 
     #[test]
