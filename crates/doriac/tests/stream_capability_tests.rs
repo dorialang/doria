@@ -643,7 +643,7 @@ fn buffered_adapters_preserve_bytes_partial_progress_and_finish_ownership() {
 
 #[test]
 fn buffered_adapters_forward_readiness_and_pending_tiers_on_every_backend() {
-    // Decision log entry 44: buffered bytes complete pending reads at once and
+    // Buffered bytes complete pending reads at once and
     // an empty buffer passes transfers through in plan order; a writer fills
     // free space at once, drains a full buffer through one transfer and
     // rejects a second concurrent write on itself.
@@ -717,7 +717,7 @@ function main(): void {
 
 #[test]
 fn dropped_writers_flush_and_destructors_may_mutate_the_dying_object() {
-    // Decision log entry 42: a destructor has writable access to the dying
+    // Decision 0080: a destructor has writable access to the dying
     // object, so a buffered writer flushes when it is dropped.
     assert_every_backend(
         r#"use Doria\Std\Io\{File, FileCreation, FileWriteMode, BufferedWriter, BorrowedBufferedWriter, ReadOutcome};

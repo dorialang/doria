@@ -33,8 +33,6 @@ function check_stage30d_closure_execution(string $root): array
         'decision' => 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md',
         'spec' => 'SPEC.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
-        'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'hir' => 'crates/doriac/src/hir.rs',
         'mir' => 'crates/doriac/src/mir.rs',
         'lowering' => 'crates/doriac/src/mir_lowering.rs',
@@ -56,7 +54,7 @@ function check_stage30d_closure_execution(string $root): array
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'spec', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'spec', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30d Closure HIR/MIR And Interpreter Oracle',
             'Complete',
@@ -69,10 +67,6 @@ function check_stage30d_closure_execution(string $root): array
     }
     $require($paths['decision'], $files['decision'], [
         'Authority Accepted; Stages 30a Through 30h Implemented; Stage 30 Complete',
-    ]);
-    $require($paths['audit'], $files['audit'], [
-        'Historical and reserved after Stage 30h',
-        'no active emitter or generic fallback remains',
     ]);
 
     $require($paths['hir'], $files['hir'], [

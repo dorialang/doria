@@ -5,15 +5,14 @@
 - **Owners:** Doria language and standard-library design
 - **Scope:** Stage 36a standard-device views and file-lock ownership
 - **Implementation status:** file locks implemented 2026-11-06 on the
-  interpreter, Cranelift, LLVM and PHP (Stage 36a decision log entry 32);
-  verified on macOS only. Windows `LockFileEx` waiting is written but unrun.
+  interpreter, Cranelift, LLVM and PHP; verified on macOS only. Windows
+  `LockFileEx` waiting is written but unrun.
 
-## Approval
+## Boundary
 
-Andrew approved `1A, 2A, 3A` and instructed: "Record the decisions and resume
-Stage 36a." This record amends Decision 0110's standard-view classification and
+This record amends Decision 0110's standard-view classification and
 advisory-only file-lock wording. Remaining public declarations still belong to
-Decision 0110's bounded appendix; this approval does not invent their names.
+Decision 0110's bounded appendix; this record does not invent their names.
 
 ## Standard-Device Views
 
@@ -27,15 +26,15 @@ injection, access coordination, and mode-restoration mechanism. Copy does not
 grant independent exclusive access. Mode mutation still requires exclusive
 control and a restoring guard, as required by Decision 0110.
 
-Andrew subsequently approved S-A: `Doria\Std\Io\StandardStreams` has
-readonly static `input`, `output`, and `error` properties returning
-`StandardInput`, `StandardOutput`, and `StandardError` respectively.
-Decision 0110's Standard-Stream Accessors appendix records this public spelling
-ruling; the Copy and device-ownership rules here remain unchanged.
+`Doria\Std\Io\StandardStreams` has readonly static `input`, `output`, and
+`error` properties returning `StandardInput`, `StandardOutput`, and
+`StandardError` respectively. Decision 0110's Standard-Stream Accessors appendix
+records this public spelling; the Copy and device-ownership rules here remain
+unchanged.
 
 ### Copy-To-Interface Borrowed Returns
 
-On 2026-10-18 Andrew approved **C-B: Own erased copy first**. Converting an
+Accepted 2026-10-18: an interface owns an erased copy first. Converting an
 inline Copy value to an owning interface creates an independent erased Copy
 snapshot. A call may borrow that implicit temporary during its statement. A
 returned borrow cannot survive the statement that owns the temporary.
@@ -105,8 +104,8 @@ destructors; native process cleanup supplies only the host's guarantees.
 
 ## Public Lock Declarations
 
-Andrew approved "Guard classes + typed outcomes (Recommended)" on 2026-11-05,
-settling these `Doria\Std\Io` declarations:
+Accepted 2026-11-05: guard classes and typed outcomes, with these `Doria\Std\Io`
+declarations:
 
 ```doria
 enum FileLockMode { case Shared; case Exclusive; }

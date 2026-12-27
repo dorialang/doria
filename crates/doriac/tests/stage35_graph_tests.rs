@@ -197,8 +197,7 @@ function main(): void {
             ))
             .collect::<Vec<_>>()
     );
-    // Programs include only the std declarations they reach (decision log
-    // entry 41): this one reads, so `WriteOutcome` is absent, never doubled.
+    // Programs include only the std declarations they reach: this one reads, so `WriteOutcome` is absent, never doubled.
     for (name, expected) in [("ReadOutcome", 1), ("WriteOutcome", 0)] {
         assert_eq!(
             program

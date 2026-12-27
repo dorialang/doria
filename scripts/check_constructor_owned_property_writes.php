@@ -29,10 +29,8 @@ function check_constructor_owned_property_writes(string $root): array
     };
 
     $decisionPath = 'docs/decisions/0122-constructor-rooted-writable-paths-and-owned-property-writes.md';
-    $auditPath = 'docs/notes/temporary-language-restrictions-audit.md';
     $specPath = 'SPEC.md';
     $planPath = 'docs/doria-end-to-end-plan.md';
-    $pipelinePath = 'docs/notes/current-pipeline.md';
     $semanticsPath = 'crates/doriac/src/semantics.rs';
     $constructorPath = 'crates/doriac/src/constructor_init.rs';
     $mirPath = 'crates/doriac/src/mir.rs';
@@ -42,10 +40,8 @@ function check_constructor_owned_property_writes(string $root): array
     $manifestPath = 'crates/doriac/tests/fixtures/native_parity_examples.txt';
 
     $decision = $read($decisionPath);
-    $audit = $read($auditPath);
     $spec = $read($specPath);
     $plan = $read($planPath);
-    $pipeline = $read($pipelinePath);
     $semantics = $read($semanticsPath);
     $constructor = $read($constructorPath);
     $mir = $read($mirPath);
@@ -67,24 +63,13 @@ function check_constructor_owned_property_writes(string $root): array
         'after successful acquisition, install the new owner and destroy the old',
         'Move-out remains a separate',
     ]);
-    $require($auditPath, $audit, [
-        'Permanent Language Rejection',
-        'Accepted But Not Implemented',
-        'Open Design Question',
-        'Temporary Soundness Fence',
-        'Stale Restriction Now Provably Safe',
-        'Historical Diagnostic',
-        'E0472 move-in route',
-        'E0641 closure target boundary',
-        'Collection `Cloneable` boundaries',
-    ]);
     $require($specPath, $spec, [
         'Direct constructor `$this` is a construction root',
         '$this->window->title = $initialTitle;',
         '$this->window = new Window($initialTitle);',
         'Replacement evaluates and acquires the new value before destroying the old value',
     ]);
-    foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+    foreach ([$planPath => $plan] as $path => $contents) {
         $require($path, $contents, [
             'Stage 30b Semantic Function Types And Captures — Complete',
             'Constructor Writable-Path And Owned-Property Corrective Beat — Complete',

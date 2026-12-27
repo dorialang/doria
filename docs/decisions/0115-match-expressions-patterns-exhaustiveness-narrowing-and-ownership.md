@@ -1,7 +1,7 @@
 # Decision 0115: Match Expressions, Patterns, Exhaustiveness, Narrowing, And Ownership
 
 - **Status:** Accepted
-- **Accepted:** 2026-08-12 by Andrew Masiye
+- **Accepted:** 2026-08-12
 - **Date:** 2026-08-12
 - **Owners:** Doria language, compiler, runtime, and tooling design
 - **Implementation status:** Implemented
@@ -380,7 +380,6 @@ the end-to-end plan rather than frozen in this Stage 28 record.
   are historical; valid Slice 1 match now executes.
 - Decision 0094's ternary direction is now executable through match rather than
   pending implementation.
-- The open-questions audit no longer lists match as an unauthored subject.
 - The former PHP B1301 boundary for valid exact numeric tests after `mixed` is
   removed; faithful backend-private tags preserve Doria identity instead.
 - Decision 0117 satisfies the former Stage 31 authority prerequisite for public

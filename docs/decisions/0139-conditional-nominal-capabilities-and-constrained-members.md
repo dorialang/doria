@@ -2,25 +2,21 @@
 
 **Status:** Accepted; public checked execution implemented with focused macOS evidence; full acceptance and integration pending
 
-## Approval And Boundary
+## Boundary
 
-On 2026-10-31 Andrew selected **"A: Conditional nominal capabilities
-(Recommended)"** in the Stage 36a adapter-strategy question. This approves
-general, explicitly declared conditional nominal conformance and constrained
-member bodies, checked after generic substitution. Ordinary synchronous,
-readiness-capable and pending-capable sources, owned and borrowed adapter forms,
-and Decision 0110's performance contract all remain required.
+Accepted 2026-10-31: general, explicitly declared conditional nominal
+conformance and constrained member bodies, checked after generic substitution.
+Ordinary synchronous, readiness-capable and pending-capable sources, owned and
+borrowed adapter forms, and Decision 0110's performance contract all remain
+required.
 
-Andrew subsequently approved **"Approve local-clause contract (Recommended)"**
-on 2026-10-31. This accepts the local contextual `where (...)` spelling and the
-detailed contract below. The Stage 36a compiler grammar, condition resolution,
-positive nominal proofs, availability implication, guarded body/caller-condition
-checks and active conformance views are implemented. Conditional member/witness
+The local contextual `where (...)` spelling and the detailed contract below are
+accepted with it. The Stage 36a compiler grammar, condition resolution, positive
+nominal proofs, availability implication, guarded body/caller-condition checks
+and active conformance views are implemented. Conditional member/witness
 activation and guarded execution use the shared public path; the full acceptance
-matrix remains open. The master plan owns
-the sequence. This approval includes no installs, pin changes, Git
-changes, publishing, or new public metadata schema keys. Existing source and
-the three forwarding probes remain unchanged.
+matrix remains open. The master plan owns the sequence. No new public metadata
+schema keys are part of this decision.
 
 ## Context
 
@@ -352,32 +348,31 @@ guarded bodies. Closure-free PHP variants run with and without MIR; captured
 closures use MIR as required by the production PHP backend. Invalid authored
 bodies remain errors even when their only composing receiver is inactive.
 The public entry now invokes this preparation; its verification is separate from
-the earlier private-entry results. Current-pipeline notes own exact identities,
-bounded verification results and remaining coverage.
-Ordinary and conditional paths share constructor initialization,
-binding/accessor fact publication and post-ownership checks for borrowed getter
-results, call-scoped requests and nonblocking work. Shared callable validation
-prepares canonical interface requirement graphs before ownership and retained-source
-refinement. Graphs preserve nominal Move classification, requirement return loans
-and pending boundaries without establishing conformance or executable admission.
-Guarded generic methods and composed aliases preserve owned Copy erasures and
-borrowed erased Move results; temporary carrier loans cannot escape. Stored initializers and
-partial cleanup belong to composing classes; call contexts preserve authored
-bodies, effective receivers and generic bindings through aliases and closures.
-Inherited partial cleanup uses physical property declarations with specialized
-ancestor type bindings. Omitted lifecycle return annotations publish the same
-checked `void` contract as explicit annotations, without phantom owned results
-at parent-constructor handoffs. Abstract constrained read/write forwarders retain
+the earlier private-entry results. Ordinary and conditional paths share
+constructor initialization, binding/accessor fact publication and post-ownership
+checks for borrowed getter results, call-scoped requests and nonblocking work.
+Shared callable validation prepares canonical interface requirement graphs
+before ownership and retained-source refinement. Graphs preserve nominal Move
+classification, requirement return loans and pending boundaries without
+establishing conformance or executable admission. Guarded generic methods and
+composed aliases preserve owned Copy erasures and borrowed erased Move results;
+temporary carrier loans cannot escape. Stored initializers and partial cleanup
+belong to composing classes; call contexts preserve authored bodies, effective
+receivers and generic bindings through aliases and closures. Inherited partial
+cleanup uses physical property declarations with specialized ancestor type
+bindings. Omitted lifecycle return annotations publish the same checked `void`
+contract as explicit annotations, without phantom owned results at
+parent-constructor handoffs. Abstract constrained read/write forwarders retain
 their nominal preparation/completion obligations before concrete activation.
 Known effects are checked without concrete callers. Type-dependent releases
 retain executable-instance obligations. Declared nominal paths identify pending
 phase requirements by canonical origins without creating an active conformance.
 The borrowed-adapter storage contract remains a separate Decision 0110 appendix
 review; conditional capabilities do not widen Decision 0134's retained-source
-construction rules.
-The public handoff is implemented. Full composition/specialization coherence,
-specialized provenance/ownership, execution and coordinated integration still
-require acceptance against this matrix:
+construction rules. The public handoff is implemented. Full
+composition/specialization coherence, specialized provenance/ownership,
+execution and coordinated integration still require acceptance against this
+matrix:
 
 - Synchronous-only, synchronous-plus-readiness, pending-read, pending-write and
   duplex sources; unrelated lookalike methods do not grant a capability.
@@ -419,56 +414,53 @@ This alternative does not restore the rejected separate-adapter-family strategy.
 
 ## Approval And Remaining Work
 
-Andrew's A ruling and subsequent local-clause approval settle the capability
-strategy, spelling, computed-only property boundary, positive constraint model
-and inheritance/coherence contract. Grammar and shared semantic implementation
-may proceed within Stage 36a. Exact public buffering/text adapter names remain
-Decision 0110 appendix work; the acceptance and integration matrix above remains
-required before delivery.
+This decision settles the capability strategy, spelling, computed-only property
+boundary, positive constraint model and inheritance/coherence contract. Grammar
+and shared semantic implementation may proceed within Stage 36a. Exact public
+buffering/text adapter names remain Decision 0110 appendix work; the acceptance
+and integration matrix above remains required before delivery.
 
-The compiler grammar checkpoint parses contextual clauses, nested generic
-bounds and multiple subjects, preserves exact spans and alias references, and
-includes conditions in declaration fingerprints. E0777 rejects conditional
-storage, lifecycle declarations and fixed
-interface requirements. The declaration prepass uses the shared contract/type
-checker to resolve clause subjects to lexical parameter declarations and
-interface arguments to canonical types. E0778 identifies a non-parameter
-subject at its exact token. Malformed interfaces, type/value arguments,
-duplicate members and shadowing method parameters receive their existing
-declaration diagnostics. Class and trait `self` retain their owner context;
-ordinary class conformance resolution shares that context propagation.
-The shared nominal query kernel freezes caller assumptions, resolves and
-substitutes declaration edges before checking their conditions, and keys
-successful proofs by exact subject and interface specialization within that
+The compiler grammar checkpoint parses contextual clauses, nested generic bounds
+and multiple subjects, preserves exact spans and alias references, and includes
+conditions in declaration fingerprints. E0777 rejects conditional storage,
+lifecycle declarations and fixed interface requirements. The declaration prepass
+uses the shared contract/type checker to resolve clause subjects to lexical
+parameter declarations and interface arguments to canonical types. E0778
+identifies a non-parameter subject at its exact token. Malformed interfaces,
+type/value arguments, duplicate members and shadowing method parameters receive
+their existing declaration diagnostics. Class and trait `self` retain their
+owner context; ordinary class conformance resolution shares that context
+propagation. The shared nominal query kernel freezes caller assumptions,
+resolves and substitutes declaration edges before checking their conditions, and
+keys successful proofs by exact subject and interface specialization within that
 caller context. Failed cyclic paths are not memoized; independent positive
 evidence remains usable. Typed cycle chains retain source origins, including
 expanding malformed declaration cycles. Declaration-cycle validation still
 rejects those malformed graphs. Concrete generic constraints query conditioned
 class edges independently of source order. Primitive constraint evidence remains
-unboxed and cannot satisfy an interface-valued result contract.
-Declaration checking now proves that conformance premises imply a selected
-implementation's guard and that an inherited guard implies its override's
-guard under child bounds. Required generic-method bounds supply caller premises;
-implementation guards never prove themselves. Authored predicates are
-substituted with owner bindings and canonical method-parameter identities,
-including inherited same-name class/method parameters. Computed getter/setter
-callables retain one property-condition identity, including borrowed getters.
-Existing E0755/E0729 findings identify the exact clause and related contracts.
-These checks cover methods and computed accessors available in the declaration
-prepass. Shared generic signature binding now uses the original callable
-template for contract parameters/results/effects, inherited call inference and
-specialized member inventories. Owner substitutions and canonical method
-parameters remain distinct even when their names collide after inheritance.
-Previously accepted mismatched generic interface and override contracts now
-receive E0755/E0729. Active specialized member/witness selection remains part
-of the shared execution work.
-The conditional declaration path now shares the normal callable-body phase.
-Each method/accessor body receives its own resolved clause as scoped nominal
-premises; those premises participate in constrained member lookup and core
-value bounds and are removed when the callable ends. Calls capture their
-caller's nominal environment and prove the callee's clause after argument and
-typed-result inference completes. E0779 identifies an unproved condition at
-the call/access with related clause and circular-proof origins. One computed
+unboxed and cannot satisfy an interface-valued result contract. Declaration
+checking now proves that conformance premises imply a selected implementation's
+guard and that an inherited guard implies its override's guard under child
+bounds. Required generic-method bounds supply caller premises; implementation
+guards never prove themselves. Authored predicates are substituted with owner
+bindings and canonical method-parameter identities, including inherited
+same-name class/method parameters. Computed getter/setter callables retain one
+property-condition identity, including borrowed getters. Existing E0755/E0729
+findings identify the exact clause and related contracts. These checks cover
+methods and computed accessors available in the declaration prepass. Shared
+generic signature binding now uses the original callable template for contract
+parameters/results/effects, inherited call inference and specialized member
+inventories. Owner substitutions and canonical method parameters remain distinct
+even when their names collide after inheritance. Previously accepted mismatched
+generic interface and override contracts now receive E0755/E0729. Active
+specialized member/witness selection remains part of the shared execution work.
+The conditional declaration path now shares the normal callable-body phase. Each
+method/accessor body receives its own resolved clause as scoped nominal
+premises; those premises participate in constrained member lookup and core value
+bounds and are removed when the callable ends. Calls capture their caller's
+nominal environment and prove the callee's clause after argument and
+typed-result inference completes. E0779 identifies an unproved condition at the
+call/access with related clause and circular-proof origins. One computed
 read-modify-write shares one condition finding; unresolved generic arguments
 retain E0531. The generic-call checker no longer bypasses nominal bounds for
 symbolic arguments: unproved ordinary bounds receive E0535 in the source body.
@@ -479,120 +471,119 @@ inactive specialization no longer inherits Displayable or Error admission.
 Synthetic declarations must supply their nominal edge origins, including both
 generated I/O errors and the assertion error. Guarded Error message reads use
 scoped premises. Nullable symbolic receivers reach ordinary nominal lookup,
-which still rejects members without a supporting bound.
-Class conformance discovery caches declared paths and their guard obligations;
-caller-local availability is never stored in that cache. A shared declaration
-phase owns checked conformance types under owner bounds and the edge's clause,
-including unused/inactive declarations. Exact source duplicates compare those
-authored normalized types before concrete substitution; equal specialized paths
-coalesce. Typed parent/conformance edges preserve their separate roles. Active
-diamonds and conditional inherited overlap share one specialization. E0752
-retains authored conformance and guard locations for conflicts; an invalid view
-supplies no iteration element. The former order-dependent ancestor/direct-list
-rejection is removed. Exact direct repeats and unconditional parent-class
-redundancy remain errors. These views do not enable executable witnesses or
-complete specialization coherence.
-Formed class and compound types now defer active-conflict checking under frozen
-caller premises until declaration facts are ready. Snapshots omit memoized
-proofs and active recursion. Source formation, registered substitutions and
-published inferred/contextual expression types share the checks; normalized
-availability-call subjects and interface arguments preserve the original
-caller's premises too. Incoherent predicate argument types lose their condition
-fact. Identity-only lookups remain separate from executable registration.
-Concrete and symbolic formations follow unconditional stored types and established active
-conformance-target arguments, including inherited interfaces. One worklist covers
-nested and mixed target/storage paths, with every active overlap argument checked
-independently of the canonical interface entry. Stored types include nested
-fields, parents, trait-provided storage and backed properties; computed properties
-remain outside storage traversal. Pure substitution discovers no executable class
-or witness. The shared recursive-specialization check preserves stable recursion
-and finite collapse; E0539 uses one source-ordered cycle identity across target/
-storage checks and metadata discovery. Duplicate reports for one component
-coalesce; independent components retain separate findings. Owned-static rejection
-E0486 is unchanged. Symbolic traversal uses the original caller's proved bounds
-without assuming an unproved target guard. Expanding symbolic paths retain their
-root formation obligation until concrete substitution; concrete expansion still
-reports E0539. Full specialized member/witness closure remains incomplete.
-These checks reject conflicts established by static facts. Missing symbolic
-guard proof is not evidence of absence. On 2026-11-03 Andrew approved carrying
-explicit coherence obligations through generic callers and resolving them after
-substitution. Actual conflicting concrete conformances remain errors; potential
-symbolic overlap alone does not reject a declaration. Callable-owned formation
-obligations now survive generic call chains and authored trait substitution;
-deferred availability checks retain their original calling declaration. The
-existing specialization graph resolves those obligations with concrete nominal
-facts, then checks active target and stored-type dependencies. Symbolic interface
+which still rejects members without a supporting bound. Class conformance
+discovery caches declared paths and their guard obligations; caller-local
+availability is never stored in that cache. A shared declaration phase owns
+checked conformance types under owner bounds and the edge's clause, including
+unused/inactive declarations. Exact source duplicates compare those authored
+normalized types before concrete substitution; equal specialized paths coalesce.
+Typed parent/conformance edges preserve their separate roles. Active diamonds
+and conditional inherited overlap share one specialization. E0752 retains
+authored conformance and guard locations for conflicts; an invalid view supplies
+no iteration element. The former order-dependent ancestor/direct-list rejection
+is removed. Exact direct repeats and unconditional parent-class redundancy
+remain errors. These views do not enable executable witnesses or complete
+specialization coherence. Formed class and compound types now defer
+active-conflict checking under frozen caller premises until declaration facts
+are ready. Snapshots omit memoized proofs and active recursion. Source
+formation, registered substitutions and published inferred/contextual expression
+types share the checks; normalized availability-call subjects and interface
+arguments preserve the original caller's premises too. Incoherent predicate
+argument types lose their condition fact. Identity-only lookups remain separate
+from executable registration. Concrete and symbolic formations follow
+unconditional stored types and established active conformance-target arguments,
+including inherited interfaces. One worklist covers nested and mixed
+target/storage paths, with every active overlap argument checked independently
+of the canonical interface entry. Stored types include nested fields, parents,
+trait-provided storage and backed properties; computed properties remain outside
+storage traversal. Pure substitution discovers no executable class or witness.
+The shared recursive-specialization check preserves stable recursion and finite
+collapse; E0539 uses one source-ordered cycle identity across target/ storage
+checks and metadata discovery. Duplicate reports for one component coalesce;
+independent components retain separate findings. Owned-static rejection E0486 is
+unchanged. Symbolic traversal uses the original caller's proved bounds without
+assuming an unproved target guard. Expanding symbolic paths retain their root
+formation obligation until concrete substitution; concrete expansion still
+reports E0539. Full specialized member/witness closure remains incomplete. These
+checks reject conflicts established by static facts. Missing symbolic guard
+proof is not evidence of absence. Generic callers carry explicit coherence
+obligations, which are resolved after substitution (amended 2026-11-03). Actual
+conflicting concrete conformances remain errors; potential symbolic overlap
+alone does not reject a declaration. Callable-owned formation obligations now
+survive generic call chains and authored trait substitution; deferred
+availability checks retain their original calling declaration. The existing
+specialization graph resolves those obligations with concrete nominal facts,
+then checks active target and stored-type dependencies. Symbolic interface
 arguments may become identical after substitution; independently conflicting
-concrete paths are checked even when the canonical entry remains symbolic.
-Final nominal checks preserve the class's declared bounds, and accessor
-availability failures identify the authored condition. Symbolic stored/target
-dependency traversal is implemented. Specialized member/witness execution uses
-the shared checked public path; full acceptance remains incomplete.
-Nominal type formation proves symbolic class/interface arguments, parent and
-trait types, guarded signatures and conformance targets under their declaration
-premises. Nested bound types substitute together; predicate types use the whole
-conjunction, including inactive predicates. Malformed predicates are discarded.
-Identity-only proof queries do not register executable instantiations, and
-shared discovery ancestry preserves E0539 across metadata/return-borrow passes.
-Trait predicate composition now uses resolved checked-use arguments rather than
-re-resolving copied subject names. An obligation retains its authored parameter
-identity separately from its substituted subject type. Nested trait uses,
-method-generic renaming and composing-class `self` share simultaneous type
-substitution. Effective aliases retain distinct identities, diamond members
-coalesce, and computed getter/setter pairs share their property's condition.
-Method-generic isolation also applies to nongeneric traits; it no longer depends
-on having owner substitutions. Genuine authored shadowing retains E0530.
-Malformed conditions retain unresolved callable markers and invalidate their
-composition; false concrete predicates are never made unconditional. The
-conditional analysis prepares these normalized predicates before class-member
-lookup. Effective declarations serve callers while authored bodies retain their
-lexical parameters and premises, including inactive trait specializations.
-Composed callable templates preserve authored declarations and checked owner/
-method bindings. Return loans and ambient effects project into effective
-signatures; source refinement removes caught effects and propagates returned
-closure sources independently of declaration order. E0531 renders authored
-parameter names through the shared helper. Checked admissions select conditional
-executable classes, targets and witnesses after source validation.
-Imported member views reuse the same checked composition engine. Class and trait
-owners remain distinct; a trait view uses its lexical `TraitSelf` receiver and
-preserves checked substitutions, adaptations and callable summaries. Source
-callers prove imported method/getter conditions, including static method
-generics. Conflicting contributions remain unresolved; a trait-authored method
-gains no class-authored precedence. Source-only view predicates and accessor
-identities stay out of public declaration facts. Executable consumers use checked
-effective identities instead of these source-only views.
-Public metadata renders authored generic names through the existing name helper;
-internal binding identities remain distinct and schemas 1 through 3 gain no keys.
-The ordinary and conditional checkers now use one final callable-contract phase
-for override provenance, property hierarchies, defaults, nominal conformance and
-parent-constructor protocols. Rejection controls cover required/late parent
-calls and receiver-bound returned closures, including generic computed getters.
+concrete paths are checked even when the canonical entry remains symbolic. Final
+nominal checks preserve the class's declared bounds, and accessor availability
+failures identify the authored condition. Symbolic stored/target dependency
+traversal is implemented. Specialized member/witness execution uses the shared
+checked public path; full acceptance remains incomplete. Nominal type formation
+proves symbolic class/interface arguments, parent and trait types, guarded
+signatures and conformance targets under their declaration premises. Nested
+bound types substitute together; predicate types use the whole conjunction,
+including inactive predicates. Malformed predicates are discarded. Identity-only
+proof queries do not register executable instantiations, and shared discovery
+ancestry preserves E0539 across metadata/return-borrow passes. Trait predicate
+composition now uses resolved checked-use arguments rather than re-resolving
+copied subject names. An obligation retains its authored parameter identity
+separately from its substituted subject type. Nested trait uses, method-generic
+renaming and composing-class `self` share simultaneous type substitution.
+Effective aliases retain distinct identities, diamond members coalesce, and
+computed getter/setter pairs share their property's condition. Method-generic
+isolation also applies to nongeneric traits; it no longer depends on having
+owner substitutions. Genuine authored shadowing retains E0530. Malformed
+conditions retain unresolved callable markers and invalidate their composition;
+false concrete predicates are never made unconditional. The conditional analysis
+prepares these normalized predicates before class-member lookup. Effective
+declarations serve callers while authored bodies retain their lexical parameters
+and premises, including inactive trait specializations. Composed callable
+templates preserve authored declarations and checked owner/ method bindings.
+Return loans and ambient effects project into effective signatures; source
+refinement removes caught effects and propagates returned closure sources
+independently of declaration order. E0531 renders authored parameter names
+through the shared helper. Checked admissions select conditional executable
+classes, targets and witnesses after source validation. Imported member views
+reuse the same checked composition engine. Class and trait owners remain
+distinct; a trait view uses its lexical `TraitSelf` receiver and preserves
+checked substitutions, adaptations and callable summaries. Source callers prove
+imported method/getter conditions, including static method generics. Conflicting
+contributions remain unresolved; a trait-authored method gains no class-authored
+precedence. Source-only view predicates and accessor identities stay out of
+public declaration facts. Executable consumers use checked effective identities
+instead of these source-only views. Public metadata renders authored generic
+names through the existing name helper; internal binding identities remain
+distinct and schemas 1 through 3 gain no keys. The ordinary and conditional
+checkers now use one final callable-contract phase for override provenance,
+property hierarchies, defaults, nominal conformance and parent-constructor
+protocols. Rejection controls cover required/late parent calls and
+receiver-bound returned closures, including generic computed getters.
 Function-value signatures preserve symbolic ownership, including trait and
 interface `self`, and distinguish borrowed results from owned results. Symbolic
 `self` does not establish Copy ownership before substitution. Retained-source,
-callback, pending-transfer and
-writeback analysis now share one callable inventory including authored traits
-and property hooks. This removes the omission of trait bodies from summary
-refinement. Composed summaries reuse checked body templates and substitutions;
-caller diagnostics wait for authored/composed fixed-point refinement. Storage
-homes are recomputed under each composing receiver, while authored local
-identities remain isolated. Recursive summary paths include effective-to-authored
-edges. Imported opaque facts do not become known-body evidence.
-The nested trait-alias taking-callback rejection now passes, alongside direct,
-Copy, nested-owner and collection controls. Distinct composing receivers retain
-their own physical property types. Recursive generic callback writeback rejects
-incompatible replacement through a widened view and permits compatible writes.
-The source-only summaries enable no unconditional member or executable witness.
-The conditional prepass still needs complete specialized loan/callback/
-retained-source refinement, ownership integration, composition/specialization
-coherence and the specialized member/witness
-pipeline before execution is enabled.
-Resolved predicates and checking-only active views do not enable execution. Semantic checking and
+callback, pending-transfer and writeback analysis now share one callable
+inventory including authored traits and property hooks. This removes the
+omission of trait bodies from summary refinement. Composed summaries reuse
+checked body templates and substitutions; caller diagnostics wait for
+authored/composed fixed-point refinement. Storage homes are recomputed under
+each composing receiver, while authored local identities remain isolated.
+Recursive summary paths include effective-to-authored edges. Imported opaque
+facts do not become known-body evidence. The nested trait-alias taking-callback
+rejection now passes, alongside direct, Copy, nested-owner and collection
+controls. Distinct composing receivers retain their own physical property types.
+Recursive generic callback writeback rejects incompatible replacement through a
+widened view and permits compatible writes. The source-only summaries enable no
+unconditional member or executable witness. The conditional prepass still needs
+complete specialized loan/callback/ retained-source refinement, ownership
+integration, composition/specialization coherence and the specialized
+member/witness pipeline before execution is enabled. Resolved predicates and
+checking-only active views do not enable execution. Semantic checking and
 lowering do not expose an unconditional callable or witness plan for a
-conditional program. The shared
-generic parser also preserves enclosing-list commas after nested `>>` closes.
-Tooling source updates are prepared; its builds, pins and behavioral verification
-remain held. No executable conditional conformance or adapter delivery is claimed.
+conditional program. The shared generic parser also preserves enclosing-list
+commas after nested `>>` closes. Tooling source updates are prepared; its
+builds, pins and behavioral verification remain held. No executable conditional
+conformance or adapter delivery is claimed.
 
 ## Invalidated Elsewhere
 

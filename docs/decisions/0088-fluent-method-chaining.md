@@ -58,14 +58,14 @@ through the chain, so it works on temporaries and the **result is bindable**:
 receiver mode reserved by the Stage 20 receiver-mode note; it is also what the
 DDO decision's consuming `Transaction::commit` needs.
 
-**Spelling amendment approved by Andrew on 2026-10-04:** the declaration is
-`consuming function`, for example `consuming function finish(): Product`.
-`consuming` describes the method's receiver behavior, just as `writable` does;
-`take` remains the ownership-transfer spelling for explicit inputs. This
-supersedes the earlier requirement to reuse `take` in the receiver declaration.
-`take function` and `taker function` are not alternative method modifiers.
-Existing `take function(...) $callback` parameters and `function once(...)`
-closure types are unchanged.
+**Spelling amendment, 2026-10-04:** the declaration is `consuming function`, for
+example `consuming function finish(): Product`. `consuming` describes the
+method's receiver behavior, just as `writable` does; `take` remains the
+ownership-transfer spelling for explicit inputs. This supersedes the earlier
+requirement to reuse `take` in the receiver declaration. `take function` and
+`taker function` are not alternative method modifiers. Existing `take
+function(...) $callback` parameters and `function once(...)` closure types are
+unchanged.
 
 Calling a consuming method transfers ownership of its instance into the callee,
 not ownership of every argument. It need not destroy the instance: it may return

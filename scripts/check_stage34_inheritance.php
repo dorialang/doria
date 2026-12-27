@@ -34,7 +34,6 @@ function check_stage34_inheritance(string $root): array
         'decision' => 'docs/decisions/0130-single-class-inheritance-open-override-parent-construction-and-hierarchy-dispatch.md',
         'guide' => 'docs/class-inheritance.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'spec' => 'SPEC.md',
         'lexer' => 'crates/doriac/src/lexer.rs',
         'ast' => 'crates/doriac/src/ast.rs',
@@ -89,7 +88,7 @@ function check_stage34_inheritance(string $root): array
         'Typed `toThrow` inspectors',
         'reuse private descriptor infrastructure for interface fat pointers',
     ]);
-    foreach (['guide', 'plan', 'pipeline', 'spec'] as $key) {
+    foreach (['guide', 'plan', 'spec'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 34',
             'Stage 35',
@@ -102,18 +101,10 @@ function check_stage34_inheritance(string $root): array
         'Stage 34 — Single Class Inheritance — Complete',
         'Decision 0130',
     ]);
-    $require($paths['pipeline'], $files['pipeline'], [
-        'Stage 34 Single Class Inheritance — Complete.',
-    ]);
     $forbid($paths['spec'], $files['spec'], [
         'parent lookup and dispatch are Stage 34 semantics and are currently diagnosed as unsupported',
         'Hierarchy `is` is deferred to Stage 34',
         'Doria will support `extends` for inheritance',
-    ]);
-    $forbid($paths['pipeline'], $files['pipeline'], [
-        'Stage 34 Single Class Inheritance is next',
-        'Parent lookup/dispatch until Stage 34',
-        'hierarchy `is` remains deferred until Stage 34',
     ]);
 
     $require($paths['lexer'], $files['lexer'], [

@@ -32,7 +32,6 @@ $forbid = static function (string $path, string $contents, array $needles) use (
 
 $decisionPath = 'docs/decisions/0119-checked-errors-error-values-throws-effects-propagation-and-runtime-outcomes.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
 $specPath = 'SPEC.md';
 $knownIoPath = 'crates/doriac/src/compiler_known_io.rs';
 $builtinsPath = 'crates/doriac/src/builtins.rs';
@@ -49,7 +48,6 @@ $parityPath = 'crates/doriac/tests/fixtures/native_parity_examples.txt';
 
 $decision = $read($decisionPath);
 $plan = $read($planPath);
-$pipeline = $read($pipelinePath);
 $spec = $read($specPath);
 $knownIo = $read($knownIoPath);
 $knownIoCanonical = str_replace('\\\\', '\\', $knownIo);
@@ -89,7 +87,7 @@ $require($decisionPath, $decision, [
     'no propagation path',
 ]);
 
-foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+foreach ([$planPath => $plan] as $path => $contents) {
     $require($path, $contents, [
         'Stage 29 — Complete',
         'Stage 29 Slice 1 — Complete',
@@ -234,9 +232,9 @@ foreach ($examplePaths as $path) {
     if (!is_string($contents)) {
         continue;
     }
-    foreach (['Andrew', 'Lucy', 'Maya', 'Masiye'] as $personalName) {
-        if (stripos($contents, $personalName) !== false) {
-            $failures[] = str_replace($root . '/', '', $path) . ": personal or family name `{$personalName}` is forbidden";
+    foreach (['Andrew', 'Lucy', 'Maya', 'Masiye'] as $sampleName) {
+        if (stripos($contents, $sampleName) !== false) {
+            $failures[] = str_replace($root . '/', '', $path) . ": use a neutral sample name instead of `{$sampleName}`";
         }
     }
 }

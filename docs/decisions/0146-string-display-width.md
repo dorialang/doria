@@ -22,7 +22,7 @@ cannot lay out wide characters, emoji or combining marks without it.
 
 ## Decision
 
-Andrew ruled on 2026-11-15 ("$text->displayWidth (Recommended)"):
+Accepted 2026-11-15:
 
 ```doria
 $text->displayWidth
@@ -61,18 +61,17 @@ interpreter calls it directly, and the native runtime exports it as
 `dr_v1_string_display_width`, which Cranelift and LLVM call. PHP output
 rejects `displayWidth` with the other String intrinsic properties.
 
-## Decided Without A Card
+## Details
 
-These follow from the ruling and from how terminals draw text; Andrew may
-correct them.
+These follow from the rule above and from how terminals draw text.
 
 - **Control characters take no cells.** Tab and newline are layout, and a
   terminal does not draw them as a glyph. A layout that expands tabs to the
   next stop does so itself.
 - **Ambiguous characters take one cell.** This matches Windows Terminal,
-  macOS Terminal and most Linux terminals in their default settings, which the
-  ruling's option stated. A terminal configured to draw them wide shows those
-  characters a cell wider than measured.
+  macOS Terminal and most Linux terminals in their default settings. A terminal
+  configured to draw them wide shows those characters a cell wider than
+  measured.
 - **The base character decides.** A whole emoji sequence joined with U+200D,
   a flag, and a Hangul syllable written as separate jamo each take the width
   of their first drawn character. Terminals that draw a joined family as

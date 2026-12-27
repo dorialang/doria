@@ -3,7 +3,7 @@ use Doria\Std\Io\{File, ReadableFile, WritableFile, FileCreation, FileWriteMode,
     TransferPlan, TransferWaitResult, TransferCompletion, Wait, ReadOutcome, WriteOutcome, IoError,
     IoOperation, IoErrorReason, FinishOutcome, BorrowedFinishOutcome};
 
-// Decision log entry 44: buffered bytes complete a pending read immediately;
+// Buffered bytes complete a pending read immediately;
 // an empty buffer passes the transfer through to the source, in plan order.
 function ownedReader(): void throws IoError {
     write_file("buffered-input", "hello world");

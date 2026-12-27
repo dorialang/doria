@@ -37,7 +37,6 @@ function check_stage33_slice1_baton_authority(string $root): array
         'packageDecision' => 'docs/decisions/0118-baton-manifests-package-dependencies-resolution-lockfiles-workspaces-and-caches.md',
         'transitionDecision' => 'docs/decisions/0124-baton-bootstrap-doria-native-transition-and-toolchain-release-gate.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'spec' => 'SPEC.md',
         'readme' => 'README.md',
     ];
@@ -79,13 +78,13 @@ function check_stage33_slice1_baton_authority(string $root): array
         'dorialang/baton',
     ]);
 
-    foreach (['namespaceDecision', 'packageDecision', 'transitionDecision', 'plan', 'pipeline'] as $key) {
+    foreach (['namespaceDecision', 'packageDecision', 'transitionDecision', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 33',
             'Slice 3',
         ]);
     }
-    foreach (['plan', 'pipeline'] as $key) {
+    foreach (['plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 33 — Complete',
             'Phase F — Complete',

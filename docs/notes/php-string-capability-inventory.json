@@ -247,7 +247,6 @@
     },
     "reviewResolution": {
         "date": "2026-07-31",
-        "approvedBy": "Andrew Masiye",
         "approvedCanonicalStringOperations": [
             "String::containsIgnoreCase",
             "String::startsWithIgnoreCase",
@@ -377,7 +376,7 @@
                 "PHP chr/ord are byte-oriented while mb_chr/mb_ord are code-point-oriented; Doria must not conflate the two."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on core String versus a future Unicode domain",
+            "dependency": "Decision on core String versus a future Unicode domain",
             "canonicalPhpName": null,
             "notes": "Naming and failure behavior remain unresolved."
         },
@@ -785,7 +784,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1003,7 +1002,7 @@
                 "PHP chr/ord are byte-oriented while mb_chr/mb_ord are code-point-oriented; Doria must not conflate the two."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on core String versus a future Unicode domain",
+            "dependency": "Decision on core String versus a future Unicode domain",
             "canonicalPhpName": null,
             "notes": "Naming and failure behavior remain unresolved."
         },
@@ -1395,7 +1394,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1513,7 +1512,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1649,7 +1648,7 @@
                 "PHP character masks are byte sets; Doria requires an explicit Unicode unit and set contract."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on owner, character-set type, and units",
+            "dependency": "Decision on owner, character-set type, and units",
             "canonicalPhpName": null,
             "notes": "Candidate only."
         },
@@ -1709,7 +1708,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1789,7 +1788,7 @@
                 "PHP behavior has ordering, byte, locale, or longest-match rules that ordinary replace/compare does not cover."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of exact semantics and owner",
+            "dependency": "Review of exact semantics and owner",
             "canonicalPhpName": null,
             "notes": "Not covered by ordinary replace or lexical compare."
         },
@@ -1809,7 +1808,7 @@
                 "PHP behavior has ordering, byte, locale, or longest-match rules that ordinary replace/compare does not cover."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of exact semantics and owner",
+            "dependency": "Review of exact semantics and owner",
             "canonicalPhpName": null,
             "notes": "Not covered by ordinary replace or lexical compare."
         },
@@ -1869,7 +1868,7 @@
                 "PHP character masks are byte sets; Doria requires an explicit Unicode unit and set contract."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on owner, character-set type, and units",
+            "dependency": "Decision on owner, character-set type, and units",
             "canonicalPhpName": null,
             "notes": "Candidate only."
         },
@@ -1929,7 +1928,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1949,7 +1948,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -1989,7 +1988,7 @@
                 "PHP character masks are byte sets; Doria requires an explicit Unicode unit and set contract."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on owner, character-set type, and units",
+            "dependency": "Decision on owner, character-set type, and units",
             "canonicalPhpName": null,
             "notes": "Candidate only."
         },
@@ -2085,7 +2084,7 @@
                 "PHP behavior has ordering, byte, locale, or longest-match rules that ordinary replace/compare does not cover."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of exact semantics and owner",
+            "dependency": "Review of exact semantics and owner",
             "canonicalPhpName": null,
             "notes": "Not covered by ordinary replace or lexical compare."
         },
@@ -2145,7 +2144,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -2165,7 +2164,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -2205,7 +2204,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -2225,7 +2224,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -2385,7 +2384,7 @@
                 "PHP chr/ord are byte-oriented while mb_chr/mb_ord are code-point-oriented; Doria must not conflate the two."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on core String versus a future Unicode domain",
+            "dependency": "Decision on core String versus a future Unicode domain",
             "canonicalPhpName": null,
             "notes": "Naming and failure behavior remain unresolved."
         },
@@ -2405,7 +2404,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -2949,7 +2948,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3010,7 +3009,7 @@
                 "PHP chr/ord are byte-oriented while mb_chr/mb_ord are code-point-oriented; Doria must not conflate the two."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew decision on core String versus a future Unicode domain",
+            "dependency": "Decision on core String versus a future Unicode domain",
             "canonicalPhpName": null,
             "notes": "Naming and failure behavior remain unresolved."
         },
@@ -3227,7 +3226,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3287,7 +3286,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3407,7 +3406,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3509,7 +3508,7 @@
             "decisionRequired": false,
             "dependency": null,
             "canonicalPhpName": null,
-            "notes": "Accepted by Decision 0146 (Andrew, 2026-11-15). Wrapping and width-limited truncation (mb_strimwidth) remain text-layout work."
+            "notes": "Accepted by Decision 0146 (2026-11-15). Wrapping and width-limited truncation (mb_strimwidth) remain text-layout work."
         },
         {
             "phpSurface": "mbstring",
@@ -3567,7 +3566,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3608,7 +3607,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3668,7 +3667,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3688,7 +3687,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },
@@ -3764,7 +3763,7 @@
                 "PHP units, casing modes, or failure conventions are not inherited."
             ],
             "decisionRequired": true,
-            "dependency": "Andrew review of the Decision 0103 completeness amendment",
+            "dependency": "Review of the Decision 0103 completeness amendment",
             "canonicalPhpName": null,
             "notes": "Candidate only; not accepted by this audit."
         },

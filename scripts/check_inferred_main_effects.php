@@ -31,8 +31,6 @@ function check_inferred_main_effects(string $root): array
     $specPath = 'SPEC.md';
     $readmePath = 'README.md';
     $planPath = 'docs/doria-end-to-end-plan.md';
-    $pipelinePath = 'docs/notes/current-pipeline.md';
-    $proposalPath = 'docs/notes/stage30-closure-authority-proposal.md';
     $compatibilityPath = 'examples/compile-only/main_explicit_throws_compatibility.doria';
     $semanticsPath = 'crates/doriac/src/semantics.rs';
     $hirPath = 'crates/doriac/src/hir.rs';
@@ -44,8 +42,6 @@ function check_inferred_main_effects(string $root): array
     $spec = $read($specPath);
     $readme = $read($readmePath);
     $plan = $read($planPath);
-    $pipeline = $read($pipelinePath);
-    $proposal = $read($proposalPath);
     $compatibility = $read($compatibilityPath);
     $semantics = $read($semanticsPath);
     $hir = $read($hirPath);
@@ -72,7 +68,7 @@ function check_inferred_main_effects(string $root): array
         "function main(): void\n{",
         'The selected program entrypoint infers what escapes it',
     ]);
-    foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+    foreach ([$planPath => $plan] as $path => $contents) {
         $require($path, $contents, [
             'Corrective Beat: Inferred Main Checked Effects — Complete',
             'Stage 30a Callable Grammar Completion — Complete',
@@ -85,14 +81,6 @@ function check_inferred_main_effects(string $root): array
             'Stage 30 — Complete',
         ]);
     }
-    $require($proposalPath, $proposal, [
-        '**Superseded By Accepted Decision 0121.**',
-        'Stages 30a through 30h and Stage 30 are complete',
-        'Stages 31 through 33 and Phase F are complete',
-        'Native Testing Foundation Slices 1 through 3 are complete',
-        'foundation is complete',
-        'Stage 34 is complete',
-    ]);
     $require($compatibilityPath, $compatibility, [
         'function main(): void throws Doria\Std\Io\IoError',
     ]);

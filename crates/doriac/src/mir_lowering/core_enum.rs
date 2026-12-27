@@ -2,8 +2,7 @@
 //!
 //! A Copy enum, unit or with Copy payloads, is Equatable, Hashable and
 //! Comparable when its payloads are, with no `implements` clause and no
-//! boxing. Andrew ruled the order on 2026-11-16 ("Declaration order, then
-//! payloads (Recommended)"): cases compare in declaration order, and two values
+//! boxing. The order is Decision 0114's: cases compare in declaration order, and two values
 //! of the same case compare their payloads left to right. Each operation is
 //! lowered here as ordinary MIR control flow over case tests and payload
 //! bindings, so every backend runs it without an enum-specific runtime call.

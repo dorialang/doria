@@ -46,9 +46,9 @@ These rules make ownership and failure observation visible instead of hiding the
 
 ### Approved Receiver Spelling
 
-Andrew approved `consuming function` on 2026-10-04. Decision 0088 records this
-general receiver mode: calling the method transfers ownership of `$this` into
-the callee. Stage 36a owns its grammar and execution before stream close/finish
+Accepted 2026-10-04: `consuming function`. Decision 0088 records this general
+receiver mode: calling the method transfers ownership of `$this` into the
+callee. Stage 36a owns its grammar and execution before stream close/finish
 members use it. The spelling is settled; the remaining public-surface appendix
 is not settled by this spelling amendment.
 
@@ -59,11 +59,11 @@ is not settled by this spelling amendment.
 - Existing intrinsics (`echo`, `read_line`, `write_stderr`, `read_stdin_bytes`, `write_stdout_bytes`, and `write_stderr_bytes`) and first-class views share one substrate, including redirection and test injection.
 - Mutating a standard device's mode requires exclusive control and a restoring guard. Concurrency must use the same ownership and synchronization model rather than inventing a second standard-I/O path.
 
-Andrew approved inline Copy standard views on 2026-10-18 (`1A`). Assignment
-leaves both bindings usable and creates no handle, control block, buffer, or
-heap object. Copies share device access and mode coordination with the existing
-intrinsics. Decision 0138 records this amendment. The bounded appendix below
-records the approved standard-stream accessors and type names.
+Accepted 2026-10-18: inline Copy standard views. Assignment leaves both bindings
+usable and creates no handle, control block, buffer, or heap object. Copies
+share device access and mode coordination with the existing intrinsics. Decision
+0138 records this amendment. The bounded appendix below records the approved
+standard-stream accessors and type names.
 
 The ordinary stdout/stderr broken-pipe carve-out remains status 0. Panic reporting remains fatal if its stderr sink is unavailable.
 
@@ -95,13 +95,13 @@ case names without changing these distinctions.
 
 ### Partial-Transfer Failure Facts
 
-Andrew approved optional `IoError.transferredByteCount` on 2026-10-04. It is a
-readonly `?int`: `null` means progress is unavailable or not applicable, `0`
-means the operation is known to have transferred no bytes, and a positive value
-is known progress within the failing operation. No backend may replace unknown
-progress with zero. This fact does not promise rollback or durable storage.
-Existing `IoError` catches remain valid; existing construction may omit the new
-field, which defaults to `null`. A separate transfer-error type is not added.
+Accepted 2026-10-04: optional `IoError.transferredByteCount`. It is a readonly
+`?int`: `null` means progress is unavailable or not applicable, `0` means the
+operation is known to have transferred no bytes, and a positive value is known
+progress within the failing operation. No backend may replace unknown progress
+with zero. This fact does not promise rollback or durable storage. Existing
+`IoError` catches remain valid; existing construction may omit the new field,
+which defaults to `null`. A separate transfer-error type is not added.
 
 ## Readiness
 
@@ -114,34 +114,34 @@ field, which defaults to `null`. A separate transfer-error type is not added.
 
 ### Readiness Infrastructure Errors
 
-Andrew approved the existing `IoError` family on 2026-10-07 (`1: A`).
-Readiness infrastructure failures use the ordinary reason and optional
-`systemCode` fields, with `IoTarget::ReadinessSet`. `IoOperation::Register`,
-`IoOperation::Unregister`, and `IoOperation::Wait` follow `Close`, preserving
-every existing operation and target tag. Creating the registration resources
-belongs to `Register`; removing native membership belongs to `Unregister`;
-clock, cancellation-wakeup, and platform-wait failures belong to `Wait`.
-These are not byte transfers: `transferredByteCount` is `null`, never invented
-zero progress. Existing `IoError` catches remain valid; exhaustive operation
-and target matches must cover the added cases.
+Accepted 2026-10-07: the existing `IoError` family. Readiness infrastructure
+failures use the ordinary reason and optional `systemCode` fields, with
+`IoTarget::ReadinessSet`. `IoOperation::Register`, `IoOperation::Unregister`,
+and `IoOperation::Wait` follow `Close`, preserving every existing operation and
+target tag. Creating the registration resources belongs to `Register`; removing
+native membership belongs to `Unregister`; clock, cancellation-wakeup, and
+platform-wait failures belong to `Wait`. These are not byte transfers:
+`transferredByteCount` is `null`, never invented zero progress. Existing
+`IoError` catches remain valid; exhaustive operation and target matches must
+cover the added cases.
 
 Adapter preparation or completed transfers preserve their original owned
 checked Error and optional byte progress. They are never rebuilt as readiness
 errors. Wait expiry and cancellation are typed observations, not infrastructure
 failures: expiry ends only the wait, whereas cancellation retires the transfers.
 
-Andrew approved transfer-plan configuration failures on 2026-10-10 (`2: A`).
-They use the same `IoError` reason and optional `systemCode` fields with
-`IoOperation::Configure` and `IoTarget::TransferPlan`, appended after existing
-cases without changing their tags. Configuration performs no transfer, so
-`transferredByteCount` is `null`. Existing catches remain valid; exhaustive
-operation and target matches require the added cases. This does not introduce
-a separate configuration Error or change fatal owner-allocation behavior.
-The shared error vocabulary and transport own these
-facts across the interpreter, native profiles, and PHP compatibility.
+Accepted 2026-10-10: transfer-plan configuration failures. They use the same
+`IoError` reason and optional `systemCode` fields with `IoOperation::Configure`
+and `IoTarget::TransferPlan`, appended after existing cases without changing
+their tags. Configuration performs no transfer, so `transferredByteCount` is
+`null`. Existing catches remain valid; exhaustive operation and target matches
+require the added cases. This does not introduce a separate configuration Error
+or change fatal owner-allocation behavior. The shared error vocabulary and
+transport own these facts across the interpreter, native profiles, and PHP
+compatibility.
 
-Andrew approved `IoOperation::Access` on 2026-10-10 (`A. Add Access`). Failed
-`getStream` / `getWritableStream` lookups use the existing `IoError` family with
+Accepted 2026-10-10: `IoOperation::Access`. Failed `getStream` /
+`getWritableStream` lookups use the existing `IoError` family with
 `IoTarget::ReadinessSet`, optional `systemCode`, and `null` byte progress.
 `Access` appends after `Configure` without changing existing tags. Stale or
 foreign keys are rejected before dereferencing the complete registered stream;
@@ -149,20 +149,20 @@ successful lookup borrows that original value without removing or cloning it.
 
 ### Persistent Registration Ownership
 
-Andrew approved owned registrations on 2026-10-05. A persistent readiness set
-owns its registered streams: registration transfers ownership, access proceeds
-through the registration, and removal returns ownership to the caller. The
-original binding is unavailable after transfer; a registration is not a second
-owner or an independently closable alias. Destroying the set cleans up streams
-that remain registered through their ordinary deterministic ownership rules.
+Accepted 2026-10-05: owned registrations. A persistent readiness set owns its
+registered streams: registration transfers ownership, access proceeds through
+the registration, and removal returns ownership to the caller. The original
+binding is unavailable after transfer; a registration is not a second owner or
+an independently closable alias. Destroying the set cleans up streams that
+remain registered through their ordinary deterministic ownership rules.
 One-stream temporary waits may borrow for the call. This does not change the
 separate owned-by-default and explicit-borrowing adapter contracts.
 
-Andrew approved static-type-preserving removal on 2026-10-06 (`A`). Registration
-retains the complete value and its registered static type `T`; its typed key
-identifies that registration without owning the stream. Removal returns owned
-`T`, without automatic capability erasure or runtime type discovery. Registering
-a `ReadableFile` therefore preserves its file-specific operations and checked
+Accepted 2026-10-06: static-type-preserving removal. Registration retains the
+complete value and its registered static type `T`; its typed key identifies that
+registration without owning the stream. Removal returns owned `T`, without
+automatic capability erasure or runtime type discovery. Registering a
+`ReadableFile` therefore preserves its file-specific operations and checked
 `close()`. Deliberately registering an already-erased `ReadableStream` preserves
 that interface type; removal does not recover a hidden concrete type.
 Registration failure follows ordinary `take` cleanup: the caller's moved binding
@@ -170,12 +170,12 @@ is not restored, and a rejected native registration retains no handle claim.
 
 ### Adapter Readiness Sources
 
-Andrew approved explicit borrowed readiness sources on 2026-10-06 (`A`).
-Custom adapters expose an opaque borrowed readiness source of an underlying
-stream through a nominal capability. It grants no
-read/write operation, close obligation, public operating-system handle, or
-independent lifetime. Its provenance follows the existing receiver-borrow and
-elision rules, including forwarding through adapter properties.
+Accepted 2026-10-06: explicit borrowed readiness sources. Custom adapters expose
+an opaque borrowed readiness source of an underlying stream through a nominal
+capability. It grants no read/write operation, close obligation, public
+operating-system handle, or independent lifetime. Its provenance follows the
+existing receiver-borrow and elision rules, including forwarding through adapter
+properties.
 
 Waiting uses that source through the shared native core. Transfers
 dispatch through the complete registered value, including its buffering,
@@ -189,12 +189,12 @@ when a wait or registration needs it, not on ordinary synchronous file opening.
 
 ### Concurrent Transfer Group Ownership
 
-Andrew approved one exclusively borrowing transfer group on 2026-10-06
-(`A`). The group acquires the readiness set and all participating source or
-destination loans together. It controls simultaneous transfers through stable,
-reusable request slots; resubmitting a transfer or observing a completion does
-not require a new allocation. This applies to arbitrary supported concurrent
-reads and writes, not only a pair of child-output pipes.
+Accepted 2026-10-06: one exclusively borrowing transfer group. The group
+acquires the readiness set and all participating source or destination loans
+together. It controls simultaneous transfers through stable, reusable request
+slots; resubmitting a transfer or observing a completion does not require a new
+allocation. This applies to arbitrary supported concurrent reads and writes, not
+only a pair of child-output pipes.
 
 The group retains those loans for its lifetime. Original set and buffer
 bindings remain unavailable until the group releases them; completing one
@@ -214,10 +214,10 @@ member spellings are settled through the bounded appendix before execution.
 
 ### Competing Operation Order
 
-Andrew approved plan-order access on 2026-10-09 (`A`). Competing operations on
-one stream follow plan order. Independent duplex read/write directions may
-overlap; operations sharing a file cursor compete. This orders access to stream
-bytes, not completion observation across independent streams.
+Accepted 2026-10-09: plan-order access. Competing operations on one stream
+follow plan order. Independent duplex read/write directions may overlap;
+operations sharing a file cursor compete. This orders access to stream bytes,
+not completion observation across independent streams.
 
 For example, when two reads A then B each return three bytes from `abcdef`, A
 receives `abc` and B receives `def`. Ordering does not turn a partial transfer
@@ -226,30 +226,29 @@ contracts. It does not add public member spellings or a second stream owner.
 
 ### Completion Observation
 
-Andrew approved next-completion observation on 2026-10-07 (`A`). A group
-returns the next completion identifying the finished read or write, rather
-than requiring callers to scan every participating transfer. Observation reuses
-group storage and requires no per-completion allocation. It does not release
-the group's retained loans: completed storage is processed and reused through
-the group while other operations may remain pending. Absence of an available
-completion is distinct from a completed operation with no transfer outcome.
-Andrew also approved raising a failed transfer's original checked error when
-fetching the next completion (`A`), rather than returning an error-bearing
-completion whose outcome getter throws. The failed operation's identity must
-be available before propagation, so its catch can identify which read or write
-failed without scanning. The owned error transfers exactly once; it is not
-cloned or reconstructed, and its optional progress remains intact. Catching
-the error does not release the group's loans or cancel its other operations.
-Public declarations and execution remain Stage 36a work.
+Accepted 2026-10-07: next-completion observation. A group returns the next
+completion identifying the finished read or write, rather than requiring callers
+to scan every participating transfer. Observation reuses group storage and
+requires no per-completion allocation. It does not release the group's retained
+loans: completed storage is processed and reused through the group while other
+operations may remain pending. Absence of an available completion is distinct
+from a completed operation with no transfer outcome. The group raises a failed
+transfer's original checked error when fetching the next completion, rather than
+returning an error-bearing completion whose outcome getter throws. The failed
+operation's identity must be available before propagation, so its catch can
+identify which read or write failed without scanning. The owned error transfers
+exactly once; it is not cloned or reconstructed, and its optional progress
+remains intact. Catching the error does not release the group's loans or cancel
+its other operations. Public declarations and execution remain Stage 36a work.
 
 ### Completion Wait Budgets
 
-Andrew approved wait-only expiry on 2026-10-08 (`A`). A completion-fetch wait
-budget is separate from a transfer's deadline or the group's lifetime control.
-Expiry stops only the wait; transfers remain active. An immediate or finite wait
-that expires returns a typed timeout observation, distinct from a completion,
-an exhausted group, and a transfer outcome. It does not fabricate an `IoError`
-or a timed-out `ReadOutcome` for an operation that remains pending.
+Accepted 2026-10-08: wait-only expiry. A completion-fetch wait budget is
+separate from a transfer's deadline or the group's lifetime control. Expiry
+stops only the wait; transfers remain active. An immediate or finite wait that
+expires returns a typed timeout observation, distinct from a completion, an
+exhausted group, and a transfer outcome. It does not fabricate an `IoError` or a
+timed-out `ReadOutcome` for an operation that remains pending.
 
 Expiry retains the group's storage loans, identities, and actual progress.
 Callers may wait again and reuse completed storage through the same group;
@@ -258,14 +257,14 @@ Cancellation or an explicit group deadline cancels and drains outstanding transf
 Teardown retains its existing cancellation-and-drain contract. Untimed waits
 require no clock sampling or per-wait allocation. Exact Time/cancellation types
 and completion-observation spellings remain owned by the bounded appendix;
-this approval does not claim public group execution is delivered.
+this record does not claim public group execution is delivered.
 
 ### Explicit Pending-Transfer Adapters
 
-Andrew approved an explicit pending-transfer capability on 2026-10-06 (`A`).
-Concurrent adapters provide separate preparation and completion operations;
-ordinary synchronous method bodies are not suspended or resumed by the compiler.
-A readiness source is wait metadata, not a pending-transfer capability. The
+Accepted 2026-10-06: an explicit pending-transfer capability. Concurrent
+adapters provide separate preparation and completion operations; ordinary
+synchronous method bodies are not suspended or resumed by the compiler. A
+readiness source is wait metadata, not a pending-transfer capability. The
 compiler checks the required capability statically, including after deliberate
 interface erasure. Ordinary synchronous adapters retain their existing contract.
 
@@ -296,40 +295,39 @@ declarations and compiler/runtime execution remain Stage 36a work.
 
 ### Shared Cancellation State
 
-Andrew approved shared cancellation state on 2026-10-04. A token may outlive its
-source and retains the same cancellation state. Creating a source may allocate
-one shared state; producing a token, checking cancellation, and transferring a
-chunk require no new allocation. Releasing a source drops its ownership claim;
-it does not implicitly request cancellation. Waits observe the same state and
-must be woken by cancellation rather than repeatedly polling it. This explicit
-sharing is local to cancellation, not a change to ordinary Doria ownership.
+Accepted 2026-10-04: shared cancellation state. A token may outlive its source
+and retains the same cancellation state. Creating a source may allocate one
+shared state; producing a token, checking cancellation, and transferring a chunk
+require no new allocation. Releasing a source drops its ownership claim; it does
+not implicitly request cancellation. Waits observe the same state and must be
+woken by cancellation rather than repeatedly polling it. This explicit sharing
+is local to cancellation, not a change to ordinary Doria ownership.
 
-Andrew approved inline Copy `CancellationToken` on 2026-10-11. Assigning
-`let $second = $token;` leaves both bindings usable with the same state. Each
-independently owned copy retains one claim and releases it during ordinary
-cleanup; borrowed arguments do not gain an ownership claim. Copying allocates
-nothing, does not request cancellation, and does not depend on the source
-remaining alive. Andrew approved `Doria\Std\Concurrency\CancellationToken`
-on 2026-10-12.
+Accepted 2026-10-11: inline Copy `CancellationToken`. Assigning `let $second =
+$token;` leaves both bindings usable with the same state. Each independently
+owned copy retains one claim and releases it during ordinary cleanup; borrowed
+arguments do not gain an ownership claim. Copying allocates nothing, does not
+request cancellation, and does not depend on the source remaining alive.
+Accepted 2026-10-12: `Doria\Std\Concurrency\CancellationToken`.
 
-Andrew approved the source and notification-error declarations on 2026-10-12:
-`Doria\Std\Concurrency\CancellationSource` is a Move owner constructed with
-`new CancellationSource()`. Its readonly `token` property produces an owned
-Copy token, its readonly `cancellationRequested` property reports the shared
-state, and writable `cancel(): void throws CancellationError` requests
-cancellation. Destruction still releases a claim without cancelling.
-`Doria\Std\Concurrency\CancellationError implements Error` has readonly
-`string $message` and `?int $systemCode` properties. Notification failure leaves
-cancellation requested; missing system code remains null, distinct from zero.
-No `create`, `getToken`, or `requestCancellation` aliases are introduced.
+Accepted 2026-10-12: the source and notification-error declarations:
+`Doria\Std\Concurrency\CancellationSource` is a Move owner constructed with `new
+CancellationSource()`. Its readonly `token` property produces an owned Copy
+token, its readonly `cancellationRequested` property reports the shared state,
+and writable `cancel(): void throws CancellationError` requests cancellation.
+Destruction still releases a claim without cancelling.
+`Doria\Std\Concurrency\CancellationError implements Error` has readonly `string
+$message` and `?int $systemCode` properties. Notification failure leaves
+cancellation requested; missing system code remains null, distinct from zero. No
+`create`, `getToken`, or `requestCancellation` aliases are introduced.
 
-Andrew approved cancellation-token equality on 2026-10-13. `==` compares shared
-cancellation-state identity, and `!=` is its inverse. Copies and
-separately produced tokens from the same source compare equal; tokens from
-different live states do not. Requesting cancellation or destroying the source
-does not change that identity while token claims remain alive. Equality neither
-requests cancellation nor acquires a claim, samples a clock, creates a signal,
-or allocates storage. Nullable tokens follow the ordinary nullable equality
+Accepted 2026-10-13: cancellation-token equality. `==` compares shared
+cancellation-state identity, and `!=` is its inverse. Copies and separately
+produced tokens from the same source compare equal; tokens from different live
+states do not. Requesting cancellation or destroying the source does not change
+that identity while token claims remain alive. Equality neither requests
+cancellation nor acquires a claim, samples a clock, creates a signal, or
+allocates storage. Nullable tokens follow the ordinary nullable equality
 contract. No public address, integer conversion, ordering, or hashing contract
 is introduced.
 
@@ -353,13 +351,13 @@ is introduced.
 - Operations on an open handle belong to `Doria\Std\Io`; namespace/path operations belong to `Doria\Std\Fs`.
 - The exact `Path` representation remains deferred to the filesystem design. Stage 36a must not prevent later typed-path evolution.
 
-Andrew approved explicit borrowed and owning file-lock constructions and native
-platform locking on 2026-10-18 (`2A, 3A`). Decision 0138 replaces this record's
-advisory-only assumption: native enforcement and filesystem differences are
-documented, including Windows restrictions on ordinary reads/writes. Borrowed
-guards release the lock without closing the caller's file; owning guards carry
-the file and lock obligations together. Both use the same underlying file
-owner and deterministic cleanup. Remaining public declarations stay deferred.
+Accepted 2026-10-18: explicit borrowed and owning file-lock constructions and
+native platform locking. Decision 0138 replaces this record's advisory-only
+assumption: native enforcement and filesystem differences are documented,
+including Windows restrictions on ordinary reads/writes. Borrowed guards release
+the lock without closing the caller's file; owning guards carry the file and
+lock obligations together. Both use the same underlying file owner and
+deterministic cleanup. Remaining public declarations stay deferred.
 
 ## Child Processes And Pipes
 
@@ -371,11 +369,11 @@ owner and deterministic cleanup. Remaining public declarations stay deferred.
 
 ### Explicit Child Cleanup Policy
 
-Andrew approved this protocol on 2026-10-04: launching a child requires an
-explicit cleanup policy, with no default. Choosing the policy in advance
-satisfies the requirement that destruction must not silently choose a process
-lifetime action. If an owned child is still active on normal scope exit or
-checked-error propagation, cleanup follows that policy:
+Accepted 2026-10-04: launching a child requires an explicit cleanup policy, with
+no default. Choosing the policy in advance satisfies the requirement that
+destruction must not silently choose a process lifetime action. If an owned
+child is still active on normal scope exit or checked-error propagation, cleanup
+follows that policy:
 
 - **Wait:** wait for completion; this may block indefinitely.
 - **Terminate:** attempt to stop the child; interruption of its work is explicit,
@@ -451,12 +449,12 @@ The required cases are a large streaming file copy, repeated small writes, a non
 
 ### Classified Unix Launch Evidence
 
-Andrew approved PHP FFI for the Unix benchmark runner's launch evidence on
-2026-10-04. The existing benchmark process adapter must distinguish an
-operating-system launch failure from a program genuinely exiting 126 or 127,
-including resource-measured runs. Executable preflight checks, exit status, and
-stderr text are not launch proof. Without the required FFI capability, ambiguous
-launch outcomes are inconclusive, never Pass. This prerequisite belongs to the
+Accepted 2026-10-04: PHP FFI for the Unix benchmark runner's launch evidence.
+The existing benchmark process adapter must distinguish an operating-system
+launch failure from a program genuinely exiting 126 or 127, including
+resource-measured runs. Executable preflight checks, exit status, and stderr
+text are not launch proof. Without the required FFI capability, ambiguous launch
+outcomes are inconclusive, never Pass. This prerequisite belongs to the
 benchmark runner, not Doria programs or compiler development. Existing process
 ownership, cleanup, correctness checking, and resource metrics remain required.
 
@@ -491,12 +489,12 @@ comparison but does not replace Stage 36a's portable gate.
 
 This appendix assigns spellings to the accepted contracts above. A declaration
 here is language authority, not a claim of executable implementation; delivery
-and validation remain recorded in the plan and current-pipeline notes.
+and validation remain recorded in the plan.
 
 ### Standard-Stream Accessors
 
-Andrew approved S-A on 2026-10-18: "Approve S-A: StandardStreams properties".
-`Doria\Std\Io\StandardStreams` exposes readonly static properties:
+Accepted 2026-10-18: `Doria\Std\Io\StandardStreams` exposes readonly static
+properties:
 
 - `input`: `Doria\Std\Io\StandardInput`
 - `output`: `Doria\Std\Io\StandardOutput`
@@ -507,7 +505,7 @@ Access uses ordinary static property syntax, for example
 Each property returns the corresponding non-owning, nonclosable inline Copy
 view defined by Decision 0138. Repeated access and copying share the canonical
 process device and its access/mode coordination, without a new handle, buffer,
-control block, or heap object. This ruling fixes these declarations; remaining
+control block, or heap object. This fixes these declarations; remaining
 blocking, control, adapter, process, and lock spellings stay in this appendix.
 
 ### Reusable Bytes And Borrowed Regions
@@ -540,8 +538,7 @@ lifetime. Their source operations are:
   $destination): void` moves `$length` bytes from `$offset` to `$destination`
   inside the region. The ranges may overlap. The source range is checked
   first, then the destination range; either failure is the subregion panic.
-  Settled 2026-11-06 under the Stage 36a standing approval (decision log
-  entry 38). Both lower to one memmove.
+  Both lower to one memmove.
 
 These signatures describe receiver access, not additional grammar for declaring
 methods. Source calls use ordinary `->`; nullable byte containers and regions
@@ -625,30 +622,27 @@ reader with an operation-local wait budget. These compact Copy outcomes never
 own byte storage or require heap allocation. Operating-system failures use
 `IoError`, including its optional byte-progress fact.
 
-Andrew approved "A: One resumable flush contract (Recommended)" on 2026-11-03.
-This amendment replaces `FlushableStream.flush(): void` with the inline Copy
-`FlushOutcome` above. `Complete` reports completed drainage; `Pending` reports
-retained output that cannot yet be drained, including after partial progress in
-the same call. Retrying resumes the retained remainder without repeating bytes
-already accepted by the destination. No readiness wait or busy polling is
-inserted automatically. Checked failures still throw `IoError`; flushing does
-not promise rollback or durable filesystem synchronization. The result owns
-no storage and requires no heap allocation. Text-adapter declarations remain
-a separate review.
+Accepted 2026-11-03: one resumable flush contract. This amendment replaces
+`FlushableStream.flush(): void` with the inline Copy `FlushOutcome` above.
+`Complete` reports completed drainage; `Pending` reports retained output that
+cannot yet be drained, including after partial progress in the same call.
+Retrying resumes the retained remainder without repeating bytes already accepted
+by the destination. No readiness wait or busy polling is inserted automatically.
+Checked failures still throw `IoError`; flushing does not promise rollback or
+durable filesystem synchronization. The result owns no storage and requires no
+heap allocation. Text-adapter declarations remain a separate review.
 
-Andrew approved "A: Return completion or owned retry (Recommended)" on
-2026-11-03 for buffered-writer consuming finish. One non-waiting drainage
-attempt returns an owned typed result: completion returns the underlying owned
-source; pending returns the same wrapper, retaining its source, bytes and
-position for retry without a new buffer copy. Borrowed forms release their
-source loan on completion and retain it on pending, without transferring the
-source owner. Checked I/O failures still throw and run ordinary consuming-call
-cleanup; recovery of the consumed wrapper is not promised. Waiting remains
-explicit. The direction approval alone established no result type spelling,
-borrowed-field rule or general move-out permission.
+Accepted 2026-11-03: consuming finish of a buffered writer returns completion or
+an owned retry. One non-waiting drainage attempt returns an owned typed result:
+completion returns the underlying owned source; pending returns the same
+wrapper, retaining its source, bytes and position for retry without a new buffer
+copy. Borrowed forms release their source loan on completion and retain it on
+pending, without transferring the source owner. Checked I/O failures still throw
+and run ordinary consuming-call cleanup; recovery of the consumed wrapper is not
+promised. Waiting remains explicit. This direction alone establishes no result
+type spelling, borrowed-field rule or general move-out permission.
 
-Andrew subsequently approved "A: General generic finish enums (Recommended)"
-on 2026-11-03, settling these declarations in `Doria\\Std\\Io`:
+Accepted 2026-11-03: general generic finish enums, declared in `Doria\\Std\\Io`:
 
 ```doria
 enum FinishOutcome<S, R>
@@ -672,7 +666,7 @@ the selected case. Decision 0114 owns the approved general generic-enum
 implementation: inline tagged layout, Copy only when every substituted payload
 is Copy, ordinary checked cleanup and no additional result allocation. Both
 declarations execute on every backend as of 2026-11-05. The adapter storage and
-extraction rulings below settle construction and source hand-back.
+extraction rules below settle construction and source hand-back.
 
 Receiver access is writable because a read may update stream position or
 decoder state, and a write may update position or buffering. This does not
@@ -684,9 +678,9 @@ consuming lifecycle operations separately.
 
 ### Owned File Family
 
-Andrew approved this file-family spelling on 2026-10-05. All four names belong
-to `Doria\\Std\\Io`; `File` is the factory companion, not a universal stream
-handle or a `File<Capability>` generic family.
+Accepted 2026-10-05. All four names belong to `Doria\\Std\\Io`; `File` is the
+factory companion, not a universal stream handle or a `File<Capability>` generic
+family.
 
 | Factory               | Owned Result   | Transfer Capability |
 |-----------------------|----------------|---------------------|
@@ -700,24 +694,24 @@ it does not grant write access to a readable-only handle or require callers
 to name a capability type argument. Transfers retain the writable receiver,
 borrowed-region, compact-outcome, and checked-error contracts above.
 
-Andrew approved explicit writable-open creation policies and canonical checked
-close on 2026-10-05. `File::openWrite` and `File::openReadWrite` require an
-authored `FileCreation` argument; no default creates, truncates, or opens a file
-on the caller's behalf. The cases are `OpenExisting`, `OpenOrCreate`, `CreateNew`,
+Accepted 2026-10-05: explicit writable-open creation policies and canonical
+checked close. `File::openWrite` and `File::openReadWrite` require an authored
+`FileCreation` argument; no default creates, truncates, or opens a file on the
+caller's behalf. The cases are `OpenExisting`, `OpenOrCreate`, `CreateNew`,
 `TruncateExisting`, and `CreateOrTruncate`. They respectively open without
 creation/truncation, create only when absent, require a new file, truncate only
 an existing file, or create/truncate. `File::openRead` opens an existing file
 without creating or truncating it. Append is the typed `FileWriteMode::Append`
 operation, never a string mode or a creation policy.
 
-Andrew approved required explicit write placement on 2026-10-05.
-`FileWriteMode` has exactly `Positioned` and `Append`. Both writable factories
-require the mode argument, independently of `FileCreation`; neither has a
-default. Positioned writes start at the open handle's current position and
-advance it by accepted bytes. Append places every primitive write at the then
-current end of the file, including when another handle has extended it. Append
-does not create or truncate a file by itself. Every open starts with its own
-cursor at zero; duplex reads retain that cursor and their ordinary read contract.
+Accepted 2026-10-05: required explicit write placement. `FileWriteMode` has
+exactly `Positioned` and `Append`. Both writable factories require the mode
+argument, independently of `FileCreation`; neither has a default. Positioned
+writes start at the open handle's current position and advance it by accepted
+bytes. Append places every primitive write at the then current end of the file,
+including when another handle has extended it. Append does not create or
+truncate a file by itself. Every open starts with its own cursor at zero; duplex
+reads retain that cursor and their ordinary read contract.
 
 The entry points have these ordinary callable signatures:
 
@@ -787,14 +781,14 @@ best-effort. Explicit close is not buffer flush or durable synchronization.
 
 ### Seeking And Readonly File Inspection
 
-Andrew approved readonly `getPosition()` and `getLength()` methods on
-2026-10-13. This replaces the proposed position/length properties: fresh native
-queries can block, so the global nonblocking property-hook rule in Decision
-0135 remains unchanged. There are no property aliases or hook exemptions.
+Accepted 2026-10-13: readonly `getPosition()` and `getLength()` methods. This
+replaces the proposed position/length properties: fresh native queries can
+block, so the global nonblocking property-hook rule in Decision 0135 remains
+unchanged. There are no property aliases or hook exemptions.
 
-Andrew approved both choices on 2026-10-13: seeking returns the new position,
-and seek failures use a distinct appended `IoOperation::Seek` case. All names
-belong to `Doria\\Std\\Io`.
+Accepted 2026-10-13: seeking returns the new position, and seek failures use a
+distinct appended `IoOperation::Seek` case. All names belong to
+`Doria\\Std\\Io`.
 
 ```doria
 enum SeekOrigin { case Start; case Current; case End; }
@@ -831,8 +825,9 @@ remains owned by the filesystem design.
 
 ### Durable File Synchronization
 
-Andrew approved both full-word names and distinct failure labels on 2026-10-13.
-WritableFile and DuplexFile expose these writable methods; ReadableFile does not:
+Accepted 2026-10-13: both full-word names and distinct failure labels.
+WritableFile and DuplexFile expose these writable methods; ReadableFile does
+not:
 
 ```doria
 writable function synchronizeData(): void throws IoError;
@@ -857,7 +852,7 @@ successful transport, not power-loss durability.
 
 ### Resizing An Owned File
 
-Andrew approved `setLength` and the distinct Resize failure label on 2026-10-13.
+Accepted 2026-10-13: `setLength` and the distinct Resize failure label.
 WritableFile and DuplexFile expose:
 
 ```doria
@@ -889,14 +884,14 @@ directly without temporarily repositioning the cursor or using SetFileValidData.
 
 ### PHP Native Runtime And Windows Completion
 
-Andrew approved both directions on 2026-10-06 (`PHP: A; Windows: A`).
-Writable-file compatibility uses the shared native runtime through PHP FFI,
-not PHP stream modes or a second implementation of file policies. Deployment
-therefore requires enabled PHP FFI and a matching native shared runtime; missing
-or incompatible dependencies must fail explicitly, without a host-I/O fallback.
-The compiler/toolchain artifact workflow owns library identity and delivery, not
-an absolute Cargo target path. Creation, append placement, platform failure
-facts, borrowed storage, and consuming close retain the same contracts.
+Accepted 2026-10-06. Writable-file compatibility uses the shared native runtime
+through PHP FFI, not PHP stream modes or a second implementation of file
+policies. Deployment therefore requires enabled PHP FFI and a matching native
+shared runtime; missing or incompatible dependencies must fail explicitly,
+without a host-I/O fallback. The compiler/toolchain artifact workflow owns
+library identity and delivery, not an absolute Cargo target path. Creation,
+append placement, platform failure facts, borrowed storage, and consuming close
+retain the same contracts.
 
 Windows pipe transfers use submit-then-await completion rather than simulated
 readiness or hidden read-ahead buffers. An outstanding transfer keeps its handle,
@@ -914,14 +909,14 @@ same group, retained-buffer, and driver-thread callback contracts apply.
 
 ### Standalone Clock Failures
 
-Andrew approved Time-owned `Doria\Std\Time\ClockError` on 2026-10-08 for
-standalone clock-read failures. They are not stream operations and do not gain
+Accepted 2026-10-08: Time-owned `Doria\Std\Time\ClockError` for standalone
+clock-read failures. They are not stream operations and do not gain
 clock-specific `IoOperation` or `IoTarget` cases. Readiness infrastructure still
 reports failure through the accepted `IoError` wait contract, including a failed
 clock query performed as part of a timed wait. Both paths preserve the original
 platform failure facts through the shared private clock implementation. Exact
 clock, duration, and deadline operations remain subject to the bounded surface
-appendix before public execution; this ruling settles error ownership, not an
+appendix before public execution; this rule settles error ownership, not an
 additional clock model. The error follows the ordinary checked Error contract:
 
 ```doria
@@ -938,57 +933,56 @@ prelude alias.
 
 ### Inline Copy Time Values
 
-Andrew approved `Doria\Std\Time\Duration` and `Doria\Std\Time\Deadline` as
-compiler-known inline Copy values on 2026-10-08. Assignment, argument passing,
-and returning a value leave the original usable; neither value requires a heap
-object, ownership transfer, reference counting, or destruction. They retain
-distinct nominal identities and do not implicitly convert to integers or to
-each other. Nullable values preserve this Copy classification. This does not
-introduce user-defined Copy classes: ordinary classes remain Move values even
-when all their fields are Copy.
+Accepted 2026-10-08: `Doria\Std\Time\Duration` and `Doria\Std\Time\Deadline` as
+compiler-known inline Copy values. Assignment, argument passing, and returning a
+value leave the original usable; neither value requires a heap object, ownership
+transfer, reference counting, or destruction. They retain distinct nominal
+identities and do not implicitly convert to integers or to each other. Nullable
+values preserve this Copy classification. This does not introduce user-defined
+Copy classes: ordinary classes remain Move values even when all their fields are
+Copy.
 
-Andrew selected signed `int64` nanoseconds for `Duration` on 2026-10-08
-(`B then`). Negative, zero, and positive intervals are valid, including the
-entire `int64` range. `Duration::fromNanoseconds(int64 $nanoseconds): Duration`
-constructs the value; its readonly `int64 $nanoseconds` getter returns the exact
-interval. This explicit factory and getter do not introduce implicit integer
-conversion. The choice supports signed time differences rather than restricting
-a general-purpose duration to waiting budgets.
+Accepted 2026-10-08: `Duration` holds signed `int64` nanoseconds. Negative,
+zero, and positive intervals are valid, including the entire `int64` range.
+`Duration::fromNanoseconds(int64 $nanoseconds): Duration` constructs the value;
+its readonly `int64 $nanoseconds` getter returns the exact interval. This
+explicit factory and getter do not introduce implicit integer conversion. The
+choice supports signed time differences rather than restricting a
+general-purpose duration to waiting budgets.
 
-Andrew approved negative-wait and relative-deadline expiry on 2026-10-08
-(`1: A`). A negative interval used for a timed wait or relative deadline is
-already expired, not invalid, an immediate poll, or an indefinite wait. The
-Duration value itself remains unchanged. Completion-fetch expiry stops only
-observation; a group deadline retains its separate cancellation/drain contract.
-Andrew approved exact past Deadline identity on 2026-10-08 (`2: A`). Expiry
-does not erase its instant: two different past deadlines remain different
-values, preserving their ordering and differences. The private inline carrier
-must represent the unsigned monotonic clock plus the full signed Duration
-range without truncating, saturating, or replacing past values with a marker.
-Further Time operations and their checked overflow boundaries remain in the
-bounded Time appendix.
-Native carrier bits remain private compiler ABI, not a public clock epoch.
+Accepted 2026-10-08: negative-wait and relative-deadline expiry. A negative
+interval used for a timed wait or relative deadline is already expired, not
+invalid, an immediate poll, or an indefinite wait. The Duration value itself
+remains unchanged. Completion-fetch expiry stops only observation; a group
+deadline retains its separate cancellation/drain contract. Accepted 2026-10-08:
+exact past Deadline identity. Expiry does not erase its instant: two different
+past deadlines remain different values, preserving their ordering and
+differences. The private inline carrier must represent the unsigned monotonic
+clock plus the full signed Duration range without truncating, saturating, or
+replacing past values with a marker. Further Time operations and their checked
+overflow boundaries remain in the bounded Time appendix. Native carrier bits
+remain private compiler ABI, not a public clock epoch.
 
-Andrew approved relative construction on 2026-10-08:
-`static function Deadline::fromNow(Duration $duration): Deadline throws ClockError`.
-The factory samples the shared monotonic clock once and adds the exact signed
-interval. It retains negative past instants and needs no timer/readiness
-infrastructure or native heap allocation on success. Clock-read failure uses
-the Time-owned checked error above, including its original optional system code.
-The factory lives on Deadline, matching Duration's factory pattern; it does not
-introduce a public Clock companion or additional arithmetic operations.
+Accepted 2026-10-08: relative construction: `static function
+Deadline::fromNow(Duration $duration): Deadline throws ClockError`. The factory
+samples the shared monotonic clock once and adds the exact signed interval. It
+retains negative past instants and needs no timer/readiness infrastructure or
+native heap allocation on success. Clock-read failure uses the Time-owned
+checked error above, including its original optional system code. The factory
+lives on Deadline, matching Duration's factory pattern; it does not introduce a
+public Clock companion or additional arithmetic operations.
 
 ### Explicit Wait Value
 
-Andrew approved one ordinary inline Copy `Doria\Std\Io\Wait` enum on
-2026-10-08 (`1: A`): `Immediate`, `For(Duration $duration)`,
-`Until(Deadline $deadline)`, and `Indefinite`. It is qualified or explicitly
-imported, not a prelude alias. The enum uses the shared payload representation
-and introduces no heap container or timer infrastructure. Completion observation
-uses `getNextCompletion(Wait $wait): TransferWaitResult`; the remaining group
-declarations stay in the bounded appendix. `For` freezes one deadline when observation
-starts, not once per retry. `Until` preserves the supplied Deadline; expiry
-stops only that observation and leaves transfers available to a later wait.
+Accepted 2026-10-08: one ordinary inline Copy `Doria\Std\Io\Wait` enum:
+`Immediate`, `For(Duration $duration)`, `Until(Deadline $deadline)`, and
+`Indefinite`. It is qualified or explicitly imported, not a prelude alias. The
+enum uses the shared payload representation and introduces no heap container or
+timer infrastructure. Completion observation uses `getNextCompletion(Wait
+$wait): TransferWaitResult`; the remaining group declarations stay in the
+bounded appendix. `For` freezes one deadline when observation starts, not once
+per retry. `Until` preserves the supplied Deadline; expiry stops only that
+observation and leaves transfers available to a later wait.
 
 ### Readiness Source Capability
 
@@ -1015,12 +1009,12 @@ require their separate bounded declarations and validation.
 
 ### Typed Registration Keys
 
-Andrew approved `Doria\Std\Io\RegistrationKey<T>` as an opaque inline Copy
-value on 2026-10-09 (`A`). Assignment, argument passing, and returning a key
-leave the original usable, including nullable keys. A key identifies a
-registration without owning the stream or extending its lifetime; the set owns
-the complete registered value. Copying a key allocates nothing and acquires no
-handle, reference count, or independent stream loan.
+Accepted 2026-10-09: `Doria\Std\Io\RegistrationKey<T>` as an opaque inline Copy
+value. Assignment, argument passing, and returning a key leave the original
+usable, including nullable keys. A key identifies a registration without owning
+the stream or extending its lifetime; the set owns the complete registered
+value. Copying a key allocates nothing and acquires no handle, reference count,
+or independent stream loan.
 
 The exact registered static type `T` remains part of the key's nominal identity
 through compiler checking and validated MIR. Keys do not implicitly convert
@@ -1033,34 +1027,33 @@ their bounded declarations before public execution.
 
 ### Registration And Removal
 
-Andrew approved the `register` / `unregister` pair on 2026-10-09 (`A`).
-`$key = $set->register($stream)` transfers the complete stream into the set and
-returns `RegistrationKey<T>` for its registered static type `T`.
-`$stream = $set->unregister($key)` returns the same owned `T`, not a readiness
-source or an automatically erased capability. Other key copies become stale.
-Registration and removal require writable set access and retain the existing
-checked `IoError` and ordinary `take` cleanup contracts. These names do not
-settle borrowed access, wait, or group member declarations.
+Accepted 2026-10-09: the `register` / `unregister` pair. `$key =
+$set->register($stream)` transfers the complete stream into the set and returns
+`RegistrationKey<T>` for its registered static type `T`. `$stream =
+$set->unregister($key)` returns the same owned `T`, not a readiness source or an
+automatically erased capability. Other key copies become stale. Registration and
+removal require writable set access and retain the existing checked `IoError`
+and ordinary `take` cleanup contracts. These names do not settle borrowed
+access, wait, or group member declarations.
 
 ### Borrowed Registration Access
 
-Andrew approved `getStream` / `getWritableStream` on 2026-10-10 (`1: A`).
-`$set->getStream($key)` lends the registered `T` readonly;
-`$set->getWritableStream($key)` requires writable set access and lends it
-writable. Neither call removes, copies, erases, or separately owns the stream.
-The set remains the loan source, so ordinary borrowing prevents incompatible
-set mutation, group creation, or destruction while that loan is live.
-Stale and foreign keys are rejected before accessing the registered value.
-These names do not settle the remaining wait or group members.
+Accepted 2026-10-10: `getStream` / `getWritableStream`. `$set->getStream($key)`
+lends the registered `T` readonly; `$set->getWritableStream($key)` requires
+writable set access and lends it writable. Neither call removes, copies, erases,
+or separately owns the stream. The set remains the loan source, so ordinary
+borrowing prevents incompatible set mutation, group creation, or destruction
+while that loan is live. Stale and foreign keys are rejected before accessing
+the registered value. These names do not settle the remaining wait or group
+members.
 
 ### Registered Source Changes
 
-Andrew approved source-following registration on 2026-10-10 (`B`). Replacing an
-adapter's underlying file does not require unregistering the complete adapter
-or changing its key. Future waits and transfers follow its current readiness
-source. Unchanged sources reuse their native registration; replacing a source
-must not leave a cached pointer, handle, or error path referring to destroyed
-storage.
+Accepted 2026-10-10: source-following registration. Replacing an adapter's
+underlying file does not require unregistering the complete adapter or changing
+its key. Future waits and transfers follow its current readiness source.
+Unchanged sources reuse their native registration; replacing a source must not
+leave a cached pointer, handle, or error path referring to destroyed storage.
 
 An already-started operation retains its selected source and required native
 resources through retirement. A later source change does not retarget that
@@ -1071,30 +1064,29 @@ giving the public `ReadinessSource` view independent ownership.
 
 ### Empty Set Construction
 
-Andrew approved `new ReadinessSet()` on 2026-10-09 (`A`). The constructor
-creates an empty owning set and declares checked `IoError` setup failures.
-It registers no stream and starts no transfer. Native association remains lazy;
-construction does not choose or restrict the capabilities of future members.
-There is no separate `create` factory.
+Accepted 2026-10-09: `new ReadinessSet()`. The constructor creates an empty
+owning set and declares checked `IoError` setup failures. It registers no stream
+and starts no transfer. Native association remains lazy; construction does not
+choose or restrict the capabilities of future members. There is no separate
+`create` factory.
 
 ### Transfer Plan Setup
 
-Andrew approved the consuming-plan setup on 2026-10-06 (`Public API choice: A`).
-`Doria\Std\Io\TransferPlan` describes all participating reads and writes before
-the group starts. Andrew approved the exact pairs `read` / `andReadFrom` and
-`writeTo` / `andWriteTo` on 2026-10-11 (`1: B; 2: B`). This replaces the earlier
-`andRead` spelling; it does not introduce `readFrom`, `write`, or `andWrite`
-aliases. `TransferPlan::read` starts a read plan; consuming `andReadFrom` adds
-another read and returns the plan with both retained destination loans.
-`TransferPlan::writeTo` starts a write plan; consuming `andWriteTo` adds a write.
-Read operations retain exclusive writable destination loans, while write
-operations retain shared readonly source loans. Either append may follow either
-factory, preserving all earlier loans and the new operation's exact pending
-capability. Shared write sources may overlap; a conflicting read destination
-cannot overlap another retained region.
-Configuration may allocate request storage, but it performs no transfer.
-Moving the plan forwards its retained loans; dropping an unstarted plan
-releases them without starting or cancelling I/O.
+Accepted 2026-10-06: the consuming-plan setup. `Doria\Std\Io\TransferPlan`
+describes all participating reads and writes before the group starts. Accepted
+2026-10-11: the exact pairs `read` / `andReadFrom` and `writeTo` / `andWriteTo`.
+This replaces the earlier `andRead` spelling; it does not introduce `readFrom`,
+`write`, or `andWrite` aliases. `TransferPlan::read` starts a read plan;
+consuming `andReadFrom` adds another read and returns the plan with both
+retained destination loans. `TransferPlan::writeTo` starts a write plan;
+consuming `andWriteTo` adds a write. Read operations retain exclusive writable
+destination loans, while write operations retain shared readonly source loans.
+Either append may follow either factory, preserving all earlier loans and the
+new operation's exact pending capability. Shared write sources may overlap; a
+conflicting read destination cannot overlap another retained region.
+Configuration may allocate request storage, but it performs no transfer. Moving
+the plan forwards its retained loans; dropping an unstarted plan releases them
+without starting or cancelling I/O.
 
 ```doria
 let $plan = TransferPlan::read($outKey, $out->getWritableRegion(0, 4096))
@@ -1111,7 +1103,7 @@ and configuration allocations precede submission. Completed buffers are
 processed and reused through the group, not their still-borrowed original
 bindings. Teardown follows the Concurrent Transfer Group Ownership contract.
 
-Andrew approved group lifetime-control parameters on 2026-10-13:
+Accepted 2026-10-13: group lifetime-control parameters:
 
 ```doria
 writable function begin(
@@ -1132,12 +1124,12 @@ budget, whose expiry leaves transfers active. Controls do not change plan
 consumption, setup-error labels, or original adapter-error propagation.
 Their executable compiler/runtime integration remains Stage 36a work.
 
-Andrew approved `IoOperation::Configure` / `IoTarget::TransferGroup` for
-`begin`'s own checked setup failures on 2026-10-11. Plan validation and native
+`begin`'s own checked setup failures use `IoOperation::Configure` /
+`IoTarget::TransferGroup` (accepted 2026-10-11). Plan validation and native
 setup use the same caller-facing labels, preserving reason and system-code
-details. An adapter's original owned checked error propagates unchanged,
-not relabeled or reconstructed. Failure still consumes the plan and leaves
-no active group or submitted work.
+details. An adapter's original owned checked error propagates unchanged, not
+relabeled or reconstructed. Failure still consumes the plan and leaves no active
+group or submitted work.
 
 This approves the plan-versus-callback shape, not new general borrowed fields,
 an independent registration borrower, or public readiness spellings absent
@@ -1147,39 +1139,37 @@ spelling review is finalized. Delivery remains in progress.
 
 ### Typed Transfer Identifiers
 
-Andrew approved `Doria\Std\Io\ReadTransferKey` and `WriteTransferKey` on
-2026-10-11 (`1: B`), instead of integer transfer indexes. These are distinct
-nominal inline Copy values with opaque private bits and no public constructor.
-A write key cannot stand in for a read key, either key cannot stand in for
-`RegistrationKey<T>`, and neither converts to or from an integer. Copies and
-transport require no independent heap allocation or resource ownership.
-Andrew approved positional retrieval on 2026-10-11 (`A: Position lookup, typed
-keys`): readonly `getReadKey(int $position): ReadTransferKey throws IoError`
-and `getWriteKey(int $position): WriteTransferKey throws IoError` use zero-based
-positions across the entire mixed plan. Negative, out-of-range, or wrong-direction
-positions fail with existing `IoError`; lookup performs no I/O. The shared
-lookup failure projection uses `Access`, `TransferPlan`, and `InvalidInput`,
-with no path, system code, or byte progress. Earlier keys
-retain their identity through consuming appends, repeated operations on one
-registration have distinct keys, and separate plans have distinct identities.
-Copying a key retains no plan, buffer, or stream loan.
-Remaining group member names must use these exact operation identities;
-this ruling does not settle those members or their executable integration.
+Accepted 2026-10-11: `Doria\Std\Io\ReadTransferKey` and `WriteTransferKey`,
+instead of integer transfer indexes. These are distinct nominal inline Copy
+values with opaque private bits and no public constructor. A write key cannot
+stand in for a read key, either key cannot stand in for `RegistrationKey<T>`,
+and neither converts to or from an integer. Copies and transport require no
+independent heap allocation or resource ownership. Accepted 2026-10-11:
+positional retrieval: readonly `getReadKey(int $position): ReadTransferKey
+throws IoError` and `getWriteKey(int $position): WriteTransferKey throws
+IoError` use zero-based positions across the entire mixed plan. Negative,
+out-of-range, or wrong-direction positions fail with existing `IoError`; lookup
+performs no I/O. The shared lookup failure projection uses `Access`,
+`TransferPlan`, and `InvalidInput`, with no path, system code, or byte progress.
+Earlier keys retain their identity through consuming appends, repeated
+operations on one registration have distinct keys, and separate plans have
+distinct identities. Copying a key retains no plan, buffer, or stream loan.
+Remaining group member names must use these exact operation identities; this
+rule does not settle those members or their executable integration.
 
 ### Completion And Wait Results
 
-Andrew approved `Doria\Std\Io\TransferGroup` as the reusable transfer owner
-on 2026-10-11 (`A: TransferGroup`). Its readonly `observedReadKey` and
-`observedWriteKey` properties have types `?ReadTransferKey` and
-`?WriteTransferKey`, respectively (`A: Two directional properties`). Only the
-fetched operation's direction is present. Both are null before the first fetch
-or when a fetch reports timeout or exhaustion. They expose the consumed plan's
-original operation identity, including its position in a mixed plan, before
-propagating an original checked error. Resubmission preserves that identity;
-copying an observed key retains no group or storage loan. These properties do
-not replace the typed key carried by a successful completion.
+Accepted 2026-10-11: `Doria\Std\Io\TransferGroup` as the reusable transfer
+owner. Its readonly `observedReadKey` and `observedWriteKey` properties have
+types `?ReadTransferKey` and `?WriteTransferKey`, respectively. Only the fetched
+operation's direction is present. Both are null before the first fetch or when a
+fetch reports timeout or exhaustion. They expose the consumed plan's original
+operation identity, including its position in a mixed plan, before propagating
+an original checked error. Resubmission preserves that identity; copying an
+observed key retains no group or storage loan. These properties do not replace
+the typed key carried by a successful completion.
 
-Andrew approved separate wait and completion results on 2026-10-11 (`B`):
+Accepted 2026-10-11: separate wait and completion results:
 
 ```doria
 enum TransferCompletion {
@@ -1202,10 +1192,10 @@ Failed fetches still throw the original owned checked Error, rather than
 storing or recreating it in either enum. Timeout and exhaustion observations
 do not permanently stop the group or prevent later resubmission.
 Constructing or copying an enum does not retire work, release loans, or grant
-buffer access. The group owns those transitions. This result-shape ruling
-does not claim public group execution is delivered.
+buffer access. The group owns those transitions. This result shape does not
+claim public group execution is delivered.
 
-Andrew approved wait-infrastructure failure first on 2026-10-12. When a fetch
+Accepted 2026-10-12: a wait-infrastructure failure comes first. When a fetch
 encounters such a failure and a transfer result is also available,
 `getNextCompletion` reports the wait failure without taking that result.
 Subsequent fetches still observe the completed bytes or the original owned
@@ -1214,10 +1204,9 @@ invented byte progress; its fetch leaves both observed-key properties null.
 
 ### Watched Sources
 
-Andrew approved a completion that is not a byte transfer on 2026-11-11
-(`Plan watches RawMode (Recommended)`), so that terminal events can be waited
-for beside transfers. Decision 0140 owns the terminal side. This section
-amends the group contract above.
+Accepted 2026-11-11: a completion that is not a byte transfer, so that terminal
+events can be waited for beside transfers. Decision 0140 owns the terminal side.
+This section amends the group contract above.
 
 A plan can watch a source as well as read and write. `Doria\Std\Io\Watchable`
 marks such a source. Its implementations are backed by the runtime and come
@@ -1281,13 +1270,12 @@ enum TransferCompletion {
 
 ### Completed Read Storage
 
-Andrew approved nullable completed-read access on 2026-10-11 (`B: Nullable
-region when unavailable`). A valid `ReadTransferKey` returns `?ByteRegion`:
-null while that operation is active or no completed byte range is known,
-otherwise a readonly view of exactly its completed prefix. Known zero-byte
-completion, including EOF, yields a present empty region rather than null.
-Readonly `getReadRegion(ReadTransferKey $key): ?ByteRegion throws IoError` is
-the approved member spelling. An invalid or foreign key throws existing
+Accepted 2026-10-11: nullable completed-read access. A valid `ReadTransferKey`
+returns `?ByteRegion`: null while that operation is active or no completed byte
+range is known, otherwise a readonly view of exactly its completed prefix. Known
+zero-byte completion, including EOF, yields a present empty region rather than
+null. Readonly `getReadRegion(ReadTransferKey $key): ?ByteRegion throws IoError`
+is the approved member spelling. An invalid or foreign key throws existing
 `IoError`; it is not unavailability. Group access uses `IoOperation::Access`,
 the appended payload-free `IoTarget::TransferGroup`, and
 `IoErrorReason::InvalidInput`, with no path, system code or byte progress.
@@ -1300,24 +1288,25 @@ active storage. Resubmission makes the previous completed prefix unavailable
 until the new transfer retires. A borrowed region prevents conflicting group
 mutation and cannot outlive its owner. An original failed transfer's known
 byte progress may supply its prefix without taking or recreating its Error.
-This ruling does not claim public group execution is delivered.
+This record does not claim public group execution is delivered.
 
 ### Transfer Resubmission Names
 
-Andrew approved `resubmitRead` / `resubmitWrite` on 2026-10-11. The names
-describe reuse of the original directional operation, not creation of a new
-operation or key. `begin` submits the initial transfers. A subsequent
+Accepted 2026-10-11: `resubmitRead` / `resubmitWrite`. The names describe reuse
+of the original directional operation, not creation of a new operation or key.
+`begin` submits the initial transfers. A subsequent
 `$group->resubmitRead($readKey, 0, 4096)` reuses a range of that operation's
-retained buffer, subject to the existing range, retirement and loan checks.
-Read and write keys remain distinct; resubmission preserves their identities
-and invalidates the previous completed prefix. These names introduce no
-`submitRead` / `submitWrite` aliases or alternative synchronous stream methods.
-Andrew approved `IoOperation::Configure` / `IoTarget::TransferGroup` for
-invalid resubmission keys or ranges. These failures use existing `IoError`
-and `IoErrorReason::InvalidInput`, with no path, system code or byte progress.
-The failed validation does not submit work or consume a stored transfer Error;
+retained buffer, subject to the existing range, retirement and loan checks. Read
+and write keys remain distinct; resubmission preserves their identities and
+invalidates the previous completed prefix. These names introduce no `submitRead`
+/ `submitWrite` aliases or alternative synchronous stream methods. Invalid
+resubmission keys or ranges use `IoOperation::Configure` /
+`IoTarget::TransferGroup`. These failures use existing `IoError` and
+`IoErrorReason::InvalidInput`, with no path, system code or byte progress. The
+failed validation does not submit work or consume a stored transfer Error;
 actual transfer failures still propagate unchanged at `getNextCompletion`.
-Public execution and the remaining group control declarations remain Stage 36a work.
+Public execution and the remaining group control declarations remain Stage 36a
+work.
 
 ### Pending Adapter Capabilities
 
@@ -1375,16 +1364,16 @@ completion that wins cancellation retains actual progress. Both operations
 must be nonblocking, including their helpers and cleanup, and may not reenter
 the exclusively borrowed set/group. Ordinary synchronous methods are unchanged.
 
-Andrew approved nullable pending outcomes: `outcome`, `completeRead`, and
-`completeWrite` return `null` only when no transfer outcome exists. If cancellation
-or a later setup failure prevents submission after successful preparation,
-completion still runs exactly once to release prepared storage. Buffered or
-in-memory preparation that already supplied an immediate outcome retains that
-outcome even without native submission. Zero-byte success, `WouldBlock`, and
-`EndOfStream` remain actual outcomes; checked failures still throw and preserve
-their optional byte progress. Request `complete` requires a nonnullable actual
-outcome. Ordinary `ReadOutcome` and `WriteOutcome` enums gain no `NotSubmitted`
-case, and ordinary synchronous `read` and `write` remain nonnullable.
+Pending outcomes are nullable: `outcome`, `completeRead`, and `completeWrite`
+return `null` only when no transfer outcome exists. If cancellation or a later
+setup failure prevents submission after successful preparation, completion still
+runs exactly once to release prepared storage. Buffered or in-memory preparation
+that already supplied an immediate outcome retains that outcome even without
+native submission. Zero-byte success, `WouldBlock`, and `EndOfStream` remain
+actual outcomes; checked failures still throw and preserve their optional byte
+progress. Request `complete` requires a nonnullable actual outcome. Ordinary
+`ReadOutcome` and `WriteOutcome` enums gain no `NotSubmitted` case, and ordinary
+synchronous `read` and `write` remain nonnullable.
 
 These declarations settle the pending-adapter shape, not a claim that public
 group execution has landed. Remaining readiness, wait, and control names keep
@@ -1394,29 +1383,26 @@ their bounded spelling review below.
 
 ### Approved Generic Adapter Capability Strategy
 
-On 2026-10-31 Andrew chose general explicitly conditional nominal conformance
-and constrained member bodies, checked after generic substitution, for generic
-stream adapters. Decision 0139 owns the accepted detailed language contract,
-including Andrew's subsequent local-clause approval. The shared public compiler
-path is implemented with focused macOS evidence; full acceptance and integration
-remain pending.
-A synchronous adapter preserves readiness when its source's static contract
-supports it and
-preserves the separate pending protocol when its source supports that protocol.
-Owned and borrowed forms, complete adapter behavior and this record's binding
-performance contract remain required. Separate capability-tier adapter families
-are not the selected strategy. Buffering and text type/member names still reopen
-through this bounded appendix; the strategy ruling does not settle those names.
+Generic stream adapters use general, explicitly conditional nominal conformance
+and constrained member bodies, checked after generic substitution (accepted
+2026-10-31). Decision 0139 owns the detailed language contract, including the
+local clauses. The shared public compiler path is implemented with focused macOS
+evidence; full acceptance and integration remain pending. A synchronous adapter
+preserves readiness when its source's static contract supports it and preserves
+the separate pending protocol when its source supports that protocol. Owned and
+borrowed forms, complete adapter behavior and this record's binding performance
+contract remain required. Separate capability-tier adapter families are not the
+selected strategy. Buffering and text type/member names still reopen through
+this bounded appendix; the strategy does not settle those names.
 
 ### Borrowed Adapter Storage Review
 
-On 2026-11-03 Andrew approved the ordinary-class constructor and lifetime
-contract. Promoted `borrow T $source` retains readonly access and
-`borrow writable T $source` retains exclusive writable access to a checked
-caller place. The field is bound once; it cannot be replaced or taken.
-Writable access through the field mutates the original source. The wrapper
-remains an ordinary Move class and the source owner remains responsible for
-destroying the source.
+Accepted 2026-11-03: the ordinary-class constructor and lifetime contract.
+Promoted `borrow T $source` retains readonly access and `borrow writable T
+$source` retains exclusive writable access to a checked caller place. The field
+is bound once; it cannot be replaced or taken. Writable access through the field
+mutates the original source. The wrapper remains an ordinary Move class and the
+source owner remains responsible for destroying the source.
 
 Moves and returns preserve every retained dependency, including through
 generic payloads. Escape or erasure is permitted only when the destination
@@ -1431,27 +1417,24 @@ spellings retain their separate review gates.
 
 ### Owned-Field Extraction
 
-Andrew approved "Consuming take, no destructor (Recommended)" on 2026-11-05.
-Inside a `consuming function`, `take $this->field` moves an owned stored field
-out of the consumed receiver. The extraction consumes the receiver: its
-remaining fields are destroyed at that point and the object's destructor does
-not run, so a body extracts at most one field and cannot use `$this` afterwards.
-The class's own destructor does not run for the consumed object; the
-extraction is the class author's explicit alternative ending (amended
-2026-11-05 under Andrew's Stage 36a approval of recommended forks, decision
-log entry 16). Extraction is rejected when an ancestor declares `__destruct`,
-whose author did not consent to skipping it; for an open class, whose subclass
-could add one; and for retained `borrow` fields, which the wrapper never owns
-(E0780). The rule applies to every class, not only standard
-adapters.
+Accepted 2026-11-05: a consuming `take`, without the destructor. Inside a
+`consuming function`, `take $this->field` moves an owned stored field out of the
+consumed receiver. The extraction consumes the receiver: its remaining fields
+are destroyed at that point and the object's destructor does not run, so a body
+extracts at most one field and cannot use `$this` afterwards. The class's own
+destructor does not run for the consumed object; the extraction is the class
+author's explicit alternative ending (amended 2026-11-05). Extraction is
+rejected when an ancestor declares `__destruct`, whose author did not consent to
+skipping it; for an open class, whose subclass could add one; and for retained
+`borrow` fields, which the wrapper never owns (E0780). The rule applies to every
+class, not only standard adapters.
 
 ### Buffered Byte Adapters
 
-Andrew approved "Paired owned/Borrowed classes (Recommended)" on 2026-11-05,
-settling these `Doria\Std\Io` declarations. Capacity is required, so
-buffering is bounded; the unread window is a borrowed region, not a copy.
-Conditional conformance forwards readiness and pending tiers when the source
-provides them.
+Accepted 2026-11-05: paired owned and borrowed classes, with these
+`Doria\Std\Io` declarations. Capacity is required, so buffering is bounded; the
+unread window is a borrowed region, not a copy. Conditional conformance forwards
+readiness and pending tiers when the source provides them.
 
 ```doria
 class BufferedReader<S implements ReadableStream> implements ReadableStream {
@@ -1478,28 +1461,26 @@ returns `BorrowedFinishOutcome<BorrowedBufferedWriter<S>>`. The owning reader's
 finish discards unread bytes explicitly.
 
 The adapters implement `ReadinessStream` and the pending tier of their
-direction when the source does (Stage 36a decision log entry 44), and forward
-the source's `readinessSource`. A reader's pending read completes immediately
-from buffered bytes; once the buffer is empty, reads pass through to the
-source with the caller's region in plan order, so a transfer waits on the
-source's readiness only when no buffered byte remains. A read prepared after
-the buffered bytes run out, while immediate reads are outstanding, completes
-with `WouldBlock`. A writer carries one pending write at a time: free space
-accepts it immediately, an empty buffer passes a write of at least the
-capacity through, and a full buffer drains through one transfer before taking
-the caller's bytes. A second concurrent write on one writer fails at
-preparation with `IoError` (`Configure`, `TransferGroup`, `InvalidInput`).
+direction when the source does, and forward the source's `readinessSource`. A
+reader's pending read completes immediately from buffered bytes; once the buffer
+is empty, reads pass through to the source with the caller's region in plan
+order, so a transfer waits on the source's readiness only when no buffered byte
+remains. A read prepared after the buffered bytes run out, while immediate reads
+are outstanding, completes with `WouldBlock`. A writer carries one pending write
+at a time: free space accepts it immediately, an empty buffer passes a write of
+at least the capacity through, and a full buffer drains through one transfer
+before taking the caller's bytes. A second concurrent write on one writer fails
+at preparation with `IoError` (`Configure`, `TransferGroup`, `InvalidInput`).
 
-Dropping either writer flushes what it can (Stage 36a decision log entry 42,
-which gave destructors writable access to the dying object). Failures cannot
-escape a destructor, so a caller that must observe them calls `flush` or
-`finish` first, as with Rust's `BufWriter`. Bytes a non-blocking sink refuses
-at drop are lost; `finish` is the way to keep them.
+Dropping either writer flushes what it can (Decision 0080: a destructor has
+writable access to the dying object). Failures cannot escape a destructor, so a
+caller that must observe them calls `flush` or `finish` first, as with Rust's
+`BufWriter`. Bytes a non-blocking sink refuses at drop are lost; `finish` is the
+way to keep them.
 
 ### Text Adapters
 
-Settled 2026-11-06 under the Stage 36a standing approval (Stage 36a decision
-log entry 33):
+Accepted 2026-11-06:
 
 ```doria
 enum LineOutcome {
@@ -1527,21 +1508,18 @@ invalid byte; `invalidByteCount` is the invalid sequence's length, or `null`
 when the stream ends inside a sequence. A terminator inside a sequence makes it
 invalid, not incomplete. `WouldBlock` and `TimedOut` pass through from the
 source with no bytes lost. Text writing passes `$text->byteRegion` (Decision
-0103 amendment, Stage 36a decision log entry 49) to any byte writer, which
-borrows the string's UTF-8 bytes without copying.
+0103 amendment) to any byte writer, which borrows the string's UTF-8 bytes
+without copying.
 
 ### Child Process Scheduling
 
-Andrew approved "Spelling now, build after the rest (Recommended)" on
-2026-11-05. Child processes remain Stage 36a scope. Their declarations reopen
-through this appendix after buffering, text adapters, file locks and the stage
-vet, with a new estimate before the runtime work starts.
+Child processes remain Stage 36a scope. Their declarations reopen through this
+appendix after buffering, text adapters, file locks and the stage vet, with a
+new estimate before the runtime work starts.
 
 ### Child Process Declarations
 
-Settled 2026-11-06 under the Stage 36a standing approval (Stage 36a decision
-log entry 34, which also records the estimate; entry 40 amends the pipe access
-and the owner model found during implementation). `Doria\Std\Process`:
+Accepted 2026-11-06, in `Doria\Std\Process`:
 
 ```doria
 enum ChildCleanup { case Wait; case Terminate; case Detach; }
@@ -1593,20 +1571,21 @@ status and the three pipes. The pipe getters are writable loans, like
 `ReadinessSet::getWritableStream`; a `writable borrowed get` property would
 lend them readonly (Decision 0135). Each getter lends only its own pipe, so
 loans of different pipes of one child may be live together (Decision 0136's
-sibling-path rule; Stage 36a decision log, "Child pipes in transfer groups"). The parent's end of each
-pipe is nonblocking (Unix) or overlapped (Windows), so it joins a transfer
-group directly; the child's end stays an ordinary blocking inheritable handle.
-A plain `read` or `write` waits in the runtime and never reports `WouldBlock`. `waitUntil` keeps ownership on `TimedOut`.
-`wait` closes the input, drains and discards both outputs concurrently, then
-waits. `collect` does the same but keeps at most `$limit` bytes of each stream
-(`truncated`). Both drain with the platform's readiness wait: `poll` on Unix, a
-helper thread for the error output on Windows. `terminate` forces termination
-(Unix `SIGKILL`, so `Signaled(9)`; Windows exit code 1), closes the pipes
-without draining and waits. `detach` stops the policy. Destruction closes the
-pipes first, then applies the policy once unless the child was resolved, so a
-`Wait` policy cannot deadlock on a full pipe. `closeInput` half-closes stdin and
-is idempotent; later transfers fail as `Closed`. `Signaled` appears only on
-Unix. A detached Unix child that exits stays a zombie until this process exits.
+sibling-path rule). The parent's end of each pipe is nonblocking (Unix) or
+overlapped (Windows), so it joins a transfer group directly; the child's end
+stays an ordinary blocking inheritable handle. A plain `read` or `write` waits
+in the runtime and never reports `WouldBlock`. `waitUntil` keeps ownership on
+`TimedOut`. `wait` closes the input, drains and discards both outputs
+concurrently, then waits. `collect` does the same but keeps at most `$limit`
+bytes of each stream (`truncated`). Both drain with the platform's readiness
+wait: `poll` on Unix, a helper thread for the error output on Windows.
+`terminate` forces termination (Unix `SIGKILL`, so `Signaled(9)`; Windows exit
+code 1), closes the pipes without draining and waits. `detach` stops the policy.
+Destruction closes the pipes first, then applies the policy once unless the
+child was resolved, so a `Wait` policy cannot deadlock on a full pipe.
+`closeInput` half-closes stdin and is idempotent; later transfers fail as
+`Closed`. `Signaled` appears only on Unix. A detached Unix child that exits
+stays a zombie until this process exits.
 
 Failures use `IoOperation::Spawn`, `Wait`, `Terminate`, `Read`, `Write` and
 `Close` with `IoTarget::Process`, `ProcessInput`, `ProcessOutput` and
@@ -1706,7 +1685,8 @@ A deferred spelling may be settled without reopening this architecture. Reopenin
   or describe source destruction as an implicit cancellation request.
 - Unix benchmark launch classification must not infer launch success or failure
   from exit 126/127, stderr, a resource wrapper, or a path preflight check.
-- Planning text that called Andrew's stream review “next” or Stage 26 “blocked pending review” is stale.
+- Planning text that called the stream review “next” or Stage 26 “blocked
+  pending review” is stale.
 - Text that called the stream architecture unauthored or its semantics pending review is stale. Transfer capability and outcome names are settled; only the remaining public spellings are deferred.
 - Text that treats stream allocation, copying, dispatch, readiness reuse, backpressure, or sync/async cost as optional optimization work rather than Stage 36a acceptance criteria is stale.
 - A stream design that requires a new buffer per read, copies each unwritten suffix, boxes every concrete stream, allocates common outcomes, rebuilds stable readiness registrations, busy-polls ordinary waits, or starts async infrastructure for synchronous programs is rejected.

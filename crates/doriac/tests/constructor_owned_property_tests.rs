@@ -168,8 +168,7 @@ class Application
     ] {
         assert_diagnostic(&format!("{declarations}{body}"), "E0203");
     }
-    // A destructor has writable access to the dying object (decision log
-    // entry 42), so it may mutate its fields.
+    // A destructor has writable access to the dying object (Decision 0080), so it may mutate its fields.
     doriac::check_source(
         "destructor-writes.doria",
         format!(

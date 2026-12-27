@@ -212,9 +212,9 @@ unsuffixed `2026.03.1` toolchain ships.
 
 ## Invalidated Elsewhere
 
-- `docs/doria-end-to-end-plan.md` and `docs/notes/current-pipeline.md`: Stage 33
-  Slices 1 through 3, Phase F, the Native Testing Foundation, and Stage 34 are
-  complete; current sequencing is maintained in the end-to-end plan.
+- `docs/doria-end-to-end-plan.md`: Stage 33 Slices 1 through 3, Phase F, the
+  Native Testing Foundation, and Stage 34 are complete; current sequencing is
+  maintained in the end-to-end plan.
 - Decisions 0117, 0118, 0124, 0125, and 0126: Stage 33 implementation status and
   the dependency/processor boundary.
 - `README.md` and `SPEC.md`: current Baton dependency, lockfile, cache, offline,

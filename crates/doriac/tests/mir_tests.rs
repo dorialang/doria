@@ -3148,8 +3148,7 @@ function main(): int
 }
 "#,
     );
-    // A writable parameter lends the caller's local (Andrew's ruling of
-    // 2026-11-21, "Writable always borrows").
+    // A writable parameter lends the caller's local (Decision 0086).
     assert_eq!(caller_output.exit_status, 42);
 }
 

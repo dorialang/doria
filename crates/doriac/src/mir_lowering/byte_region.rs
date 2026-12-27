@@ -147,7 +147,7 @@ pub(super) fn expression(
                 )]),
             }
         }
-        // `$text->byteRegion` (decision log entry 49): the whole string as a
+        // `$text->byteRegion`: the whole string as a
         // readonly region. The receiver stays a borrowed place, so the view
         // retains it exactly as a `Bytes` region retains its storage.
         hir::Expr::PropertyAccess {

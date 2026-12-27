@@ -7,7 +7,7 @@
 > generalized map pair values, or higher-order algorithms on other families.
 
 - **Status:** Complete
-- **Accepted:** 2026-08-06 by Andrew Masiye
+- **Accepted:** 2026-08-06
 - **Date:** 2026-08-05
 - **Owners:** Doria language and compiler design
 - **Scope:** The complete member surface of the seven named collections, the one
@@ -26,8 +26,8 @@ members one slice needed. The passes keep missing members that the family as a
 whole ought to have, because there has been no complete picture to check
 coverage against and no single naming law that resolves cleanly.
 
-`docs/notes/collection-surface-audit.md` is that picture, measured against the
-compiler rather than the documentation. Two findings drive this record.
+An audit supplied that picture, measured against the compiler rather than the
+documentation. Two findings drive this record.
 
 **First, the naming law contradicts itself.** Plan §9.1 names `hasKey` as its
 predicate exemplar in one bullet and mandates "`contains` everywhere" in the
@@ -364,9 +364,9 @@ failure.
 
 ## Sequencing
 
-Implementation begins only after Andrew accepts this record, and follows the
-two-clocks rule: accepted syntax parses, unimplemented members yield
-stage-named unsupported diagnostics with zero parser errors.
+Implementation begins once this record is accepted, and follows the two-clocks
+rule: accepted syntax parses, unimplemented members yield stage-named
+unsupported diagnostics with zero parser errors.
 
 Suggested slices, cheapest and highest-value first:
 
@@ -494,9 +494,6 @@ durable parity fixtures, examples, and `dorialang/doria-language-server`.
 - **`docs/stdlib-reference.md`** — the `Dictionary`/`SortedDictionary` entry says
   "`has` (key membership)"; the `List`, `Set`/`SortedSet`, `PriorityQueue`, and
   `Deque` entries all need the added members.
-- **`docs/notes/current-pipeline.md`** — its Stage 23 Slice 1 paragraph
-  describes "Decision 0100's default member surface" as complete; that surface
-  is now 0113's.
 - **Any test, fixture, example, or diagnostic snapshot naming `has`** — including
   the `native_parity_examples.txt` manifest entries that exercise it.
 - **`dorialang/doria-language-server`** — hover text, completion, and

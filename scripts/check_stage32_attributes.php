@@ -16,8 +16,13 @@ function check_stage32_attributes(string $root): array
         return $contents;
     };
     $require = static function (string $path, string $contents, array $needles) use (&$failures): void {
+        // A document may break a phrase across lines.
+        $flow = static fn (string $text): string => str_ends_with($path, '.md')
+            ? (preg_replace('/\s+/', ' ', $text) ?? $text)
+            : $text;
+        $contents = $flow($contents);
         foreach ($needles as $needle) {
-            if (!str_contains($contents, $needle)) {
+            if (!str_contains($contents, $flow($needle))) {
                 $failures[] = "{$path}: missing Stage 32 contract `{$needle}`";
             }
         }
@@ -34,7 +39,6 @@ function check_stage32_attributes(string $root): array
         'decision' => 'docs/decisions/0125-typed-attributes-const-evaluated-metadata-and-processor-protocol.md',
         'batonDecision' => 'docs/decisions/0124-baton-bootstrap-doria-native-transition-and-toolchain-release-gate.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'protocol' => 'docs/attribute-metadata-protocol.md',
         'lexer' => 'crates/doriac/src/lexer.rs',
         'ast' => 'crates/doriac/src/ast.rs',
@@ -71,7 +75,7 @@ function check_stage32_attributes(string $root): array
         'Stage 41',
     ]);
     $require($paths['batonDecision'], $files['batonDecision'], ['**Status:** Accepted']);
-    foreach (['plan', 'pipeline'] as $key) {
+    foreach (['plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30',
             'Complete',

@@ -145,8 +145,7 @@ fn native_region_layout_and_returns_use_inline_carriers_not_borrow_home_results(
     // A retained region returns its carrier, never a borrow-home result. The
     // two-word pair fits the direct return budget and stays in registers. The
     // three-word nullable triple exceeds it and returns through the caller's
-    // result slot (Decision log: "Returns wider than two registers take the
-    // result slot").
+    // result slot.
     let mir = lower();
     for (name, expected, hidden_inputs) in [
         (

@@ -1,16 +1,14 @@
 # Decision 0101: Binary standard-stream I/O
 
-**Status:** Accepted (ratifies io-surface-audit Q1 recommendation (b) and Q2
-recommendation (a)). Extends the three-tier I/O family (0074/0075/0091) with the
-binary standard-stream functions; implemented at Stage 23 alongside `Bytes` and
-the binary file tier.
+**Status:** Accepted. Extends the three-tier I/O family (0074/0075/0091) with
+the binary standard-stream functions; implemented at Stage 23 alongside `Bytes`
+and the binary file tier.
 
 ## Context
 
 The binary I/O tier was authored for **files** only — `read_file_bytes` /
-`write_file_bytes` / `append_file_bytes` (0075/0091, Stage 23). The I/O
-completeness audit (`docs/notes/io-surface-audit.md`) found two matching gaps in
-the **standard streams**:
+`write_file_bytes` / `append_file_bytes` (0075/0091, Stage 23). Two matching
+gaps exist in the **standard streams**:
 
 - **Q1** — there is no byte-level output to stdout or stderr. `echo` writes
   display-converted text to stdout and `write_stderr(string)` writes text to
@@ -104,13 +102,11 @@ functions), semantic analysis (their `Bytes` signatures), HIR/MIR and shared MIR
 validation (no OS handles in MIR; reuse 0074's runtime I/O layering), `doria-rt`
 device layer (raw stdin slurp, raw stdout/stderr byte writes, the closed-pipe
 carve-out), the interpreter I/O host and durable parity (seeded binary stdin,
-captured binary stdout/stderr), plan §9 and the stdlib reference, the
-io-surface-audit (Q1/Q2 discharged), and SPEC (updated when implemented).
+captured binary stdout/stderr), plan §9 and the stdlib reference, and SPEC
+(updated when implemented).
 
 ## Invalidated elsewhere
 
-- io-surface-audit Q1 and Q2 move from OPEN to ACCEPTED, discharged by this
-  record; their recommendations (b) and (a) are the decision.
 - The stdlib reference's binary-I/O line — now cite 0101 for the standard-stream
   byte functions (it already lists them under Stage 23; the surface is now
   ratified, not merely planned).

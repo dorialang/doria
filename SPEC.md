@@ -402,7 +402,7 @@ Writable properties must be initialized before observation or normal constructor
 
 The access `__construct` has to the instance under construction is granted by the construction protocol itself and is never declared. Explicit `writable` on `__construct` or `__destruct` is a compile error with a machine-applicable fix that removes `writable`. This removes a spelling, not an access rule: it does not make `$this` writable and does not widen constructor init access beyond the narrow rules above plus normal mutation of writable properties. Lifecycle methods are compiler-invoked protocol points, not ordinary methods. Stages 19 and 21 formalize construction natively through drop elaboration and definite initialization without changing these source-level rules.
 
-Function parameters are readonly by default and become writable only with `writable`. A `take` parameter gives the callee ownership of a class move value; the call site remains unmarked, and the caller cannot use that value afterward. `take` and `writable` are mutually exclusive. A `writable` parameter of any type, Copy types included, lends the caller's storage in functions, methods and closures alike: the argument must be a writable variable, property or element, and every write the callee makes reaches the caller. A literal, a readonly value or a computed value is rejected (E0204), and a `writable` parameter has no default value (E0818). On a promoted constructor parameter `writable` is the property's access modifier instead: it makes the property writable and the argument is copied into it (Decision 0083). So with `function bump(writable int $count): void` the call `bump(3)` is an error, while with `class Counter { function __construct(writable int $count = 0) {} }` both `new Counter(0)` and `new Counter()` are valid. Amendment of 2026-11-21: Andrew ruled "Writable always borrows (Recommended)", replacing the earlier sentence "Copy-type arguments retain their ordinary Copy behavior."
+Function parameters are readonly by default and become writable only with `writable`. A `take` parameter gives the callee ownership of a class move value; the call site remains unmarked, and the caller cannot use that value afterward. `take` and `writable` are mutually exclusive. A `writable` parameter of any type, Copy types included, lends the caller's storage in functions, methods and closures alike: the argument must be a writable variable, property or element, and every write the callee makes reaches the caller. A literal, a readonly value or a computed value is rejected (E0204), and a `writable` parameter has no default value (E0818). On a promoted constructor parameter `writable` is the property's access modifier instead: it makes the property writable and the argument is copied into it (Decision 0083). So with `function bump(writable int $count): void` the call `bump(3)` is an error, while with `class Counter { function __construct(writable int $count = 0) {} }` both `new Counter(0)` and `new Counter()` are valid.
 
 Decision 0136 permits independent borrowing of disjoint stored owned-property
 paths, including nested paths and aliases. The same field and its ancestors or
@@ -960,7 +960,7 @@ uint8  uint16  uint32  uint64
 
 Stage 14 implements `float32` as IEEE 754 binary32 and canonical `float`/`float64` as IEEE 754 binary64. `float` and `float64` are one semantic/runtime type; `float32` remains distinct, with no implicit width or integer conversion. Decision 0072 defines arithmetic, comparisons, special values, literal rounding, bool runtime values, and backend behavior.
 
-A float literal is decimal digits, `.`, and decimal digits (`0.5`, `42.0`), or decimal digits with an optional `.` and digits followed by an exponent: `e` or `E`, an optional `+` or `-`, and decimal digits (`1e20`, `1E20`, `1.5e-3`, `1.5e+3`). A literal with an exponent is always a float literal, so `1e3` is a `float` and never an integer, and every value Doria prints, such as `1e20` or `1.5e-6`, reads back as the same value. An exponent without digits, such as `1e` or `1.5e-`, is a lexical error (L0001). An unconstrained float literal defaults to `float`; in an expected `float32` context it rounds directly to binary32. A nonzero literal that rounds to infinity in its type is a compile-time error (E0444), so `1e400` and, as a `float32`, `1e39` are rejected, while a literal that rounds to a subnormal or to zero, such as `1e-400`, is valid. Amendment of 2026-12-17: Andrew ruled "PHP-shaped exponents (Recommended)" (Decision 0072, Amendment: Exponent Float Literals).
+A float literal is decimal digits, `.`, and decimal digits (`0.5`, `42.0`), or decimal digits with an optional `.` and digits followed by an exponent: `e` or `E`, an optional `+` or `-`, and decimal digits (`1e20`, `1E20`, `1.5e-3`, `1.5e+3`). A literal with an exponent is always a float literal, so `1e3` is a `float` and never an integer, and every value Doria prints, such as `1e20` or `1.5e-6`, reads back as the same value. An exponent without digits, such as `1e` or `1.5e-`, is a lexical error (L0001). An unconstrained float literal defaults to `float`; in an expected `float32` context it rounds directly to binary32. A nonzero literal that rounds to infinity in its type is a compile-time error (E0444), so `1e400` and, as a `float32`, `1e39` are rejected, while a literal that rounds to a subnormal or to zero, such as `1e-400`, is valid. Decision 0072 (Amendment: Exponent Float Literals) records this rule.
 
 An unconstrained decimal integer literal defaults to `int`. A literal may instead adopt an expected integer type from a declaration, parameter, return, assignment, or typed binary operand when its mathematical value fits that type. Contextual literal typing is not an implicit conversion. Out-of-range literals are compile-time errors.
 
@@ -1635,29 +1635,28 @@ inline Copy views over the same devices used by the intrinsics above.
 `Doria\Std\Io\StandardStreams` exposes readonly static `input`, `output`,
 and `error` properties returning `StandardInput`, `StandardOutput`, and
 `StandardError` respectively in the same namespace. Access uses
-`StandardStreams::output` after import. Decision 0110 records Andrew's S-A
-approval. Public getters, transfers and readiness/pending groups pass targeted
-macOS interpreter/Cranelift/LLVM/PHP functional validation. Native PHP I/O uses
-the compiler-published shared runtime through FFI from the first input operation;
+`StandardStreams::output` after import. Decision 0110 records this surface.
+Public getters, transfers and readiness/pending groups pass targeted macOS
+interpreter/Cranelift/LLVM/PHP functional validation. Native PHP I/O uses the
+compiler-published shared runtime through FFI from the first input operation;
 getter-only and userland-stream programs remain FFI-free. Linux/native Windows
-execution and the complete allocation/performance gate remain Stage 36a work. Assignment
-preserves both bindings without new handles or allocations; shared device access
-and exclusive mode control remain coordinated. Copy-to-interface erasure creates
-an independent owned snapshot. A borrowed return from an implicit erased
-temporary lasts through its statement; storing the borrow requires declaring
-the interface owner first. The original Copy binding remains independent
-(Decision 0138, C-B). File locks support explicit
-borrowed and owning guards over native platform locks with documented host
-differences (Decision 0138). A borrowed guard does not close the caller's file.
-Typed per-value
+execution and the complete allocation/performance gate remain Stage 36a work.
+Assignment preserves both bindings without new handles or allocations; shared
+device access and exclusive mode control remain coordinated. Copy-to-interface
+erasure creates an independent owned snapshot. A borrowed return from an
+implicit erased temporary lasts through its statement; storing the borrow
+requires declaring the interface owner first. The original Copy binding remains
+independent (Decision 0138). File locks support explicit borrowed and owning
+guards over native platform locks with documented host differences (Decision
+0138). A borrowed guard does not close the caller's file. Typed per-value
 buffering and UTF-8 text adapters layer over byte streams, own their underlying
 handle by default, and use explicit borrowing when they do not. Line and
 delimiter operations are bounded. Typed file requests replace mode strings;
 buffer flush, durable data synchronization, and full synchronization are
 distinct. Owned child processes expose typed pipes and require concurrent,
-bounded stdout/stderr drainage. Launch requires an explicit wait, terminate,
-or detach cleanup policy with no default. The policy travels with ownership
-and governs still-active children on normal and checked-error exits; destructor
+bounded stdout/stderr drainage. Launch requires an explicit wait, terminate, or
+detach cleanup policy with no default. The policy travels with ownership and
+governs still-active children on normal and checked-error exits; destructor
 cleanup remains best-effort and nonthrowing. Explicit operations observe checked
 failures, and a timed-out wait retains ownership rather than terminating the
 child. Abort-only panic runs no cleanup (Decision 0110).
@@ -2196,37 +2195,36 @@ Authored ownership consumes symbolic storage views;
 exported layouts retain concrete views. Concrete conformance facts use the shared
 nominal closure and requirement checker, including edges first proven after
 substitution. The temporary E0776 rejection is removed in the implementation
-candidate; current-pipeline notes record verification and remaining acceptance.
-Lowering without checked admissions reports a structured internal compiler error.
-Ordinary and conditional programs share final callable-contract
-validation, including override return provenance, property hierarchies, defaults,
-nominal conformances and parent-constructor protocols. Function-value ownership
-signatures preserve symbolic parameters and trait/interface `self` ownership
-until substitution. Symbolic `self` never implies a Copy carrier. Retained-source,
-callback, pending-transfer and writeback analysis share one inventory of function,
-class, trait and accessor bodies. Checked composing receivers refine authored
-summaries before caller diagnostics, preserving storage types and recursive
-dependencies. Taking callbacks through nested trait aliases retain their source
-loans; unsafe mutation remains rejected. Opaque summary facts do not establish
-that a body has been analyzed.
-Shared callable validation prepares canonical interface requirement graphs before
-ownership and retained-source refinement. Guarded generic methods and composed
-aliases preserve owned Copy interface snapshots and borrowed erased Move results;
-escaping temporary carrier loans remain rejected. A requirement graph establishes
-neither conformance nor executable admission.
+candidate; the end-to-end plan records remaining acceptance. Lowering without
+checked admissions reports a structured internal compiler error. Ordinary and
+conditional programs share final callable-contract validation, including
+override return provenance, property hierarchies, defaults, nominal conformances
+and parent-constructor protocols. Function-value ownership signatures preserve
+symbolic parameters and trait/interface `self` ownership until substitution.
+Symbolic `self` never implies a Copy carrier. Retained-source, callback,
+pending-transfer and writeback analysis share one inventory of function, class,
+trait and accessor bodies. Checked composing receivers refine authored summaries
+before caller diagnostics, preserving storage types and recursive dependencies.
+Taking callbacks through nested trait aliases retain their source loans; unsafe
+mutation remains rejected. Opaque summary facts do not establish that a body has
+been analyzed. Shared callable validation prepares canonical interface
+requirement graphs before ownership and retained-source refinement. Guarded
+generic methods and composed aliases preserve owned Copy interface snapshots and
+borrowed erased Move results; escaping temporary carrier loans remain rejected.
+A requirement graph establishes neither conformance nor executable admission.
 Constructor initialization and post-ownership validation also share one phase.
 Composing classes own stored initializers and partial-construction cleanup;
 authored callable identities own borrowed-getter and nonblocking body checks.
 Inherited cleanup selects each physical property declaration through its
-specialized declaring-owner view, preserving renamed and transitive type bindings.
-Known blocking work is checked without concrete callers, while type-dependent
-release obligations remain checked at executable specializations. Conditional
-pending phases retain canonical nominal requirement origins without publishing
-an unconditional witness. Pending-request storage and escape checks remain active.
-Full ownership, composition/specialization, portable execution and integration
-acceptance remain open. E0777 diagnoses forbidden clause placement. No runtime capability test,
-fallback member or unconditional conformance is introduced by these declaration
-facts.
+specialized declaring-owner view, preserving renamed and transitive type
+bindings. Known blocking work is checked without concrete callers, while
+type-dependent release obligations remain checked at executable specializations.
+Conditional pending phases retain canonical nominal requirement origins without
+publishing an unconditional witness. Pending-request storage and escape checks
+remain active. Full ownership, composition/specialization, portable execution
+and integration acceptance remain open. E0777 diagnoses forbidden clause
+placement. No runtime capability test, fallback member or unconditional
+conformance is introduced by these declaration facts.
 
 Doria accepts `trait` declaration grammar for reusable class-body members:
 

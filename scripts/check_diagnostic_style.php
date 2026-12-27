@@ -9,7 +9,6 @@ $required = [
     'docs/diagnostic-style.md',
     'docs/decisions/0108-human-first-diagnostic-model-and-presentation.md',
     'docs/decisions/0109-unified-diagnostic-presentation-and-runtime-outcomes.md',
-    'docs/notes/diagnostic-catalogue-audit.md',
 ];
 
 foreach ($required as $path) {

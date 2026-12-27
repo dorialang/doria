@@ -33,8 +33,6 @@ function check_stage30c_ownership(string $root): array
     $decisionPath = 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md';
     $specPath = 'SPEC.md';
     $planPath = 'docs/doria-end-to-end-plan.md';
-    $pipelinePath = 'docs/notes/current-pipeline.md';
-    $auditPath = 'docs/notes/temporary-language-restrictions-audit.md';
     $ownershipPath = 'crates/doriac/src/ownership.rs';
     $semanticsPath = 'crates/doriac/src/semantics.rs';
     $constructorPath = 'crates/doriac/src/constructor_init.rs';
@@ -46,8 +44,6 @@ function check_stage30c_ownership(string $root): array
     $decision = $read($decisionPath);
     $spec = $read($specPath);
     $plan = $read($planPath);
-    $pipeline = $read($pipelinePath);
-    $audit = $read($auditPath);
     $ownership = $read($ownershipPath);
     $semantics = $read($semanticsPath);
     $constructor = $read($constructorPath);
@@ -56,7 +52,7 @@ function check_stage30c_ownership(string $root): array
     $hir = $read($hirPath);
     $mir = $read($mirPath);
 
-    foreach ([$decisionPath => $decision, $planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+    foreach ([$decisionPath => $decision, $planPath => $plan] as $path => $contents) {
         $require($path, $contents, [
             'Stage 30c Ownership, Lifetime, And Escape — Complete',
             'Stage 30d Closure HIR/MIR And Interpreter Oracle — Complete',
@@ -80,10 +76,6 @@ function check_stage30c_ownership(string $root): array
         'Stage 30f PHP Compatibility - Complete',
         'Stage 30g List Algorithms - Complete',
         'E0641 - Historical And Reserved',
-    ]);
-    $require($auditPath, $audit, [
-        'Historical and reserved after Stage 30h',
-        'no active emitter or generic fallback remains',
     ]);
 
     $require($ownershipPath, $ownership, [

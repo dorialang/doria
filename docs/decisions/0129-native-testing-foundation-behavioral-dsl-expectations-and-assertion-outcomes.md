@@ -703,9 +703,8 @@ No test assertion may consume a Move value merely to inspect it.
   schemas 1 and 2 remain exact.
 - Decision 0123's effect architecture gains the separate test-only
   `TestAssertion` class without broadening ambient I/O.
-- The end-to-end plan, current-pipeline note, standard-library reference,
-  self-hosting note, README, and SPEC must schedule and describe this mandatory
-  foundation before Stage 34.
+- The end-to-end plan, standard-library reference, self-hosting note, README,
+  and SPEC must schedule and describe this mandatory foundation before Stage 34.
 - Baton strict V2/V3/V4 decoding, classified hierarchy reporting, and final
   behavioral-name filtering now consume the completed compiler outcome model.
 - Language-server collection/Error completion, hovers, symbols, and navigation

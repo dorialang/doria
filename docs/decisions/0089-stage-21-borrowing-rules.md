@@ -85,7 +85,7 @@ borrows from temporaries that die before the result remain errors.
 
 ### Inferred borrowed locals
 
-Andrew approved proved writable borrowed locals on 2026-10-10. An inferred
+Amended 2026-10-10: a proved writable borrow may be kept in a local. An inferred
 `let` remains readonly by default; `let writable` may retain a proved writable
 returned borrow. It does not upgrade a readonly result or acquire ownership.
 
@@ -155,8 +155,6 @@ convention.
   self-return chaining is permanently unsupported.
 - `SPEC.md` supported-subset descriptions that list non-lexical borrowing as
   unsupported.
-- `docs/notes/current-pipeline.md` status text that lists non-lexical borrowing
-  as future Stage 21 work.
 - The Stage 19 temporary native-eligibility gate, now removed by decision 0090.
 - Any checker or MIR path that treats a `$this`-derived collection/property
   projection as an owned return or loses its original borrow root.

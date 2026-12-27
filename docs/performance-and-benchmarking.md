@@ -193,9 +193,10 @@ Target:
 The minimum passing native runtime result is a median no more than 30% slower
 than the fastest valid C, C++, or Rust peer for that workload: `ratio <= 1.30`.
 A larger ratio is Fail. Inadequate or incomparable evidence is Inconclusive,
-never Pass, and planned future optimization does not relabel a failure. Only
-Andrew may change this boundary. Doria's own regression thresholds are separate;
-they prevent backsliding but cannot weaken the cross-language result.
+never Pass, and planned future optimization does not relabel a failure. Only an
+amendment to Decision 0112 changes this boundary. Doria's own regression
+thresholds are separate; they prevent backsliding but cannot weaken the
+cross-language result.
 
 The shared-backend limit is real and should be reasoned about rather than wished away. Doria, Clang, and rustc all lower through LLVM, so on scalar code LLVM already optimizes well, parity is the realistic ceiling. Beating C therefore means emitting information a C compiler cannot derive: aliasing facts implied by ownership, whole-program monomorphization and devirtualization, guaranteed alignment and dereferenceability, escape analysis into stack or arena allocation, and profile-guided layout by default. Those are the sanctioned routes to a win, and each is a compiler capability rather than a benchmark trick.
 

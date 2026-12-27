@@ -243,10 +243,10 @@ protocol boundaries remain implementation-neutral throughout that transition.
   retain the mandatory native-transition gate.
 - Decision 0125 keeps processor protocol version 1 while metadata output gains
   additive schema version 2 for callable facts.
-- `README.md`, `SPEC.md`, `docs/doria-end-to-end-plan.md`, and
-  `docs/notes/current-pipeline.md` record Slice 3, Stage 33, and Phase F as
-  complete. Decision 0129 implements the Native Testing Foundation; Slices 1
-  through 3 and the foundation are complete, and Stage 34 is complete.
+- `README.md`, `SPEC.md`, and `docs/doria-end-to-end-plan.md` record Slice 3,
+  Stage 33, and Phase F as complete. Decision 0129 implements the Native Testing
+  Foundation; Slices 1 through 3 and the foundation are complete, and Stage 34
+  is complete.
 - `dorialang/baton-php` owns workspace, test, processor, generated-source, graph,
   project-inventory, and security documentation for the bootstrap product.
 - `dorialang/doria-language-server` consumes asynchronous `baton project --json`

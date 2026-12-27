@@ -469,8 +469,7 @@ impl Checker<'_> {
         let homes = self.writeback_binding_homes(binding);
         let values = self.writeback_values(value, scopes);
         // A writable parameter of any type lends the caller's place, so each
-        // write reaches it (Andrew's ruling of 2026-11-21, "Writable always
-        // borrows (Recommended)").
+        // write reaches it (Decision 0086).
         for home in homes {
             for value in &values {
                 self.record_writeback_effect(home.clone(), value.clone(), site, site);

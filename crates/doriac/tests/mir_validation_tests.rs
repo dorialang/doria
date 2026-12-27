@@ -900,7 +900,7 @@ function main(): void {{ let $holder = new Holder(); $holder->inspect(); }}
         );
         assert_malformed(&before_initialization, "reads or exposes property");
 
-        // A destructor's receiver is writable (decision log entry 42), so
+        // A destructor's receiver is writable (Decision 0080), so
         // only the readonly method is a readonly-receiver fixture here.
         let destructor = base
             .functions

@@ -1497,8 +1497,7 @@ pub(crate) fn resolve_diagnostic_sources(
 /// it, so its locations never reach a presentation: a secondary label in one is
 /// removed, a fix that edits one is removed, and a primary or runtime location
 /// keeps its message with an unavailable source. Producers report such sites
-/// at the authored location that reached them (Stage 36a decision log entry
-/// 30); this is the boundary that guarantees it for every producer.
+/// at the authored location that reached them; this is the boundary that guarantees it for every producer.
 fn resolve_locations(diagnostic: &mut Diagnostic, sources: Option<&crate::source_map::SourceMap>) {
     let identity = |source: &DiagnosticSource, span: Span| {
         if span.source.is_compiler_owned() {

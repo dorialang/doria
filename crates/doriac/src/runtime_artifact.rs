@@ -1865,7 +1865,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_publication_replaces_the_file_a_symlink_names() {
-        // Outputs are renamed into place (decision log entry 50); a symlinked
+        // Outputs are renamed into place; a symlinked
         // destination still receives the bytes in the file it points to.
         use std::os::unix::fs::symlink;
         let directory = temp_directory("symlinked-output");

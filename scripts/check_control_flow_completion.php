@@ -25,7 +25,6 @@ $require = static function (string $path, string $contents, array $needles) use 
 
 $decisionPath = 'docs/decisions/0116-when-given-control-flow-finally-and-do-while.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
 $specPath = 'SPEC.md';
 $parserPath = 'crates/doriac/src/parser.rs';
 $semanticsPath = 'crates/doriac/src/semantics.rs';
@@ -45,7 +44,6 @@ $manifestPath = 'crates/doriac/tests/fixtures/native_parity_examples.txt';
 
 $decision = $read($decisionPath);
 $plan = $read($planPath);
-$pipeline = $read($pipelinePath);
 $spec = $read($specPath);
 $parser = $read($parserPath);
 $semantics = $read($semanticsPath);
@@ -96,7 +94,7 @@ $require($decisionPath, $decision, [
     'does not block development',
 ]);
 
-foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+foreach ([$planPath => $plan] as $path => $contents) {
     $require($path, $contents, [
         'Stage 26b — Complete',
         'Measurement Status: Pending Available Runner',
@@ -278,7 +276,6 @@ foreach (array_merge(
 foreach ([
     $decisionPath => $decision,
     $planPath => $plan,
-    $pipelinePath => $pipeline,
     $specPath => $spec,
     $semanticsPath => $semantics,
     $mirPath => $mir,
@@ -294,9 +291,9 @@ foreach ([
         }
     }
 }
-foreach (['Andrew', 'Lucy', 'Masiye'] as $privateName) {
-    if (str_contains($fixtureContents, $privateName)) {
-        $failures[] = "Stage 28a fixtures contain private or family name `{$privateName}`";
+foreach (['Andrew', 'Lucy', 'Masiye'] as $sampleName) {
+    if (str_contains($fixtureContents, $sampleName)) {
+        $failures[] = "Stage 28a fixtures must use neutral sample names instead of `{$sampleName}`";
     }
 }
 

@@ -681,8 +681,7 @@ function main(): void
     assert_runs_everywhere(&source, "7 7 5 true 511");
 
     // A writable parameter of a function or a closure and a writable
-    // capture name the caller's place (Andrew's ruling of 2026-11-21,
-    // "Writable always borrows (Recommended)"), so a write through a
+    // capture name the caller's place (Decision 0086), so a write through a
     // pointer to any of them is what the caller reads next.
     let parameters = format!(
         "{POINTER}function bump(writable int32 $count): void {{ unsafe {{ WritablePointer::to($count)->write(8); }} echo $count . \" \"; }}
@@ -5435,8 +5434,7 @@ function main(): void
 
 /// A writable foreign struct parameter of a plain function lends the
 /// caller's struct, so a field write reaches the caller as it does through
-/// a closure (Andrew's ruling of 2026-11-21, "Writable always borrows
-/// (Recommended)").
+/// a closure (Decision 0086).
 #[test]
 fn writable_struct_parameters_change_the_callers_struct() {
     let source = format!(

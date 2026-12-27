@@ -36,7 +36,6 @@ function check_ambient_io_and_fallible_finalizers(string $root): array
     $paths = [
         'decision' => 'docs/decisions/0123-ambient-canonical-io-effects-and-fallible-finalizer-precedence.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'spec' => 'SPEC.md',
         'readme' => 'README.md',
         'effects' => 'crates/doriac/src/checked_effects.rs',
@@ -70,7 +69,7 @@ function check_ambient_io_and_fallible_finalizers(string $root): array
         'E0632',
         'Historical And Reserved',
     ]);
-    foreach (['plan', 'pipeline'] as $key) {
+    foreach (['plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Ambient I/O And Fallible Finalizer Corrective Beat — Complete',
             'E0632 — Historical And Reserved',

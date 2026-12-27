@@ -32,8 +32,6 @@ declare(strict_types=1);
         'decision' => 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md',
         'spec' => 'SPEC.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
-        'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'backend' => 'crates/doriac/src/backend.rs',
         'closures' => 'crates/doriac/src/codegen_php/from_mir/closures.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
@@ -46,7 +44,7 @@ declare(strict_types=1);
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'spec', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'spec', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30f PHP Compatibility',
             'Complete',
@@ -55,10 +53,6 @@ declare(strict_types=1);
     }
     $require($paths['decision'], $files['decision'], [
         'Authority Accepted; Stages 30a Through 30h Implemented; Stage 30 Complete',
-    ]);
-    $require($paths['audit'], $files['audit'], [
-        'No valid accepted closure route emits it',
-        'Historical and reserved after Stage 30h',
     ]);
 
     // PHP output writes every closure from its validated MIR descriptor.

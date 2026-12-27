@@ -35,7 +35,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'explicitTypesDecision' => 'docs/decisions/0133-explicit-foreach-binding-types.md',
         'decision131' => 'docs/decisions/0131-constructor-property-overrides-and-constructor-only-parameters.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'ast' => 'crates/doriac/src/ast.rs',
         'semantics' => 'crates/doriac/src/semantics.rs',
         'hir' => 'crates/doriac/src/hir.rs',
@@ -48,7 +47,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'displayFixture' => 'examples/native/main_scalar_display_materialization.doria',
         'catalogue' => 'crates/doria-diagnostic-catalogue/src/lib.rs',
         'metadata' => 'docs/attribute-metadata-protocol.md',
-        'temporaryRestrictions' => 'docs/notes/temporary-language-restrictions-audit.md',
     ];
     $files = [];
     foreach ($paths as $key => $path) {
@@ -86,11 +84,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'Stage 34 — Single Class Inheritance — Complete',
         'Indexed Foreach And Scalar Display Corrective Beat — Complete',
         'Explicit Foreach Binding Types Corrective Beat — Complete',
-    ]);
-    $require($paths['pipeline'], $files['pipeline'], [
-        'Stage 34 Single Class Inheritance — Complete.',
-        'Indexed Foreach And Scalar Display Corrective Beat — Complete.',
-        'Explicit Foreach Binding Types Corrective Beat — Complete.',
     ]);
 
     $require($paths['ast'], $files['ast'], [
@@ -180,17 +173,6 @@ function check_indexed_foreach_and_scalar_display(string $root): array
         'schema version 2',
         'schema version 3',
         'protocol remains version 1',
-    ]);
-    // Column padding is presentation, not part of a restriction's contract.
-    $restrictionRows = implode("\n", array_map(
-        static fn (string $row): string => implode(' | ', array_map('trim', explode('|', $row))),
-        explode("\n", $files['temporaryRestrictions']),
-    ));
-    $require($paths['temporaryRestrictions'], $restrictionRows, [
-        '| Indexed sequence `foreach` first bindings',
-        '| Complete | Decision 0132 | Post-Stage-34 corrective beat |',
-        '| Explicit `foreach` binding types',
-        '| Complete | Decision 0133 | Post-Stage-34 corrective beat |',
     ]);
     $forbid($paths['decision'], $files['decision'], ['inferred or explicit element type']);
     $forbid($paths['plan'], $files['plan'], ['typed/inferred/property-rooted']);

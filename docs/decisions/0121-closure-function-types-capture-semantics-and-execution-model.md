@@ -207,15 +207,15 @@ Stage 30 substitutions are:
 General parameter contravariance and return covariance remain deferred until
 inheritance and interface work provides executable consumers.
 
-Andrew approved owned-result retention as a permitted upper bound on
-2026-10-12. `function(take Cursor): ?Cursor` accepts both forwarding the
-consumed input and consuming it before returning loan-free `null`. Likewise,
-`function(take List<Cursor>): List<Cursor>` accepts forwarding or a fresh empty
-list. Known bodies preserve their actual source loans; an annotation does not
-invent loans for a proved loan-free result. Opaque calls retain the declared
-bound until a body proof is available. This compatibility does not apply to
-returned borrowed aliases, erase an actual loan, weaken exclusivity or shorten
-its required lifetime. Parameter modes and value types remain exact.
+Amended 2026-10-12: owned-result retention is a permitted upper bound.
+`function(take Cursor): ?Cursor` accepts both forwarding the consumed input and
+consuming it before returning loan-free `null`. Likewise, `function(take
+List<Cursor>): List<Cursor>` accepts forwarding or a fresh empty list. Known
+bodies preserve their actual source loans; an annotation does not invent loans
+for a proved loan-free result. Opaque calls retain the declared bound until a
+body proof is available. This compatibility does not apply to returned borrowed
+aliases, erase an actual loan, weaken exclusivity or shorten its required
+lifetime. Parameter modes and value types remain exact.
 
 ### 6. Closure-Expression Typing
 
@@ -670,8 +670,6 @@ the accepted semantics or deferrals.
 
 ## Invalidated elsewhere
 
-- The supporting Stage 30 proposal is historical and no longer requests
-  Approve/Amend/Reject rulings.
 - Decision 0120's open `$this`, effect, ABI, and slicing questions are settled by
   this record without weakening explicit captures.
 - Decision 0119's closure-effect TODO is settled as inferred closure effects and

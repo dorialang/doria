@@ -181,13 +181,12 @@ callable API only; it neither changes nor implicitly forwards a parent default.
 
 ## Amendment, 2026-11-21: Writable Parameters Lend The Caller's Storage
 
-Andrew ruled on a card: "Writable always borrows (Recommended)". A `writable`
-parameter of any Copy type lends the caller's storage in functions, methods and
-closures alike, so its writes reach the caller (SPEC.md, function parameters).
-An omitted argument has no storage to lend, so a default on a `writable`
-parameter is E0818 with a reviewed fix that removes it. This supersedes the
-statement above that writable Copy parameters accept defaults, and the
-Alternatives entry that rejected rejecting writable defaults.
+A `writable` parameter of any Copy type lends the caller's storage in functions,
+methods and closures alike, so its writes reach the caller (SPEC.md, function
+parameters). An omitted argument has no storage to lend, so a default on a
+`writable` parameter is E0818 with a reviewed fix that removes it. This
+supersedes the statement above that writable Copy parameters accept defaults,
+and the Alternatives entry that rejected rejecting writable defaults.
 
 The two rules sit side by side. A `writable` parameter that is a passing mode
 lends the caller's place: with `function bump(writable int $count): void`,

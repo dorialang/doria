@@ -100,9 +100,7 @@ become property owners merely because they occur in `__construct`.
 
 ## Amendment, 2026-11-20: Writable Promoted Owners
 
-Andrew ruled on a card, "Allow `take writable` on promoted parameters
-(Recommended)". A promoted constructor parameter may combine the two
-modifiers, in either order:
+A promoted constructor parameter may combine the two modifiers, in either order:
 
 ```doria
 class Game

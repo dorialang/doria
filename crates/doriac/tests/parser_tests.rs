@@ -1971,7 +1971,7 @@ fn rejects_unsupported_visibility_member_syntax() {
 
 #[test]
 fn reserved_words_name_members_but_not_free_functions() {
-    // Decision log entry 39: after `->`, `?->`, `::` or a member `function`, a
+    // After `->`, `?->`, `::` or a member `function`, a
     // reserved future keyword can never begin its own syntax.
     let source = r#"
 class Worker {

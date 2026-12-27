@@ -393,8 +393,7 @@ $this->buffer = Bytes::allocate(8);
 
 #[test]
 fn requirement_calls_select_storage_without_any_implementation_in_the_program() {
-    // Programs include only the std declarations they reach (decision log
-    // entry 41), so these reach the pending interfaces and none of their
+    // Programs include only the std declarations they reach, so these reach the pending interfaces and none of their
     // implementations. The requirement's own contract still selects storage.
     for (capability, request, region, phase, outcome) in [
         (

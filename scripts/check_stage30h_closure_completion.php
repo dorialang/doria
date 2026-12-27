@@ -26,8 +26,6 @@ function check_stage30h_closure_completion(string $root): array
         'decision' => 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md',
         'spec' => 'SPEC.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
-        'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'catalogue' => 'crates/doria-diagnostic-catalogue/src/lib.rs',
         'abi' => 'crates/doriac/src/native_abi.rs',
         'mir' => 'crates/doriac/src/mir.rs',
@@ -44,7 +42,7 @@ function check_stage30h_closure_completion(string $root): array
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30h',
             'Complete',
@@ -58,10 +56,6 @@ function check_stage30h_closure_completion(string $root): array
         'Stage 30h Cross-Repository Closure - Complete',
         'Stage 30 - Complete',
         'E0641 - Historical And Reserved',
-    ]);
-    $require($paths['audit'], $files['audit'], [
-        'Historical and reserved after Stage 30h',
-        'no active emitter or generic fallback remains',
     ]);
     $require($paths['catalogue'], $files['catalogue'], ['"E0641"']);
     $require($paths['abi'], $files['abi'], [

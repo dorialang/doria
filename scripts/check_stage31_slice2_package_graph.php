@@ -32,7 +32,6 @@ function check_stage31_slice2_package_graph(string $root): array
     $paths = [
         'decision' => 'docs/decisions/0117-namespaces-compile-time-autoloading-hybrid-source-layout-and-package-compilation-graphs.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'schema' => 'docs/build-plan-schema.md',
         'buildPlan' => 'crates/doriac/src/build_plan.rs',
         'graph' => 'crates/doriac/src/compilation_graph.rs',
@@ -53,7 +52,7 @@ function check_stage31_slice2_package_graph(string $root): array
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 31 Slice 1',
             'Stage 31 Slice 2',

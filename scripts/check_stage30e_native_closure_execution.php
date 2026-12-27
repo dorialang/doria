@@ -33,8 +33,6 @@ function check_stage30e_native_closure_execution(string $root): array
         'decision' => 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md',
         'spec' => 'SPEC.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
-        'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'abi' => 'crates/doriac/src/native_closure_abi.rs',
         'mir' => 'crates/doriac/src/mir.rs',
         'validation' => 'crates/doriac/src/mir_validation.rs',
@@ -50,7 +48,7 @@ function check_stage30e_native_closure_execution(string $root): array
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'spec', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'spec', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30e Native Execution',
             'Complete',
@@ -62,10 +60,6 @@ function check_stage30e_native_closure_execution(string $root): array
     }
     $require($paths['decision'], $files['decision'], [
         'Authority Accepted; Stages 30a Through 30h Implemented; Stage 30 Complete',
-    ]);
-    $require($paths['audit'], $files['audit'], [
-        'Historical and reserved after Stage 30h',
-        'no active emitter or generic fallback remains',
     ]);
 
     $require($paths['abi'], $files['abi'], [

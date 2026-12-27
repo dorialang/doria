@@ -33,7 +33,6 @@ $forbid = static function (string $path, string $contents, array $needles) use (
 
 $decisionPath = 'docs/decisions/0119-checked-errors-error-values-throws-effects-propagation-and-runtime-outcomes.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
 $specPath = 'SPEC.md';
 $lexerPath = 'crates/doriac/src/lexer.rs';
 $parserPath = 'crates/doriac/src/parser.rs';
@@ -55,7 +54,6 @@ $fixturePath = 'examples/compile-only/main_stage29_checked_error_foundation.dori
 
 $decision = $read($decisionPath);
 $plan = $read($planPath);
-$pipeline = $read($pipelinePath);
 $spec = $read($specPath);
 $lexer = $read($lexerPath);
 $parser = $read($parserPath);
@@ -127,7 +125,7 @@ $require($decisionPath, $decision, [
     'Stage 34 is complete',
 ]);
 
-foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+foreach ([$planPath => $plan] as $path => $contents) {
     $require($path, $contents, [
         'Stage 28a — Complete',
         'Stage 29 — Complete',

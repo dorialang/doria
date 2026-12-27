@@ -493,9 +493,6 @@ differential parity manifest, leak-check jobs, and the external
   handles. Family disjointness is what invalidated the previous
   "rooted as `SharedReference<T>`" model, and no Stage 25a public type may be
   exposed through the bridge.
-- **`docs/notes/php-true-async-rfc-observations.md` B3** already carries a forward
-  amendment recording that its rooting premise is superseded; its interleaving
-  hazard remains open and belongs to the bridge decision.
 - **The prelude list (§6/§13 namespaces)** gains six compiler-known names that
   userland may never shadow, unlike ordinary prelude entries.
 - **Phase H thread-safe variants** must preserve family disjointness rather than

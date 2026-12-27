@@ -391,8 +391,8 @@ Custom matcher authoring remains a separate deferred surface.
 
 ## Invalidated Elsewhere
 
-- `docs/doria-end-to-end-plan.md` and `docs/notes/current-pipeline.md` place the
-  completed foundation before the now-complete Stage 34.
+- `docs/doria-end-to-end-plan.md` places the completed foundation before the
+  now-complete Stage 34.
 - `docs/stdlib-reference.md` records the delivered `Doria\Std\Test` surface.
 - `docs/self-hosting.md` records the complete native testing story.
 - Decision 0128 remains the Baton orchestration authority but is no longer the

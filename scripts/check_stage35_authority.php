@@ -40,18 +40,14 @@ $paths = [
     'spec' => 'SPEC.md',
     'readme' => 'README.md',
     'plan' => 'docs/doria-end-to-end-plan.md',
-    'pipeline' => 'docs/notes/current-pipeline.md',
     'stdlib' => 'docs/stdlib-reference.md',
     'api' => 'docs/api-design-guidelines.md',
     'inheritance' => 'docs/class-inheritance.md',
     'diagnostics' => 'docs/diagnostic-style.md',
     'metadata' => 'docs/attribute-metadata-protocol.md',
-    'restrictions' => 'docs/notes/temporary-language-restrictions-audit.md',
     'nativeParity' => 'docs/notes/native-parity-matrix.md',
-    'collectionsAudit' => 'docs/notes/collection-surface-audit.md',
     'selfHosting' => 'docs/self-hosting.md',
     'websiteGuidance' => 'docs/website-content-guidelines.md',
-    'openQuestions' => 'docs/notes/plan-open-questions-audit.md',
 ];
 
 $files = [];
@@ -98,18 +94,6 @@ $require($paths['plan'], $files['plan'], [
     'Slice 5 — Complete: Cross-Repository Closure',
 ]);
 
-$require($paths['pipeline'], $files['pipeline'], [
-    'Stage 35 Interfaces And Traits authority is accepted under Decision 0134',
-    'Slice 1 Grammar, Graphs, And Conformance is complete',
-    'Stage 35 Authority — Accepted',
-    'Stage 35 Slice 1 Grammar, Graphs, And Conformance — Complete',
-    'Stage 35 Slice 2 Interface Runtime And Ownership — Complete',
-    'Stage 35 Slice 3 Core Contracts And Public Iteration — Complete',
-    'Stage 35 Slice 4 Trait Composition — Complete',
-    'Stage 35 Slice 5 Cross-Repository Closure — Complete',
-    'Stage 35 — Complete',
-]);
-
 $require($paths['spec'], $files['spec'], [
     'Decision 0134 defines generic nominal interfaces',
     'Stored properties are not user-interface requirements.',
@@ -131,17 +115,10 @@ $require($paths['stdlib'], $files['stdlib'], [
 
 foreach ([
     'agents', 'readme', 'api', 'inheritance', 'diagnostics', 'metadata',
-    'restrictions', 'nativeParity', 'selfHosting', 'websiteGuidance',
-    'openQuestions',
+    'nativeParity', 'selfHosting', 'websiteGuidance',
 ] as $key) {
     $require($paths[$key], $files[$key], ['Decision 0134']);
 }
-
-$require($paths['collectionsAudit'], $files['collectionsAudit'], [
-    'Decision 0134',
-    'foreach-only projections',
-    'silently turn them into owned lists',
-]);
 
 $staleStatus = [
     'Slice 5 Next',

@@ -223,8 +223,7 @@ pub fn from_pointer_binding(names: &[Option<&str>]) -> crate::arg_binding::Bound
     crate::arg_binding::bind_arguments(&FROM_POINTER_PARAMETERS, &[false; 3], names)
 }
 
-/// A string's UTF-8 bytes as a readonly region (Stage 36a decision log entry
-/// 49). Decision 0103 keeps the string instance surface to properties for
+/// A string's UTF-8 bytes as a readonly region. Decision 0103 keeps the string instance surface to properties for
 /// data, measurements and views; this is the borrowed byte view, beside
 /// `bytes`, which copies. Ranges come from the region's own `getRegion`.
 /// Its name and documentation are the String surface table's entry.

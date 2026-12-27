@@ -117,14 +117,10 @@ foreach ([
 }
 
 $plan = $read('docs/doria-end-to-end-plan.md');
-$pipeline = $read('docs/notes/current-pipeline.md');
 $decision = $read('docs/decisions/0106-shared-ownership-types-and-api.md');
-$audit = $read('docs/notes/stage-25a-final-integration-audit.md');
 foreach ([
     [$plan, '**Slice 4 — Final integration and LSP/editor sweep — Implemented.**'],
     [$plan, 'Stage 25a is complete'],
-    [$pipeline, 'Stage 25a Slices 1 through 4 are implemented'],
-    [$pipeline, 'Stage 25a is complete'],
     [$decision, 'Stage 25a Slice 4 completes'],
 ] as [$contents, $needle]) {
     if (!str_contains($contents, $needle)) {
@@ -132,19 +128,13 @@ foreach ([
     }
 }
 
-foreach (['Implementation Gap', 'Documentation Gap', 'Tooling Gap'] as $gap) {
-    if (preg_match('/\|\s*' . preg_quote($gap, '/') . '\s*\|/', $audit) === 1) {
-        $failures[] = "final audit: unresolved {$gap}";
-    }
-}
-
 foreach ([
-    'writable shared scalar and string payload execution',
+    'scalar and string writable-shared payload spellings retain their accepted type',
     'shared handles through `mixed`',
-    'atomic/thread-safe shared ownership',
-    'PHP compatibility execution of shared ownership',
+    'reference counts are non-atomic in Stage 25a; thread-safe variants are Phase H',
+    'PHP compatibility continues to refuse these forms',
 ] as $deferred) {
-    if (!str_contains(strtolower($audit), strtolower($deferred)) && !str_contains(strtolower($decision), strtolower($deferred))) {
+    if (!str_contains(strtolower(preg_replace('/\s+/', ' ', $decision) ?? $decision), strtolower($deferred))) {
         $failures[] = "Stage 25a authority: missing explicit deferral {$deferred}";
     }
 }

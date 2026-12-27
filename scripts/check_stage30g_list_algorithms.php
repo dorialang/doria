@@ -33,9 +33,7 @@ function check_stage30g_list_algorithms(string $root): array
         'decision' => 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md',
         'spec' => 'SPEC.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'stdlib' => 'docs/stdlib-reference.md',
-        'audit' => 'docs/notes/temporary-language-restrictions-audit.md',
         'catalogue' => 'crates/doria-diagnostic-catalogue/src/lib.rs',
         'semantics' => 'crates/doriac/src/semantics.rs',
         'hir' => 'crates/doriac/src/hir.rs',
@@ -52,7 +50,7 @@ function check_stage30g_list_algorithms(string $root): array
         $files[$key] = $read($path);
     }
 
-    foreach (['decision', 'spec', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'spec', 'plan'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30g List Algorithms',
             'Complete',
@@ -67,10 +65,6 @@ function check_stage30g_list_algorithms(string $root): array
         'filter(function(T): bool $predicate): List<T>',
         'reduce<A>(take A $initial, function(writable A, T): void $reducer): A',
         'No other collection family receives these algorithms in Stage 30',
-    ]);
-    $require($paths['audit'], $files['audit'], [
-        'Implemented: map, Copy-or-Cloneable filter, writable-accumulator reduce',
-        'missing Cloneable is a capability error',
     ]);
 
     $require($paths['catalogue'], $files['catalogue'], [

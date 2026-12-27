@@ -934,7 +934,6 @@ function main(): void {
 
 #[test]
 fn string_byte_regions_keep_the_string_borrowed_and_stay_readonly() {
-    // Decision log entry 49.
     check(
         r#"
 function main(): void {

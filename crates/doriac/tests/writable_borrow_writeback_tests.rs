@@ -1859,8 +1859,7 @@ function probe(function(writable ?int): void $callback, writable int $owner): vo
 /// functions and methods as in closures, so every write reaches the caller,
 /// through forwarding, properties and collection elements. A promoted
 /// constructor parameter's `writable` makes the property writable and keeps
-/// its default (Andrew's ruling of 2026-11-21, "Writable always borrows
-/// (Recommended)").
+/// its default (Decision 0086).
 #[test]
 fn writable_copy_parameters_lend_the_callers_storage() {
     assert_execution(

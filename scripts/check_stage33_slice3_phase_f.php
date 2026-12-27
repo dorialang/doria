@@ -15,8 +15,13 @@ function check_stage33_slice3_phase_f(string $root): array
         return $contents;
     };
     $require = static function (string $path, string $contents, array $needles) use (&$failures): void {
+        // A document may break a phrase across lines.
+        $flow = static fn (string $text): string => str_ends_with($path, '.md')
+            ? (preg_replace('/\s+/', ' ', $text) ?? $text)
+            : $text;
+        $contents = $flow($contents);
         foreach ($needles as $needle) {
-            if (!str_contains($contents, $needle)) {
+            if (!str_contains($contents, $flow($needle))) {
                 $failures[] = "{$path}: missing Stage 33 Slice 3 authority `{$needle}`";
             }
         }

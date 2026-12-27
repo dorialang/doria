@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-03
-- **Amended:** 2026-08-09 by Andrew Masiye
+- **Amended:** 2026-08-09
 - **Owners:** Doria language, compiler, runtime, and benchmark design
 - **Scope:** Repository-owned performance evidence and the rules for comparing it over time
 
@@ -137,7 +137,7 @@ explain a failure but does not change it into a pass. Semantic differences may
 require separate semantics-matched and idiomatic product-cost comparisons; they
 do not create a qualified pass.
 
-Only Andrew, as Doria's language designer, may change the `1.30` boundary.
+The `1.30` boundary changes only by an amendment to this decision.
 
 This cross-language status is separate from a Doria self-regression threshold.
 A Doria build may pass against its own accepted baseline while the baseline

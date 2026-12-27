@@ -9,9 +9,7 @@ function check_stream_io_completeness(string $root): array
     $manifestPath = $root . '/docs/notes/php-stream-capability-inventory.json';
     $agentsPath = $root . '/AGENTS.md';
     $readmePath = $root . '/README.md';
-    $auditPath = $root . '/docs/notes/io-surface-audit.md';
     $planPath = $root . '/docs/doria-end-to-end-plan.md';
-    $pipelinePath = $root . '/docs/notes/current-pipeline.md';
     $decisionPath = $root . '/docs/decisions/0110-stream-readiness-standard-io-blocking-and-performance-model.md';
     $deviceHelperDecisionPath = $root . '/docs/decisions/0137-inherited-device-pending-transfer-helpers.md';
     $lockOwnershipDecisionPath = $root . '/docs/decisions/0138-standard-stream-copy-and-native-file-lock-ownership.md';
@@ -277,15 +275,13 @@ function check_stream_io_completeness(string $root): array
                 || ($row['platformConstraints'] ?? []) === []
                 || ($row['doriaCandidateSpelling'] ?? null) !== null
                 || ($row['designerDecisionRequired'] ?? true) !== false)) {
-            $failures[] = "manifest row {$index}: missing approved native file-lock ruling with deferred names";
+            $failures[] = "manifest row {$index}: missing accepted native file-lock rule with deferred names";
         }
     }
 
-    $auditText = (string) file_get_contents($auditPath);
     $agents = (string) file_get_contents($agentsPath);
     $readme = (string) file_get_contents($readmePath);
     $plan = (string) file_get_contents($planPath);
-    $pipeline = (string) file_get_contents($pipelinePath);
     $decision = (string) file_get_contents($decisionPath);
     $spec = (string) file_get_contents($specPath);
     $stdlib = (string) file_get_contents($stdlibPath);
@@ -296,7 +292,6 @@ function check_stream_io_completeness(string $root): array
         'decision 0110' => $decision,
         'SPEC.md' => $spec,
         'docs/stdlib-reference.md' => $stdlib,
-        'docs/notes/io-surface-audit.md' => $auditText,
     ] as $authority => $text) {
         $normalized = preg_replace('/\s+/', ' ', $text);
         foreach ([
@@ -329,32 +324,8 @@ function check_stream_io_completeness(string $root): array
             }
         }
     }
-    foreach ([
-        '# PHP Stream And I/O Completeness Audit',
-        'supersedes the previous partial completeness scope',
-        '## Required v1.0 recommendation matrix',
-        '## PHP migration ledger',
-        '## Designer review table',
-        'Andrew approved these recommendations on 2026-08-02',
-        'Performance constraints',
-        'Semantic status',
-        'Public spelling status',
-        'Persistent readiness sets own registered streams',
-        'ownership, access goes through the registration, and removal returns ownership',
-        'Temporary one-stream waits may',
-    ] as $required) {
-        if (!str_contains($auditText, $required)) {
-            $failures[] = "docs/notes/io-surface-audit.md: missing {$required}";
-        }
-    }
-    foreach (['docs/notes/io-surface-audit.md' => $auditText,
-        'docs/decisions/0110-stream-readiness-standard-io-blocking-and-performance-model.md' => $decision] as $path => $text) {
-        if (!str_contains($text, '(../doria-end-to-end-plan.md#approved-execution-sequence-after-stage-36a)')) {
-            $failures[] = "{$path}: execution order must link to the master plan's approved sequence";
-        }
-    }
-    if (!str_contains($auditText, '(current-pipeline.md)')) {
-        $failures[] = 'docs/notes/io-surface-audit.md: delivery tracking must link to the current-pipeline note';
+    if (!str_contains($decision, '(../doria-end-to-end-plan.md#approved-execution-sequence-after-stage-36a)')) {
+        $failures[] = "decision 0110: execution order must link to the master plan's approved sequence";
     }
     foreach ($rows as $row) {
         if (($row['phpName'] ?? null) !== 'stream_select') {
@@ -393,26 +364,6 @@ function check_stream_io_completeness(string $root): array
             $failures[] = "docs/doria-end-to-end-plan.md: missing {$required}";
         }
     }
-    foreach ([
-        'PHP Stream And I/O Completeness Audit — Implemented',
-        'Andrew’s Stream API Completeness Review — Complete',
-        'Stream, Readiness, Standard I/O, Blocking Mode, And Performance Model — Accepted (decision 0110)',
-        'Stage 26 — Complete',
-        'Stage 26b — Performance Baseline Foundation — Complete',
-        'Stage 27 — Complete; No Performance-Evidence Dependency',
-        'Stage 36a — Complete',
-        'Stage 36a Remaining Public Spellings — Deferred',
-    ] as $required) {
-        if (!str_contains($pipeline, $required)) {
-            $failures[] = "docs/notes/current-pipeline.md: missing {$required}";
-        }
-    }
-    foreach (['BlockingMode', 'Poller'] as $candidate) {
-        if (str_contains($pipeline, "{$candidate} is implemented")) {
-            $failures[] = "docs/notes/current-pipeline.md: falsely claims {$candidate} is implemented";
-        }
-    }
-
     foreach ([$decision, $stdlib] as $authority) {
         foreach (['OpenExisting', 'OpenOrCreate', 'CreateNew', 'TruncateExisting',
             'CreateOrTruncate', 'FileWriteMode::Append', 'IoOperation::Close'] as $contract) {
@@ -611,7 +562,7 @@ function check_stream_io_completeness(string $root): array
         "The failed operation's identity must",
         'The owned error transfers exactly once',
         'Registration keys do not establish disjoint ownership',
-        'Andrew approved nullable pending outcomes',
+        'Pending outcomes are nullable',
         'return `null` only when no transfer outcome exists',
         'completion still runs exactly once to release prepared storage',
         'Request `complete` requires a nonnullable actual',
@@ -667,8 +618,10 @@ function check_stream_io_completeness(string $root): array
         'Stage 44 owns network-specific maturation',
         'Stage 46 owns terminal raw mode',
     ];
+    // A document may break a phrase across lines.
+    $decisionText = preg_replace('/\s+/', ' ', $decision) ?? $decision;
     foreach ($decisionSemantics as $semantic) {
-        if (!str_contains($decision, $semantic)) {
+        if (!str_contains($decisionText, preg_replace('/\s+/', ' ', $semantic) ?? $semantic)) {
             $failures[] = "decision 0110: missing accepted semantic rule {$semantic}";
         }
     }
@@ -681,12 +634,12 @@ function check_stream_io_completeness(string $root): array
             $failures[] = "decision 0138: missing approved ownership/locking constraint {$contract}";
         }
     }
-    foreach (['decision 0110' => $decision, 'audit' => $auditText, 'plan' => $plan,
+    foreach (['decision 0110' => $decision, 'plan' => $plan,
         'SPEC.md' => $spec, 'stdlib' => $stdlib] as $path => $authority) {
         foreach (['StandardStreams', 'StandardInput', 'StandardOutput', 'StandardError',
             'readonly static', '`input`', '`output`', '`error`'] as $declaration) {
             if (!str_contains($authority, $declaration)) {
-                $failures[] = "{$path}: missing approved S-A standard-stream declaration {$declaration}";
+                $failures[] = "{$path}: missing accepted standard-stream declaration {$declaration}";
             }
         }
         if (!str_contains($authority, '0138')) {
@@ -705,7 +658,7 @@ function check_stream_io_completeness(string $root): array
         }
     }
     foreach (['decision 0110' => $decision, 'SPEC.md' => $spec,
-        'docs/stdlib-reference.md' => $stdlib, 'docs/notes/io-surface-audit.md' => $auditText] as $path => $authority) {
+        'docs/stdlib-reference.md' => $stdlib] as $path => $authority) {
         if (!str_contains($authority, 'ClockError')) {
             $failures[] = "{$path}: missing Time-owned standalone ClockError";
         }
@@ -719,7 +672,7 @@ function check_stream_io_completeness(string $root): array
         }
     }
     foreach (['decision 0110' => $decision, 'SPEC.md' => $spec,
-        'docs/stdlib-reference.md' => $stdlib, 'docs/notes/io-surface-audit.md' => $auditText] as $path => $authority) {
+        'docs/stdlib-reference.md' => $stdlib] as $path => $authority) {
         $normalized = preg_replace('/\s+/', ' ', $authority);
         foreach (['RegistrationKey<T>', 'inline Copy', 'static type `T`', 'Stale and foreign keys',
             '`register`', '`unregister`', 'returns the same owned `T`', 'writable set access'] as $contract) {
@@ -884,9 +837,7 @@ function check_stream_io_completeness(string $root): array
         'README.md' => $readme,
         'SPEC.md' => $spec,
         'docs/doria-end-to-end-plan.md' => $plan,
-        'docs/notes/current-pipeline.md' => $pipeline,
         'docs/decisions/0110-stream-readiness-standard-io-blocking-and-performance-model.md' => $decision,
-        'docs/notes/io-surface-audit.md' => $auditText,
         'docs/stdlib-reference.md' => $stdlib,
         'docs/api-design-guidelines.md' => $apiGuidelines,
         'docs/website-content-guidelines.md' => $websiteGuidelines,
@@ -894,7 +845,6 @@ function check_stream_io_completeness(string $root): array
     ];
     $staleReviewStates = [
         'Stage 26 is unblocked and next',
-        "Andrew’s Stream API Completeness Review — Next",
         'Stage 26 — Blocked Pending Review',
         'Stage 36a Public Surface — Pending Review',
         'unauthored **Stream, Readiness, Standard I/O, And Blocking-Mode Model**',

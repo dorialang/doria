@@ -108,8 +108,7 @@ pub enum ForeachIterationKind {
 
 /// A `foreach` over a value no iterable family classifies.
 const FOREACH_SOURCE_NOT_ITERABLE_CODE: &str = "E0810";
-/// A default on a parameter that lends the caller's storage (Andrew's ruling
-/// of 2026-11-21, "Writable always borrows (Recommended)").
+/// A default on a parameter that lends the caller's storage (Decision 0086).
 const WRITABLE_PARAMETER_DEFAULT_CODE: &str = "E0818";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10205,8 +10204,7 @@ impl<'program> Checker<'program> {
         let kind = self.types.kind(ty).clone();
 
         // A writable parameter lends the caller's own storage, so an omitted
-        // argument has none to lend (Andrew's ruling of 2026-11-21, "Writable
-        // always borrows (Recommended)"). On a promoted constructor parameter
+        // argument has none to lend (Decision 0086). On a promoted constructor parameter
         // `writable` makes the property writable instead (Decision 0083).
         let promoted = function.name == "__construct"
             && param.constructor_role.is_promoted()
@@ -22132,8 +22130,7 @@ impl<'program> Checker<'program> {
             || self.is_assignable(param.ty, got)
         {
             // A writable Copy argument lends the caller's storage, so it must be
-            // a place the caller may change (Andrew's ruling of 2026-11-21,
-            // "Writable always borrows (Recommended)").
+            // a place the caller may change (Decision 0086).
             if param.lends_storage
                 && !parameter_is_class_like
                 && !matches!(self.types.kind(param.ty), TypeKind::Mixed)

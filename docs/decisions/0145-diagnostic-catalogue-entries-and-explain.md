@@ -9,7 +9,9 @@
 
 Decision 0108 gives every diagnostic a stable code and documentation metadata. Each diagnostic carried a link of the form `https://dorialang.org/docs/diagnostics/<code>`. The catalogue owned by `crates/doria-diagnostic-catalogue` held the list of codes and the runtime text for panics, and nothing held an explanation, a fix, or an example per code. The links led nowhere, and the website, the language server, and the command line each had nothing to show.
 
-Andrew ruled the shape on 2026-11-14: the per-code text is owned by the compiler catalogue and exported; an entry documents the code as a whole; entries land by family; and the command is `doriac explain`.
+Accepted 2026-11-14: the per-code text is owned by the compiler catalogue and
+exported; an entry documents the code as a whole; entries land by family; and
+the command is `doriac explain`.
 
 ## Decision
 
@@ -40,7 +42,9 @@ Every entry names its family on a `Family:` line. The families, their titles, th
 
 ### A feature the compiler does not have yet
 
-A code raised where the compiler does not yet have a feature must not read as a rejection of the feature. Andrew ruled on 2026-11-14: "If it is in our plan and just not implemented yet then it is a part of the full spec and should be treated as such."
+A code raised where the compiler does not yet have a feature must not read as a
+rejection of the feature. A planned feature is part of the full specification,
+and its messages say so.
 
 - `Availability: planned` marks a code for a feature that is part of Doria for the first full release and that the compiler does not implement yet. The entry says the feature is part of Doria and that this compiler does not implement it yet.
 - `Availability: later` marks a code for a feature that Doria reserves for a release after the first full one. The entry says so.
@@ -116,7 +120,9 @@ https://docs.dorialang.org/<release>/diagnostics/<code>
 
 `<release>` is the documentation release of the compiler that printed it: `v`, then the toolchain's year, quarter, and release number without zero padding and without a channel suffix. Toolchain `2026.03.1-canary` links to `v2026.3.1`. `<code>` is the code in lowercase. The site keeps one set of diagnostic pages per release, as it does for the guides and the API reference, so each compiler links to the explanations for its own release. The export carries the release as `documentationRelease`.
 
-Andrew ruled this on 2026-11-14 ("Versioned on docs host"). It replaces the unversioned `dorialang.org/docs/diagnostics/<code>` form that Decision 0108's metadata first used.
+The address is versioned on the documentation host (2026-11-14). It replaces the
+unversioned `dorialang.org/docs/diagnostics/<code>` form that Decision 0108's
+metadata first used.
 
 ## Implementation Contract
 

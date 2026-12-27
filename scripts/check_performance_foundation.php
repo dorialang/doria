@@ -39,7 +39,7 @@ function check_performance_foundation(string $root): array
             'C, C++, or Rust result',
             'PHP is adoption evidence',
             'do not create a qualified pass',
-            "Only Andrew, as Doria's language designer, may change the `1.30` boundary",
+            'The `1.30` boundary changes only by an amendment to this decision',
             'Compile time, link time, startup, peak memory,',
             'list_map_readonly',
             'list_map_writable',
@@ -74,20 +74,6 @@ function check_performance_foundation(string $root): array
             'ratio <= 1.30',
             'Measurement Status: Pending Available Runner',
             'are not Stage 26b or Stage 27 closure conditions',
-        ],
-        'docs/notes/current-pipeline.md' => [
-            'Stage 26b — Performance Baseline Foundation — Complete.',
-            'Stage 26b — Complete.',
-            'Stage 26b Slice 1 — Complete.',
-            'Stage 26b Slice 2 — Complete.',
-            'Stage 26b Slice 3 — Complete.',
-            'Measurement Status: Pending Available Runner.',
-            'Decision 0113 Slice 2 — Complete.',
-            'Decision 0113 Slice 3 — Complete.',
-            'Decision 0113 Slice 4 — Complete.',
-            'Decision 0113 — Complete.',
-            'all three slices are complete',
-            'Stage 27 — Complete; No Performance-Evidence Dependency.',
         ],
         'AGENTS.md' => [
             '`dorialang/benchmarks` repository',
@@ -157,7 +143,6 @@ function check_performance_foundation(string $root): array
     $activeStatusFiles = [
         'docs/decisions/0112-performance-baseline-provenance-and-regression-measurement.md',
         'docs/doria-end-to-end-plan.md',
-        'docs/notes/current-pipeline.md',
         'docs/performance-and-benchmarking.md',
     ];
     $hardwareGatePatterns = [

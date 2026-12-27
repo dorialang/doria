@@ -6,9 +6,9 @@
 ## Target-State Authority
 
 The public website represents the completed language and toolchain target, not a
-status page for the incremental compiler implementation. It is Andrew's BDD/UAT
-surface: examples may intentionally describe accepted target behavior before the
-compiler can execute it, so implementation gaps remain visible during delivery.
+status page for the incremental compiler implementation. Examples may
+intentionally describe accepted target behavior before the compiler can execute
+it, so implementation gaps remain visible during delivery.
 
 Guardrails:
 

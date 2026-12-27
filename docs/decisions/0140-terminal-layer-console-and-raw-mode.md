@@ -1,50 +1,25 @@
 # Decision 0140: Terminal Layer, `Console`, And Raw Mode
 
-**Status:** Accepted. Delivery is tracked in the end-to-end plan and
-`docs/notes/current-pipeline.md`.
+**Status:** Accepted. Delivery is tracked in the end-to-end plan.
 
 ## Approval And Boundary
 
-On 2026-11-09 Andrew asked to "get started with the next stage" after the
-Stage 36a delivery. The approved sequence puts Stage 46 next. On 2026-11-10
-Andrew selected the following options, each on its own question:
+The raw-mode guard owns terminal events, and one call that takes a `Wait` reads
+them. The guard restores the terminal when it ends, when the program exits and
+when a signal terminates it. Terminal events join the transfer-group wait of
+Decision 0110. One VT renderer serves every platform, Windows included, and v0
+adds the alternate screen.
 
-- Event owner: **"The raw-mode guard (Recommended)"**.
-- Event call: **"One call taking Wait (Recommended)"**.
-- Restore scope: **"Guard, exits and signals (Recommended)"**.
-- Shared wait: **"Join the 36a group wait (Recommended)"**.
-- Windows: **"One VT renderer everywhere (Recommended)"**.
-- v0 additions: **"Alternate screen (Recommended)"**, and no other addition.
-- Build budget: **"12 hours, plus wasm32 target (Recommended)"**.
+These change three points of the plan's earlier wording: events are read from
+the raw-mode guard instead of `Console::readKey` and `Console::pollKey`;
+restoration on panic and on termination signals is part of this stage; and the
+alternate screen is in v0.
 
-These approve the surface and runtime contract below. They change three
-points of the plan's earlier wording: events are read from the raw-mode guard
-through one `Wait`-taking call instead of `Console::readKey` and
-`Console::pollKey`; restoration on panic and on termination signals is part of
-this stage instead of future work; and the alternate screen is in v0.
+Three more points complete the surface:
 
-The build budget is 12 hours of guarded build and test time shared by Stage
-46, the wasm32 compiler build and the compiler-pin moves, under the Stage 36a
-limits (one cargo job at a time, 3 GiB memory, the 25 GB cache ceiling,
-offline and `--locked`), plus one download: the `wasm32-unknown-unknown`
-target for the pinned toolchain. It approves no other install, no new
-dependency, no pin change beyond the two compiler pins, and no publishing.
-
-Later the same day Andrew settled three more points, each on its own
-question:
-
-- Missing crates: **"Yes, fetch them (Recommended)"**. One `cargo fetch
-  --locked` for the ten crate versions that dependency updates had added to
-  `Cargo.lock` and that this machine had never downloaded. Builds stay
-  offline and locked afterwards.
-- A cancelled event wait: **"A `Cancelled` case (Recommended)"**.
-- Building a `Style`: **"Fluent `with…` methods (Recommended)"**.
-
-On 2026-11-11 Andrew asked to "finish the rest of Stage 46" and settled the
-group-wait spelling on its own question:
-
-- Terminal events in a group wait: **"Plan watches RawMode (Recommended)"**.
-  `TransferPlan::watch($raw)` and `->andWatch($raw)` borrow the `RawMode`; the
+- A cancelled event wait has its own `Cancelled` case.
+- A `Style` is built with fluent `with…` methods.
+- `TransferPlan::watch($raw)` and `->andWatch($raw)` borrow the `RawMode`; the
   program keeps it. It is not registered with the `ReadinessSet`. See "Waiting
   On A Terminal And Other Sources".
 
@@ -519,9 +494,9 @@ behavior that keeps those sections true, and each is covered by a test.
 
 ## Amendment, 2026-11-16: Public Value Constructors
 
-Andrew ruled on a card on 2026-11-16: "Public constructors (Recommended)".
-A library such as `Doria\Tui` builds these values itself, for example the
-size of a region it lays out or the modifiers of a shortcut it matches.
+These values have public constructors (2026-11-16). A library such as
+`Doria\Tui` builds these values itself, for example the size of a region it lays
+out or the modifiers of a shortcut it matches.
 
 ```doria
 new Size(int $columns, int $rows)

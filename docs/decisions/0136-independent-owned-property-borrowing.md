@@ -10,8 +10,8 @@
 
 Decision 0110 permits pending adapters to select reusable storage owned by the
 complete registered adapter. Decision 0089's whole-owner place rule prevents
-borrowing its file and buffer together. Andrew approved independent borrowing
-of separately owned fields across Doria, rather than an I/O-specific exception.
+borrowing its file and buffer together. Separately owned fields may be borrowed
+independently across Doria, rather than an I/O-specific exception.
 
 ```doria
 $this->file->prepareRead($request, $this->buffer->getWritableRegion(0, 4));

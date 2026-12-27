@@ -1127,7 +1127,7 @@ impl ByteRegionKind {
     }
 
     /// The region kind of a compiler-known property that views its receiver,
-    /// such as `string->byteRegion` (decision log entry 49).
+    /// such as `string->byteRegion`.
     pub(crate) fn property_result(receiver: &ResolvedType, property: &str) -> Option<Self> {
         let receiver = match receiver {
             ResolvedType::Nullable(inner) => inner,

@@ -3886,8 +3886,7 @@ fn collect_function_signature(
         parameter_defaults.push(default);
         // A writable parameter lends the caller's place, except a promoted
         // constructor parameter, whose `writable` makes the property writable
-        // and which receives a copy (Decision 0083; Andrew's ruling of
-        // 2026-11-21, "Writable always borrows (Recommended)").
+        // and which receives a copy (Decisions 0083 and 0086).
         let promoted =
             function.name == "__construct" && param.constructor_role.is_promoted() && !param.borrow;
         parameter_modes.push(if transfers {

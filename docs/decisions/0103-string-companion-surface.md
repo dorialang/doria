@@ -65,8 +65,7 @@ until explicitly validated and converted.
 - `byteRegion` is a readonly `Doria\Std\Io\ByteRegion` view of the same UTF-8
   bytes. It borrows the string, so the string cannot be reassigned or
   released while the view is in use, and it copies nothing; a byte range is
-  the region's own `getRegion`. Added 2026-11-06 under Andrew's Stage 36a
-  approval of recommended forks (Stage 36a decision log entry 49).
+  the region's own `getRegion`. Added 2026-11-06.
 - `graphemes` traverses Unicode extended grapheme clusters. Its type is
   `Iterable<string>` and each cluster is a `string` (Decision 0147).
 - `codePoints` traverses Unicode scalar values.
@@ -81,12 +80,11 @@ Every accepted operation whose meaning is specifically about strings belongs
 to the `String` companion. The families listed below establish the reviewed v1
 inventory.
 
-The [String API completeness audit](../notes/string-api-completeness-audit.md)
-accounts for PHP's core string, mbstring, and grapheme capabilities, identifies
-non-String owners, and presents the recommendations Andrew approved on
-2026-07-31. This amendment accepts only the recommendations marked for v1 and
-keeps every review/defer item named below rather than silently importing PHP's
-catalogue.
+The [String capability inventory](../notes/php-string-capability-inventory.json)
+accounts for PHP's core string, mbstring, and grapheme capabilities, and
+identifies non-String owners. This amendment, accepted 2026-07-31, takes only
+the operations marked for v1 and keeps every review/defer item named below
+rather than silently importing PHP's catalogue.
 
 #### Trimming and casing
 

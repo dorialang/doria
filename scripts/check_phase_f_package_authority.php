@@ -36,8 +36,6 @@ $batonPath = 'docs/decisions/0118-baton-manifests-package-dependencies-resolutio
 $slice1Path = 'docs/decisions/0126-baton-schema-2-local-package-target-and-selection-spellings.md';
 $slice2Path = 'docs/decisions/0127-baton-dependency-resolution-lockfile-cache-and-offline-semantics.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
-$auditPath = 'docs/notes/plan-open-questions-audit.md';
 $specPath = 'SPEC.md';
 $readmePath = 'README.md';
 $decision0028Path = 'docs/decisions/0028-namespaces-use-include-and-directives.md';
@@ -49,8 +47,6 @@ $baton = $read($batonPath);
 $slice1 = $read($slice1Path);
 $slice2 = $read($slice2Path);
 $plan = $read($planPath);
-$pipeline = $read($pipelinePath);
-$audit = $read($auditPath);
 $spec = $read($specPath);
 $readme = $read($readmePath);
 $decision0028 = $read($decision0028Path);
@@ -185,30 +181,6 @@ $require($planPath, $plan, [
     'Stage 29 is complete',
     'Decision 0117 owns the complete namespace syntax and resolution contract',
 ]);
-$require($pipelinePath, $pipeline, [
-    'Phase F Namespace, Autoload, Package, And Dependency Authority — Accepted',
-    'Stage 29 — Complete',
-    'Stage 29 Slice 2 — Complete',
-    'Corrective Beat: Native Collection Property Initializers — Complete',
-    'Stage 29 Slice 3 — Complete',
-    'Stage 31 Slice 1 — Complete',
-    'Stage 31 Slice 2 — Complete',
-    'Stage 31 — Complete',
-    'Stage 32 — Complete',
-    'Stage 33 Slice 1 — Complete',
-    'Stage 33 Slice 2 — Complete',
-    'Stage 33 Slice 3 — Complete',
-    'Stage 33 — Complete',
-    'Phase F — Complete',
-    'Native Testing Foundation Slice 1 — Complete',
-    'Native Testing Foundation Slice 2 — Complete',
-    'Native Testing Foundation Slice 3 — Complete',
-    'Stage 34 Single Class Inheritance — Complete',
-]);
-$require($auditPath, $audit, [
-    'Resolved. Decision 0117',
-    'Decision 0118 accepts schema 2',
-]);
 $require($decision0028Path, $decision0028, [
     'Phase F amendment: Decision 0117',
     "record's distinction among",
@@ -264,10 +236,10 @@ $forbid($planPath, $plan, [
     'Stage 33 Slice 2 is next',
 ]);
 
-foreach (['Andrew', 'Lucy', 'Masiye'] as $privateName) {
+foreach (['Andrew', 'Lucy', 'Masiye'] as $sampleName) {
     foreach ([$namespacePath => $namespace, $batonPath => $baton, $slice1Path => $slice1, $slice2Path => $slice2] as $path => $contents) {
-        if (str_contains($contents, $privateName)) {
-            $failures[] = "{$path}: contains private or family name `{$privateName}`";
+        if (str_contains($contents, $sampleName)) {
+            $failures[] = "{$path}: must use neutral sample names instead of `{$sampleName}`";
         }
     }
 }

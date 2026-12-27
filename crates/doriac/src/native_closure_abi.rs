@@ -653,8 +653,7 @@ pub struct NativeCallableSignaturePlan {
 
 /// Whether a parameter receives the caller's place as a borrow home: every
 /// borrowed move-owned value, and every writable parameter of any type in
-/// functions, methods and closures alike (Decision 0121; Andrew's ruling of
-/// 2026-11-21, "Writable always borrows (Recommended)").
+/// functions, methods and closures alike (Decisions 0086 and 0121).
 pub fn parameter_uses_borrow_home(ty: mir::Type, mode: mir::FunctionParameterMode) -> bool {
     mode == mir::FunctionParameterMode::Writable
         || mode != mir::FunctionParameterMode::Take && ty.has_move_ownership()

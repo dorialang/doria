@@ -49,7 +49,7 @@ Role:
 
 Role:
 
-- Working rules for Codex, agents, and contributors.
+- Working rules for agents and contributors.
 - Source-of-truth rules.
 - Branch and validation expectations.
 - Prompt-generation guardrails.

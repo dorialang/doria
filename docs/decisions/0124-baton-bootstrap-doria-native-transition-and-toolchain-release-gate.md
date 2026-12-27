@@ -151,8 +151,7 @@ the Doria-native executable from `dorialang/baton`, not the PHP bootstrap.
 
 - `docs/doria-end-to-end-plan.md`: Stage 33 ownership, Phase J sequence,
   decision catalogue, dependency notes, summary, and release gate.
-- `README.md`, `SPEC.md`, and `docs/notes/current-pipeline.md`: Baton status and
-  implementation timeline.
+- `README.md` and `SPEC.md`: Baton status and implementation timeline.
 - Decisions 0117 and 0118: Stage 33 implementation home and later native port.
 - `dorialang/baton-php`: agent guidance, architecture, development plan,
   manifest/package model, toolchain, release, contributor, and public status

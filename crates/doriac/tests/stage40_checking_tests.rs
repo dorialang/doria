@@ -1057,8 +1057,7 @@ fn a_pin_stops_moves_and_replacement_but_not_field_access() {
 
 #[test]
 fn an_element_pointer_pins_its_collection_and_other_places_are_rejected() {
-    // Decision 0148 section 7, amended 2026-11-21: "Allow it for arrays,
-    // lists and regions (Recommended)".
+    // Decision 0148 section 7: an element of an array, list or region is a place.
     let elements = "writable Point[] $points = [new Point(x: 1, y: 2), new Point(x: 3, y: 4)]; writable List<int32> $counts = [1, 2];";
     for body in [
         "unsafe { let $pointer = WritablePointer::to($points[0]); $points[1] = new Point(x: 5, y: 6); }",

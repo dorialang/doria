@@ -57,14 +57,12 @@ no vtable, no allocation.
 > checker asks one question for primitives and enums
 > (`compiler_known_conformance`), and every backend runs the same lowering:
 > equality compares the case and the payloads; `compare` orders cases by
-> declaration, then payloads from left to right, as Andrew ruled on
-> 2026-11-16 ("Declaration order, then payloads (Recommended)", recorded in
-> Decision 0114); `hash` folds the case index and the payload hashes under
-> the Decision 0134 law. Rule 2 holds: an enum value cannot fill an interface
-> slot (E0760). Implementation boundaries: an enum with payload cases as a
-> hashed or ordered collection key or element reports E0783, and PHP output
-> reports B4601 for an enum's `hash`, `compare` and collection keys; both are
-> planned.
+> declaration, then payloads from left to right, as Decision 0114 states; `hash`
+> folds the case index and the payload hashes under the Decision 0134 law. Rule
+> 2 holds: an enum value cannot fill an interface slot (E0760). Implementation
+> boundaries: an enum with payload cases as a hashed or ordered collection key
+> or element reports E0783, and PHP output reports B4601 for an enum's `hash`,
+> `compare` and collection keys; both are planned.
 
 ### 2. Interface-typed slots stay class-only
 

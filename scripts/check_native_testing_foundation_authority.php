@@ -10,9 +10,6 @@ $statusPaths = [
     $root . '/docs/doria-end-to-end-plan.md',
     $root . '/docs/stdlib-reference.md',
     $root . '/docs/self-hosting.md',
-    $root . '/docs/notes/current-pipeline.md',
-    $root . '/docs/notes/plan-open-questions-audit.md',
-    $root . '/docs/notes/temporary-language-restrictions-audit.md',
 ];
 
 foreach ([$decisionPath, $referencePath, ...$statusPaths] as $path) {

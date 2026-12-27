@@ -4,7 +4,7 @@ Status: Accepted
 
 ## Context
 
-Doria's flagship product is command-line tools, yet nothing specified how a program reads its command-line arguments. `main` had only `(): int` and `(): void` forms (record 0032); there was no argv access anywhere — not on `main`, not in a stdlib module. A CLI language must define this. This record settles argument access and names the home for the rest of process introspection. (Finding F1 of `docs/notes/plan-open-questions-audit.md`.)
+Doria's flagship product is command-line tools, yet nothing specified how a program reads its command-line arguments. `main` had only `(): int` and `(): void` forms (record 0032); there was no argv access anywhere — not on `main`, not in a stdlib module. A CLI language must define this. This record settles argument access and names the home for the rest of process introspection.
 
 ## Decision
 

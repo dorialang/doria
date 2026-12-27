@@ -1423,7 +1423,7 @@ impl Function {
             .position(|parameter| *parameter == local)
             .is_some_and(|index| {
                 // A writable parameter of any type lends the caller's place
-                // (Andrew's ruling of 2026-11-21, "Writable always borrows").
+                // (Decision 0086).
                 self.parameter_modes.get(index) == Some(&FunctionParameterMode::Writable)
                     && (self.closure.is_some()
                         || self.promotes_writable_input(local)

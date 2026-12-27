@@ -547,7 +547,7 @@ foreach ($namingFiles as $path) {
 
         // The namespace-model direction: stdlib modules are namespaces under the reserved Doria\Std
         // root. `std::term` and friends were a Rust-shaped spelling that leaked
-        // through the plan, decision records, and agent prompts before it was
+        // through the plan and decision records before it was
         // caught; this guard prevents the regression.
         if (preg_match('/\bstd::/', $line) === 1 && !line_is_foreign_stdlib_context($line)) {
             add_failure(
@@ -701,7 +701,7 @@ if ($namingAuthority === false) {
     }
 
     // The bullet the examples live under. Previously an unenforced convention
-    // communicated by hand to contributors and agents; now a checked invariant.
+    // communicated by hand to contributors; now a checked invariant.
     $namingBullet = 'Canonical member-casing examples (normative; preserve these spellings)';
     if (!str_contains($namingAuthority, $namingBullet)) {
         $failures[] = "{$namingAuthorityPath}: missing required naming-authority bullet \"{$namingBullet}\"";
@@ -732,8 +732,6 @@ if ($namingAuthority !== false) {
     $stringDecision = file_get_contents($root . '/' . $stringDecisionPath);
     $stdlibPath = 'docs/stdlib-reference.md';
     $stdlib = file_get_contents($root . '/' . $stdlibPath);
-    $pipelinePath = 'docs/notes/current-pipeline.md';
-    $pipeline = file_get_contents($root . '/' . $pipelinePath);
 
     $requiredStringDecisionGuidance = [
         '# Decision 0103: Canonical String API And Companion Boundary',
@@ -782,48 +780,6 @@ if ($namingAuthority !== false) {
         if (!str_contains($namingAuthority, $guidance)) {
             $failures[] = "{$namingAuthorityPath}: missing String checkpoint status {$guidance}";
         }
-    }
-
-    if (
-        $pipeline === false
-        || !str_contains($pipeline, 'The String API Decision Amendment is implemented')
-        || !str_contains($pipeline, 'The String API Completeness Audit Against PHP is implemented')
-        || !str_contains($pipeline, 'Andrew approved the audit')
-        || !str_contains($pipeline, 'The Minimum String Runtime Surface is implemented')
-        || !str_contains($pipeline, 'Interactive Line-Input Amendment')
-        || !str_contains($pipeline, 'Stage 25a Slices 1 through 4 are implemented')
-        || !str_contains($pipeline, 'Stage 25a is complete')
-        || !str_contains($pipeline, 'PHP Stream And I/O Completeness Audit — Implemented')
-        || !str_contains($pipeline, 'Andrew’s Stream API Completeness Review — Complete')
-        || !str_contains($pipeline, 'Stream, Readiness, Standard I/O, Blocking Mode, And Performance Model — Accepted (decision 0110)')
-        || !str_contains($pipeline, 'Stage 36a owns the initial')
-        || !str_contains($pipeline, 'Stage 43 later')
-        || !str_contains($pipeline, 'Stage 26 — Complete')
-        || !str_contains($pipeline, 'Stage 26a — Complete')
-        || !str_contains($pipeline, 'Stage 26b — Performance Baseline Foundation — Complete')
-        || !str_contains($pipeline, 'Measurement Status: Pending Available Runner')
-        || !str_contains($pipeline, 'Decision 0113 Slice 2 — Complete')
-        || !str_contains($pipeline, 'Decision 0113 Slice 3 — Complete')
-        || !str_contains($pipeline, 'Decision 0113 Slice 4 — Complete')
-        || !str_contains($pipeline, 'Decision 0113 — Complete')
-        || !str_contains($pipeline, 'Stage 27 — Complete; No Performance-Evidence Dependency')
-        || !str_contains($pipeline, 'Stage 27 Slice 1 — Complete')
-        || !str_contains($pipeline, 'Stage 27 Slice 2 — Complete')
-        || !str_contains($pipeline, 'Stage 28 — Complete')
-        || !str_contains($pipeline, 'Stage 28 Slice 1 — Complete')
-        || !str_contains($pipeline, 'Stage 28 Slice 2 — Complete')
-        || !str_contains($pipeline, 'Stage 28a — Complete')
-        || !str_contains($pipeline, 'Stage 28a Slice 1 — Complete')
-        || !str_contains($pipeline, 'Stage 28a Slice 2 — Complete')
-        || !str_contains($pipeline, 'Stage 29 — Complete')
-        || !str_contains($pipeline, 'Stage 29 Slice 1 — Complete')
-        || !str_contains($pipeline, 'Stage 29 Slice 2 — Complete')
-        || !str_contains($pipeline, 'Corrective Beat: Native Collection Property Initializers — Complete')
-        || !str_contains($pipeline, 'Stage 29 Slice 3 — Complete')
-        || !str_contains($pipeline, 'Stage 36a Remaining Public Spellings — Deferred')
-        || !str_contains($pipeline, 'Stage 36a — Complete')
-    ) {
-        $failures[] = "{$pipelinePath}: must keep the String audit review and runtime surface implemented, line input sequenced, Stage 25a complete, the stream audit and review complete, decision 0110's semantic/performance contract accepted, Stages 26 through 28a complete, performance measurement pending an available runner without blocking development, Stage 29 and its native collection property initializer corrective beat complete, the pre-Stage-30 grammar slice next, and Stage 36a complete with remaining public spellings deferred";
     }
 
     if (
@@ -1027,23 +983,12 @@ if ($agents !== false && str_contains($agents, 'Every stage that activates synta
     $failures[] = "{$agentsPath}: contains stale in-repo LSP test ownership guidance";
 }
 
-// The String completeness audit is a checked-in, offline decision gate. Keep
-// its human artifact, machine inventory, review resolution, and guard together
-// so later wording edits cannot lose the accepted/deferred boundary.
-$stringAuditPath = 'docs/notes/string-api-completeness-audit.md';
+// Keep the String capability inventory and its guard together, so later wording
+// edits cannot lose the accepted/deferred boundary.
 $stringInventoryPath = 'docs/notes/php-string-capability-inventory.json';
 $stringGuardPath = 'scripts/check_string_api_completeness.php';
-$stringAudit = file_get_contents($root . '/' . $stringAuditPath);
 $stringInventory = file_get_contents($root . '/' . $stringInventoryPath);
 $stringGuard = file_get_contents($root . '/' . $stringGuardPath);
-if (
-    $stringAudit === false
-    || !str_contains($stringAudit, '## Designer Review')
-    || !str_contains($stringAudit, '## Invalidated Elsewhere')
-    || !str_contains($stringAudit, 'approved on 2026-07-31')
-) {
-    $failures[] = "{$stringAuditPath}: missing the designer review, blast-radius, or next-action contract";
-}
 if (
     $stringInventory === false
     || !str_contains($stringInventory, '"phpSurface"')

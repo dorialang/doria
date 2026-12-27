@@ -13,9 +13,9 @@ completion port. Unix descriptors may share open-file-description flags with
 another standard channel or an external owner. Changing `O_NONBLOCK` without
 exclusive mode ownership can therefore alter unrelated operations.
 
-Andrew approved lazy, bounded blocking helpers for pending transfers through
-these real devices. This removes Decision 0110's blanket exclusion of hidden
-workers only for this transport; it does not change ordinary stream execution.
+Pending transfers through these real devices use lazy, bounded blocking helpers.
+This removes Decision 0110's blanket exclusion of hidden workers only for this
+transport; it does not change ordinary stream execution.
 
 ## Decision
 

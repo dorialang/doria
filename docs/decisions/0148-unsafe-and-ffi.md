@@ -1,51 +1,20 @@
 # Decision 0148: Unsafe Code And The Foreign Function Interface
 
-- **Status:** Accepted. Andrew ruled every fork on cards on 2026-11-16, and amended sections 6 and 7 the same day (Amendment: Initializing Unions And Fixed-Length Arrays; Amendment: What A Pin Excludes) and sections 14 and 6 on 2026-11-17 (Amendment: Variadic Calls In The Fast Profile; Amendment: Assigning A Fixed-Length Array Field), and sections 9, 12, 18 and 19 on 2026-11-20 (Amendment: Owned Foreign Strings; Amendment: Checked Errors In C-Callable Functions; Amendment: Typed Link Inputs; Amendment: Runtime Files Placed By The Compiler), and renamed the pointer, handle and foreign-memory region vocabulary and settled open-class handles in section 11 the same day (Amendment: Readable Names), and made regions iterable in section 8 the same day (Amendment: Iterating Regions), and gave the handle operations a stated type argument in section 11 the same day (Amendment: Type Arguments For Handles), and limited what is emitted to reachable code in section 17 on 2026-11-21 (Amendment: Emitting Only Reachable Code), and let a type parameter be a pointee in section 3 the same day (Amendment: Type Parameters As Pointees), and let a pointer address a collection element in section 7 the same day (Amendment: Pointers To Elements), and moved the remaining PHP forms of section 23 to Stage 40c on 2026-11-27 (Amendment: PHP Output Of Host Operations), and settled the shape of PHP output from validated MIR and the standard-stream ordering rule on 2026-12-18 (Amendment: PHP Output From Validated MIR), and settled which source facts MIR records for readable PHP output the same day (Amendment: Readable Facts In MIR), and gave the interpreter a host process of its own for programs with unsafe code in section 23 on 2026-12-19 (Amendment: Own Host Process For The Interpreter), and had the shared runtime load PHP output's companion with its own folder searched for its dependencies in sections 19 and 22 on 2026-12-21 (Amendment: Loading The Companion With Its Folder Searched), and settled how `copyFrom` duplicates owned elements in section 8 on 2026-12-22 (Amendment: Copying Owned Elements Between Regions). Delivery is tracked in the end-to-end plan (Stage 40) and `docs/notes/current-pipeline.md`.
+- **Status:** Accepted 2026-11-16, amended through 2026-12-22; each amendment
+  below names the section it changes. Delivery is tracked in the end-to-end plan
+  (Stage 40).
 - **Date:** 2026-11-16
 - **Owners:** Doria language, compiler, runtime and Baton design
 - **Scope:** Stage 40 (plan D12): `unsafe` contexts, pointers, `extern "C"` declarations, the types that cross the C boundary, zero-copy exchange of Doria buffers, foreign-owned memory, callbacks from C, platform selection, linking foreign libraries through Baton and `doriac`, and the native companion library through which the interpreter and PHP output run unsafe code
 
 ## Approval And Boundary
 
-Andrew answered these questions on cards on 2026-11-16. Each line gives the
-question's subject and his selection, quoted.
+This record settles 27 questions, each in the section of the same number, from
+where the FFI vocabulary lives (1) to safety documentation (27).
 
-1. Where the FFI vocabulary lives: "Module Doria\Std\Ffi (Recommended)".
-2. Unsafe contexts: "Block plus expression form (Recommended)".
-3. Pointer nullability and the untyped pointee: "Non-null Ptr, ?Ptr, Ptr<Opaque> (Recommended)".
-4. Pointer operations: "Named verbs, checked alignment (Recommended)".
-5. C types whose width varies by platform: "Distinct boundary types (Recommended)".
-6. Foreign aggregates: "extern \"C\" struct and union (Recommended)".
-7. How long pointers into Doria storage stay valid: "For the enclosing unsafe context (Recommended)".
-8. Typed views over `T[]`: "ArrayRegion<T> for every T, no strides (Recommended)".
-9. Strings across the boundary: "Explicit conversions (Recommended)".
-10. Memory a foreign library allocates: "Owner-bound regions plus RAII (Recommended)".
-11. Raw handles: "Owned and shared values (Recommended)".
-12. Callbacks: "extern \"C\" functions (Recommended)".
-13. Callback threads and the Call Path: "Checked thread, chained Call Path (Recommended)".
-14. Calling conventions and variadic functions: "\"C\" only, typed per-arity (Recommended)".
-15. Symbol names: "Name is the symbol, #[LinkName] when needed (Recommended)".
-16. `errno` and `GetLastError`: "Opt-in capture per declaration (Recommended)".
-17. Platform-specific bindings: "Constant Platform branches (Recommended)".
-18. Who owns link facts: "Source names, Baton maps (Recommended)".
-19. The Baton description of a native library: "Typed per-platform table (Recommended)".
-20. The Windows C runtime: "UCRT only with foreign code (Recommended)".
-21. The Windows GUI subsystem: "Baton target field, defined streams (Recommended)".
-22. The interpreter: first "Native-only diagnostic, own manifest (Recommended)",
-    then, the same day, "Use the companion too (Recommended)", which
-    supersedes the first answer.
-23. PHP output: Andrew rejected the recommended unsupported-feature
-    diagnostic with "Im not looking for the quick answer but the correct
-    answer... what makes Doria stand out and will save developers time?" and
-    selected "Native companion library (Recommended)".
-24. Standard-library runtime bindings: "Stay intrinsics, dr_ reserved (Recommended)".
-25. Unsafe policy: "File, package and dependency audit (Recommended)".
-26. Foreign calls inside property hooks: "Only if declared non-blocking (Recommended)".
-27. Safety documentation: "Safety section, shown at call sites (Recommended)".
-
-These rulings amend plan D3 for foreign layouts, replace the plan's
-`Ptr<void>` with `Pointer<Opaque>`, move native-library declarations from plan
-Appendix A's deferral into Stage 40, and give the interpreter and PHP output
+This record amends plan D3 for foreign layouts, replaces the plan's
+`Ptr<void>` with `Pointer<Opaque>`, moves native-library declarations from plan
+Appendix A's deferral into Stage 40, and gives the interpreter and PHP output
 native execution of unsafe code. The amendments are listed under Invalidated
 Elsewhere.
 
@@ -53,17 +22,16 @@ Elsewhere.
 
 Section 6 required every struct field without a default to be supplied at
 construction, and did not say how a union is built or what value supplies a
-fixed-length array field. Stage 40 implementation raised the question, and
-Andrew ruled on 2026-11-16: "Zeroed or one member; arrays zeroed or copied
-(Recommended)". Section 6 states the rule.
+fixed-length array field. A union is built zeroed or from one member, and a
+fixed-length array field is zeroed or copied. Section 6 states the rule.
 
 ### Amendment: What A Pin Excludes (2026-11-16)
 
 Section 7 said a pinned source cannot be "accessed in a conflicting way"
 without saying which accesses conflict, and the first implementation made a
-writable pin exclude every other access. Andrew ruled on 2026-11-16: "Pins
-stop moves, not field access (Recommended)". Section 7 states the rule, and
-section 23's marshalling paragraph follows it.
+writable pin exclude every other access. A pin stops moves and leaves field
+access open. Section 7 states the rule, and section 23's marshalling paragraph
+follows it.
 
 ### Amendment: Variadic Calls In The Fast Profile (2026-11-17)
 
@@ -71,60 +39,53 @@ Section 14 binds a variadic C function per arity but did not say how each
 native profile makes the call. Cranelift 0.134 cannot express one: it cannot
 set `%al` to the count of vector registers a System V x86_64 variadic call
 uses, and it cannot place Apple arm64 variadic arguments in their 8-byte
-stack slots. Andrew ruled on 2026-11-17: "Runtime trampoline for Cranelift
-(Recommended)". Section 14 states the rule.
+stack slots. The runtime supplies a trampoline for Cranelift. Section 14 states
+the rule.
 
 ### Amendment: Assigning A Fixed-Length Array Field (2026-11-17)
 
 Section 6 said how a fixed-length array field is supplied at construction but
-not what assigning the whole field (`$tip->text = $region`) does. Andrew ruled
-on 2026-11-17: "Copy, same rule as construction (Recommended)". Section 6
-states the rule.
+not what assigning the whole field (`$tip->text = $region`) does. It copies,
+under the same rule as construction. Section 6 states the rule.
 
 ### Amendment: Owned Foreign Strings (2026-11-20)
 
 Section 9 said how `CString` and `Utf16String` are made and read but not
-whether they are Copy or Move values. Andrew ruled on 2026-11-20: "Move
-value owning its buffer (Recommended)". Section 9 states the rule.
+whether they are Copy or Move values. Each is a Move value that owns its buffer.
+Section 9 states the rule.
 
 ### Amendment: Checked Errors In C-Callable Functions (2026-11-20)
 
 Section 12 said a checked error must be handled inside a C-callable function's
 body but not whether that includes Decision 0123's automatic I/O errors,
-which need no declaration elsewhere. Andrew ruled on 2026-11-20: "Checking
-error: catch it inside the body (Recommended)". Section 12 states the rule.
+which need no declaration elsewhere. It does: leaving one uncaught is a checking
+error. Section 12 states the rule.
 
 ### Amendment: Typed Link Inputs (2026-11-20)
 
 Sections 18 and 19 said Baton writes resolved link inputs into build-plan
 schema 2 and `doriac` accepts the same inputs through repeatable flags, but
-not the input model, the field shapes or the flags. Andrew ruled on
-2026-11-20: "Typed inputs per logical library (Recommended)". Section 18
-states the rule. `docs/build-plan-schema.md` (Baton Requirements) lists what
-Baton implements for it.
+not the input model, the field shapes or the flags. Inputs are typed and belong
+to a logical library. Section 18 states the rule. `docs/build-plan-schema.md`
+(Baton Requirements) lists what Baton implements for it.
 
 ### Amendment: Runtime Files Placed By The Compiler (2026-11-20)
 
 Section 19 said Baton copies `runtime-files` beside the built executable or
 companion, while section 18 lets `doriac compile` and `doriac run` link without
-Baton. Andrew ruled on 2026-11-20: "doriac places them for every build
-(Recommended)". `doriac` places the runtime files of every linked native
-library beside the program it builds, for direct `doriac compile`,
-`doriac run`, Baton builds and the companion library. Baton resolves them,
-records them in the receipt and passes them to `doriac` in build-plan schema
+Baton. `doriac` places the runtime files of every linked native library beside
+the program it builds, for direct `doriac compile`, `doriac run`, Baton builds
+and the companion library. Baton resolves them, records them in the receipt and
+passes them to `doriac` in build-plan schema
 2. Section 19 states the rule.
 
 ### Amendment: Readable Names (2026-11-20)
 
-Section 11 did not say what the handle of a class value holds when the class
-is open, so the value's dynamic type can differ from its static type. Andrew
-answered that card on 2026-11-20: "Closed: object pointer... but I want to
-address something else that needs care! Doria should not look like Rust. I
-don't like Rust's mysterious encantations... MutPtr is another Rust like
-spelling... it doesn't not meet the standard of "Readable code"." He then
-ruled on three naming cards: "`Pointer<T>` and `WritablePointer<T>`
-(Recommended)", "create, reclaim, borrow (Recommended)" and
-"`fromPointer($owner, $pointer, $length)` (Recommended)".
+Section 11 did not say what the handle of a class value holds when the class is
+open, so the value's dynamic type can differ from its static type. The handle of
+a closed class is its object pointer. The same amendment gives the vocabulary
+readable names: `Pointer<T>` and `WritablePointer<T>`; `create`, `reclaim` and
+`borrow`; and `fromPointer($owner, $pointer, $length)`.
 
 - `Ptr<T>` is `Pointer<T>` and `MutPtr<T>` is `WritablePointer<T>` in every
   form: `?Pointer<T>`, `Pointer<Opaque>`, `Pointer::to`,
@@ -139,21 +100,18 @@ ruled on three naming cards: "`Pointer<T>` and `WritablePointer<T>`
 - `ByteRegion::fromPointer`, `WritableByteRegion::fromPointer`,
   `ArrayRegion::fromPointer` and `WritableArrayRegion::fromPointer` replace
   `fromRaw` (section 10).
-- The same day Andrew ruled on three more cards: "`Architecture::X64` and
-  `Architecture::Arm64` (Recommended)", "Keep `Errno`, whitelisted in the
-  charter (Recommended)" and ""C-callable function" (Recommended)".
-  `Architecture::X8664` is `Architecture::X64` and `Architecture::Aarch64`
-  is `Architecture::Arm64` (section 17). `SystemCodeSource::Errno` stays,
-  and `errno` joins the naming charter's industry-universal lexemes beside
-  `printf` (plan §9.1). A Doria function declared `extern "C" function`
-  with a body is a C-callable function in prose and diagnostics, which
-  called it a C-ABI function.
+- `Architecture::X8664` is `Architecture::X64` and `Architecture::Aarch64` is
+  `Architecture::Arm64` (section 17). `SystemCodeSource::Errno` stays, and
+  `errno` joins the naming charter's industry-universal lexemes beside `printf`
+  (plan §9.1). A Doria function declared `extern "C" function` with a body is a
+  C-callable function in prose and diagnostics, which called it a C-ABI
+  function.
 - The section 4 examples write `$writablePointer->write(...)`, and prose
   says handles and pointers where it said raw handles and raw pointers.
 - The earlier spellings are not kept as aliases.
 - A closed class's handle is its object pointer, and an open class's handle
   points to a heap box holding the object and its descriptor. Section 11
-  states the rule. As a consequence of the same ruling, every two-word
+  states the rule. As a consequence of the same rule, every two-word
   carrier is boxed the same way: a handle of a `SharedReference<I>` or
   `WritableSharedReference<I>` to an interface `I` points to a box holding
   its two words, and `reclaim` frees the box.
@@ -164,22 +122,19 @@ Section 8 said what a typed array region offers but not whether `foreach`
 walks one, and Decision 0110 left the same question open for byte regions.
 Checking accepted `foreach ($numbers->getRegion(0, 3) as int $value)` and
 lowering then rejected it, because each derived the iterable families on its
-own. Andrew answered the card on 2026-11-20: "Regions are iterable
-(Recommended)". Section 8 states the rule for `ArrayRegion<T>` and
+own. Regions are iterable. Section 8 states the rule for `ArrayRegion<T>` and
 `WritableArrayRegion<T>`; it covers Decision 0110's `ByteRegion` and
 `WritableByteRegion` the same way, with `uint8` elements.
 
 ### Amendment: Type Arguments For Handles (2026-11-20)
 
-Section 11 said `reclaim` and `borrow` take `T` from the expected type, so
-`let $counter = Handle::borrow($handle);` and
-`Handle::borrow($handle)->count` had no way to name the class. Andrew answered
-two cards on 2026-11-20: "Type argument at the call (Recommended)", then
-"Explicit type arguments for every generic call (Recommended)", recorded as
-Decision 0105's Amendment: Type Arguments At The Call. Each handle operation
-declares one type parameter `T`; `reclaim` and `borrow` read a stated `T`
-first and the expected type second. Section 11 states the rule. The pointer
-conversions of section 4 follow the same ruling: `Pointer::cast`,
+Section 11 said `reclaim` and `borrow` take `T` from the expected type, so `let
+$counter = Handle::borrow($handle);` and `Handle::borrow($handle)->count` had no
+way to name the class. A call states the type argument, as every generic call
+may under Decision 0105's Amendment: Type Arguments At The Call. Each handle
+operation declares one type parameter `T`; `reclaim` and `borrow` read a stated
+`T` first and the expected type second. Section 11 states the rule. The pointer
+conversions of section 4 follow the same rule: `Pointer::cast`,
 `WritablePointer::cast` and `Pointer::fromAddress` declare the pointee as one
 type parameter (`Pointer::cast<int32>($pointer)`), `Pointer::toFunction`
 declares the C function pointer type, and each reads a stated argument before
@@ -190,29 +145,27 @@ the expected type.
 Section 17 said a branch whose condition is constant false for the target is
 neither emitted nor linked, but not whether a function called only from such a
 branch is emitted. Its own example still emitted `Win32Window::open` on macOS,
-with the Windows symbols it references. Andrew ruled on 2026-11-21: "Emit only
-reachable code (Recommended)". Section 17 states the rule. Applying it, a
-witness that reachable code dispatches to through a conformance is reachable
-code, so a class named as a type in reachable code reaches its interface
-implementations even when nothing constructs it.
+with the Windows symbols it references. Only reachable code is emitted. Section
+17 states the rule. Applying it, a witness that reachable code dispatches to
+through a conformance is reachable code, so a class named as a type in reachable
+code reaches its interface implementations even when nothing constructs it.
 
 ### Amendment: Type Parameters As Pointees (2026-11-21)
 
 Section 3 did not say whether a pointer or region pointee may be a type
 parameter, and checking rejected `function first<T>(Pointer<T> $pointer): T`
-with E0786 at the declaration. Andrew ruled on 2026-11-21: "Allow it,
-checked per use (Recommended)". Section 3 states the rule.
+with E0786 at the declaration. It may, and each use is checked. Section 3 states
+the rule.
 
 ### Amendment: Pointers To Elements (2026-11-21)
 
 Section 7 listed the places `Pointer::to` addresses as "a local, a foreign
 struct field, or a property of FFI-safe type", without an element of a
 collection, while a field of such an element is a foreign struct field.
-Andrew ruled on 2026-11-21: "Allow it for arrays, lists and regions
-(Recommended)". Section 7 states the rule. An element of `T[]`, `List<T>`,
-`ArrayRegion<T>` or `WritableArrayRegion<T>` whose `T` is FFI-safe is a
-place, pinned as a field of that element is. Dictionary values and set
-members have no stable position and are not places.
+Elements of arrays, lists and regions are places too. Section 7 states the rule.
+An element of `T[]`, `List<T>`, `ArrayRegion<T>` or `WritableArrayRegion<T>`
+whose `T` is FFI-safe is a place, pinned as a field of that element is.
+Dictionary values and set members have no stable position and are not places.
 
 ### Amendment: PHP Output Of Host Operations (2026-11-27)
 
@@ -220,7 +173,7 @@ Section 22 records every host operation as a MIR statement, and section 23
 has PHP output run each region in the companion. PHP output generates PHP
 from the syntax tree and has no path that runs a MIR statement, so running
 host operations under it needs PHP output generated from validated MIR.
-Andrew ruled on 2026-11-27: "Ship Stage 40, MIR PHP next (Recommended)".
+PHP output from validated MIR is the next stage after Stage 40.
 
 - In Stage 40, PHP output runs a region in the companion when the region
   has no host operation, leaves by fallthrough, `break` or `continue`, and
@@ -245,45 +198,42 @@ Andrew ruled on 2026-11-27: "Ship Stage 40, MIR PHP next (Recommended)".
 
 The 2026-11-27 amendment left the shape of the MIR PHP emitter, the PHP
 forms of boundary values, and the standard-stream ordering rule open.
-Andrew ruled each on cards on 2026-12-18.
+This amendment settles each.
 
-- **Generated PHP.** "Same readable PHP (Recommended)": the MIR emitter
-  produces the structured, readable PHP the syntax-tree emitter produces
-  today (conditionals and loops, PHP classes and members, exceptions,
-  helper names), so every existing PHP output test passes unchanged.
-- **Structure.** "MIR records all structure (Recommended)": MIR lowering
-  records a structure plan for every control-flow construct, including
-  `if`, `while`, `for`, `break` and `continue`, as it already does for
-  `foreach` and `match`. MIR validation checks the plans against the
-  control-flow graph, and the PHP emitter reads them. No backend recovers
-  structure from the graph's shape.
-- **Checked errors.** "PHP exceptions (Recommended)": MIR's checked failure
-  edges become PHP `throw` and `catch`, as in today's output.
-- **Inputs.** "Validated MIR only (Recommended)": the PHP emitter reads
-  only validated MIR, as Cranelift and LLVM do. MIR gains the constant
-  declarations PHP output needs, and the emitter derives PHP names from
-  MIR's monomorphized identities.
-- **Tests of the removed gates.** "Become positive tests (Recommended)":
-  the Stage 40 tests and parity `php_output` files that assert E0784,
-  B2301 or B2501 for Stage 40 forms become tests that PHP output builds and
-  runs those forms with the results native code gives.
-- **Stage 40 forms behind other codes.** "In scope (Recommended)": Stage
-  40c also builds the string surface properties, `String::fromCString`,
-  `String::fromUtf16` and typed array regions under PHP output, which the
-  zlib fixture needs for criterion 3.
-- **Other PHP-only rejections.** "Lower them all (Recommended)": the MIR
-  emitter lowers every form B1301, B2001, B2301, B2501 and B4601 reject
-  today. PHP output gates no language feature. B3602 and B3605 stay.
-- **Boundary values in safe code.** "PHP int, runtime strings
-  (Recommended)": a pointer or C function pointer is a PHP `int` holding
-  the address (a callback's forwarder address for a C-callable function),
-  a C boundary value is a PHP `int` or `float`, and `CString` and
-  `Utf16String` are buffers the Doria runtime owns, as `Bytes` is.
-- **Foreign writes to standard streams.** "Flush at region entry
-  (Recommended)": the interpreter and PHP output flush buffered Doria
-  output before each region entry and before each return to foreign code
-  from a reverse edge, so output order matches native code. This settles
-  the item this decision listed as unsettled.
+- **Generated PHP.** Same readable PHP: the MIR emitter produces the structured,
+  readable PHP the syntax-tree emitter produces today (conditionals and loops,
+  PHP classes and members, exceptions, helper names), so every existing PHP
+  output test passes unchanged.
+- **Structure.** MIR records all structure: MIR lowering records a structure
+  plan for every control-flow construct, including `if`, `while`, `for`, `break`
+  and `continue`, as it already does for `foreach` and `match`. MIR validation
+  checks the plans against the control-flow graph, and the PHP emitter reads
+  them. No backend recovers structure from the graph's shape.
+- **Checked errors.** PHP exceptions: MIR's checked failure edges become PHP
+  `throw` and `catch`, as in today's output.
+- **Inputs.** Validated MIR only: the PHP emitter reads only validated MIR, as
+  Cranelift and LLVM do. MIR gains the constant declarations PHP output needs,
+  and the emitter derives PHP names from MIR's monomorphized identities.
+- **Tests of the removed gates.** Become positive tests: the Stage 40 tests and
+  parity `php_output` files that assert E0784, B2301 or B2501 for Stage 40 forms
+  become tests that PHP output builds and runs those forms with the results
+  native code gives.
+- **Stage 40 forms behind other codes.** In scope: Stage 40c also builds the
+  string surface properties, `String::fromCString`, `String::fromUtf16` and
+  typed array regions under PHP output, which the zlib fixture needs for
+  criterion 3.
+- **Other PHP-only rejections.** Lower them all: the MIR emitter lowers every
+  form B1301, B2001, B2301, B2501 and B4601 reject today. PHP output gates no
+  language feature. B3602 and B3605 stay.
+- **Boundary values in safe code.** PHP int, runtime strings: a pointer or C
+  function pointer is a PHP `int` holding the address (a callback's forwarder
+  address for a C-callable function), a C boundary value is a PHP `int` or
+  `float`, and `CString` and `Utf16String` are buffers the Doria runtime owns,
+  as `Bytes` is.
+- **Foreign writes to standard streams.** Flush at region entry: the interpreter
+  and PHP output flush buffered Doria output before each region entry and before
+  each return to foreign code from a reverse edge, so output order matches
+  native code. This settles the item this decision listed as unsettled.
 
 ### Amendment: Readable Facts In MIR (2026-12-18)
 
@@ -292,8 +242,7 @@ because MIR did not record some source shapes. Readable ones: `const`
 names, parameter defaults, `parent::__construct($title)`, interpolation
 as one `"a " . $b . " c"` expression. Internal ones:
 `__doria_operation_enter`/`leave` wrappers around each display,
-`$__doria_expression_result` temporaries, cells. Andrew ruled on a card
-on 2026-12-18: "MIR keeps readable facts (Recommended)".
+`$__doria_expression_result` temporaries, cells. MIR keeps the readable facts.
 
 - **What MIR records.** MIR records the source facts that readable PHP
   needs, at their owner:
@@ -325,8 +274,7 @@ The interpreter ran the companion in the compiler's own process. What C
 wrote in unsafe code went straight to the compiler's streams, while Doria
 output went to the interpreter's capture, so the order was lost: for Doria
 `echo "a"`, C `putchar('B')`, native code and PHP output print `aB` and
-the interpreter lost `B`. Andrew ruled on a card on 2026-12-19: "Own host
-process (Recommended)".
+the interpreter lost `B`. The host runs in its own process.
 
 - **Host process.** The interpreter runs a program that has a native
   companion in a host process of its own: the `doriac` executable,
@@ -393,8 +341,7 @@ Windows searches the application's directory, the system directories
 and `PATH`, but not the library's own folder. So under PHP output on
 Windows the zlib example could not load its companion, whose `libz.dll`
 lies beside it, and exited with status 1 where the interpreter exits
-with 0. Andrew ruled on a card on 2026-12-21: "Runtime loads it
-(Recommended)".
+with 0. The runtime loads the library.
 
 - **The runtime's load.** The shared runtime exports
   `dr_v1_load_library_with_folder_dependencies(path, length)`. It loads
@@ -418,12 +365,12 @@ with 0. Andrew ruled on a card on 2026-12-21: "Runtime loads it
 ### Amendment: Copying Owned Elements Between Regions (2026-12-22)
 
 Section 8 gave `copyFrom(ArrayRegion<T> $source): int` for every element type
-and did not say what happens to an element that cannot be copied. Andrew
-answered the card on 2026-12-22: "Clone, as Set::from does (Recommended)".
-`copyFrom` leaves its source unchanged and follows the duplication rule of
-Decisions 0100 and 0134: Copy values are copied, immutable strings retained and
-`Cloneable` elements cloned, and each element it replaces is dropped. Any other
-element type, and an unconstrained type parameter `T`, is E0528.
+and did not say what happens to an element that cannot be copied. Such an
+element is cloned, as `Set::from` does. `copyFrom` leaves its source unchanged
+and follows the duplication rule of Decisions 0100 and 0134: Copy values are
+copied, immutable strings retained and `Cloneable` elements cloned, and each
+element it replaces is dropped. Any other element type, and an unconstrained
+type parameter `T`, is E0528.
 
 ## Context
 
@@ -496,34 +443,31 @@ Its consumers are concrete:
 ### Inconsistencies in the sources, and how this record resolves them
 
 1. Plan §3.5 used `Ptr<void>`, which Decision 0069 (line 27), plan §4.8 and SPEC
-   §7 forbid. Resolved: `Pointer<Opaque>` (ruling 3); plan §3.5 amended.
+   §7 forbid. Resolved: `Pointer<Opaque>` (section 3); plan §3.5 amended.
 2. Plan §4.9 placed zero-copy views over `uint8[]`/`Bytes` in the unsafe tier;
    Decision 0110 had already delivered safe byte regions. Resolved: views are
-   safe regions and only their pointer accessors need `unsafe` (rulings 7 and
+   safe regions and only their pointer accessors need `unsafe` (sections 7 and
    8); plan §4.9 amended.
 3. Plan §8.3 required Decision 0044 to evaluate external memory, custom
    deallocation, alignment and pinning; 0044 recorded none. Resolved: this
-   record settles them (rulings 4, 6, 7, 10); plan §8.3 amended with what
+   record settles them (sections 4, 6, 7, 10); plan §8.3 amended with what
    remains.
 4. Plan D3 forbade user structs while the plan's goals need C-layout
-   aggregates. Resolved: foreign layouts only (ruling 6); D3 amended.
+   aggregates. Resolved: foreign layouts only (section 6); D3 amended.
 5. Plan Appendix A deferred the "Baton native-dependency" model while Stage 40
    links through the Baton manifest. Resolved: native-library declarations are
-   Stage 40 (rulings 18 and 19); Appendix A amended to keep only build scripts
+   Stage 40 (sections 18 and 19); Appendix A amended to keep only build scripts
    and native feeds deferred.
 6. Plan D18 says the runtime is internal "until v1.0"; AGENTS.md says "never
-   treated as stable". Ruling 24 applies the AGENTS.md reading to FFI: `dr_`
+   treated as stable". Section 24 applies the AGENTS.md reading to FFI: `dr_`
    symbols are reserved. D18's wording is unchanged and still differs.
 7. Plan §3.5 did not say whether an `unsafe function` body is an unsafe
-   context. Resolved: it is an ordinary context (ruling 2); §3.5 amended.
-8. The geometry layout decision draft (unaccepted, written by the Stage 47
-   session) leaves passing math values in vector registers across FFI to
-   Stage 44; the C ABI fixes those registers for a by-value C-layout
-   aggregate. Recorded here only; that draft belongs to another session.
-9. The geometry-math decision draft (unaccepted, written by the Stage 47
-   session) places the `declare` grammar in Stage 47. Stage 40 runs first and
-   now implements it (ruling 25). Recorded here only; that draft belongs to
-   another session.
+   context. Resolved: it is an ordinary context (section 2); §3.5 amended.
+8. The geometry layout decision draft leaves passing math values in vector
+   registers across FFI to Stage 44; the C ABI fixes those registers for a
+   by-value C-layout aggregate.
+9. The geometry-math decision draft places the `declare` grammar in Stage 47.
+   Stage 40 runs first and now implements it (section 25).
 
 ## Decision
 
@@ -1515,13 +1459,12 @@ is part of the declaration's unchecked contract.
   out-of-range boundary conversion, a fixed-length array field supplied with a
   region of a different length, and a callback on a foreign thread.
 
-## Specified Without A Card
+## Further Points
 
-The rulings did not name these points; this record specifies them so the stage
-has one precise contract.
+This record also specifies these points, so the stage has one precise contract.
 
 - A pointer into Doria storage is invalid after its unsafe context on every
-  target (section 7). Ruling 23's statement that the pinning rule bounds edge
+  target (section 7). Section 23's statement that the pinning rule bounds edge
   crossing requires it.
 - An extern block without `#[Library]` binds the platform C runtime (section
   15), and counts as foreign code for section 20.
@@ -1741,7 +1684,7 @@ has one precise contract.
 
 ## Alternatives Considered
 
-The options not selected on each card, in brief: core FFI names (1); statement
+The alternatives for each section, in brief: core FFI names (1); statement
 blocks only, or `when`-style value blocks (2); nullable `Ptr<T>`, `Ptr<void>`,
 non-generic `RawPtr` (3); pointer indexing and unchecked alignment (4); fixed
 widths only, per-target aliases (5); hand-computed offsets, `#[CLayout]`
@@ -1761,8 +1704,8 @@ with its own manifest, an interpreter calling dynamic libraries through a
 generic call bridge, Doria stand-ins (22); an unsupported PHP diagnostic, PHP
 FFI lowering with per-call copies (23); migrating standard modules to public
 `extern` (24); file-only or deferred policy (25); rejecting or allowing every
-foreign call in hooks (26); no documentation enforcement, a required
-`#[Safety]` attribute (27).
+foreign call in hooks (26); no documentation enforcement, a required `#[Safety]`
+attribute (27).
 
 ## Consequences
 
@@ -1831,8 +1774,7 @@ foreign call in hooks (26); no documentation enforcement, a required
   the Baton side of sections 18 to 21 and 25.
 - **Benchmarks (`dorialang/benchmarks`).** Call-overhead, zero-copy and
   companion region-entry cases.
-- **Draft records owned by another session, not edited.** The geometry-math
-  decision draft places the `declare` grammar in Stage 47; Stage 40 now
-  implements it (section 25). The geometry layout decision draft leaves FFI
-  vector-register passing to Stage 44; section 6's shared C classification
-  fixes it for by-value math values.
+- **Draft records, not edited.** The geometry-math decision draft places the
+  `declare` grammar in Stage 47; Stage 40 now implements it (section 25). The
+  geometry layout decision draft leaves FFI vector-register passing to Stage 44;
+  section 6's shared C classification fixes it for by-value math values.

@@ -267,29 +267,28 @@ that the Stage 36a layer exists.
 
 Decision 0138 fixes standard-device views as non-owning, nonclosable inline Copy
 values sharing intrinsic device coordination, with no allocation or new handle
-on access or copy. Andrew's S-A ruling in Decision 0110 names
-`Doria\Std\Io\StandardStreams` with readonly static `input`, `output`, and
-`error` properties returning `StandardInput`, `StandardOutput`, and
-`StandardError` respectively in `Doria\Std\Io`.
-Use `StandardStreams::output` after import. A stream the process started
-without, as a Windows GUI program starts without a console, is the null device
-(Decision 0148 section 21): writing to it discards the bytes, reading reports
-end of input, and its `isInteractive` is `false`. Public getters, transfers and
-readiness/pending groups pass targeted macOS interpreter/Cranelift/LLVM/PHP
-functional validation. Native PHP standard operations and all six byte-I/O
-intrinsics require enabled FFI and the compiler-published matching shared
-runtime. A native program shares one line/byte input queue from its first
-operation; getter-only and userland-stream programs remain FFI-free. Native
-Windows/Linux execution and the full allocation/performance gate remain open.
-Under Decision 0138's C-B ruling, Copy-to-interface erasure owns an
-independent snapshot. Immediate borrowed calls are valid; a stored returned
-borrow requires an explicitly declared interface owner, such as
-`ReadinessStream $owner = $input; let $view = borrowInput($owner);`.
-The original Copy binding stays independent.
-Each view has a readonly `bool $isInteractive`: true when that standard
-stream is attached to a terminal (Decision 0140). It never throws, answers
-while a pending transfer holds the device, and in PHP output is asked of the
-native runtime like every other standard-view member.
+on access or copy. Decision 0110 names `Doria\Std\Io\StandardStreams` with
+readonly static `input`, `output`, and `error` properties returning
+`StandardInput`, `StandardOutput`, and `StandardError` respectively in
+`Doria\Std\Io`. Use `StandardStreams::output` after import. A stream the process
+started without, as a Windows GUI program starts without a console, is the null
+device (Decision 0148 section 21): writing to it discards the bytes, reading
+reports end of input, and its `isInteractive` is `false`. Public getters,
+transfers and readiness/pending groups pass targeted macOS
+interpreter/Cranelift/LLVM/PHP functional validation. Native PHP standard
+operations and all six byte-I/O intrinsics require enabled FFI and the
+compiler-published matching shared runtime. A native program shares one
+line/byte input queue from its first operation; getter-only and userland-stream
+programs remain FFI-free. Native Windows/Linux execution and the full
+allocation/performance gate remain open. Under Decision 0138's erased-copy rule,
+Copy-to-interface erasure owns an independent snapshot. Immediate borrowed calls
+are valid; a stored returned borrow requires an explicitly declared interface
+owner, such as `ReadinessStream $owner = $input; let $view =
+borrowInput($owner);`. The original Copy binding stays independent. Each view
+has a readonly `bool $isInteractive`: true when that standard stream is attached
+to a terminal (Decision 0140). It never throws, answers while a pending transfer
+holds the device, and in PHP output is asked of the native runtime like every
+other standard-view member.
 
 Line reading (Decision 0110, Text Adapters): `LineReader<S implements
 ReadableStream>` owns its source, and `BorrowedLineReader<S>` borrows it.

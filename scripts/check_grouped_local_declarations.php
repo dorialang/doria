@@ -70,13 +70,6 @@ function check_grouped_local_declarations(string $root): array
             'node ../benchmarks/fibonacci/fibonacci.js',
             'python3 ../benchmarks/fibonacci/fibonacci.py',
         ],
-        'docs/notes/current-pipeline.md' => [
-            'Stage 26 — Complete.',
-            'Stage 26a — Complete.',
-            'Stage 26b — Performance Baseline Foundation — Complete.',
-            'Stage 27 — Complete; No Performance-Evidence Dependency.',
-            'Stage 35a — Optimizer Contracts, Dispatch, And Escape Audit',
-        ],
         'docs/notes/native-parity-matrix.md' => [
             '| Grouped local declarations | Covered | Covered | Covered | Covered |',
             'The Stage',

@@ -27,7 +27,6 @@ function check_baton_native_transition(string $root): array
     $paths = [
         'decision' => 'docs/decisions/0124-baton-bootstrap-doria-native-transition-and-toolchain-release-gate.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'readme' => 'README.md',
         'spec' => 'SPEC.md',
         'agents' => 'AGENTS.md',
@@ -43,7 +42,7 @@ function check_baton_native_transition(string $root): array
         'dorialang/baton',
         '2026.03.1',
     ];
-    foreach (['decision', 'plan', 'pipeline', 'spec'] as $key) {
+    foreach (['decision', 'plan', 'spec'] as $key) {
         $require($paths[$key], $files[$key], $shared);
     }
 

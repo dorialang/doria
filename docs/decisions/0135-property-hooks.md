@@ -8,14 +8,14 @@
 ## Context
 
 The end-to-end plan's property-hook surface exposes computed, validated, and
-cached values as properties. Stage 35 deliberately left hooks to Stage 36.
-Andrew approved automatic backing storage, explicit writable accessor rules,
-and full interface, trait, and inheritance integration on 2026-10-02. The
-explicit-separate-backing-field-only recommendation was rejected.
+cached values as properties. Stage 35 deliberately left hooks to Stage 36. Hooks
+have automatic backing storage, explicit writable accessor rules, and full
+interface, trait, and inheritance integration (accepted 2026-10-02). A separate,
+explicit backing field is not required.
 
-Andrew approved the backing-access rules and the `borrowed get` result contract
-below on 2026-10-03. Grammar recognition does not claim executable hook support.
-On that date he also approved exact setter input types, inherited backing-field
+The backing-access rules and the `borrowed get` result contract below were
+accepted 2026-10-03. Grammar recognition does not claim executable hook support.
+The same amendment accepts exact setter input types, inherited backing-field
 reuse, transitive rejection of blocking I/O, and receiver-bound owned callbacks.
 On 2026-10-04 he approved parent-then-child initializers for backed overrides.
 

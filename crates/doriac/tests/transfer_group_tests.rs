@@ -1032,8 +1032,7 @@ function main(): void {
     for &profile in NativeProfile::AVAILABLE {
         native_execution::assert_native_execution(&program, profile, "nullable result cleared\n");
     }
-    // A writable parameter lends the caller's storage (ruling of 2026-11-21,
-    // "Writable always borrows"), so the closure call passes `$value`'s own
+    // A writable parameter lends the caller's storage (Decision 0086), so the closure call passes `$value`'s own
     // home and ends the presence proof `create()` established. A later read
     // that still assumes presence must be rejected.
     let mut forged = program.clone();

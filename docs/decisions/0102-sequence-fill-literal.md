@@ -136,7 +136,5 @@ durable parity fixtures. SPEC is updated when the form is implemented.
   spelled as the `[value; count]` literal; `withCapacity` alone stays parked.
 - Plan §4.9's "Bracket literals are collection literals" bullet — extended to name
   the `[value; count]` repeat form alongside the element-list form.
-- `docs/notes/benchmark-bug-findings.md`'s "No sized/fill array constructor" note —
-  its fill half is now decided (this record); its capacity half stays parked.
 - Any statement that a `T[]` can only be constructed from a compile-time element
   list.

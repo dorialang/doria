@@ -40,10 +40,8 @@ function require_suggestion(string $table, string $input, string $canonical, arr
 
 $decisionPath = 'docs/decisions/0113-collection-surface-completion.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
 $stdlibPath = 'docs/stdlib-reference.md';
 $parityPath = 'docs/notes/native-parity-matrix.md';
-$auditPath = 'docs/notes/collection-surface-audit.md';
 $tablePath = 'crates/doriac/src/collection_diagnostics.rs';
 $semanticsPath = 'crates/doriac/src/semantics.rs';
 $mirPath = 'crates/doriac/src/mir.rs';
@@ -58,10 +56,8 @@ $runtimePath = 'crates/doria-rt/src/lib.rs';
 
 $decision = required_contents($root, $decisionPath, $failures);
 $plan = required_contents($root, $planPath, $failures);
-$pipeline = required_contents($root, $pipelinePath, $failures);
 $stdlib = required_contents($root, $stdlibPath, $failures);
 $parity = required_contents($root, $parityPath, $failures);
-$audit = required_contents($root, $auditPath, $failures);
 $table = required_contents($root, $tablePath, $failures);
 $semantics = required_contents($root, $semanticsPath, $failures);
 $mir = required_contents($root, $mirPath, $failures);
@@ -87,7 +83,7 @@ require_all($decisionPath, $decision, [
     '`Set::first` / `last` | O(1) | None',
 ], $failures);
 
-foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+foreach ([$planPath => $plan] as $path => $contents) {
     require_all($path, $contents, [
         'Stage 26b — Complete',
         'Measurement Status: Pending Available Runner',
@@ -113,11 +109,6 @@ require_all($parityPath, $parity, [
     'main_stage26_collection_slice3.doria',
     'Decision 0113 Slice 4 collection clear',
     'main_collection_clear.doria',
-], $failures);
-
-require_all($auditPath, $audit, [
-    'Decision 0113 and all four slices are complete',
-    '`clear(): void` executable in place',
 ], $failures);
 
 require_all($tablePath, $table, [
@@ -203,12 +194,12 @@ require_all($manifestPath, $manifest, [
     'examples/native/main_collection_clear_ownership.doria',
 ], $failures);
 
-foreach (['Andrew', 'Lucy', 'Masiye'] as $privateName) {
-    if (str_contains($tests, $privateName)
-        || str_contains($fixture, $privateName)
-        || str_contains($clearFixture, $privateName)
-        || str_contains($clearOwnershipFixture, $privateName)) {
-        $failures[] = "Decision 0113 tests or fixtures contain private or family name `{$privateName}`";
+foreach (['Andrew', 'Lucy', 'Masiye'] as $sampleName) {
+    if (str_contains($tests, $sampleName)
+        || str_contains($fixture, $sampleName)
+        || str_contains($clearFixture, $sampleName)
+        || str_contains($clearOwnershipFixture, $sampleName)) {
+        $failures[] = "Decision 0113 tests or fixtures must use neutral sample names instead of `{$sampleName}`";
     }
 }
 

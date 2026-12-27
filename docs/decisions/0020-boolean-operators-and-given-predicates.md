@@ -174,7 +174,7 @@ Rules:
 
 ## Operators Not Accepted As Syntax
 
-Do not add these as core syntax unless Andrew explicitly accepts them later:
+Do not add these as core syntax unless a later decision accepts them:
 
 ```text
 nand

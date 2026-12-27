@@ -38,7 +38,6 @@ function check_stage33_slice2_dependencies_and_lockfile(string $root): array
         'transitionDecision' => 'docs/decisions/0124-baton-bootstrap-doria-native-transition-and-toolchain-release-gate.md',
         'slice1Decision' => 'docs/decisions/0126-baton-schema-2-local-package-target-and-selection-spellings.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'spec' => 'SPEC.md',
         'readme' => 'README.md',
     ];
@@ -103,15 +102,6 @@ function check_stage33_slice2_dependencies_and_lockfile(string $root): array
         'Slice 1 — Complete under Decision 0126',
         'Slice 2 — Complete under Decision 0127',
         'Slice 3 — Complete under Decision 0128',
-        'Stage 33 — Complete',
-        'Phase F — Complete',
-        'Pre-Stage-45 Doria-Native Baton Transition',
-    ]);
-    $require($paths['pipeline'], $files['pipeline'], [
-        'Decision 0127',
-        'Stage 33 Slice 1 — Complete',
-        'Stage 33 Slice 2 — Complete',
-        'Stage 33 Slice 3 — Complete',
         'Stage 33 — Complete',
         'Phase F — Complete',
         'Pre-Stage-45 Doria-Native Baton Transition',

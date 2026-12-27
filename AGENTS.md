@@ -4,7 +4,7 @@
 
 Durable guidance for working on Doria: identity, guardrails, language laws, and working discipline that should hold for most of the codebase's lifetime, barring a deliberate philosophical or strategic change.
 
-It is **not** a status tracker. Stage completion, sequencing, acceptance criteria, and the currently supported native surface live in `docs/doria-end-to-end-plan.md` and `docs/notes/current-pipeline.md`. Do not duplicate them here — a rule that names a stage number or a completion state goes stale, and a stale rule in the file agents read first is worse than no rule.
+It is **not** a status tracker. Stage completion, sequencing, acceptance criteria, and the currently supported native surface live in `docs/doria-end-to-end-plan.md` and the internal pipeline notes kept outside this repository. Do not duplicate them here — a rule that names a stage number or a completion state goes stale, and a stale rule in the file agents read first is worse than no rule.
 
 Where sequencing genuinely matters to a rule, express it as a **dependency**, not a stage number: "migrates to declared `throws` when checked errors land" survives renumbering and re-planning; "at Stage 29" does not.
 
@@ -220,7 +220,7 @@ These are identity, not scope deferral. They do not become available later, and 
 ## Working rules
 
 - Treat `docs/doria-end-to-end-plan.md` as the master execution plan for future work. It answers future-work forks unless Andrew later amends it.
-- Keep current sequencing in that plan and `docs/notes/current-pipeline.md`.
+- Keep current sequencing in that plan and the internal pipeline notes.
   Completed decision records and feature guards retain their own delivered
   contracts, not a copied claim about which unrelated stage or slice is next.
   Link to the master plan for continuation instead of making every subsequent
@@ -397,7 +397,7 @@ These are identity, not scope deferral. They do not become available later, and 
 ## Global planning and documentation hygiene
 
 - The end-to-end plan is the skeleton.
-- The compiler, language server, editor integrations, and website remain unreleased until the end-to-end plan is complete. Public READMEs and product-facing copy describe the completed language and toolchain; never expose interim stage completion, implementation drift, or "planned/not yet supported" caveats there. Keep those facts in the end-to-end plan, current-pipeline notes, tests, and agent guidance.
+- The compiler, language server, editor integrations, and website remain unreleased until the end-to-end plan is complete. Public READMEs and product-facing copy describe the completed language and toolchain; never expose interim stage completion, implementation drift, or "planned/not yet supported" caveats there. Keep those facts in the end-to-end plan, internal pipeline notes, tests, and agent guidance.
 - Implementation prompts must start from the skeleton, not from local file edits.
 - Before generating or executing a prompt, check whether an open PR already covers the work.
 - Before adding docs, check `docs/information-architecture.md`.
@@ -461,4 +461,4 @@ Run backend-specific checks only when the touched task depends on that backend. 
 cargo run -p doriac -- compile examples/php/person.doria --target php --out build/person.php
 ```
 
-When native backend work changes supported behavior, run linker-independent Cranelift and LLVM object tests plus the complete durable interpreter/Cranelift/LLVM differential suite across tier-1 platforms. The durable manifest must include every finite native example and compare exact stdout, stderr, status, and declared file side effects. Consult `docs/notes/current-pipeline.md` and the end-to-end plan for the currently supported surface — do not infer it from this document. Normal interpretation has no artificial block or call-depth cap, and native compilation has no interpreter preflight. Only `main(): int` crosses the `0..125` process-status boundary. Run leak checks when runtime ownership paths change, and never describe an unexecuted check as passing.
+When native backend work changes supported behavior, run linker-independent Cranelift and LLVM object tests plus the complete durable interpreter/Cranelift/LLVM differential suite across tier-1 platforms. The durable manifest must include every finite native example and compare exact stdout, stderr, status, and declared file side effects. Consult the internal pipeline notes and the end-to-end plan for the currently supported surface — do not infer it from this document. Normal interpretation has no artificial block or call-depth cap, and native compilation has no interpreter preflight. Only `main(): int` crosses the `0..125` process-status boundary. Run leak checks when runtime ownership paths change, and never describe an unexecuted check as passing.

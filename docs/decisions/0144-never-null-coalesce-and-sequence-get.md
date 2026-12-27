@@ -14,7 +14,7 @@ Two gaps followed from those rules:
 - The checker accepted `??` after any left operand, including one that can never be null. `$lines[$row] ?? ""` passed `check`, then failed native code generation with the internal error I2201, because lowering has no path for a fallback that cannot run. An editor showed no error while a build did.
 - Decision 0100 names `get` as the safe read, but only the dictionaries had it. `List<T>` and `T[]` had no way to read an element by index without asserting it is there.
 
-Andrew ruled both on 2026-11-13.
+Both were accepted 2026-11-13.
 
 ## Decision
 

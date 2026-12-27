@@ -36,9 +36,7 @@ function check_stage30_closure_authority(string $root): array
     };
 
     $decisionPath = 'docs/decisions/0121-closure-function-types-capture-semantics-and-execution-model.md';
-    $proposalPath = 'docs/notes/stage30-closure-authority-proposal.md';
     $planPath = 'docs/doria-end-to-end-plan.md';
-    $pipelinePath = 'docs/notes/current-pipeline.md';
     $specPath = 'SPEC.md';
     $capturePath = 'docs/decisions/0120-explicit-closure-capture-lists.md';
     $effectsPath = 'docs/decisions/0119-checked-errors-error-values-throws-effects-propagation-and-runtime-outcomes.md';
@@ -59,9 +57,7 @@ function check_stage30_closure_authority(string $root): array
     $stage30bTestsPath = 'crates/doriac/tests/stage30b_semantics_tests.rs';
 
     $decision = $read($decisionPath);
-    $proposal = $read($proposalPath);
     $plan = $read($planPath);
-    $pipeline = $read($pipelinePath);
     $spec = $read($specPath);
     $capture = $read($capturePath);
     $effects = $read($effectsPath);
@@ -132,21 +128,6 @@ function check_stage30_closure_authority(string $root): array
         'Stage 30 is implemented',
     ]);
 
-    $require($proposalPath, $proposal, [
-        '**Superseded By Accepted Decision 0121.**',
-        'It is not normative authority',
-        'Stages 30a through 30h and Stage 30 are complete',
-        'E0641 is historical and reserved',
-        'Stages 31 through 33 and Phase F are complete',
-        'Native Testing Foundation Slices 1 through 3 are complete',
-        'foundation is complete',
-        'Stage 34 is complete',
-    ]);
-    $forbid($proposalPath, $proposal, [
-        '**In Review.**',
-        '| Approve / Amend / Reject |',
-    ]);
-
     $require($capturePath, $capture, [
         '# Decision 0120: Explicit Closure Capture Lists',
         '**Status:** Accepted',
@@ -172,36 +153,6 @@ function check_stage30_closure_authority(string $root): array
         '`List<T>` alone receives `map`, Copy-or-Cloneable preserving `filter`, and writable-accumulator `reduce`',
         'E0641 has retired by completed route',
         'Measurement Status: Pending Available Runner',
-    ]);
-
-    $require($pipelinePath, $pipeline, [
-        'Decision 0121 accepts the complete Stage 30 closure authority',
-        'Stage 30a Callable Grammar Completion — Complete',
-        'Stage 30b Semantic Function Types And Captures — Complete',
-        'Stage 30c Ownership, Lifetime, And Escape — Complete',
-        'Stage 30d Closure HIR/MIR And Interpreter Oracle — Complete',
-        'Stage 30e Native Execution — Complete',
-        'Stage 30f PHP Compatibility — Complete',
-        'Stage 30g List Algorithms — Complete',
-        'Stage 30 — Complete',
-        'E0641 is historical and remains reserved',
-        'Stage 31 Slice 1 — Complete',
-        'Stage 31 Slice 2 — Complete',
-        'Stage 31 — Complete',
-        'Stage 32 — Complete',
-        'Stage 33 Slice 1 — Complete',
-        'Stage 33 Slice 2 — Complete',
-        'Stage 33 Slice 3 — Complete',
-        'Stage 33 — Complete',
-        'Phase F — Complete',
-        'Native Testing Foundation Slice 1 — Complete',
-        'Native Testing Foundation Slice 2 — Complete',
-        'Native Testing Foundation Slice 3 — Complete',
-        'Stage 34 Single Class Inheritance — Complete',
-    ]);
-    $forbid($pipelinePath, $pipeline, [
-        'Stage 30 Closure Authority Proposal — In Review',
-        'Stage 30 — Next, Not Implemented',
     ]);
 
     $require($specPath, $spec, [

@@ -28,7 +28,6 @@ $require = static function (
 
 $decisionPath = 'docs/decisions/0114-enums-backed-cases-payload-cases-and-inline-tagged-layout.md';
 $planPath = 'docs/doria-end-to-end-plan.md';
-$pipelinePath = 'docs/notes/current-pipeline.md';
 $lexerPath = 'crates/doriac/src/lexer.rs';
 $parserPath = 'crates/doriac/src/parser.rs';
 $typesPath = 'crates/doriac/src/types.rs';
@@ -45,7 +44,6 @@ $manifestPath = 'crates/doriac/tests/fixtures/native_parity_examples.txt';
 
 $decision = $read($decisionPath);
 $plan = $read($planPath);
-$pipeline = $read($pipelinePath);
 $lexer = $read($lexerPath);
 $parser = $read($parserPath);
 $types = $read($typesPath);
@@ -76,7 +74,7 @@ $require($decisionPath, $decision, [
     'non-blocking',
 ]);
 
-foreach ([$planPath => $plan, $pipelinePath => $pipeline] as $path => $contents) {
+foreach ([$planPath => $plan] as $path => $contents) {
     $require($path, $contents, [
         'Stage 26b — Complete',
         'Measurement Status: Pending Available Runner',
@@ -179,9 +177,9 @@ foreach (glob($root . '/examples/native/main_*enum*.doria') ?: [] as $fixture) {
         $fixtureContents .= $contents;
     }
 }
-foreach (['Andrew', 'Lucy', 'Masiye'] as $privateName) {
-    if (str_contains($fixtureContents, $privateName)) {
-        $failures[] = "Stage 27 tests or fixtures contain private or family name `{$privateName}`";
+foreach (['Andrew', 'Lucy', 'Masiye'] as $sampleName) {
+    if (str_contains($fixtureContents, $sampleName)) {
+        $failures[] = "Stage 27 tests or fixtures must use neutral sample names instead of `{$sampleName}`";
     }
 }
 

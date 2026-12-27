@@ -38,8 +38,6 @@ function check_closure_capture_authority(string $root): array
     $decisionPath = 'docs/decisions/0120-explicit-closure-capture-lists.md';
     $planPath = 'docs/doria-end-to-end-plan.md';
     $specPath = 'SPEC.md';
-    $pipelinePath = 'docs/notes/current-pipeline.md';
-    $auditPath = 'docs/notes/plan-open-questions-audit.md';
     $examplesPath = 'examples/future/stage30/README.md';
     $lexerPath = 'crates/doriac/src/lexer.rs';
     $astPath = 'crates/doriac/src/ast.rs';
@@ -53,8 +51,6 @@ function check_closure_capture_authority(string $root): array
     $decision = $read($decisionPath);
     $plan = $read($planPath);
     $spec = $read($specPath);
-    $pipeline = $read($pipelinePath);
-    $audit = $read($auditPath);
     $examples = $read($examplesPath);
     $lexer = $read($lexerPath);
     $ast = $read($astPath);
@@ -137,33 +133,6 @@ function check_closure_capture_authority(string $root): array
         '`with (writable $this)` borrows it exclusively',
     ]);
 
-    $require($pipelinePath, $pipeline, [
-        'Decision 0120 accepts one explicit closure-capture model',
-        'Stage 29 — Complete',
-        'Stage 29 Slice 1 — Complete',
-        'Stage 29 Slice 2 — Complete',
-        'Corrective Beat: Native Collection Property Initializers — Complete',
-        'Stage 29 Slice 3 — Complete',
-        'Stage 30a Callable Grammar Completion — Complete',
-        'Stage 30b Semantic Function Types And Captures — Complete',
-        'Stage 30c Ownership, Lifetime, And Escape — Complete',
-        'Stage 30d Closure HIR/MIR And Interpreter Oracle — Complete',
-        'Stage 30e Native Execution — Complete',
-        'Stage 30f PHP Compatibility — Complete',
-        'Stage 30g List Algorithms — Complete',
-        'Stage 30 — Complete',
-        'Decision 0120 — Accepted; Explicit Capture-List Foundation',
-        'Decision 0121 — Accepted; Stage 30 Closure Authority',
-        'Pre-Stage-30 Grammar Slice — Complete',
-    ]);
-
-    $require($auditPath, $audit, [
-        'decision 0120 requires explicit `with` capture lists',
-        'pre-Stage-30 grammar slice is complete and owns accepted lexer/parser/AST syntax',
-        'No accepted authority grants those',
-        'decision 0120 deliberately adds no public method',
-    ]);
-
     $require($examplesPath, $examples, [
         'These snippets are accepted Stage 30 target-state documentation.',
         'Stages 30b and 30c check',
@@ -185,9 +154,9 @@ function check_closure_capture_authority(string $root): array
         'Decision 0121',
     ]);
 
-    foreach (['Andrew', 'Lucy', 'Maya', 'Masiye'] as $personalName) {
-        if (stripos($examples, $personalName) !== false) {
-            $failures[] = "examples/future/stage30: personal or family name `{$personalName}` is forbidden";
+    foreach (['Andrew', 'Lucy', 'Maya', 'Masiye'] as $sampleName) {
+        if (stripos($examples, $sampleName) !== false) {
+            $failures[] = "examples/future/stage30: use a neutral sample name instead of `{$sampleName}`";
         }
     }
 
@@ -240,7 +209,7 @@ function check_closure_capture_authority(string $root): array
         'function(): void',
     ]);
 
-    foreach ([$planPath => $plan, $pipelinePath => $pipeline, $auditPath => $audit] as $path => $contents) {
+    foreach ([$planPath => $plan] as $path => $contents) {
         $forbid($path, $contents, [
             'Pre-Stage-30 Grammar Slice — Next',
             'Stage 30 — Blocked Until The Pre-Stage-30 Grammar Slice Completes',

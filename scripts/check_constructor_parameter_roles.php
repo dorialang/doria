@@ -32,7 +32,6 @@ function check_constructor_parameter_roles(string $root): array
     $paths = [
         'decision' => 'docs/decisions/0131-constructor-property-overrides-and-constructor-only-parameters.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'lexer' => 'crates/doriac/src/lexer.rs',
         'ast' => 'crates/doriac/src/ast.rs',
         'parser' => 'crates/doriac/src/parser.rs',
@@ -113,16 +112,11 @@ function check_constructor_parameter_roles(string $root): array
         'Indexed Foreach And Scalar Display',
         'Decision 0132',
     ]);
-    $require($paths['pipeline'], $files['pipeline'], [
-        'Stage 34 Single Class Inheritance — Complete.',
-        'Constructor Parameter Roles Corrective Beat — Complete.',
-        'Indexed Foreach And Scalar Display Corrective Beat — Complete.',
-    ]);
     $forbid($paths['decision'], $files['decision'], [
         'class-body property overrides are implemented',
         'runtime reflection is required',
     ]);
-    foreach (['decision', 'plan', 'pipeline'] as $key) {
+    foreach (['decision', 'plan'] as $key) {
         $forbid($paths[$key], $files[$key], [
             'Compiler Complete; Tooling Pending',
             'compiler-complete and tooling-pending',

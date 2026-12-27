@@ -282,9 +282,6 @@ $plan = (string) file_get_contents($planPath);
 if (!str_contains($decision, 'reviewed v1 inventory')) {
     fail($failures, 'Decision 0103 does not record the completed review');
 }
-if (!str_contains($decision, 'string-api-completeness-audit.md')) {
-    fail($failures, 'Decision 0103 does not link the completeness audit');
-}
 foreach ($requiredApprovedStringOperations as $operation) {
     if (!str_contains($decision, $operation)) {
         fail($failures, "Decision 0103 is missing approved operation {$operation}");

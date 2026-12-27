@@ -19,8 +19,7 @@ per position, which segments the string again for every cluster.
 
 ## Decision
 
-Andrew ruled on 2026-11-15 ("A view that is an Iterable<string>
-(Recommended)"):
+Accepted 2026-11-15: a view that is an `Iterable<string>`:
 
 ```doria
 foreach ($text->graphemes as string $grapheme) {
@@ -67,10 +66,9 @@ such list, so no authored name resolves to them; a program that writes
 `Doria\Std\Text\GraphemeView` gets an unresolved-name error. This is the
 general rule for compiler-known declarations that are implementation detail.
 
-## Decided Without A Card
+## Details
 
-- **The view holds the string by value.** The ruling's option said the view
-  "borrows the string, like `$text->byteRegion`". Because strings are Copy and
+- **The view holds the string by value.** Because strings are Copy and
   immutable, holding the string gives the same guarantees with no borrow, and
   the view can outlive the expression that made it.
 - **`$text?->graphemes` is not added.** No String property accepts a null-safe

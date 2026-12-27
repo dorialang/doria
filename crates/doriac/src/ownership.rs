@@ -11465,7 +11465,7 @@ impl Checker<'_> {
             UseMode::Give
         } else if param.writable && (move_type || param.lends) {
             // A writable argument of any type lends the caller's place
-            // (Andrew's ruling of 2026-11-21, "Writable always borrows").
+            // (Decision 0086).
             UseMode::Write
         } else {
             UseMode::Read

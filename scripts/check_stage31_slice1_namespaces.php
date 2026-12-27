@@ -33,7 +33,6 @@ function check_stage31_slice1_namespaces(string $root): array
         'decision0028' => 'docs/decisions/0028-namespaces-use-include-and-directives.md',
         'decision0117' => 'docs/decisions/0117-namespaces-compile-time-autoloading-hybrid-source-layout-and-package-compilation-graphs.md',
         'plan' => 'docs/doria-end-to-end-plan.md',
-        'pipeline' => 'docs/notes/current-pipeline.md',
         'source' => 'crates/doriac/src/source.rs',
         'lexer' => 'crates/doriac/src/lexer.rs',
         'parser' => 'crates/doriac/src/parser.rs',
@@ -55,7 +54,7 @@ function check_stage31_slice1_namespaces(string $root): array
     foreach (['decision0028', 'decision0117'] as $key) {
         $require($paths[$key], $files[$key], ['Accepted', 'Stage 31 Slice 1']);
     }
-    foreach (['plan', 'pipeline', 'decision0117'] as $key) {
+    foreach (['plan', 'decision0117'] as $key) {
         $require($paths[$key], $files[$key], [
             'Stage 30',
             'Complete',

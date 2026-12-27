@@ -117,11 +117,10 @@ unsupported-feature diagnostic.
 
 ## Amendment, 2026-12-17: Exponent Float Literals
 
-Andrew ruled on a card, "PHP-shaped exponents (Recommended)": accept `1e20`,
-`1E20`, `1.5e-3` and `1.5e+3`. A float literal may end in an exponent: `e`
-or `E`, an optional `+` or `-`, and one or more decimal digits. The digits
-before the exponent are an integer part with an optional `.` and fraction
-digits.
+Doria accepts PHP-shaped exponents: `1e20`, `1E20`, `1.5e-3` and `1.5e+3`. A
+float literal may end in an exponent: `e` or `E`, an optional `+` or `-`, and
+one or more decimal digits. The digits before the exponent are an integer part
+with an optional `.` and fraction digits.
 
 ```doria
 float $distance = 1.5e11;

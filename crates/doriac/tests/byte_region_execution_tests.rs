@@ -1094,7 +1094,7 @@ function main(): void {{
 
 #[test]
 fn string_byte_regions_borrow_utf8_bytes_without_copying() {
-    // Decision log entry 49: `byteRegion` is the string's own UTF-8 bytes as
+    // `byteRegion` is the string's own UTF-8 bytes as
     // a readonly region; ranges use the region's `getRegion`.
     let source = format!(
         "{IMPORTS}{}",

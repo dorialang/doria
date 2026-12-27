@@ -10,8 +10,8 @@ This settles two questions the decision deferred: how top-level statements
 relate to `main`, and what happens when a program has no `main`. Stage 40c
 needs one entry model for PHP output from validated MIR: PHP output ran a
 program's top-level statements as a script, while native output rejected a
-program with no `main`. Andrew ruled on a card on 2026-12-18: "Implicit main
-everywhere (Recommended)".
+program with no `main`. A program without `main` now gets an implicit one on
+every target.
 
 - **No `main`.** A program whose entry source has top-level statements and
   no `main` runs those statements as its entry, on native output, the
@@ -209,8 +209,8 @@ Deferred decisions:
 Recommendation for the next numeric stage, not accepted here as a full language-wide decision:
 
 ```text
-Use fixed-width signed 64-bit `int` for early native arithmetic semantics unless Andrew decides otherwise.
-Use 64-bit floating point for early `float` semantics unless Andrew decides otherwise.
+Use fixed-width signed 64-bit `int` for early native arithmetic semantics unless an accepted decision changes it.
+Use 64-bit floating point for early `float` semantics unless an accepted decision changes it.
 Treat `bool` as a Doria semantic bool while allowing the backend to choose an internal machine representation, as long as Doria-visible behavior stays fixed.
 ```
 
@@ -342,7 +342,8 @@ Future native implementation must follow these gates:
 - Every native smoke test should compare expected process exit code or stdout directly.
 - Native tests should include negative unsupported-feature diagnostics, not only successful output.
 - Doria IR dumps should remain available for debugging native lowering.
-- Any language-design fork discovered during backend work must stop for Andrew's decision.
+- Any language-design fork discovered during backend work needs an accepted
+  decision first.
 ```
 
 ## Future native tests
@@ -397,7 +398,7 @@ Potential early negative tests:
 - code rejected by semantic analysis is not lowered to native output
 ```
 
-## Deferred questions for Andrew
+## Deferred questions
 
 These remain open beyond Stage 1:
 

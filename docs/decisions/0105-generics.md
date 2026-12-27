@@ -158,9 +158,6 @@ discharged here).
 
 - Plan §4.5's "the generics decision, unauthored" marker and the D9 row's implicit
   deferral — the decision is authored here (0105).
-- The current-pipeline note that "the generics decision remains unauthored and is a
-  merge prerequisite for this generics work" — discharged; Stage 25 may proceed
-  against this record.
 - Nothing in plan D3, decision 0082, or decision 0087 changes: generic class
   instantiations are move types like all classes. This record aligns with them; an
   earlier draft's claim that an instantiation could be Copy is corrected — there
@@ -177,14 +174,13 @@ does not add variance, boxing, or runtime type-argument lookup.
 
 Stage 40 needed a call to name a type that no argument carries:
 `Handle::reclaim` gives back a value whose type only the program knows
-(Decision 0148 section 11). Andrew answered two cards on 2026-11-20: "Type
-argument at the call (Recommended)", then "Explicit type arguments for every
-generic call (Recommended)".
+(Decision 0148 section 11). A call may state its type arguments, and this holds
+for every generic call (2026-11-20).
 
-The rulings reverse two passages of this record. §2 said: "There is **no
-turbofish** (`f::<int>()` is not Doria syntax); where inference cannot
-determine a parameter, bind through a typed declaration (`List<int> $xs = …`)
-so the annotation supplies it." Alternatives Considered said: "**Turbofish
+This reverses two passages of this record. §2 said: "There is **no turbofish**
+(`f::<int>()` is not Doria syntax); where inference cannot determine a
+parameter, bind through a typed declaration (`List<int> $xs = …`) so the
+annotation supplies it." Alternatives Considered said: "**Turbofish
 `f::<int>()`.** Rejected — inference plus typed-declaration fallback covers the
 cases; a second explicit-argument syntax is surface without payoff."
 

@@ -1,7 +1,7 @@
 # Decision 0114: Enums, Backed Cases, Payload Cases, And Inline Tagged Layout
 
 - **Status:** Accepted
-- **Accepted:** 2026-08-11 by Andrew Masiye
+- **Accepted:** 2026-08-11
 - **Date:** 2026-08-11
 - **Owners:** Doria language, compiler, runtime, and tooling design
 - **Scope:** Enum syntax and identity, unit and backed cases, payload cases,
@@ -133,9 +133,8 @@ Slice 2 removed that temporary boundary and delivered payload execution.
 
 ## Generic Enum Amendment
 
-Andrew approved "A: General generic finish enums (Recommended)" on 2026-11-03.
-Stage 36a implements general monomorphized generic payload enums, including
-ordinary user-defined declarations:
+Amended 2026-11-03. Stage 36a implements general monomorphized generic payload
+enums, including ordinary user-defined declarations:
 
 ```doria
 enum Optional<T>
@@ -162,7 +161,7 @@ Payloads transport the source loans of class wrappers, iterators and byte
 regions. Borrow-bound closures stay rejected (E0658), including through a
 generic `take` parameter. Decision 0110 owns the finish result declarations,
 which are now declared and executable; it also records the extraction and
-borrowed class storage rulings.
+borrowed class storage rules.
 
 ## Case Identity And Type Identity
 
@@ -220,14 +219,13 @@ Different enum types cannot compare, even when backing values match. An enum
 cannot compare directly with its backing value. Enums have no ordered
 comparison and do not implicitly become numeric or string types.
 
-> **Amendment, 2026-11-16 (order of Copy enums):** Andrew ruled on a card:
-> "Declaration order, then payloads (Recommended)". A Copy enum is
-> `Comparable` under Decision 0096: its cases compare in declaration order,
-> and two values of the same case compare their payloads from left to right.
-> `<`, `<=`, `>` and `>=` stay unavailable on enums, as this section says; the
-> order is used only through `Comparable` constraints, `compare`, and the
-> ordered collections. Tags still follow declaration order and stay
-> unobservable; the order is defined by the declaration, not by a tag value.
+> **Amendment, 2026-11-16 (order of Copy enums):** A Copy enum is `Comparable`
+> under Decision 0096: its cases compare in declaration order, and two values of
+> the same case compare their payloads from left to right. `<`, `<=`, `>` and
+> `>=` stay unavailable on enums, as this section says; the order is used only
+> through `Comparable` constraints, `compare`, and the ordered collections. Tags
+> still follow declaration order and stay unobservable; the order is defined by
+> the declaration, not by a tag value.
 
 ## Nullability
 

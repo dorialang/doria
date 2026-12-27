@@ -567,8 +567,7 @@ pub struct FunctionDecl {
 }
 
 impl FunctionDecl {
-    /// Whether the method's `$this` is writable. Decision 0080, amended by the
-    /// Stage 36a decision log entry 42: a destructor has exclusive writable
+    /// Whether the method's `$this` is writable. Decision 0080: a destructor has exclusive writable
     /// access to the dying object, which nothing else can observe, without
     /// declaring `writable` (E0466 still rejects the modifier).
     pub fn has_writable_receiver(&self) -> bool {

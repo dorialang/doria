@@ -9,7 +9,7 @@
 
 A local declaration statement has four forms: `let $name = value;`, `let writable $name = value;`, `Type $name = value;`, and `writable Type $name = value;`, each with Decision 0111's grouped spelling. The `for` initializer, added in Stage 9 under Decision 0034, accepted only the two `let` forms and an assignment. Decision 0034 showed `for (let writable $i = 0; ...)` and said nothing about typed declarations, and no record rejected them. The parser reported `for (writable int $row = 0; ...)` as "expected expression".
 
-Andrew reported the gap on 2026-11-13 from an editor session: the typed form is valid Doria and must be accepted.
+The typed form is valid Doria and must be accepted.
 
 ## Decision
 
