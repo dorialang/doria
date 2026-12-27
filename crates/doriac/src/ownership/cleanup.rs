@@ -385,6 +385,7 @@ impl super::Checker<'_> {
         self.exception_scopes.push(super::ExceptionScope {
             lexical_depth: 0,
             exits: Vec::new(),
+            places: HashMap::default(),
         });
         context
     }

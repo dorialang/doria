@@ -159,27 +159,65 @@ enum ConstantCondition {
     Unknown,
 }
 
+/// Tells one opened loop, `try`, `finally` or value region from every other.
+/// What is open around it never changes, so it also stands for that.
+type ContextId = usize;
+
 struct LoopContext {
+    id: ContextId,
     continue_target: NodeId,
     finalizer_depth: usize,
     breaks: Vec<NodeId>,
 }
 
 struct ExceptionHandler {
+    id: ContextId,
     catches: Vec<(Span, NodeId)>,
     catch_finalizer_depth: usize,
 }
 
 struct ValueRegion {
+    id: ContextId,
     result: Span,
     finalizer_depth: usize,
     yields: Vec<NodeId>,
 }
 
+#[derive(Clone, Copy)]
+struct Finalizer<'a> {
+    id: ContextId,
+    body: &'a Block,
+}
+
+/// How errors that leave a function reach its exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorExits {
+    /// One path for each type of error.
+    Shared,
+    /// Every raising place has its own, so the state it leaves is known.
+    PerSite,
+}
+
+/// A way out for one type of error. It is the same from every place, unless
+/// something else is open around the place.
+#[derive(PartialEq, Eq, Hash)]
+struct ErrorPath {
+    effect: ResolvedType,
+    /// The raising place, where each needs a way out of its own.
+    site: Option<Span>,
+    innermost: [Option<ContextId>; 4],
+}
+
 struct Builder<'a, 'facts> {
     graph: ControlFlowGraph<'a>,
     loops: Vec<LoopContext>,
-    finalizers: Vec<&'a Block>,
+    finalizers: Vec<Finalizer<'a>>,
+    next_context: ContextId,
+    /// Where each error path that is built goes first. A `finally` stands in
+    /// the graph once for every way through it; without sharing them, blocks
+    /// inside each other would multiply.
+    error_paths: HashMap<ErrorPath, Vec<NodeId>>,
+    exits: ErrorExits,
     given_preludes: &'facts GivenSemanticInfoMap,
     checked_effect_sites: &'facts EffectSiteMap,
     catch_error_types: &'facts CatchTypeMap,
@@ -242,6 +280,7 @@ pub(crate) fn build_function_cfg_with_checked_effects<'a>(
     terminal_expression_spans: &HashSet<Span>,
 ) -> ControlFlowGraph<'a> {
     build_statements_cfg(
+        ErrorExits::Shared,
         &body.statements,
         function_span,
         body.span,
@@ -253,10 +292,34 @@ pub(crate) fn build_function_cfg_with_checked_effects<'a>(
     )
 }
 
+/// The flow through a constructor's body, in which the exit of each raising
+/// place shows what of the object exists there.
+pub(crate) fn build_construction_cfg<'a>(
+    body: &'a Block,
+    function_span: Span,
+    given_preludes: &GivenSemanticInfoMap,
+    checked_effect_sites: &EffectSiteMap,
+    catch_error_types: &CatchTypeMap,
+    catch_coverage: &CatchCoverageMap,
+) -> ControlFlowGraph<'a> {
+    build_statements_cfg(
+        ErrorExits::PerSite,
+        &body.statements,
+        function_span,
+        body.span,
+        given_preludes,
+        checked_effect_sites,
+        catch_error_types,
+        catch_coverage,
+        &HashSet::default(),
+    )
+}
+
 /// The flow through one statement alone.
 pub(crate) fn build_statement_cfg(statement: &Stmt) -> ControlFlowGraph<'_> {
     let span = statement_span(statement);
     build_statements_cfg(
+        ErrorExits::Shared,
         std::slice::from_ref(statement),
         span,
         span,
@@ -270,6 +333,7 @@ pub(crate) fn build_statement_cfg(statement: &Stmt) -> ControlFlowGraph<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn build_statements_cfg<'a>(
+    exits: ErrorExits,
     statements: &'a [Stmt],
     entry_span: Span,
     exit_span: Span,
@@ -285,6 +349,9 @@ fn build_statements_cfg<'a>(
         graph,
         loops: Vec::new(),
         finalizers: Vec::new(),
+        next_context: 0,
+        error_paths: HashMap::default(),
+        exits,
         given_preludes,
         checked_effect_sites,
         catch_error_types,
@@ -454,11 +521,13 @@ impl<'a> Builder<'a, '_> {
                     Vec::new()
                 };
                 if let Some(finally) = &statement.finally {
-                    self.finalizers.push(&finally.body);
+                    self.open_finalizer(&finally.body);
                 }
                 let before = incoming.clone();
                 if precise_catches {
+                    let id = self.open_context();
                     self.exception_handlers.push(ExceptionHandler {
+                        id,
                         catches: statement
                             .catches
                             .iter()
@@ -503,7 +572,7 @@ impl<'a> Builder<'a, '_> {
             }
             Stmt::If(if_stmt) => {
                 if let Some(finally) = &if_stmt.finally {
-                    self.finalizers.push(&finally.block);
+                    self.open_finalizer(&finally.block);
                 }
                 let outgoing = if let Some(given) = &if_stmt.given {
                     let given = self.build_given(given, incoming);
@@ -521,7 +590,7 @@ impl<'a> Builder<'a, '_> {
             }
             Stmt::While(while_stmt) => {
                 if let Some(finally) = &while_stmt.finally {
-                    self.finalizers.push(&finally.block);
+                    self.open_finalizer(&finally.block);
                 }
                 let gate = if let Some(given) = &while_stmt.given {
                     let given = self.build_given(given, incoming);
@@ -547,7 +616,9 @@ impl<'a> Builder<'a, '_> {
                     vec![header],
                 );
                 let condition = constant_condition(&while_stmt.condition);
+                let id = self.open_context();
                 self.loops.push(LoopContext {
+                    id,
                     continue_target: gate.entry.unwrap_or(header),
                     finalizer_depth: self.finalizers.len(),
                     breaks: Vec::new(),
@@ -577,7 +648,7 @@ impl<'a> Builder<'a, '_> {
             }
             Stmt::DoWhile(do_while) => {
                 if let Some(finally) = &do_while.finally {
-                    self.finalizers.push(&finally.block);
+                    self.open_finalizer(&finally.block);
                 }
                 let body_entry = self.graph.add_node(
                     NodeKind::LoopHeader,
@@ -592,7 +663,9 @@ impl<'a> Builder<'a, '_> {
                     NodeAction::None,
                     true,
                 );
+                let id = self.open_context();
                 self.loops.push(LoopContext {
+                    id,
                     continue_target: condition_node,
                     finalizer_depth: self.finalizers.len(),
                     breaks: Vec::new(),
@@ -638,7 +711,9 @@ impl<'a> Builder<'a, '_> {
                     true,
                 );
                 self.graph.add_edge(iterable, header);
+                let id = self.open_context();
                 self.loops.push(LoopContext {
+                    id,
                     continue_target: header,
                     finalizer_depth: self.finalizers.len(),
                     breaks: Vec::new(),
@@ -839,7 +914,9 @@ impl<'a> Builder<'a, '_> {
             )
         });
         let continue_target = increment.unwrap_or(header);
+        let id = self.open_context();
         self.loops.push(LoopContext {
+            id,
             continue_target,
             finalizer_depth: self.finalizers.len(),
             breaks: Vec::new(),
@@ -882,21 +959,54 @@ impl<'a> Builder<'a, '_> {
         deduplicate(outgoing)
     }
 
+    fn open_context(&mut self) -> ContextId {
+        self.next_context += 1;
+        self.next_context
+    }
+
+    fn open_finalizer(&mut self, body: &'a Block) {
+        let id = self.open_context();
+        self.finalizers.push(Finalizer { id, body });
+    }
+
+    /// Takes a path out through every `finally` above `target_depth`.
     fn route_finalizers(&mut self, mut incoming: Vec<NodeId>, target_depth: usize) -> Vec<NodeId> {
-        let active = self.finalizers.clone();
-        for index in (target_depth..active.len()).rev() {
-            self.finalizers.truncate(index);
-            // An outer callable's finalizer is outside any inner value region.
-            // A return there overrides propagation; it is not a when yield.
-            let retained = self
-                .value_regions
-                .partition_point(|region| region.finalizer_depth <= index);
-            let suspended = self.value_regions.split_off(retained);
-            incoming = self.build_statements(&active[index].statements, incoming);
-            self.value_regions.extend(suspended);
+        for index in (target_depth..self.finalizers.len()).rev() {
+            let body = self.finalizers[index].body;
+            incoming = self.outside_finalizer(index, |builder| {
+                builder.build_statements(&body.statements, incoming)
+            });
         }
-        self.finalizers = active;
         incoming
+    }
+
+    /// Builds what runs outside the protected code of the `finally` at
+    /// `index`, such as its own body: outside its statement's `catch` clauses,
+    /// and outside the loops and value regions in the protected code. A return
+    /// there overrides propagation; it is not a when yield.
+    fn outside_finalizer<T>(&mut self, index: usize, build: impl FnOnce(&mut Self) -> T) -> T {
+        // The action that is being left does not contain what is built.
+        let actions = std::mem::take(&mut self.action_exceptions);
+        let finalizers = self.finalizers.split_off(index);
+        let regions = self.value_regions.split_off(
+            self.value_regions
+                .partition_point(|region| region.finalizer_depth <= index),
+        );
+        let handlers = self.exception_handlers.split_off(
+            self.exception_handlers
+                .partition_point(|handler| handler.catch_finalizer_depth <= index),
+        );
+        let loops = self.loops.split_off(
+            self.loops
+                .partition_point(|context| context.finalizer_depth <= index),
+        );
+        let built = build(self);
+        self.loops.extend(loops);
+        self.exception_handlers.extend(handlers);
+        self.value_regions.extend(regions);
+        self.finalizers.extend(finalizers);
+        self.action_exceptions = actions;
+        built
     }
 
     /// Most expressions cannot write source bindings and remain one action.
@@ -1088,13 +1198,15 @@ impl<'a> Builder<'a, '_> {
         incoming: Vec<NodeId>,
     ) -> Vec<NodeId> {
         let finalizer_depth = self.finalizers.len();
+        let id = self.open_context();
         self.value_regions.push(ValueRegion {
+            id,
             result: when.span,
             finalizer_depth,
             yields: Vec::new(),
         });
         if let Some(finally) = &when.finally {
-            self.finalizers.push(&finally.block);
+            self.open_finalizer(&finally.block);
         }
         let gate = if let Some(given) = &when.given {
             let given = self.build_given(given, incoming);
@@ -1247,15 +1359,39 @@ impl<'a> Builder<'a, '_> {
         for action in &mut self.action_exceptions {
             action.push(entry);
         }
-        let sources = [entry];
-        let mut handlers = Vec::new();
+        for next in self.error_path(effect, span) {
+            self.graph.add_edge(entry, next);
+        }
+    }
+
+    /// Where an error raised here goes first: the `catch` clauses that may take
+    /// it, and the next `finally` or the exit when one may not.
+    fn error_path(&mut self, effect: &ResolvedType, span: Span) -> Vec<NodeId> {
+        let path = ErrorPath {
+            effect: effect.clone(),
+            site: (self.exits == ErrorExits::PerSite).then_some(span),
+            innermost: [
+                self.finalizers.last().map(|finalizer| finalizer.id),
+                self.exception_handlers.last().map(|handler| handler.id),
+                self.loops.last().map(|context| context.id),
+                self.value_regions.last().map(|region| region.id),
+            ],
+        };
+        if let Some(known) = self.error_paths.get(&path) {
+            return known.clone();
+        }
+        let depth = self.finalizers.len();
+        let mut targets = Vec::new();
         let mut fully_caught = false;
         'handlers: for handler in self.exception_handlers.iter().rev() {
+            if handler.catch_finalizer_depth != depth {
+                break;
+            }
             for (catch, target) in &handler.catches {
                 let coverage =
                     crate::checked_effects::catch_coverage(self.catch_coverage, *catch, effect);
                 if coverage != CatchCoverage::None {
-                    handlers.push((*target, handler.catch_finalizer_depth));
+                    targets.push(*target);
                 }
                 if coverage == CatchCoverage::Complete {
                     fully_caught = true;
@@ -1263,14 +1399,24 @@ impl<'a> Builder<'a, '_> {
                 }
             }
         }
-        for (target, finalizer_depth) in handlers {
-            let routed = self.route_finalizers(sources.to_vec(), finalizer_depth);
-            self.graph.connect_all(&routed, target);
-        }
         if !fully_caught {
-            let routed = self.route_finalizers(sources.to_vec(), 0);
-            self.terminal(NodeKind::DivergeExit, span, NodeAction::None, routed);
+            let kind = match depth {
+                0 => NodeKind::DivergeExit,
+                _ => NodeKind::Statement,
+            };
+            let next = self.normal_without_checked_effects(kind, span, NodeAction::None, &[]);
+            targets.push(next);
+            if depth > 0 {
+                let routed = self.route_finalizers(vec![next], depth - 1);
+                let outward =
+                    self.outside_finalizer(depth - 1, |builder| builder.error_path(effect, span));
+                for target in outward {
+                    self.graph.connect_all(&routed, target);
+                }
+            }
         }
+        self.error_paths.insert(path, targets.clone());
+        targets
     }
 
     fn assumption(&mut self, condition: &'a Expr, truth: bool, incoming: NodeId) -> NodeId {

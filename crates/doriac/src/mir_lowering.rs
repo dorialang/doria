@@ -10254,10 +10254,6 @@ fn lower_loop_control(
             target.continue_finalizer_depth,
         ),
     };
-    if matches!(control, LoopControl::Continue) {
-        let source = context.current_block();
-        context.record_continue_source(source);
-    }
     let source_scope_depth = context.local_scopes.len();
     context.route_structured_exit(
         RoutedExit {
@@ -10318,7 +10314,7 @@ struct StatementTemporaries {
     drops: Vec<DropObligation>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PendingReturnValue {
     /// Absence has no payload to preserve or destroy through a finalizer.
     local: Option<mir::LocalId>,
@@ -10337,7 +10333,7 @@ impl PendingReturnValue {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StructuredExit {
     Normal {
         destination: mir::BlockId,
@@ -10377,17 +10373,17 @@ impl StructuredExit {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RoutedExit {
     exit: StructuredExit,
     target_finalizer_depth: usize,
     cleanup_depth: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct FinalizerExitBuilder {
     route: RoutedExit,
-    source: mir::BlockId,
+    sources: Vec<mir::BlockId>,
 }
 
 struct FinalizerRegionBuilder {
@@ -10694,17 +10690,18 @@ impl<'semantic> LoweringContext<'semantic> {
                             mir::ControlFlowPlan::ListAlgorithm(_) => {}
                             mir::ControlFlowPlan::Finalizer(plan) => {
                                 metrics.finalizer_count += 1;
-                                metrics.structured_exit_count += plan.exits.len();
                                 for exit in &plan.exits {
+                                    let places = exit.sources.len();
+                                    metrics.structured_exit_count += places;
                                     match exit.kind {
                                         mir::StructuredExitKind::FunctionReturn { .. } => {
-                                            metrics.finalized_return_count += 1;
+                                            metrics.finalized_return_count += places;
                                         }
                                         mir::StructuredExitKind::Break => {
-                                            metrics.finalized_break_count += 1;
+                                            metrics.finalized_break_count += places;
                                         }
                                         mir::StructuredExitKind::Continue => {
-                                            metrics.finalized_continue_count += 1;
+                                            metrics.finalized_continue_count += places;
                                         }
                                         mir::StructuredExitKind::Normal
                                         | mir::StructuredExitKind::WhenYield { .. }
@@ -10988,9 +10985,13 @@ impl<'semantic> LoweringContext<'semantic> {
         self.loop_targets.last()
     }
 
-    fn record_continue_source(&mut self, source: mir::BlockId) {
+    /// Records that the current block goes on with the loop that repeats at
+    /// `destination`, after whatever the `continue` had to leave on its way.
+    fn record_continue_source(&mut self, destination: mir::BlockId) {
+        let source = self.current_block();
         self.loop_targets
-            .last_mut()
+            .iter_mut()
+            .rfind(|targets| targets.continue_block == destination)
             .expect("MIR lowering cannot record continue without an active loop")
             .continue_sources
             .push(source);
@@ -11049,14 +11050,26 @@ impl<'semantic> LoweringContext<'semantic> {
             };
             self.cleanup_scope_range(cleanup_start, source_scope_depth);
             let source = self.current_block();
-            let discriminator_value = self.finalizer_regions[region_id.0].exits.len() as i128;
+            // Places that leave alike share one exit. With an exit for each,
+            // nested `finally` blocks that can fail would multiply them.
+            let exits = &mut self.finalizer_regions[region_id.0].exits;
+            let index = match exits.iter().position(|exit| exit.route == route) {
+                Some(index) => {
+                    exits[index].sources.push(source);
+                    index
+                }
+                None => {
+                    exits.push(FinalizerExitBuilder {
+                        route,
+                        sources: vec![source],
+                    });
+                    exits.len() - 1
+                }
+            };
             self.push_statement(mir::Statement::AssignLocal {
                 target: discriminator,
-                value: integer_constant_rvalue(discriminator_value),
+                value: integer_constant_rvalue(index as i128),
             });
-            self.finalizer_regions[region_id.0]
-                .exits
-                .push(FinalizerExitBuilder { route, source });
             self.structure.exits.push(mir::StructureExit {
                 source,
                 kind: route.exit.plan_kind(),
@@ -11097,6 +11110,9 @@ impl<'semantic> LoweringContext<'semantic> {
             through_finalizer: None,
         });
         self.note_unsafe_route(&route.exit);
+        if let StructuredExit::Continue { destination } = route.exit {
+            self.record_continue_source(destination);
+        }
         self.terminate_current(terminator);
     }
 
@@ -11479,11 +11495,8 @@ impl<'semantic> LoweringContext<'semantic> {
 
         let statement_temporaries = self.statement_owned_locals.clone();
         let mut cases = Vec::with_capacity(exits.len());
-        for (pending_exit, (exit, entry)) in exits
-            .iter()
-            .copied()
-            .zip(case_entries.iter().copied())
-            .enumerate()
+        for (pending_exit, (exit, entry)) in
+            exits.iter().zip(case_entries.iter().copied()).enumerate()
         {
             self.statement_owned_locals = statement_temporaries.clone();
             self.current_block = Some(entry);
@@ -12907,7 +12920,7 @@ fn finish_finalizer_region_block(
         };
         exit_plans.push(mir::FinalizerExitPlan {
             kind: exit.route.exit.plan_kind(),
-            source: exit.source,
+            sources: exit.sources,
             continuation,
             superseded_payload,
         });

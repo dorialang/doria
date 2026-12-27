@@ -5,7 +5,8 @@ use crate::ast::{
     Item, Program, Stmt, UnsafeBlock,
 };
 use crate::control_flow::{
-    build_function_cfg_with_checked_effects, GivenSemanticInfoMap, Node, NodeAction, NodeKind,
+    build_construction_cfg, build_function_cfg_with_checked_effects, GivenSemanticInfoMap, Node,
+    NodeAction, NodeKind,
 };
 use crate::dataflow::{solve_forward, ForwardAnalysis};
 use crate::diagnostics::Diagnostic;
@@ -418,14 +419,13 @@ fn project_partial_cleanups(
         statements,
         span: owner,
     };
-    let graph = build_function_cfg_with_checked_effects(
+    let graph = build_construction_cfg(
         &body,
         owner,
         given_preludes,
         checked_effect_sites,
         catch_error_types,
         catch_coverage,
-        &HashSet::default(),
     );
     let result = solve_forward(
         &graph,

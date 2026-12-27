@@ -3955,7 +3955,7 @@ function main(): void { record("{choose()}"); }
                         Statement::ControlFlowPlan(mir::ControlFlowPlan::Finalizer(plan)) => plan
                             .exits
                             .first()
-                            .map(|exit| (function_id, exit.source, exit.continuation)),
+                            .map(|exit| (function_id, exit.sources[0], exit.continuation)),
                         _ => None,
                     })
             })
@@ -3970,7 +3970,7 @@ function main(): void { record("{choose()}"); }
 
     let mut duplicate_source = valid.clone();
     mutate_plan(&mut duplicate_source, &mut |plan| {
-        plan.exits.push(plan.exits[0]);
+        plan.exits.push(plan.exits[0].clone());
     });
     malformed(
         &duplicate_source,
