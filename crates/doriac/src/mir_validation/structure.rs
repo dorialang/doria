@@ -35,7 +35,7 @@ fn validate_dispatchers(function: &mir::Function) -> Result<(), BackendError> {
         for exit in &plan.exits {
             if let StructuredExitKind::CheckedError { error } = exit.kind {
                 let jumps_there = function.blocks.get(exit.source.0).is_some_and(|block| {
-                    matches!(block.terminator, Terminator::Jump(target) if target == dispatcher)
+                    matches!(block.terminator, Terminator::Jump(target) if plan.handler(target) == dispatcher)
                 });
                 if jumps_there {
                     locals.push(error);
@@ -50,7 +50,7 @@ fn validate_dispatchers(function: &mir::Function) -> Result<(), BackendError> {
                 | Terminator::CheckedIo { error, failure, .. }
                 | Terminator::CheckedDeadlineFromNow { error, failure, .. }
                 | Terminator::CheckedCancellationRequest { error, failure, .. }
-                    if *failure == dispatcher =>
+                    if plan.handler(*failure) == dispatcher =>
                 {
                     locals.push(*error);
                 }
@@ -294,6 +294,17 @@ impl<'function> Walk<'function> {
             }
         }
 
+        for (arrival, dispatcher) in &plan.arrivals {
+            block_in(*arrival)?;
+            block_in(*dispatcher)?;
+            if anchors.contains_key(arrival) || decisions.contains_key(arrival) {
+                return Err(structure_error(
+                    *arrival,
+                    "a construct starts at a dispatcher of a `try` statement",
+                ));
+            }
+        }
+
         let mut reachable = vec![false; count];
         let mut pending = vec![function.entry_block];
         block_in(function.entry_block)?;
@@ -304,6 +315,9 @@ impl<'function> Walk<'function> {
             for target in function.blocks[block.0].terminator.targets() {
                 block_in(target)?;
                 pending.push(target);
+                // Structured output runs the statement's own dispatcher for
+                // an Error that arrives at any of them.
+                pending.push(plan.handler(target));
             }
         }
 
@@ -461,7 +475,7 @@ impl<'function> Walk<'function> {
                 // The failure edge raises the Error: straight to the code
                 // that handles it, or through cleanup to the exit that
                 // routes it there.
-                if Some(failure) != self.error_destination() {
+                if Some(self.plan.handler(failure)) != self.error_destination() {
                     self.with_frame(Frame::Arm { stop: None }, |walk| walk.region(failure))?;
                 }
                 self.target(None, success)
@@ -602,7 +616,9 @@ impl<'function> Walk<'function> {
             StructuredExitKind::Normal | StructuredExitKind::WhenYield { .. } => {
                 self.ends_arm(target)
             }
-            StructuredExitKind::CheckedError { .. } => self.error_destination() == Some(target),
+            StructuredExitKind::CheckedError { .. } => {
+                self.error_destination() == Some(self.plan.handler(target))
+            }
             StructuredExitKind::FunctionReturn { .. } => false,
         };
         if valid {
@@ -654,6 +670,11 @@ impl<'function> Walk<'function> {
                     walk.with_frame(Frame::Handler { dispatcher }, |walk| walk.sequence(body))?;
                     if walk.reachable[dispatcher.0] {
                         walk.region(dispatcher)?;
+                    }
+                    for (arrival, own) in &walk.plan.arrivals {
+                        if *own == dispatcher && walk.reachable[arrival.0] {
+                            walk.arrival(*arrival, dispatcher)?;
+                        }
                     }
                     Ok(())
                 })?;
@@ -707,6 +728,79 @@ impl<'function> Walk<'function> {
             | StructureShape::Switch { .. }
             | StructureShape::Dispatch { .. } => {
                 unreachable!("only loops, try, finalizers and labeled regions are anchored")
+            }
+        }
+    }
+
+    /// Walks a further dispatcher of the statement `dispatcher` belongs to.
+    /// Its tests are some of that dispatcher's, in the same order, and lead
+    /// to the same clauses. An Error none of them takes goes on where that
+    /// dispatcher sends it, or leaves the statement by code of its own.
+    fn arrival(&mut self, arrival: BlockId, dispatcher: BlockId) -> Result<(), BackendError> {
+        let mut block = arrival;
+        let mut own = dispatcher;
+        loop {
+            self.visit(block)?;
+            if !self.function.blocks[block.0].statements.is_empty() {
+                return Err(structure_error(block, "a dispatcher does more than test"));
+            }
+            match self.terminator(block) {
+                Terminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    loop {
+                        let Terminator::Branch {
+                            condition: tested,
+                            then_block: entry,
+                            else_block: next,
+                        } = self.terminator(own)
+                        else {
+                            return Err(structure_error(
+                                block,
+                                "its statement's dispatcher makes no such test",
+                            ));
+                        };
+                        own = *next;
+                        if tested == condition && entry == then_block {
+                            break;
+                        }
+                    }
+                    block = *else_block;
+                }
+                Terminator::Jump(target) => {
+                    return if self.dispatcher_leads_to(own, *target) {
+                        Ok(())
+                    } else {
+                        self.region(*target)
+                    };
+                }
+                Terminator::Unreachable => return Ok(()),
+                _ => return Err(structure_error(block, "a dispatcher chooses a clause")),
+            }
+        }
+    }
+
+    /// Whether the tests from `own` on enter `target` for some Error.
+    fn dispatcher_leads_to(&self, mut own: BlockId, target: BlockId) -> bool {
+        loop {
+            if own == target {
+                return true;
+            }
+            match self.terminator(own) {
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    if *then_block == target {
+                        return true;
+                    }
+                    own = *else_block;
+                }
+                Terminator::Jump(last) => return *last == target,
+                _ => return false,
             }
         }
     }
@@ -1000,5 +1094,60 @@ function main(): void
             "{}",
             error.message
         );
+    }
+
+    /// A function whose first call raises only what its second clause takes,
+    /// and the dispatcher that tests only that clause.
+    fn chosen() -> (mir::Function, BlockId) {
+        let program = crate::lower_source_to_mir(
+            "arrivals.doria",
+            r#"
+class First implements Error { function __construct(string $message) {} }
+class Second implements Error { function __construct(string $message) {} }
+function first(): void throws First { throw new First("first"); }
+function second(): void throws Second { throw new Second("second"); }
+function work(): void
+{
+    try { second(); first(); } catch (First $error) { } catch (Second $error) { }
+}
+function main(): void { work(); }
+"#,
+        )
+        .unwrap();
+        let function = program
+            .functions
+            .into_iter()
+            .find(|function| function.name == "work")
+            .unwrap();
+        validate(&function).unwrap();
+        let arrival = *function.structure.arrivals.keys().next().unwrap();
+        (function, arrival)
+    }
+
+    #[test]
+    fn a_dispatcher_tests_only_clauses_of_its_statement() {
+        let (mut function, arrival) = chosen();
+        let Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } = &mut function.blocks[arrival.0].terminator
+        else {
+            panic!("the call's Error needs one test");
+        };
+        std::mem::swap(then_block, else_block);
+        let error = validate(&function).unwrap_err();
+        assert!(
+            error.message.contains("makes no such test"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_dispatcher_belongs_to_the_statement_around_its_failures() {
+        let (mut function, arrival) = chosen();
+        function.structure.arrivals.remove(&arrival);
+        assert!(validate(&function).is_err());
     }
 }

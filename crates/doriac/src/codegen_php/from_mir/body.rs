@@ -1282,7 +1282,11 @@ impl<'c, 'a> Walk<'c, 'a> {
             if std::mem::replace(seen, true) {
                 continue;
             }
-            pending.extend(function.blocks[block.0].terminator.targets());
+            for target in function.blocks[block.0].terminator.targets() {
+                pending.push(target);
+                // The `catch` runs the statement's own dispatcher.
+                pending.push(plan.handler(target));
+            }
         }
         let mut traversals = HashMap::default();
         let mut skipped = HashSet::default();
@@ -2080,7 +2084,8 @@ impl<'c, 'a> Walk<'c, 'a> {
         own_origin: Option<crate::source::Span>,
     ) -> bool {
         let destination = self.error_destination();
-        Some(failure) == destination || self.transparent(failure, error, own_origin, destination)
+        Some(self.plan.handler(failure)) == destination
+            || self.transparent(failure, error, own_origin, destination)
     }
 
     /// Whether a failure edge only hands the Error on to `destination`:
@@ -2131,7 +2136,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         }
         matches!(
             self.terminator(last),
-            Terminator::Jump(target) if Some(*target) == destination
+            Terminator::Jump(target) if Some(self.plan.handler(*target)) == destination
         ) && matches!(
             self.exits.get(&last),
             Some(StructureExit {
@@ -2447,14 +2452,14 @@ impl<'c, 'a> Walk<'c, 'a> {
         let mut locals = HashSet::default();
         for exit in &self.plan.exits {
             if let StructuredExitKind::CheckedError { error } = exit.kind {
-                if matches!(self.terminator(exit.source), Terminator::Jump(target) if *target == dispatcher)
+                if matches!(self.terminator(exit.source), Terminator::Jump(target) if self.plan.handler(*target) == dispatcher)
                 {
                     locals.insert(error);
                 }
             }
         }
         for block in &self.function.blocks {
-            if let Some(error) = checked_failure(&block.terminator, dispatcher) {
+            if let Some(error) = checked_failure(&block.terminator, self.plan, dispatcher) {
                 locals.insert(error);
             }
         }
@@ -3399,7 +3404,11 @@ impl<'c, 'a> Walk<'c, 'a> {
 }
 
 /// The local a checked terminator gives its Error when it fails to `target`.
-fn checked_failure(terminator: &Terminator, target: BlockId) -> Option<LocalId> {
+fn checked_failure(
+    terminator: &Terminator,
+    plan: &mir::StructurePlan,
+    dispatcher: BlockId,
+) -> Option<LocalId> {
     match terminator {
         Terminator::CheckedCall { error, failure, .. }
         | Terminator::CheckedIndirectCall { error, failure, .. }
@@ -3407,7 +3416,7 @@ fn checked_failure(terminator: &Terminator, target: BlockId) -> Option<LocalId> 
         | Terminator::CheckedIo { error, failure, .. }
         | Terminator::CheckedDeadlineFromNow { error, failure, .. }
         | Terminator::CheckedCancellationRequest { error, failure, .. }
-            if *failure == target =>
+            if plan.handler(*failure) == dispatcher =>
         {
             Some(*error)
         }

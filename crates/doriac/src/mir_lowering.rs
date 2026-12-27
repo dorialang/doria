@@ -23,6 +23,7 @@ use crate::types::{resolved_type_is_symbolic, substitute_resolved_type, ClassTyp
 use crate::{hir, mir};
 
 mod byte_region;
+mod catch_arrivals;
 #[cfg(test)]
 pub(crate) mod conditional_results;
 mod core_collection;
@@ -4291,6 +4292,7 @@ fn lower_function(
             destination: propagation,
             finalizer_depth: 0,
             cleanup_depth: 0,
+            catches: None,
         });
     }
 
@@ -5073,6 +5075,7 @@ fn lower_closure_function(
             destination: propagation,
             finalizer_depth: 0,
             cleanup_depth: 0,
+            catches: None,
         });
     }
     match &plan.expression.body {
@@ -5615,7 +5618,7 @@ fn lower_checked_intrinsic(
     context.current_block = Some(failure);
     // The ordinary caller attaches its authored origin to a compiler-owned
     // operation; the synthetic declaration is not a user error location.
-    context.route_checked_error(error);
+    context.route_checked_error(error, None);
     context.current_block = Some(success);
     context.cleanup_scopes_from(0);
     context.terminate_current(match result {
@@ -5703,6 +5706,7 @@ fn lower_constructor_function_body(
         context.push_error_target(ErrorTarget {
             destination,
             cleanup_depth: context.local_scopes.len(),
+            catches: None,
             ..outer
         });
         (destination, outer)
@@ -6153,7 +6157,8 @@ fn lower_throw_statement(
     context.push_statement(mir::Statement::SetDiagnosticSite {
         span: statement.span,
     });
-    context.route_checked_error(error);
+    let effects = context.raised_effects(statement.span, &[]);
+    context.route_checked_error(error, effects);
     Ok(())
 }
 
@@ -6180,11 +6185,13 @@ fn lower_try_statement(
     let dispatcher = context.create_block();
     let continuation = context.create_block();
     let protected_error = context.declare_routed_error();
+    let catches = context.open_catches(statement);
     context.push_error_target(ErrorTarget {
         error: protected_error,
         destination: dispatcher,
         finalizer_depth: handler_finalizer_depth,
         cleanup_depth: construct_scope_depth,
+        catches: Some(catches),
     });
     let protected_fallthrough =
         lower_scoped_block(&statement.body, protected_entry, return_type, context)?;
@@ -6222,14 +6229,16 @@ fn lower_try_statement(
         .collect::<Vec<_>>();
     let catch_entries = handlers
         .iter()
-        .map(|_| context.create_block())
+        .map(|clause| {
+            let ty = context
+                .mir_resolved_type(&clause.error_type)
+                .expect("checked catch type has executable MIR metadata");
+            (ty, context.create_block())
+        })
         .collect::<Vec<_>>();
     let fallback = context.create_block();
     context.current_block = Some(dispatcher);
-    for (clause, entry) in handlers.iter().zip(catch_entries.iter().copied()) {
-        let ty = context
-            .mir_resolved_type(&clause.error_type)
-            .expect("checked catch type has executable MIR metadata");
+    for (clause, (ty, entry)) in handlers.iter().zip(catch_entries.iter().copied()) {
         if ty == mir::Type::ERROR {
             context.terminate_current(mir::Terminator::Jump(entry));
             break;
@@ -6259,12 +6268,18 @@ fn lower_try_statement(
         context.terminate_current(mir::Terminator::Jump(fallback));
     }
 
-    for (clause, entry) in handlers.iter().zip(catch_entries) {
+    context.close_catches(
+        catches,
+        &catch_arrivals::Handlers {
+            error: protected_error,
+            entries: &catch_entries,
+            fallback,
+        },
+    );
+
+    for (clause, (catch_ty, entry)) in handlers.iter().zip(catch_entries) {
         context.push_scope();
         context.current_block = Some(entry);
-        let catch_ty = context
-            .mir_resolved_type(&clause.error_type)
-            .expect("checked catch type has executable MIR metadata");
         let caught = if let Some(binding) = &clause.binding {
             context.declare_pattern_local(
                 &binding.name,
@@ -6315,7 +6330,7 @@ fn lower_try_statement(
     if context.try_has_no_uncovered_effects(statement) {
         context.terminate_current(mir::Terminator::Unreachable);
     } else {
-        context.route_checked_error(protected_error);
+        context.route_checked_error(protected_error, Some(&statement.uncovered_effects));
     }
 
     if let (Some(region), Some(finally)) = (finalizer, statement.finally.as_ref()) {
@@ -6834,7 +6849,8 @@ fn lower_assertion_statement(
         .copied()
         .expect("checked assertion has deterministic origin metadata");
     context.push_statement(mir::Statement::EnsureErrorOrigin { error, origin });
-    context.route_checked_error(error);
+    let effects = context.raised_effects(assertion.span, &[]);
+    context.route_checked_error(error, effects);
     context.statement_owned_locals = statement_temporaries;
     context.current_block = Some(success);
     Ok(())
@@ -7191,7 +7207,8 @@ fn lower_caught_throw_assertion(
         let statement_temporaries = context.statement_owned_locals.clone();
         context.current_block = Some(inspector_failure);
         context.emit_drop_obligations(&[cleanup]);
-        context.route_checked_error(inspector_error);
+        let effects = context.raised_effects(assertion.span, &[]);
+        context.route_checked_error(inspector_error, effects);
         context.statement_owned_locals = statement_temporaries;
     } else {
         context.terminate_current(mir::Terminator::IndirectCall {
@@ -10408,6 +10425,8 @@ struct ErrorTarget {
     destination: mir::BlockId,
     finalizer_depth: usize,
     cleanup_depth: usize,
+    /// The dispatchers of the `try` statement whose clauses take the Error.
+    catches: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10458,6 +10477,7 @@ struct LoweringContext<'semantic> {
     lexical_finalizers: Vec<mir::FinalizerRegionId>,
     executing_finalizers: Vec<ExecutingFinalizer>,
     error_targets: Vec<ErrorTarget>,
+    catch_scopes: Vec<catch_arrivals::CatchScope>,
     return_borrow: Option<mir::ReturnBorrow>,
     /// How the function's blocks nest into source control flow.
     structure: mir::StructurePlan,
@@ -10639,6 +10659,7 @@ impl<'semantic> LoweringContext<'semantic> {
             lexical_finalizers: Vec::new(),
             executing_finalizers: Vec::new(),
             error_targets: Vec::new(),
+            catch_scopes: Vec::new(),
             return_borrow: None,
             structure: mir::StructurePlan::default(),
             release_chains: HashMap::default(),
@@ -11405,19 +11426,25 @@ impl<'semantic> LoweringContext<'semantic> {
         }
     }
 
-    fn route_checked_error(&mut self, source: mir::LocalId) {
+    /// Routes the Error in `source`, raised by a place that raises `effects`
+    /// when they are known.
+    fn route_checked_error(&mut self, source: mir::LocalId, effects: Option<&[ResolvedType]>) {
         let escaping_finalizer = self
             .executing_finalizers
             .iter()
             .rposition(|boundary| self.error_targets.len() <= boundary.error_target_depth);
         if let Some(index) = escaping_finalizer {
-            self.replace_finalizer_pending_exit(source, index);
+            self.replace_finalizer_pending_exit(source, index, effects);
             return;
         }
-        self.route_checked_error_outward(source);
+        self.route_checked_error_outward(source, effects);
     }
 
-    fn route_checked_error_outward(&mut self, source: mir::LocalId) {
+    fn route_checked_error_outward(
+        &mut self,
+        source: mir::LocalId,
+        effects: Option<&[ResolvedType]>,
+    ) {
         let target = self
             .current_error_target()
             .expect("checked source has a semantic propagation target");
@@ -11430,11 +11457,12 @@ impl<'semantic> LoweringContext<'semantic> {
                 }),
             });
         }
+        let destination = self.error_arrival(effects);
         self.route_structured_exit(
             RoutedExit {
                 exit: StructuredExit::CheckedError {
                     error: target.error,
-                    destination: target.destination,
+                    destination,
                 },
                 target_finalizer_depth: target.finalizer_depth,
                 cleanup_depth: target.cleanup_depth,
@@ -11443,7 +11471,12 @@ impl<'semantic> LoweringContext<'semantic> {
         );
     }
 
-    fn replace_finalizer_pending_exit(&mut self, source: mir::LocalId, executing_index: usize) {
+    fn replace_finalizer_pending_exit(
+        &mut self,
+        source: mir::LocalId,
+        executing_index: usize,
+        effects: Option<&[ResolvedType]>,
+    ) {
         let executing = self.executing_finalizers.remove(executing_index);
         let target = self
             .current_error_target()
@@ -11539,7 +11572,7 @@ impl<'semantic> LoweringContext<'semantic> {
                     }),
                 });
             }
-            self.route_checked_error(target.error);
+            self.route_checked_error(target.error, effects);
             cases.push(mir::FinalizerReplacementCasePlan {
                 pending_exit,
                 entry,
@@ -12856,7 +12889,13 @@ fn finish_finalizer_region_block(
 
     let mut body_blocks = Vec::with_capacity(body_block_end - body_block_start + 1);
     body_blocks.push(entry);
-    body_blocks.extend((body_block_start..body_block_end).map(mir::BlockId));
+    // A place in the body can be the first to need a dispatcher of an
+    // enclosing `try` statement, which is not part of the body.
+    body_blocks.extend(
+        (body_block_start..body_block_end)
+            .map(mir::BlockId)
+            .filter(|block| context.structure.handler(*block).0 >= body_block_start),
+    );
     body_blocks.sort_unstable_by_key(|block| block.0);
     body_blocks.dedup();
 
@@ -21769,7 +21808,8 @@ fn emit_indirect_call(
             // The callee is known only when the call runs, and may be a
             // compiler-known implementation.
             context.ensure_call_origin(error, span);
-            context.route_checked_error(error);
+            let effects = context.raised_effects(span, &[]);
+            context.route_checked_error(error, effects);
         }
         context.statement_owned_locals = statement_temporaries;
         context.current_block = Some(success);
@@ -22493,7 +22533,8 @@ fn materialize_checked_io(
         .copied()
         .expect("checked I/O has deterministic origin metadata");
     context.push_statement(mir::Statement::EnsureErrorOrigin { error, origin });
-    context.route_checked_error(error);
+    let effects = context.raised_effects(span, &[]);
+    context.route_checked_error(error, effects);
     context.statement_owned_locals = statement_temporaries;
     context.current_block = Some(success);
     if let Some((local, ty, owned)) = result {
@@ -23213,7 +23254,8 @@ fn materialize_checked_signature_call(
     {
         context.ensure_call_origin(error, span);
     }
-    context.route_checked_error(error);
+    let effects = context.raised_effects(span, &signature.checked_effects);
+    context.route_checked_error(error, effects);
     context.statement_owned_locals = statement_temporaries;
     context.current_block = Some(success);
     if let Some((local, ty, owned)) = result {
@@ -27479,7 +27521,8 @@ fn lower_class_expression(
                 {
                     context.ensure_call_origin(error, *span);
                 }
-                context.route_checked_error(error);
+                let effects = context.raised_effects(*span, &signature.checked_effects);
+                context.route_checked_error(error, effects);
                 context.statement_owned_locals = statement_temporaries;
                 context.current_block = Some(success);
                 context.track_statement_owned_local(result, mir::Type::Class(class));

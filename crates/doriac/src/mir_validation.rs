@@ -18420,7 +18420,7 @@ fn validate_result_path(
             }
             continue;
         }
-        if error_exit.is_some_and(|exit| exit.destination == block_id) {
+        if error_exit.is_some_and(|exit| exit.destination == function.structure.handler(block_id)) {
             if !error_acquired {
                 return Err(malformed_mir(format!(
                     "{path_name} escapes without acquiring its checked Error"

@@ -26,7 +26,7 @@ pub(super) fn lower_concurrency_intrinsic(
                 span,
             });
             context.current_block = Some(failure);
-            context.route_checked_error(error);
+            context.route_checked_error(error, None);
             context.current_block = Some(success);
             context.cleanup_scopes_from(0);
             context.terminate_current(mir::Terminator::ReturnVoid);
@@ -79,7 +79,7 @@ pub(super) fn lower_intrinsic(
                 span,
             });
             context.current_block = Some(failure);
-            context.route_checked_error(error);
+            context.route_checked_error(error, None);
             context.current_block = Some(success);
             context.cleanup_scopes_from(0);
             context.terminate_current(mir::Terminator::Return(local_rvalue(result, ty, false)));
