@@ -15,6 +15,7 @@ use crate::monomorphization::{
     InterfaceGenericCall,
 };
 use crate::numeric::{parse_decimal_magnitude, FloatType, FloatValue, IntegerType, IntegerValue};
+use crate::semantics::class_table::ClassTable;
 use crate::semantics::executable_effects::InstanceEffects;
 use crate::semantics::{CallableTarget, GenericArgument, SemanticInfo};
 use crate::source::Span;
@@ -76,7 +77,7 @@ impl<'a> CheckedTypes<'a> {
 
 #[derive(Default)]
 struct ClassIds {
-    classes: HashMap<ClassType<ResolvedType>, ClassId>,
+    classes: std::sync::Arc<HashMap<ClassType<ResolvedType>, ClassId>>,
     enums: HashMap<ClassType<ResolvedType>, crate::enums::EnumType>,
     enum_instances: HashMap<crate::enums::EnumType, crate::enums::EnumId>,
     enum_types: HashMap<crate::enums::EnumId, mir::PayloadEnumType>,
@@ -1557,17 +1558,7 @@ fn lower_program_impl(
         }
     }
     let class_ids = ClassIds {
-        classes: program
-            .semantic_info
-            .classes
-            .iter()
-            .map(|class| {
-                (
-                    ClassType::new(class.declaration_name.clone(), class.arguments.clone()),
-                    class.id,
-                )
-            })
-            .collect(),
+        classes: program.semantic_info.classes.ids_by_type(),
         enums: program
             .semantic_info
             .enums
@@ -2573,6 +2564,18 @@ fn lower_program_impl(
         &mut collection_registry,
         &mut functions,
     )?;
+    let mut lifecycle_methods = HashMap::default();
+    for (index, instance) in instances.iter().enumerate() {
+        let declaration = declarations[instance.declaration];
+        if let Some(class) = declaration.receiver {
+            let name = declaration.function.name.as_str();
+            if instance.arguments.is_empty() && matches!(name, "__construct" | "__destruct") {
+                lifecycle_methods
+                    .entry((class, name))
+                    .or_insert(mir::FunctionId(index));
+            }
+        }
+    }
     let classes = program
         .semantic_info
         .classes
@@ -2631,26 +2634,10 @@ fn lower_program_impl(
             let error_origin_offset = error_descriptor.map(|_| {
                 append_hidden_pointer(&mut layout, std::mem::size_of::<usize>() as u32)
             });
-            let lifecycle = |name: &str| {
-                instances.iter().enumerate().find_map(|(index, instance)| {
-                    let declaration = declarations[instance.declaration];
-                    (instance.arguments.is_empty()
-                        && declaration.receiver == Some(class.id)
-                        && declaration.function.name == name)
-                        .then_some(mir::FunctionId(index))
-                })
-            };
-            let source_span = program
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    hir::Item::Class(declaration)
-                        if declaration.name == class.declaration_name =>
-                    {
-                        Some(declaration.span)
-                    }
-                    _ => None,
-                })
+            let lifecycle = |name: &str| lifecycle_methods.get(&(class.id, name)).copied();
+            let source_span = class_declarations
+                .get(class.declaration_name.as_str())
+                .map(|declaration| declaration.span)
                 .unwrap_or_default();
             Ok(mir::Class {
                 id: class.id,
@@ -4234,7 +4221,10 @@ fn lower_function(
     let mut params = Vec::new();
     if let Some(class) = receiver {
         let writable = matches!(signature.receiver_mode, Some(mir::ReceiverMode::Writable));
-        let binding = context.receiver_binding(function.span);
+        let binding = inputs
+            .semantic_info
+            .binding_resolution
+            .receiver_for_callable(function.span);
         params.push(context.declare_user_local_owned(
             "this",
             binding,
@@ -4520,13 +4510,7 @@ fn lower_function(
         }
     };
     let promotions = class
-        .and_then(|class| {
-            inputs
-                .semantic_info
-                .classes
-                .iter()
-                .find(|definition| definition.id == class)
-        })
+        .and_then(|class| inputs.semantic_info.classes.by_id(class))
         .filter(|_| function.name == "__construct")
         .map(|class| {
             class
@@ -4721,17 +4705,13 @@ fn entry_process_body(function: &hir::FunctionDecl, prelude: &[hir::Stmt]) -> hi
 /// its ancestor of that declaration: a path through a parent's body names the
 /// parent's property, as the places that body borrows do.
 fn specialized_owned_path(
-    classes: &[crate::semantics::ClassSemanticInfo],
+    classes: &ClassTable,
     root: mir::Type,
     path: &[PropertyId],
 ) -> Vec<PropertyId> {
     use crate::types::ResolvedType;
-    let class_with = |id: ClassId| classes.iter().find(|class| class.id == id);
-    let class_of = |ty: &ClassType<ResolvedType>| {
-        classes
-            .iter()
-            .find(|class| class.declaration_name == ty.name && class.arguments == ty.arguments)
-    };
+    let class_with = |id: ClassId| classes.by_id(id);
+    let class_of = |ty: &ClassType<ResolvedType>| classes.by_id(classes.id_of(ty)?);
     let mut owner = match root {
         mir::Type::Class(class) | mir::Type::NullableClass(class) => class_with(class),
         _ => None,
@@ -4780,7 +4760,7 @@ fn specialized_owned_path(
 
 /// The lowered body a retained source plan is stated for.
 struct RetainedPlanBody<'a> {
-    classes: &'a [crate::semantics::ClassSemanticInfo],
+    classes: &'a ClassTable,
     locals: &'a [mir::Local],
     return_type: mir::ReturnType,
     return_borrow: Option<mir::ReturnBorrow>,
@@ -5195,8 +5175,7 @@ fn inputs_method_name(
         |class| {
             let class_name = semantic_info
                 .classes
-                .iter()
-                .find(|info| info.id == class)
+                .by_id(class)
                 .map(|info| info.name.as_str())
                 .expect("checked method class has semantic metadata");
             format!("{class_name}::{}", function.name)
@@ -7261,8 +7240,7 @@ fn materialize_caught_error_assertion_facts(
             let name = context
                 .semantic_info
                 .classes
-                .iter()
-                .find(|definition| definition.id == *class)
+                .by_id(*class)
                 .map(|definition| definition.name.clone())
                 .expect("checked Error descriptor has a semantic class");
             (*descriptor, name)
@@ -11615,21 +11593,6 @@ impl<'semantic> LoweringContext<'semantic> {
             .copied()
     }
 
-    /// The receiver binding of the method declared at `span`, which has no
-    /// source declaration of its own.
-    fn receiver_binding(&self, span: Span) -> Option<BindingId> {
-        let owner = crate::symbols::LexicalOwner::Callable(span);
-        self.semantic_info
-            .binding_resolution
-            .declarations_by_id
-            .values()
-            .find(|declaration| {
-                declaration.kind == crate::symbols::BindingKind::MethodReceiver
-                    && declaration.owner == owner
-            })
-            .map(|declaration| declaration.id)
-    }
-
     fn declare_user_local(
         &mut self,
         name: &str,
@@ -12008,13 +11971,7 @@ impl<'semantic> LoweringContext<'semantic> {
     }
 
     fn class_id_for_name(&self, name: &str) -> Option<ClassId> {
-        self.semantic_info
-            .classes
-            .iter()
-            .find(|class| {
-                class.name == name || (class.declaration_name == name && class.arguments.is_empty())
-            })
-            .map(|class| class.id)
+        self.semantic_info.classes.id_named(name)
     }
 
     fn class_id_for_static_access(&self, name: &str) -> Option<ClassId> {
@@ -12027,13 +11984,7 @@ impl<'semantic> LoweringContext<'semantic> {
     }
 
     fn class_id_for_type(&self, class_type: &ClassType<ResolvedType>) -> Option<ClassId> {
-        self.semantic_info
-            .classes
-            .iter()
-            .find(|class| {
-                class.declaration_name == class_type.name && class.arguments == class_type.arguments
-            })
-            .map(|class| class.id)
+        self.semantic_info.classes.id_of(class_type)
     }
 
     fn class_interface_vtable(
@@ -12069,10 +12020,7 @@ impl<'semantic> LoweringContext<'semantic> {
     }
 
     fn class_info(&self, id: ClassId) -> Option<&crate::semantics::ClassSemanticInfo> {
-        self.semantic_info
-            .classes
-            .iter()
-            .find(|class| class.id == id)
+        self.semantic_info.classes.by_id(id)
     }
 
     fn class_receiver_type(&self, class: ClassId) -> mir::Type {

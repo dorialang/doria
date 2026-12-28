@@ -122,15 +122,8 @@ impl Checker<'_> {
             .into_iter()
             .map(|candidate| {
                 let parameters = self
-                    .program
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        Item::Class(class) if class.name == candidate.class => {
-                            Some(class.type_params.clone())
-                        }
-                        _ => None,
-                    })
+                    .class_declaration(&candidate.class)
+                    .map(|class| class.type_params.clone())
                     .unwrap_or_default();
                 self.type_parameter_scopes
                     .push(type_parameter_scope(&parameters));
@@ -195,12 +188,13 @@ impl Checker<'_> {
             .iter()
             .map(|class| ClassType::new(class.declaration_name.clone(), class.arguments.clone()))
             .collect::<Vec<_>>();
+        let mut listed = receivers.iter().cloned().collect::<HashSet<_>>();
         let mut names = self.classes.keys().cloned().collect::<Vec<_>>();
         names.sort();
         for name in names {
             let ty = self.symbolic_class_type(&name);
             if let ResolvedType::Class(class) = self.types.resolved(ty) {
-                if !receivers.contains(&class) {
+                if listed.insert(class.clone()) {
                     receivers.push(class);
                 }
             }
@@ -217,7 +211,7 @@ impl Checker<'_> {
                     .map(|argument| self.types.resolved(*argument))
                     .collect(),
             );
-            if !receivers.contains(&receiver) {
+            if listed.insert(receiver.clone()) {
                 receivers.push(receiver);
             }
         }
@@ -238,10 +232,9 @@ impl Checker<'_> {
                 let Some((owner, member)) = selected else { continue; };
                 let info = self.classes[&owner.name].clone();
                 let substitutions = self.class_type_substitutions(&owner);
-                let syntax = self.program.items.iter().find_map(|item| match item {
-                    Item::Class(class) if class.name == owner.name => class.members.iter().find(|entry| crate::trait_composition::member_name(entry) == name),
-                    _ => None,
-                }).cloned();
+                let syntax = self.class_declaration(&owner.name)
+                    .and_then(|class| class.members.iter().find(|entry| crate::trait_composition::member_name(entry) == name))
+                    .cloned();
                 let name_span = match &syntax {
                     Some(ClassMember::Method(method)) => method.name_span,
                     Some(ClassMember::Property(property)) => property.name_span,

@@ -110,10 +110,7 @@ impl Checker<'_> {
                 .push(type_parameter_scope(&declaration.type_params));
             self.check_property_override_availability(&class);
             for owner in std::iter::once(class.clone()).chain(ancestors) {
-                let Some(authored) = self.program.items.iter().find_map(|item| match item {
-                    Item::Class(authored) if authored.name == owner.name => Some(authored.clone()),
-                    _ => None,
-                }) else {
+                let Some(authored) = self.class_declaration(&owner.name) else {
                     continue;
                 };
                 let bindings = self.class_type_substitutions(&owner);

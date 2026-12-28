@@ -92,6 +92,9 @@ pub struct BindingResolution {
     pub declarations_by_id: HashMap<BindingId, BindingDeclaration>,
     pub uses_by_span: HashMap<Span, BindingId>,
     pub declaration_by_span: HashMap<Span, BindingId>,
+    /// The receiver of each method, by the method's declaration. A receiver
+    /// has no source declaration of its own.
+    pub receivers: HashMap<Span, BindingId>,
     pub closure_owners: HashMap<ClosureId, LexicalOwner>,
     pub lexical_parents: HashMap<LexicalOwner, LexicalOwner>,
 }
@@ -104,6 +107,7 @@ impl BindingResolution {
             mut declarations_by_id,
             mut uses_by_span,
             mut declaration_by_span,
+            mut receivers,
             closure_owners,
             lexical_parents,
         } = found;
@@ -111,20 +115,18 @@ impl BindingResolution {
             declarations_by_id.renumber(numbers);
             uses_by_span.renumber(numbers);
             declaration_by_span.renumber(numbers);
+            receivers.renumber(numbers);
         }
         self.declarations_by_id.extend(declarations_by_id);
         self.uses_by_span.extend(uses_by_span);
         self.declaration_by_span.extend(declaration_by_span);
+        self.receivers.extend(receivers);
         self.closure_owners.extend(closure_owners);
         self.lexical_parents.extend(lexical_parents);
     }
 
     pub fn receiver_for_callable(&self, span: Span) -> Option<BindingId> {
-        self.declarations_by_id.values().find_map(|binding| {
-            (binding.kind == BindingKind::MethodReceiver
-                && binding.owner == LexicalOwner::Callable(span))
-            .then_some(binding.id)
-        })
+        self.receivers.get(&span).copied()
     }
 }
 

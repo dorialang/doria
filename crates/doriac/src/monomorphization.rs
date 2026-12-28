@@ -212,12 +212,7 @@ pub(crate) fn callable_declarations<'a>(
                 class_arguments: &[],
             }),
             hir::Item::Class(class_decl) => {
-                for class_info in program
-                    .semantic_info
-                    .classes
-                    .iter()
-                    .filter(|info| info.declaration_name == class_decl.name)
-                {
+                for class_info in program.semantic_info.classes.declared(&class_decl.name) {
                     for member in &class_decl.members {
                         for method in member.callables() {
                             declarations.push(CallableDecl {
@@ -426,11 +421,7 @@ pub(crate) fn collect_callable_instances(
         {
             continue;
         }
-        for class_info in semantic_info
-            .classes
-            .iter()
-            .filter(|info| info.declaration_name == class.name)
-        {
+        for class_info in semantic_info.classes.declared(&class.name) {
             let substitutions = class
                 .type_params
                 .iter()

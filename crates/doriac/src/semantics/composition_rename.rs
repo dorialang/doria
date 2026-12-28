@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{self, ClassMember, Expr, FunctionDecl, Item, Program, TraitAdaptationKind};
+use crate::collections::HashMap;
 use crate::source::Span;
 use crate::types::{ClassType, ResolvedType, SharedHandleKind};
 
+use super::composition::ClassMemberSurface;
 use super::{CallableTarget, SemanticInfo};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,8 +45,13 @@ pub fn composition_rename_facts(
     expanded: &Program,
     info: &SemanticInfo,
 ) -> CompositionRenameFacts {
+    let mut surfaces = HashMap::default();
+    for surface in &info.class_member_surfaces {
+        surfaces.entry(&surface.receiver).or_insert(surface);
+    }
     let mut proof = Proof {
         info,
+        surfaces,
         targets: BTreeMap::new(),
         declarations: BTreeMap::new(),
         observations: BTreeMap::new(),
@@ -257,6 +264,8 @@ pub fn composition_rename_facts(
 
 struct Proof<'a> {
     info: &'a SemanticInfo,
+    /// The members each receiver type has.
+    surfaces: HashMap<&'a ClassType<ResolvedType>, &'a ClassMemberSurface>,
     targets: BTreeMap<Span, MemberRenameTarget>,
     declarations: BTreeMap<Span, Span>,
     observations: BTreeMap<Span, BTreeSet<Option<Span>>>,
@@ -349,8 +358,8 @@ impl Proof<'_> {
     }
 
     fn member(&self, receiver: &ClassType<ResolvedType>, name: &str) -> Option<Span> {
-        self.info
-            .class_member_surface(receiver)
+        self.surfaces
+            .get(receiver)
             .filter(|surface| surface.valid)?
             .members
             .iter()

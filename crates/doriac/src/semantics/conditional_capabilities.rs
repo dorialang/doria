@@ -103,13 +103,14 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         // that acquire no executable specialization in this compilation.
         result.info.class_member_availability = source.info.class_member_availability;
         result.info.static_receiver_types = source.info.static_receiver_types;
+        let mut listed = result
+            .info
+            .class_member_surfaces
+            .iter()
+            .map(|surface| surface.receiver.clone())
+            .collect::<HashSet<_>>();
         for surface in source.info.class_member_surfaces {
-            if !result
-                .info
-                .class_member_surfaces
-                .iter()
-                .any(|existing| existing.receiver == surface.receiver)
-            {
+            if listed.insert(surface.receiver.clone()) {
                 result.info.class_member_surfaces.push(surface);
             }
         }

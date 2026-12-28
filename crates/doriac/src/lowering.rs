@@ -138,11 +138,7 @@ fn lower_checked_program_with_semantics(
         let hir::Item::Class(class) = item else {
             continue;
         };
-        if let Some(checked) = semantic_info
-            .classes
-            .iter()
-            .find(|checked| checked.declaration_name == class.name)
-        {
+        if let Some(checked) = semantic_info.classes.declared(&class.name).next() {
             for (interface, name) in [
                 (crate::symbols::BuiltinInterface::Displayable, "Displayable"),
                 (crate::symbols::BuiltinInterface::Error, "Error"),

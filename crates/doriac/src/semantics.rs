@@ -5,6 +5,7 @@ mod bodies;
 mod call_type_arguments;
 mod callable_contracts;
 mod callback_inference;
+pub mod class_table;
 mod collection_keys;
 pub mod composition;
 mod composition_availability;
@@ -436,7 +437,7 @@ pub struct SemanticInfo {
     /// Implicit core calls selected by nominal contracts, sharing ordinary call targets/effects.
     pub core_operation_calls: HashMap<Span, Vec<CoreValueCallInfo>>,
     /// Stable nominal class identities and the total Stage 19 property order.
-    pub classes: Vec<ClassSemanticInfo>,
+    pub classes: class_table::ClassTable,
     /// Declaration-level hierarchy facts for every class, including generic
     /// classes that have not yet been instantiated in executable code.
     pub class_hierarchy: HashMap<Span, ClassHierarchySemanticInfo>,
@@ -1681,7 +1682,7 @@ fn finish_checked_analysis(
             display_conversion_sites: checker.display_conversion_sites.into_owned(),
             interface_conversion_types,
             core_operation_calls: checker.core_operation_calls.into_owned(),
-            classes,
+            classes: classes.into(),
             class_hierarchy,
             enum_declarations,
             enums,
@@ -2094,12 +2095,28 @@ fn collect_ordered_class_semantics_once(
             }
         }
     }
-    let concrete_instances = instances.into_iter().collect::<HashSet<_>>();
+    let mut concrete_instances = HashMap::<String, HashSet<ClassType<TypeId>>>::default();
+    for instance in instances {
+        concrete_instances
+            .entry(instance.name.clone())
+            .or_default()
+            .insert(instance);
+    }
 
-    let declarations = program.items.iter().filter_map(|item| match item {
-        Item::Class(class) => Some(class),
-        _ => None,
-    });
+    let declarations = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Class(class) => Some(class),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut declared = HashMap::default();
+    for declaration in &declarations {
+        declared
+            .entry(declaration.name.as_str())
+            .or_insert(*declaration);
+    }
     let mut classes = Vec::new();
     for declaration in declarations {
         let Some(class_info) = checker.classes.get(&declaration.name).cloned() else {
@@ -2122,8 +2139,9 @@ fn collect_ordered_class_semantics_once(
             )]
         } else {
             concrete_instances
-                .iter()
-                .filter(|class| class.name == declaration.name)
+                .get(&declaration.name)
+                .into_iter()
+                .flatten()
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -2144,13 +2162,7 @@ fn collect_ordered_class_semantics_once(
             hierarchy.push(instance.clone());
             let mut properties = Vec::<PropertySemanticInfo>::new();
             for hierarchy_class in &hierarchy {
-                let Some(hierarchy_declaration) =
-                    program.items.iter().find_map(|item| match item {
-                        Item::Class(declaration) if declaration.name == hierarchy_class.name => {
-                            Some(declaration)
-                        }
-                        _ => None,
-                    })
+                let Some(hierarchy_declaration) = declared.get(hierarchy_class.name.as_str())
                 else {
                     continue;
                 };
@@ -3951,6 +3963,20 @@ impl<'program> Checker<'program> {
 
     fn items_named(&self, name: &str) -> impl Iterator<Item = &'program Item> + '_ {
         self.nominal_items.get(name).into_iter().flatten().copied()
+    }
+
+    fn trait_declaration(&self, name: &str) -> Option<&'program crate::ast::TraitDecl> {
+        self.items_named(name).find_map(|item| match item {
+            Item::Trait(declaration) => Some(declaration),
+            _ => None,
+        })
+    }
+
+    fn class_declaration(&self, name: &str) -> Option<&'program ClassDecl> {
+        self.items_named(name).find_map(|item| match item {
+            Item::Class(class) => Some(class),
+            _ => None,
+        })
     }
 
     fn terminal_assertion_spans(&self) -> HashSet<Span> {
@@ -9395,6 +9421,8 @@ impl<'program> Checker<'program> {
             self.binding_resolution
                 .declaration_by_span
                 .insert(source_span, id);
+        } else if let LexicalOwner::Callable(method) = self.current_lexical_owner {
+            self.binding_resolution.receivers.insert(method, id);
         }
         if !scopes.declare(name.clone(), binding) {
             self.diagnostics.push(Diagnostic::new(

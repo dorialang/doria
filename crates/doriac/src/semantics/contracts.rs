@@ -1311,13 +1311,6 @@ impl Checker<'_> {
         self.check_specialized_collection_keys(body, &sites.collection_keys);
     }
 
-    pub(super) fn trait_declaration(&self, name: &str) -> Option<&crate::ast::TraitDecl> {
-        self.items_named(name).find_map(|item| match item {
-            Item::Trait(declaration) => Some(declaration),
-            _ => None,
-        })
-    }
-
     pub(super) fn record_contract_member_reference(&mut self, span: Span, origins: Vec<Span>) {
         self.contract_member_references.insert((span, origins));
     }
@@ -2653,15 +2646,8 @@ impl Checker<'_> {
     fn check_composed_method_obligations(&mut self) {
         for (index, obligation) in self.composition.obligations.clone().into_iter().enumerate() {
             let parameters = self
-                .program
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    Item::Class(class) if class.name == obligation.class => {
-                        Some(class.type_params.clone())
-                    }
-                    _ => None,
-                })
+                .class_declaration(&obligation.class)
+                .map(|class| class.type_params.clone())
                 .unwrap_or_default();
             self.type_parameter_scopes
                 .push(type_parameter_scope(&parameters));
@@ -3095,10 +3081,7 @@ impl Checker<'_> {
     fn check_trait_use(&mut self, composition: &TraitUse) -> Vec<ContractEdge> {
         let mut edges = Vec::new();
         for (ty, span) in composition.traits.iter().zip(&composition.type_spans) {
-            let declaration = self.program.items.iter().find_map(|item| match item {
-                Item::Trait(declaration) if declaration.name == ty.name => Some(declaration),
-                _ => None,
-            });
+            let declaration = self.trait_declaration(&ty.name);
             let Some(declaration) = declaration.filter(|_| !ty.nullable && ty.function.is_none())
             else {
                 self.diagnostics.push(
@@ -3220,10 +3203,7 @@ impl Checker<'_> {
                         .with_title("Trait Adaptation Origin Is Unavailable"),
                     );
                 }
-                let declaration = self.program.items.iter().find_map(|item| match item {
-                    Item::Trait(declaration) if declaration.name == ty.name => Some(declaration),
-                    _ => None,
-                });
+                let declaration = self.trait_declaration(&ty.name);
                 if let Some(declaration) = declaration {
                     let member = declaration.members.iter().find(|member| match member {
                         ClassMember::Method(method) => method.name == adaptation.method.text,
