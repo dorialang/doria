@@ -760,15 +760,15 @@ impl<'a> Resolver<'a> {
                 Diagnostic::new(
                     "E0681",
                     format!(
-                        "included source `{}` is not available in this partial compilation graph",
+                        "included source `{}` is not part of this program",
                         include.value
                     ),
                     include.span,
                 )
                 .with_kind(crate::diagnostics::DiagnosticKind::CompilerInput)
-                .with_title("Included Source Is Not In The Current Compilation Graph")
+                .with_title("Included Source Is Not Part Of This Program")
                 .with_explanation(
-                    "Source-text compiler APIs do not own a filesystem inventory. Supply a build plan or an in-memory graph that contains the included source.",
+                    "A file checked alone is the whole program, so an `include` in it is not followed.",
                 ),
             );
         }
@@ -1122,38 +1122,39 @@ impl<'a> Resolver<'a> {
             let (kind, title, explanation) = if environment.complete {
                 (
                     crate::diagnostics::DiagnosticKind::Language,
-                    "Qualified Symbol Is Unknown",
-                    "The complete compilation graph contains no declaration with this qualified name.",
+                    "Declaration Is Unknown",
+                    "No source file of the program or of its dependencies declares this name.",
                 )
             } else {
                 (
                     crate::diagnostics::DiagnosticKind::CompilerInput,
-                    "Symbol Is Not In The Current Compilation Graph",
-                    "The compiler input did not provide the source that owns this qualified declaration.",
+                    "Declaration Is Not Part Of This Program",
+                    "The compiler was not given the source file that declares this name.",
                 )
             };
             self.diagnostics.push(
                 Diagnostic::new(
                     "E0681",
-                    format!("qualified symbol `{name}` is not available in this compilation graph"),
+                    format!("no source of this program declares `{name}`"),
                     span,
                 )
                 .with_kind(kind)
                 .with_title(title)
-                .with_explanation(explanation),
+                .with_explanation(explanation)
+                .with_helps(self.meant_name(name, &[])),
             );
             return;
         }
         self.diagnostics.push(
             Diagnostic::new(
                 "E0681",
-                format!("qualified symbol `{name}` is not available in this partial compilation graph"),
+                format!("no source of this program declares `{name}`"),
                 span,
             )
             .with_kind(crate::diagnostics::DiagnosticKind::CompilerInput)
-            .with_title("Symbol Is Not In The Current Compilation Graph")
+            .with_title("Declaration Is Not Part Of This Program")
             .with_explanation(
-                "The compiler input did not provide the source that owns this qualified declaration.",
+                "The compiler was not given the source file that declares this name.",
             ),
         );
     }
@@ -1173,24 +1174,36 @@ impl<'a> Resolver<'a> {
             Some(environment) if environment.complete => (
                 crate::diagnostics::DiagnosticKind::Language,
                 "Unknown Attribute Class",
-                "The complete compilation graph contains no visible attribute class with this name.",
+                "No source file of the program or of its dependencies declares an attribute class with this name.",
             ),
             Some(_) | None => (
                 crate::diagnostics::DiagnosticKind::CompilerInput,
-                "Attribute Class Is Not In The Current Compilation Graph",
-                "The compiler input may be missing the source or dependency that declares this attribute class.",
+                "Attribute Class Is Not Part Of This Program",
+                "The compiler was not given a source file that declares this attribute class.",
             ),
         };
         self.diagnostics.push(
             Diagnostic::new(
                 "E0686",
-                format!("attribute class `{name}` is not available in this compilation graph"),
+                format!("no source of this program declares the attribute class `{name}`"),
                 span,
             )
             .with_kind(kind)
             .with_title(title)
-            .with_explanation(explanation),
+            .with_explanation(explanation)
+            .with_helps(self.meant_name(name, &["Attribute", "Test", "PHPExport"])),
         );
+    }
+
+    /// Help that gives the declared name `written` is probably a misspelling
+    /// of. `known` are names the language provides there.
+    fn meant_name(&self, written: &str, known: &[&str]) -> Option<String> {
+        let declared = (self.environment.into_iter())
+            .flat_map(|environment| environment.declarations.keys())
+            .chain(self.declarations.keys());
+        let names = declared.map(String::as_str).chain(known.iter().copied());
+        crate::arg_binding::closest_name(written, names)
+            .map(|name| format!("did you mean `{name}`?"))
     }
 
     fn symbol_id(&self, canonical: &str) -> Option<GlobalSymbolId> {

@@ -164,7 +164,7 @@ macro_rules! fields {
                 callable_nominal_instantiation_templates;
             remembered: interface_requirements, declared_class_conformance_cache,
                 nominal_instantiation_parents;
-            sets: dead_branches, constrained_display_calls, display_conversion_sites,
+            sets: dead_branches, mixed_literals, constrained_display_calls, display_conversion_sites,
                 class_instantiations, enum_instantiations, negated_integer_literal_operands,
                 exact_method_calls, writable_object_paths,
                 contract_member_references, traits_with_invalid_bodies;

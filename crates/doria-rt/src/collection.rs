@@ -118,7 +118,7 @@ pub unsafe extern "C" fn dr_v1_collection_iterator_new(
     let cursor =
         allocate(mem::size_of::<DrCollectionIteratorV1>()).cast::<DrCollectionIteratorV1>();
     if cursor.is_null() {
-        dr_v2_panic_code(frame, b"P1206".as_ptr(), 5, ptr::null(), 0);
+        dr_v2_panic_code(frame, b"P1313".as_ptr(), 5, ptr::null(), 0);
     }
     cursor.write(DrCollectionIteratorV1 {
         source,

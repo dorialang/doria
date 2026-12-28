@@ -107,6 +107,17 @@ pub enum EnumLayoutError {
     SizeOverflow,
 }
 
+impl std::fmt::Display for EnumLayoutError {
+    /// Completes "enum `Name` …".
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::TooManyCases => "has more cases than an enum value can tell apart",
+            Self::InvalidAlignment => "has a payload that cannot be aligned",
+            Self::SizeOverflow => "is larger than a value can be",
+        })
+    }
+}
+
 pub fn compute_enum_layout(
     enum_id: EnumId,
     case_fields: &[Vec<LayoutShape>],

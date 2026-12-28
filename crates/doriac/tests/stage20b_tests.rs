@@ -90,7 +90,7 @@ function label(?string $value = null): ?string { return $value; }
     );
     assert_eq!(
         nullable.message,
-        "default values for nullable string parameters are not yet supported"
+        "a `?string` parameter cannot have a default value"
     );
 
     let writable = default_diagnostic(
@@ -100,7 +100,7 @@ class Label { function __construct(writable string $value = "guest") {} }
     );
     assert_eq!(
         writable.message,
-        "default values for `writable string` parameters are not yet supported"
+        "a `writable string` parameter cannot have a default value"
     );
 
     let take = default_diagnostic(
@@ -110,7 +110,7 @@ function label(take string $value = "guest"): string { return $value; }
     );
     assert_eq!(
         take.message,
-        "default values for `take string` parameters are not yet supported"
+        "a `take` parameter cannot have a default value"
     );
 }
 

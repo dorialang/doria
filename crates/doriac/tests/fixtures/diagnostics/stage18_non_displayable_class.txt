@@ -1,4 +1,4 @@
 code: E0462
-message: `Token` cannot be displayed; implement `Displayable` with `function toString(): string`
+message: `Token` cannot be displayed
 help: add `implements Displayable` and an externally accessible readonly `function toString(): string` method
 span: 48..54

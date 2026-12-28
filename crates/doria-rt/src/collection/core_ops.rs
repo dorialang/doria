@@ -89,7 +89,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_new(
         .unwrap_or_else(|| collection_panic_with_frame(frame, b"P1313"));
     let collection = allocate(DR_COLLECTION_SIZE).cast::<DrCollectionV1>();
     if collection.is_null() {
-        collection_panic_with_frame(frame, b"P1206");
+        collection_panic_with_frame(frame, b"P1313");
     }
     collection.write(DrCollectionV1 {
         length: 0,
@@ -333,7 +333,7 @@ pub unsafe extern "C" fn dr_v1_core_collection_hash_next(
         collection_panic(b"P1001");
     }
     if !index_ready(collection, COMPARE_CORE, (*collection).keyed != 0) {
-        collection_panic(b"P1206");
+        collection_panic(b"P1313");
     }
     let mask = (*collection).index_slots - 1;
     if previous != usize::MAX && previous > mask {

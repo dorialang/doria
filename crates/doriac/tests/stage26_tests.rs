@@ -347,7 +347,7 @@ fn set_iteration_is_readonly_and_priority_queue_has_no_iteration() {
         let source = format!(
             "function main(): void {{ writable {family}<int> $s = {family}::from([1]); foreach ($s as writable int $v) {{}} }}"
         );
-        let value = diagnostic(&source, "E0530");
+        let value = diagnostic(&source, "E0522");
         assert_eq!(value.title, "Set Elements Cannot Be Written In Place");
         assert!(value.help.as_deref().unwrap().contains("remove"));
     }

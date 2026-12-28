@@ -158,7 +158,10 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(
                 Diagnostic::new(
                     NOT_GENERIC_CODE,
-                    format!("{callee} has no type parameters, and this call states {found} type argument{}", plural(found)),
+                    format!(
+                        "{callee} has no type parameters, and this call states {}",
+                        counted(found, "type argument")
+                    ),
                     list.span,
                 )
                 .with_title("Callee Takes No Type Arguments")
@@ -171,15 +174,15 @@ impl<'program> Checker<'program> {
             Diagnostic::new(
                 TYPE_ARGUMENT_COUNT_CODE,
                 format!(
-                    "{callee} has {expected} type parameter{}, and this call states {found}",
-                    plural(expected)
+                    "{callee} has {}, and this call states {found}",
+                    counted(expected, "type parameter")
                 ),
                 list.span,
             )
             .with_title("Wrong Number Of Type Arguments")
             .with_help(format!(
-                "state one type argument for each of the {expected} type parameter{} in order, or none and let the arguments determine them",
-                plural(expected)
+                "state one type argument for each of the {} in order, or none and let the arguments determine them",
+                counted(expected, "type parameter")
             )),
         );
     }
@@ -209,10 +212,8 @@ impl<'program> Checker<'program> {
     }
 }
 
-fn plural(count: usize) -> &'static str {
-    if count == 1 {
-        ""
-    } else {
-        "s"
-    }
+/// `count` things called `name`.
+pub(super) fn counted(count: usize, name: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {name}{plural}")
 }

@@ -317,7 +317,7 @@ function main(): void
 "#,
         "E0522",
     );
-    assert!(stored.message.contains("foreach-only"));
+    assert!(stored.message.contains("`foreach`-only"));
 
     let writable = diagnostic(
         r#"
@@ -626,7 +626,7 @@ function main(): void
     }
 }
 "#,
-        "E0425",
+        "E0522",
     );
     assert!(range.message.contains("readonly"));
 }
@@ -725,7 +725,7 @@ fn intrinsic_collection_type_names_cannot_be_redeclared_as_classes() {
     for name in ["Bytes", "List", "Dictionary", "Set"] {
         let errors = diagnostics(&format!("class {name} {{}}"));
         assert!(
-            errors.iter().any(|diagnostic| diagnostic.code == "E0309"),
+            errors.iter().any(|diagnostic| diagnostic.code == "E0310"),
             "{name} should remain reserved for its intrinsic type"
         );
     }

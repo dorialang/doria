@@ -2688,10 +2688,9 @@ ordinary source/package scope, and no runtime registration or source parsing in
 Baton exists. `#[Test]` remains the lower-level function-oriented form, and both
 forms enter one schema-version-3 test table consumed by Baton.
 
-The fluent `expect`/`fail` surface, `AssertionError`, and the `TestAssertion`
-effect are not implemented in Slice 1. They remain the accepted Slice 2
-boundary and produce the single stage-named diagnostic until that slice lands.
-Decision 0129 is authoritative.
+The same namespace supplies the fluent `expect`/`fail` surface,
+`AssertionError`, and the automatic `TestAssertion` effect. Decision 0129 is
+authoritative.
 
 Decision 0125 is authoritative. See
 `docs/attribute-metadata-protocol.md` for the protocol reference and

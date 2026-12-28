@@ -439,7 +439,7 @@ fn conditional_conformance_and_member_shapes_use_existing_declaration_checks() {
     for (declaration, code) in [
         ("class C<T> implements Ready<int, int> where (T implements Ready<T>) {}", "E0402"),
         ("class C<T> { function inspect<U>(): void where (T implements Ready<U>) {} function inspect(): void {} }", "E0481"),
-        ("trait C<T> { function inspect<U>(): void where (T implements Ready<U>) {} function inspect(): void {} }", "E0309"),
+        ("trait C<T> { function inspect<U>(): void where (T implements Ready<U>) {} function inspect(): void {} }", "E0481"),
         ("class C<T> { function inspect<T>(): void where (T implements Ready<T>) {} }", "E0530"),
         ("trait C<T> { function inspect<T>(): void where (T implements Ready<T>) {} }", "E0530"),
     ] {

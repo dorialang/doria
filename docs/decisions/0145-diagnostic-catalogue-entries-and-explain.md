@@ -133,7 +133,7 @@ metadata first used.
 
 ## Explicit Non-Goals
 
-- Replacing the messages the compiler prints with catalogue text. Emission sites keep their own wording.
+- Replacing the messages the compiler prints with catalogue text. Emission sites keep their own wording. An error whose site names no remedy shows the first paragraph of the entry's fix as its help, so that paragraph stands on its own. `L0001` and `P0001` cover every text that is not Doria and are left out.
 - A Baton command. `baton explain` would be its own decision.
 - Translations of entry text.
 

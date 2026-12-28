@@ -3623,7 +3623,7 @@ fn signature(
             && inferred_move_returns.contains(&function.span)),
         return_borrow,
         receiver: receiver_class.map(|_| {
-            if function.consuming_this {
+            if function.consuming_this && !function.is_static {
                 UseMode::Give
             } else if function.has_writable_receiver() {
                 UseMode::Write
@@ -4670,7 +4670,10 @@ impl Checker<'_> {
                         )
                     }
                 });
-                if function_type.is_some() && decl.bindings.len() > 1 {
+                if function_type.is_some()
+                    && decl.bindings.len() > 1
+                    && !matches!(decl.initializer, Expr::Null { .. })
+                {
                     self.diagnostics.push(
                         Diagnostic::new(
                             "E0655",
@@ -4738,7 +4741,10 @@ impl Checker<'_> {
                                 writeback_homes,
                                 iterated: owned_storage::Destinations::default(),
                                 writable: decl.writable,
-                                state: if function_type.is_some() && index > 0 {
+                                state: if function_type.is_some()
+                                    && index > 0
+                                    && !matches!(decl.initializer, Expr::Null { .. })
+                                {
                                     State::Given { at: decl.span }
                                 } else if borrowed_owning_value {
                                     State::Borrowed

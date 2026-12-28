@@ -928,17 +928,7 @@ function badFormat(Adapter<No> $value): string { return sprintf("%s", $value); }
             analysis
                 .diagnostics
                 .iter()
-                .all(|finding| matches!(finding.code, "E0462" | "E0404")),
-            "{:?}",
-            analysis.diagnostics
-        );
-        assert_eq!(
-            analysis
-                .diagnostics
-                .iter()
-                .filter(|finding| finding.code == "E0404")
-                .count(),
-            1,
+                .all(|finding| finding.code == "E0462"),
             "{:?}",
             analysis.diagnostics
         );

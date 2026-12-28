@@ -1395,7 +1395,7 @@ impl Checker<'_> {
             if matches!(declaration.name.as_str(), "Displayable" | "Error") && self.program.items.iter().any(|item| matches!(item, Item::Interface(authored) if authored.span == declaration.span)) {
                 self.diagnostics.push(
                     Diagnostic::new(
-                        "E0309",
+                        "E0310",
                         format!(
                             "`{}` is a compiler-known interface and cannot be redeclared",
                             declaration.name
@@ -1642,14 +1642,7 @@ impl Checker<'_> {
         owner: Option<&str>,
     ) -> Option<InterfaceType<TypeId>> {
         if ty.nullable || ty.function.is_some() || self.interface_declaration(&ty.name).is_none() {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E0750",
-                    format!("`{ty}` must name an interface specialization"),
-                    span,
-                )
-                .with_title("Interface Type Is Required"),
-            );
+            self.report_not_an_interface(ty, span);
             return None;
         }
         if matches!(ty.name.as_str(), "Displayable" | "Error")
@@ -1791,10 +1784,15 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         let mut member_kinds = HashMap::default();
+        // A name this interface itself declares twice is already an error.
         let mut conflicts = HashSet::default();
         for requirement in inherited.iter().chain(&locals) {
             if let Some(previous) = member_kinds.insert(&requirement.name, requirement) {
+                let both_local = [previous, requirement]
+                    .into_iter()
+                    .all(|requirement| locals.iter().any(|local| std::ptr::eq(local, requirement)));
                 if previous.accessor.is_some() != requirement.accessor.is_some()
+                    && !both_local
                     && conflicts.insert(&requirement.name)
                 {
                     self.diagnostics.push(
@@ -2821,7 +2819,7 @@ impl Checker<'_> {
                     if let Some(previous) = members.insert(name.clone(), span) {
                         self.diagnostics.push(
                             Diagnostic::new(
-                                "E0309",
+                                "E0481",
                                 format!("trait member `{name}` is declared more than once"),
                                 span,
                             )

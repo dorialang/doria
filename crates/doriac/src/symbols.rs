@@ -380,6 +380,12 @@ pub struct ScopeStack {
 }
 
 impl ScopeStack {
+    /// The names visible here, inner scopes first.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let scopes = self.scopes.iter().rev();
+        scopes.flat_map(|scope| scope.iter().map(|(name, _)| &**name))
+    }
+
     pub fn new() -> Self {
         Self {
             scopes: vec![SharedTable::default()],

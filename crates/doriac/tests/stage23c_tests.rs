@@ -94,9 +94,7 @@ function main(): void
 "#,
     );
     assert!(errors.iter().any(|diagnostic| {
-        diagnostic.code == "E0528"
-            && diagnostic.message.contains("requires Cloneable")
-            && !diagnostic.message.contains("not yet supported")
+        diagnostic.code == "E0528" && diagnostic.message.contains("requires `Cloneable`")
     }));
 }
 

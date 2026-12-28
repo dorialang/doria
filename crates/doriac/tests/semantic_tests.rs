@@ -115,7 +115,7 @@ array $items = new array();
     .expect_err("semantic check should reject array as a class/type spelling");
 
     assert!(err.iter().any(|diagnostic| {
-        diagnostic.code == "E0309" && diagnostic.message.contains("`array`")
+        diagnostic.code == "E0310" && diagnostic.message.contains("`array`")
     }));
     assert!(err
         .iter()
@@ -1044,13 +1044,6 @@ string $name = null ?? "Andrew";
     for source in [
         r#"string $value = 1 + 2;"#,
         r#"int $value = "x" . "y";"#,
-        r#"bool $value = 1 < "2";"#,
-        r#"bool $value = "2" >= 1;"#,
-        r#"bool $value = 1 && 2;"#,
-        r#"bool $value = "x" || "y";"#,
-        r#"bool $value = not 1;"#,
-        r#"bool $value = 1 and true;"#,
-        r#"bool $value = "x" xor false;"#,
         r#"
 writable int $value = 0;
 $value = "x" . "y";
@@ -1064,6 +1057,21 @@ class Person
         r#"function greet(string $name = 1 + 2): void {}"#,
     ] {
         assert_type_mismatch(source);
+    }
+
+    // An operator that rejects its operands is the only error.
+    for (source, code) in [
+        (r#"bool $value = 1 < "2";"#, "E0441"),
+        (r#"bool $value = "2" >= 1;"#, "E0441"),
+        (r#"bool $value = 1 && 2;"#, "E0419"),
+        (r#"bool $value = "x" || "y";"#, "E0419"),
+        (r#"bool $value = not 1;"#, "E0419"),
+        (r#"bool $value = 1 and true;"#, "E0419"),
+        (r#"bool $value = "x" xor false;"#, "E0419"),
+    ] {
+        let errors = doriac::check_source("test.doria", source).expect_err("operand error");
+        let codes: Vec<_> = errors.iter().map(|error| error.code).collect();
+        assert_eq!(codes, [code], "{source}");
     }
 }
 
@@ -2332,7 +2340,8 @@ fn rejects_non_displayable_classes_in_every_display_context() {
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.code == "E0462"
                 && diagnostic.message.contains("`Token` cannot be displayed")
-                && diagnostic.message.contains("function toString(): string")
+                && (diagnostic.helps.iter())
+                    .any(|help| help.contains("function toString(): string"))
         }));
     }
 
@@ -2355,7 +2364,7 @@ echo $token;
 
 #[test]
 fn reserves_displayable_and_checks_general_interfaces() {
-    assert_diagnostic_code("class Displayable {}", "E0309");
+    assert_diagnostic_code("class Displayable {}", "E0310");
     assert_diagnostic_code("class Label implements Other {}", "E0750");
     doriac::check_source(
         "interface.doria",
@@ -2370,7 +2379,7 @@ fn reserves_displayable_and_checks_general_interfaces() {
         .expect_err("compiler-known interface name is reserved");
     assert!(diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code == "E0309"));
+        .any(|diagnostic| diagnostic.code == "E0310"));
     assert!(diagnostics
         .iter()
         .all(|diagnostic| !diagnostic.code.starts_with('P')));
@@ -3436,7 +3445,7 @@ function main(): void
             && diagnostic.message.contains("`echo`")
     }));
     assert!(err.iter().any(|diagnostic| {
-        diagnostic.code == "E0462"
+        diagnostic.code == "E0461"
             && diagnostic.message.contains("`print`")
             && diagnostic.message.contains("`echo`")
     }));

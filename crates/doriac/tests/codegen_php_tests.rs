@@ -4881,7 +4881,7 @@ fn php_backend_reserves_helper_class_names_case_insensitively() {
         .expect_err("PHP display helper name variants must be reserved");
 
         assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "E0309"
+            diagnostic.code == "E0310"
                 && diagnostic.message.contains("`__Doria` type prefix")
                 && diagnostic.message.contains(&format!("`{name}`"))
                 && diagnostic.message.contains("reserved")

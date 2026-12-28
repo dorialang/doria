@@ -1169,6 +1169,8 @@ pub enum TypeKind {
     /// `ArrayRegion<T>` or `WritableArrayRegion<T>` over a `T[]`.
     ArrayRegion(ByteRegionKind, TypeId),
     Unknown,
+    /// What the elements of a bracket literal have in common when that is
+    /// nothing. Only a literal nothing gives a type to has it.
     Heterogeneous,
     EmptyCollection,
     TypeParameter(String),
@@ -2089,7 +2091,7 @@ impl TypeRegistry {
                 format!("{}<{}>", kind.array_source_name(), self.display(*element))
             }
             TypeKind::Unknown => "Unknown".to_string(),
-            TypeKind::Heterogeneous => "heterogeneous".to_string(),
+            TypeKind::Heterogeneous => "collection".to_string(),
             TypeKind::EmptyCollection => "[]".to_string(),
             TypeKind::TypeParameter(name) => {
                 crate::trait_composition::authored_type_parameter_name(name).to_owned()
@@ -2100,6 +2102,13 @@ impl TypeRegistry {
             }
             TypeKind::Class(class) | TypeKind::Interface(class) => {
                 self.display_nominal(&class.name, &class.arguments)
+            }
+            // No program can write a type for these elements.
+            TypeKind::List(element) if self.is_heterogeneous(*element) => "List".to_string(),
+            TypeKind::Dictionary(key, value)
+                if self.is_heterogeneous(*key) || self.is_heterogeneous(*value) =>
+            {
+                "Dictionary".to_string()
             }
             TypeKind::List(element) => format!("List<{}>", self.display(*element)),
             TypeKind::InterfaceSelf(_) | TypeKind::TraitSelf(_) => "self".to_string(),
@@ -2128,6 +2137,10 @@ impl TypeRegistry {
             }
             TypeKind::Foreign(foreign) => self.display_foreign(foreign),
         }
+    }
+
+    fn is_heterogeneous(&self, id: TypeId) -> bool {
+        matches!(self.kind(id), TypeKind::Heterogeneous)
     }
 
     fn display_foreign(&self, foreign: &crate::foreign::ForeignType<TypeId>) -> String {

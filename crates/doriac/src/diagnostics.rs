@@ -561,6 +561,10 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_helps(self, helps: impl IntoIterator<Item = String>) -> Self {
+        helps.into_iter().fold(self, Self::with_help)
+    }
+
     pub fn with_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
         let replacement = replacement.into();
         let title = self
@@ -1625,7 +1629,35 @@ fn prepare(
                 .as_ref()
                 .is_none_or(|cause| !roots.contains_key(cause))
     });
+    for diagnostic in &mut prepared {
+        add_catalogued_help(diagnostic);
+    }
     prepared
+}
+
+/// Gives an error that says nothing about its remedy the first step its
+/// catalogue entry names. The codes of syntax errors cover any text that is
+/// not Doria, so their entries have no one step to give.
+fn add_catalogued_help(diagnostic: &mut Diagnostic) {
+    let about_source = matches!(
+        diagnostic.kind,
+        DiagnosticKind::Language
+            | DiagnosticKind::CompilerInput
+            | DiagnosticKind::UnsupportedDevelopmentSurface
+    );
+    if !about_source
+        || matches!(diagnostic.code, "L0001" | "P0001")
+        || !diagnostic.helps.is_empty()
+        || !diagnostic.fixes.is_empty()
+    {
+        return;
+    }
+    let entry = doria_diagnostic_catalogue::explanations::entry(diagnostic.code);
+    if let Some(Ok(entry)) = entry {
+        diagnostic
+            .helps
+            .extend(entry.first_step().map(str::to_string));
+    }
 }
 
 fn display_location(

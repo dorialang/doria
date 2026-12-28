@@ -4751,12 +4751,12 @@ fn validate_statement(
 fn grouped_move_rvalue_is_null(ty: mir::Type, value: &mir::Rvalue) -> bool {
     match (ty, value) {
         (
-            mir::Type::NULLABLE_ERROR,
+            mir::Type::NullableInterface(expected),
             mir::Rvalue::NullableInterface(mir::NullableInterfaceExpression {
+                interface,
                 value: mir::NullableInterfaceValue::Null,
-                ..
             }),
-        ) => true,
+        ) => *interface == expected,
         (mir::Type::NullableMixed, mir::Rvalue::NullableMixed(value)) => {
             matches!(value, mir::NullableMixedExpression::Null)
         }

@@ -422,8 +422,8 @@ impl<'source> Lexer<'source> {
                         self.advance();
                         self.advance();
                         self.unsupported_syntax(
-                            "Doria does not support the `<=>` operator; compare through `Comparable`",
-                            "use `Comparable::compare`, which returns `Ordering`",
+                            "Doria does not support the `<=>` operator",
+                            "compare with `<`, `==` and `>`, or call `compare` on a `Comparable` value",
                             start,
                             self.index,
                         );
@@ -534,9 +534,12 @@ impl<'source> Lexer<'source> {
                     );
                     continue;
                 }
-                byte => {
+                _ => {
+                    // A character outside ASCII takes several bytes.
+                    let character = self.source.text[start..].chars().next().unwrap_or_default();
+                    self.index = start + character.len_utf8();
                     self.unexpected_character(
-                        format!("unexpected character `{}`", byte as char),
+                        format!("unexpected character `{character}`"),
                         start,
                         self.index,
                     );

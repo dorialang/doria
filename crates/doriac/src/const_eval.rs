@@ -277,6 +277,10 @@ pub fn evaluate_attribute_value(
         for diagnostic in &mut evaluator.diagnostics {
             if diagnostic.code == "E0485" {
                 diagnostic.code = "E0693";
+                diagnostic.message = format!(
+                    "the attribute argument is not constant: {}",
+                    diagnostic.message
+                );
                 diagnostic.title = "Attribute Argument Must Be Const Evaluable".to_string();
             }
         }
@@ -606,10 +610,7 @@ impl Evaluator {
                     ),
                     node.span,
                 )
-                .with_help(format!(
-                    "the previous declaration begins at byte {}",
-                    previous.span.start
-                )),
+                .with_related(previous.span, "the previous declaration is here"),
             );
         } else {
             self.nodes.insert(node.key.clone(), node);
@@ -1000,10 +1001,23 @@ impl Evaluator {
                 Some(State::Visiting(_) | State::Failed) | None => None,
             });
         let Some((access, writable)) = declaration else {
-            self.invalid(
-                span,
-                format!("unknown constant or static `{}`", key.display()),
-            );
+            let known = self.nodes.keys().filter_map(|key| match key {
+                ConstKey::TopLevel(name) => Some(name.as_str()),
+                _ => None,
+            });
+            self.diagnostics.push(match &key {
+                ConstKey::TopLevel(name) => {
+                    let unknown =
+                        Diagnostic::new("E0491", format!("unknown constant `{name}`"), span);
+                    let meant = crate::arg_binding::closest_name(name, known);
+                    unknown.with_helps(meant.map(|name| format!("did you mean `{name}`?")))
+                }
+                _ => Diagnostic::new(
+                    "E0488",
+                    format!("unknown static member `{}`", key.display()),
+                    span,
+                ),
+            });
             return None;
         };
         if matches!(key, ConstKey::Static { .. }) && writable {
@@ -1539,7 +1553,7 @@ impl Evaluator {
                 )?
                 .value
             else {
-                self.invalid(span, "Int::toFloat requires an int constant");
+                self.invalid(span, "`Int::toFloat` requires an `int` constant");
                 return None;
             };
             return Some(TypedValue::new(ConstValue::Float(FloatValue::from_f64(
@@ -1555,7 +1569,7 @@ impl Evaluator {
                 )?
                 .value
             else {
-                self.invalid(span, "Float::toInt requires a float constant");
+                self.invalid(span, "`Float::toInt` requires a `float` constant");
                 return None;
             };
             return value

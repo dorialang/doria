@@ -59,9 +59,9 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     "P0002", "P0017", "P0018", "P0019", "P0020", "P0021", "P1000", "P1001", "P1101", "P1102",
     "P1103", "P1104", "P1105", "P1106", "P1107", "P1108", "P1109", "P1110", "P1111", "P1201",
     "P1202", "P1203", "P1204", "P1205", "P1206", "P1301", "P1302", "P1303", "P1304", "P1305",
-    "P1310", "P1311", "P1312", "P1313", "P1320", "P1321", "P1322", "P1401", "P1402", "P1403",
-    "P1404", "P1405", "P1406", "P1407", "P1410", "P1501", "P1502", "P1503", "P1504", "P1505",
-    "P1601", "P1701", "P1702", "P1703", "P1704", "P1705", "P1706", "R1000", "R1001",
+    "P1310", "P1311", "P1312", "P1313", "P1320", "P1321", "P1322", "P1401", "P1403", "P1404",
+    "P1405", "P1407", "P1410", "P1501", "P1502", "P1503", "P1504", "P1505", "P1601", "P1602",
+    "P1701", "P1702", "P1703", "P1704", "P1705", "P1706", "R1000", "R1001",
 ];
 
 /// Codes that once identified a diagnostic and that no compiler raises any
@@ -73,7 +73,7 @@ pub const RETIRED_DIAGNOSTIC_CODES: &[&str] = &[
     "B3604", "B4601", "E0464", "E0475", "E0476", "E0493", "E0496", "E0509", "E0510", "E0513",
     "E0533", "E0559", "E0572", "E0573", "E0576", "E0591", "E0611", "E0632", "E0641", "E0662",
     "E0663", "E0671", "E0672", "E0694", "E0697", "E0698", "E0710", "E0718", "E0721", "E0728",
-    "E0758", "E0759", "E0764", "E0775", "E0776", "E0784", "I2001", "I2702",
+    "E0758", "E0759", "E0764", "E0775", "E0776", "E0784", "I2001", "I2702", "P1402", "P1406",
 ];
 
 /// Presentation context for untrusted runtime-message text.
@@ -922,15 +922,6 @@ pub const RUNTIME_CATALOGUE: &[RuntimeCatalogueEntry] = &[
         fact_names: &[],
     },
     RuntimeCatalogueEntry {
-        code: "P1402",
-        title: "File Write Failed",
-        domain: "io",
-        primary_label: "File Write Requested Here",
-        explanation: "The runtime could not write the requested file.",
-        process_status: 101,
-        fact_names: &[],
-    },
-    RuntimeCatalogueEntry {
         code: "P1403",
         title: "Standard Input Read Failed",
         domain: "io",
@@ -954,15 +945,6 @@ pub const RUNTIME_CATALOGUE: &[RuntimeCatalogueEntry] = &[
         domain: "io",
         primary_label: "Invalid File Path Used Here",
         explanation: "A file path cannot contain an embedded NUL byte.",
-        process_status: 101,
-        fact_names: &[],
-    },
-    RuntimeCatalogueEntry {
-        code: "P1406",
-        title: "File Text Is Not Valid UTF-8",
-        domain: "io",
-        primary_label: "Text File Read Here",
-        explanation: "Doria text-file reads require valid UTF-8 contents.",
         process_status: 101,
         fact_names: &[],
     },
@@ -1035,6 +1017,15 @@ pub const RUNTIME_CATALOGUE: &[RuntimeCatalogueEntry] = &[
         domain: "class",
         primary_label: "Class Constructed Here",
         explanation: "The runtime could not allocate storage for the requested class instance.",
+        process_status: 101,
+        fact_names: &[],
+    },
+    RuntimeCatalogueEntry {
+        code: "P1602",
+        title: "Function Value Allocation Failed",
+        domain: "function",
+        primary_label: "Function Value Created Here",
+        explanation: "The runtime could not allocate storage for the values a function value captures.",
         process_status: 101,
         fact_names: &[],
     },

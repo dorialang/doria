@@ -408,7 +408,7 @@ fn sequence_index_diagnostics_are_precise_and_noniterable_sources_do_not_cascade
         "function main(): void { int[] $v = [1]; foreach ($v as writable int $i => int $value) {} }",
     );
     assert_eq!(writable.len(), 1);
-    assert_eq!(writable[0].code, "E0520");
+    assert_eq!(writable[0].code, "E0522");
     assert_eq!(writable[0].title, "Sequence Index Binding Is Readonly");
     assert_eq!(writable[0].fixes[0].edits[0].replacement, "");
 

@@ -816,12 +816,7 @@ impl Parser {
                 foreign_declaration: false,
             })
             .map(Item::Function)
-        } else if self.check(&TokenKind::Function)
-            && self
-                .tokens
-                .get(self.current + 1)
-                .is_some_and(Self::is_callable_name_token)
-        {
+        } else if self.at_function_declaration(Self::is_callable_name_token) {
             self.advance();
             self.parse_function_with_modifiers(FunctionModifiers {
                 access: MemberAccess::External,
@@ -1247,12 +1242,7 @@ impl Parser {
                 foreign_declaration: false,
             })
             .map(Item::Function)
-        } else if self.check(&TokenKind::Function)
-            && self
-                .tokens
-                .get(self.current + 1)
-                .is_some_and(Self::is_callable_name_token)
-        {
+        } else if self.at_function_declaration(Self::is_callable_name_token) {
             self.advance();
             self.parse_function_with_modifiers(FunctionModifiers {
                 access: MemberAccess::Internal,
@@ -1621,11 +1611,9 @@ impl Parser {
             let _ = self.parse_attribute_groups();
         }
         self.mark_function_name();
-        if self.check(&TokenKind::Function)
-            && self.tokens.get(self.current + 1).is_some_and(|token| {
-                Self::is_callable_name_token(token) || matches!(token.kind, TokenKind::Reserved(_))
-            })
-        {
+        if self.at_function_declaration(|token| {
+            Self::is_callable_name_token(token) || matches!(token.kind, TokenKind::Reserved(_))
+        }) {
             self.advance();
             let start = self.previous().span.start;
             let member = self
@@ -3360,7 +3348,7 @@ impl Parser {
         if self.match_kind(&TokenKind::Break) {
             return self.parse_loop_control_statement(
                 TokenKind::Break,
-                "`break` does not accept a value or label in this Doria slice",
+                "`break` takes no value and no label",
                 "expected `;` after break statement",
             );
         }
@@ -3368,7 +3356,7 @@ impl Parser {
         if self.match_kind(&TokenKind::Continue) {
             return self.parse_loop_control_statement(
                 TokenKind::Continue,
-                "`continue` does not accept a value or label in this Doria slice",
+                "`continue` takes no value and no label",
                 "expected `;` after continue statement",
             );
         }
@@ -4399,7 +4387,7 @@ impl Parser {
             let span = left.span().merge(right.span());
             if Self::xor_mix_is_ambiguous(&op, &left, &right) {
                 self.error(
-                    "ambiguous `xor` expression; keep `xor` separate from other logical operators in this compiler slice",
+                    "`xor` cannot stand beside another logical operator without parentheses",
                     span,
                 );
             }
@@ -5183,7 +5171,15 @@ impl Parser {
         self.attributes.extend(nested.attributes);
         self.call_candidates.extend(nested.call_candidates);
         if !nested.diagnostics.is_empty() {
-            self.diagnostics.extend(nested.diagnostics);
+            // `{status: ok}` is text that happens to stand in braces.
+            if inner.trim_start().starts_with(char::is_alphabetic)
+                && !inner.contains(['$', '(', '"'])
+                && !inner.contains("::")
+            {
+                self.report_literal_open_brace(opening_brace_span);
+            } else {
+                self.diagnostics.extend(nested.diagnostics);
+            }
             return None;
         }
 
@@ -5283,10 +5279,11 @@ impl Parser {
         if matches!(next.kind, TokenKind::Writable) {
             self.diagnostics.push(
                 Diagnostic::new(
-                    "E0540",
-                    "`shared writable new` Is Not Doria Syntax",
+                    "E0541",
+                    "`writable` cannot stand between `shared` and `new`",
                     span,
                 )
+                .with_title("The `shared` Modifier Must Stand Directly Before `new`")
                 .with_help(
                     "shared ownership picks its family at construction: use `shared new T(...)` for `SharedReference<T>`, or `new WritableSharedReference(new T(...))` for the writable family",
                 ),
@@ -5297,11 +5294,12 @@ impl Parser {
         self.diagnostics.push(
             Diagnostic::new(
                 "E0541",
-                "`shared` Is A Construction Modifier, Not A Declaration Modifier",
+                "`shared` modifies a construction, so `new` follows it",
                 span,
             )
+            .with_title("The `shared` Modifier Must Stand Directly Before `new`")
             .with_help(
-                "write the type as `SharedReference<T>` and construct with `shared new T(...)`; `shared T $value` is superseded",
+                "write the type as `SharedReference<T>` and construct with `shared new T(...)`",
             ),
         );
         None
@@ -6104,10 +6102,10 @@ impl Parser {
 
     fn expect_identifier(&mut self, message: &str) -> Option<String> {
         let token = self.advance().clone();
-        match token.kind {
+        match token.kind.clone() {
             TokenKind::Identifier(name) => Some(name),
             _ => {
-                self.error(message, token.span);
+                self.expected_name(message, &token);
                 None
             }
         }
@@ -6115,13 +6113,15 @@ impl Parser {
 
     fn expect_callable_name(&mut self, message: &str) -> Option<String> {
         let token = self.advance().clone();
-        match token.kind {
+        match token.kind.clone() {
             TokenKind::Identifier(name) => Some(name),
             TokenKind::Use => Some("use".to_string()),
             TokenKind::Open => Some("open".to_string()),
             _ => {
-                self.error(message, token.span);
-                None
+                self.expected_name(message, &token);
+                // The declaration goes on after a keyword, so it is read.
+                self.check(&TokenKind::LeftParen)
+                    .then(|| token_name(&token.kind).to_string())
             }
         }
     }
@@ -6134,10 +6134,30 @@ impl Parser {
         match Self::member_name(&token.kind) {
             Some(name) => Some(name),
             None => {
-                self.error(message, token.span);
+                self.expected_name(message, &token);
                 None
             }
         }
+    }
+
+    /// Reports that `found` stands where a name must be. A keyword there reads
+    /// as a name to its author, so the error says that it is one.
+    fn expected_name(&mut self, message: &str, found: &Token) {
+        let word = token_name(&found.kind);
+        let is_keyword = crate::lexer::keyword_kind(word).is_some();
+        let diagnostic = if is_keyword {
+            Diagnostic::new(
+                "P0001",
+                format!("{message}, found the keyword `{word}`"),
+                found.span,
+            )
+            .with_help(format!(
+                "`{word}` is part of the Doria language; choose another name"
+            ))
+        } else {
+            Diagnostic::new("P0001", message, found.span)
+        };
+        self.diagnostics.push(diagnostic);
     }
 
     /// The member name `kind` spells after `->`, `?->` or `::`, if it can be
@@ -6154,6 +6174,27 @@ impl Parser {
             }
             _ => None,
         }
+    }
+
+    /// Whether `function` begins a declaration here. A keyword where its name
+    /// belongs is reported there, unless it begins a function type such as
+    /// `function once(int): int`.
+    fn at_function_declaration(&self, is_name: impl Fn(&Token) -> bool) -> bool {
+        let following = |offset: usize| self.tokens.get(self.current + offset);
+        self.check(&TokenKind::Function)
+            && following(1).is_some_and(|name| {
+                is_name(name)
+                    || (crate::lexer::keyword_kind(token_name(&name.kind)).is_some()
+                        && !matches!(
+                            name.kind,
+                            TokenKind::Writable
+                                | TokenKind::Once
+                                | TokenKind::Take
+                                | TokenKind::Readonly
+                        )
+                        && following(2)
+                            .is_some_and(|open| matches!(open.kind, TokenKind::LeftParen)))
+            })
     }
 
     /// A callable's name after `function`: an identifier, or `use` or `open`,
@@ -6176,11 +6217,11 @@ impl Parser {
 
     fn expect_type_declaration_name(&mut self, message: &str) -> Option<String> {
         let token = self.advance().clone();
-        match token.kind {
+        match token.kind.clone() {
             TokenKind::Identifier(name) => Some(name),
             TokenKind::SelfType => Some("self".to_string()),
             _ => {
-                self.error(message, token.span);
+                self.expected_name(message, &token);
                 None
             }
         }

@@ -1752,7 +1752,7 @@ pub unsafe extern "C" fn dr_v1_closure_environment_allocate(
     byte_alignment: usize,
 ) -> *mut u8 {
     if byte_alignment == 0 || !byte_alignment.is_power_of_two() {
-        panic_catalogued(current_frame, b"P1206");
+        panic_catalogued(current_frame, b"P1001");
     }
     let header = mem::size_of::<*mut u8>();
     let Some(allocation_size) = byte_length
@@ -1760,11 +1760,11 @@ pub unsafe extern "C" fn dr_v1_closure_environment_allocate(
         .checked_add(byte_alignment - 1)
         .and_then(|size| size.checked_add(header))
     else {
-        panic_catalogued(current_frame, b"P1206");
+        panic_catalogued(current_frame, b"P1602");
     };
     let allocation = allocate(allocation_size);
     if allocation.is_null() {
-        panic_catalogued(current_frame, b"P1206");
+        panic_catalogued(current_frame, b"P1602");
     }
     let start = allocation.add(header);
     let environment = start
@@ -4070,7 +4070,7 @@ pub(crate) unsafe fn allocate_string_with_frame(
         .unwrap_or_else(|| panic_catalogued(frame, b"P1205"));
     let string = allocate(total).cast::<DrStringV1>();
     if string.is_null() {
-        panic_catalogued(frame, b"P1205");
+        panic_catalogued(frame, b"P1206");
     }
     ptr::write(
         string,

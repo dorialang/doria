@@ -1055,8 +1055,8 @@ fn rejects_ambiguous_xor_expressions() {
             .expect_err("ambiguous xor expression should be rejected");
         assert!(
             err.iter()
-                .any(|diagnostic| diagnostic.message.contains("ambiguous `xor`")),
-            "expected ambiguous xor diagnostic, got {err:?}"
+                .any(|diagnostic| diagnostic.message.contains("`xor` cannot stand beside")),
+            "expected the `xor` diagnostic, got {err:?}"
         );
     }
 }
@@ -1387,19 +1387,19 @@ fn rejects_numeric_or_labeled_loop_control() {
     for (source, message) in [
         (
             "while (true) { break 2; }",
-            "`break` does not accept a value or label in this Doria slice",
+            "`break` takes no value and no label",
         ),
         (
             "while (true) { continue 2; }",
-            "`continue` does not accept a value or label in this Doria slice",
+            "`continue` takes no value and no label",
         ),
         (
             "while (true) { break outer; }",
-            "`break` does not accept a value or label in this Doria slice",
+            "`break` takes no value and no label",
         ),
         (
             "while (true) { continue outer; }",
-            "`continue` does not accept a value or label in this Doria slice",
+            "`continue` takes no value and no label",
         ),
     ] {
         let err = doriac::parse_source("test.doria", source)

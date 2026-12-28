@@ -99,7 +99,7 @@ class Label { function __construct(writable string $value = "guest") {} }
     );
     assert_eq!(
         writable_string.message,
-        "default values for `writable string` parameters are not yet supported"
+        "a `writable string` parameter cannot have a default value"
     );
 
     let take_string = default_diagnostic(
@@ -109,7 +109,7 @@ function label(take string $value = "guest"): string { return $value; }
     );
     assert_eq!(
         take_string.message,
-        "default values for `take string` parameters are not yet supported"
+        "a `take` parameter cannot have a default value"
     );
 
     let move_type = default_diagnostic(
@@ -120,7 +120,7 @@ function identity(User $value = new User()): User { return $value; }
     );
     assert_eq!(
         move_type.message,
-        "default values for move-type or `take` parameters are not yet supported"
+        "a parameter that takes ownership of its value cannot have a default value"
     );
 
     let take = default_diagnostic(
@@ -131,7 +131,7 @@ function identity(take User $value = new User()): User { return $value; }
     );
     assert_eq!(
         take.message,
-        "default values for move-type or `take` parameters are not yet supported"
+        "a parameter that takes ownership of its value cannot have a default value"
     );
 
     let runtime = default_diagnostic(

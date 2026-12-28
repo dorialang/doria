@@ -50,6 +50,10 @@ impl Checker<'_> {
                             .and_then(|parent| parent.methods.get("__construct"))
                             .map(|method| method.declaration),
                         inherited_stored_properties,
+                        untyped_properties: (class.properties.values())
+                            .filter(|property| self.is_unknown_type(property.ty))
+                            .map(|property| property.declaration_span)
+                            .collect(),
                     },
                 )
             })
@@ -102,10 +106,25 @@ impl Checker<'_> {
         self.property_accessor_calls = accessors;
         self.check_nonblocking_contracts(provenance, &analysis.cleanup, partial_cleanups);
         self.check_call_scoped_requests(&analysis.closures, &analysis.return_borrows);
-        self.diagnostics
-            .extend(std::mem::take(&mut analysis.diagnostics));
+        self.report_ownership_errors(std::mem::take(&mut analysis.diagnostics));
         self.check_property_hook_return_contracts(&analysis.return_borrows);
         self.invalidate_erroneous_compositions();
+    }
+
+    /// Adds what the ownership check found. A place that may not be written
+    /// is one error, whichever of the two checks saw it and however many
+    /// parts of its path are readonly.
+    fn report_ownership_errors(&mut self, found: Vec<Diagnostic>) {
+        let place = |diagnostic: &Diagnostic| (diagnostic.span.source, diagnostic.span.start);
+        let mut readonly: HashSet<_> = (self.diagnostics.iter())
+            .filter(|diagnostic| matches!(diagnostic.code, "E0201" | "E0202" | "E0204"))
+            .map(place)
+            .collect();
+        for diagnostic in found {
+            if diagnostic.code != "E0479" || readonly.insert(place(&diagnostic)) {
+                self.diagnostics.push(diagnostic);
+            }
+        }
     }
 
     pub(super) fn interface_conversion_types(&self) -> HashMap<Span, ResolvedType> {

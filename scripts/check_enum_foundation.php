@@ -102,7 +102,7 @@ $require($semanticsPath, $semantics, [
     'Enum Name Must Use PascalCase',
     'Case Name Must Use PascalCase',
     'Backed Case Requires A Value',
-    'Unit Enum Has No Value Property',
+    'Enum Cases Have No Value',
     'cannot be displayed by echo',
     'Different Enum Types Cannot Be Compared',
     'Recursive Inline Enum Layout',

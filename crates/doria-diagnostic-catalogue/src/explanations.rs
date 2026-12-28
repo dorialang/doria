@@ -111,6 +111,14 @@ pub struct DiagnosticEntry<'a> {
     pub example_is_development_source: bool,
 }
 
+impl<'a> DiagnosticEntry<'a> {
+    /// The first paragraph of the fix. An error that names no remedy of its
+    /// own shows it, so it makes sense without the entry's other sections.
+    pub fn first_step(&self) -> Option<&'a str> {
+        self.fix.split("\n\n").next().map(str::trim)
+    }
+}
+
 /// What a code reports about the language.
 ///
 /// A feature that is part of Doria and not yet in the compiler is still part

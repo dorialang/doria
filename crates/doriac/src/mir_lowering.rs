@@ -6095,12 +6095,16 @@ fn lower_statement_sequence(
             }
             hir::Stmt::VarDecl(decl) => {
                 lower_with_statement_temporaries_at(context, span, |context| {
-                    lower_var_decl(decl, context)
+                    lower_change(&decl.initializer, context, |context| {
+                        lower_var_decl(decl, context)
+                    })
                 })?;
             }
             hir::Stmt::Assignment(assignment) => {
                 lower_with_statement_temporaries_at(context, span, |context| {
-                    lower_assignment(assignment, context)
+                    lower_change(&assignment.value, context, |context| {
+                        lower_assignment(assignment, context)
+                    })
                 })?;
             }
             hir::Stmt::Increment(increment) => {
@@ -6135,13 +6139,45 @@ fn lower_statement_sequence(
             }
             hir::Stmt::Expr { expr, span } => {
                 lower_with_statement_temporaries_at(context, *span, |context| {
-                    lower_expression_statement(expr, *span, context)
+                    lower_change(expr, context, |context| {
+                        lower_expression_statement(expr, *span, context)
+                    })
                 })?;
             }
         }
     }
 
     Ok(())
+}
+
+/// Lowers the statement that evaluates `value`. A method there that changes a
+/// collection shares one view of the object with its arguments.
+fn lower_change(
+    value: &hir::Expr,
+    context: &mut LoweringContext,
+    lower: impl Fn(&mut LoweringContext) -> DiagnosticResult<()>,
+) -> DiagnosticResult<()> {
+    let mut value = unparenthesized_place(value, context);
+    if let hir::Expr::Binary {
+        left,
+        op: hir::BinaryOp::Coalesce,
+        ..
+    } = value
+    {
+        value = unparenthesized_place(left, context);
+    }
+    if let hir::Expr::MethodCall { object, method, .. } = value {
+        if collection_method_mutates(method)
+            && matches!(
+                context.expression_type(object),
+                Ok(mir::Type::Collection(_))
+            )
+            && in_narrowed_view(object, context, &lower)?.is_some()
+        {
+            return Ok(());
+        }
+    }
+    lower(context)
 }
 
 fn lower_with_statement_temporaries(
@@ -13128,6 +13164,12 @@ fn lower_grouped_var_decl(
                 context,
             )?)
         }
+        // Only `null` starts several of these at once.
+        mir::Type::NullableInterface(_)
+        | mir::Type::NullablePayloadEnum(_)
+        | mir::Type::NullableFunction(_) => {
+            lower_rvalue_as_expected(&decl.initializer, ty, context)?
+        }
         mir::Type::Mixed
         | mir::Type::Class(_)
         | mir::Type::SharedReference(_)
@@ -13138,11 +13180,8 @@ fn lower_grouped_var_decl(
         | mir::Type::WritableSharedReferenceAccess(_)
         | mir::Type::Collection(_)
         | mir::Type::Interface(_)
-        | mir::Type::NullableInterface(_)
         | mir::Type::PayloadEnum(_)
-        | mir::Type::NullablePayloadEnum(_)
         | mir::Type::Function(_)
-        | mir::Type::NullableFunction(_)
         | mir::Type::ClosureEnvironment(_) => {
             return Err(vec![Diagnostic::new(
                 "I2601",
@@ -13598,6 +13637,11 @@ fn lower_assignment(
     assignment: &hir::Assignment,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<()> {
+    if let Some(()) = in_narrowed_view(&assignment.target, context, |context| {
+        lower_assignment(assignment, context)
+    })? {
+        return Ok(());
+    }
     if property_hooks::lower_assignment(assignment, context)? {
         return Ok(());
     }
@@ -13732,19 +13776,10 @@ fn ensure_local_assignment_ownership(
         && !context.local_owns(target)
         && !context.local_may_replace_borrowed_value(target)
     {
-        let diagnostic = if matches!(target_type, mir::Type::Class(_)) {
-            Diagnostic::new(
-                "E0505",
-                "this compiler version cannot replace the class value held through a borrowed parameter",
-                span,
-            )
-            .with_help("mutate the object's writable properties, or use a `take` parameter when the callee should own a replacement")
-        } else {
-            unsupported(
-                span,
-                format!("this compiler version cannot replace a borrowed {target_type} value"),
-            )
-        };
+        let diagnostic = unsupported(
+            span,
+            format!("this compiler version cannot replace a borrowed {target_type} value"),
+        );
         return Err(vec![diagnostic]);
     }
     Ok(())
@@ -13754,6 +13789,11 @@ fn lower_increment(
     increment: &hir::IncrementStmt,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<()> {
+    if let Some(()) = in_narrowed_view(&increment.target, context, |context| {
+        lower_increment(increment, context)
+    })? {
+        return Ok(());
+    }
     if property_hooks::lower_increment(increment, context)? {
         return Ok(());
     }
@@ -27651,6 +27691,65 @@ fn lower_property_operand(
     Ok((object, property))
 }
 
+/// A local that views the object `object` holds as an instance of `class`.
+fn class_view(
+    object: &hir::Expr,
+    class: ClassId,
+    context: &mut LoweringContext,
+) -> DiagnosticResult<mir::LocalId> {
+    let value = lower_class_expression(object, class, false, context)?;
+    let writable = (context.semantic_info.writable_object_paths).contains(&object.span())
+        && class_view_source_allows_writable(&value, context);
+    let view = context.declare_borrowed_temp(mir::Type::Class(class), writable);
+    context.push_statement(mir::Statement::AssignLocal {
+        target: view,
+        value: mir::Rvalue::Class(value),
+    });
+    Ok(view)
+}
+
+/// Lowers a use that changes `place` when a test narrowed the variable the
+/// place starts at, and returns `None` otherwise. The whole use then sees that
+/// variable as the class it holds: an argument or a value may read the object
+/// that is being changed, and one view of it serves both.
+fn in_narrowed_view<T>(
+    place: &hir::Expr,
+    context: &mut LoweringContext,
+    lower: impl FnOnce(&mut LoweringContext) -> DiagnosticResult<T>,
+) -> DiagnosticResult<Option<T>> {
+    let place = unparenthesized_place(place, context);
+    let mut root = place;
+    loop {
+        root = match unparenthesized_place(root, context) {
+            hir::Expr::PropertyAccess { object, .. } => object,
+            hir::Expr::Index { collection, .. } => collection,
+            hir::Expr::Variable { name, span } if !std::ptr::eq(root, place) => {
+                let local = context.lookup_local(name, *span)?;
+                let mir::Type::Class(class) = context.expression_type(root)? else {
+                    return Ok(None);
+                };
+                if context.local_type(local) == mir::Type::Class(class) {
+                    return Ok(None);
+                }
+                let view = class_view(root, class, context)?;
+                context
+                    .local_scopes
+                    .push([(name.clone(), view)].into_iter().collect());
+                let result = lower(context);
+                // A variable declared there belongs to the scope around it.
+                let declared = context.local_scopes.pop().unwrap_or_default();
+                context
+                    .local_scopes
+                    .last_mut()
+                    .expect("the scope around the use")
+                    .extend(declared.into_iter().filter(|(_, local)| *local != view));
+                return result.map(Some);
+            }
+            _ => return Ok(None),
+        };
+    }
+}
+
 fn lower_property_place(
     expr: &hir::Expr,
     context: &mut LoweringContext,
@@ -27744,18 +27843,7 @@ fn lower_property_place(
                 .narrowed_nominal_local(object, mir::Type::Class(class))
                 .is_some()
         {
-            let value = lower_class_expression(object, class, false, context)?;
-            let writable = context
-                .semantic_info
-                .writable_object_paths
-                .contains(&object.span())
-                && class_view_source_allows_writable(&value, context);
-            let projected = context.declare_borrowed_temp(mir::Type::Class(class), writable);
-            context.push_statement(mir::Statement::AssignLocal {
-                target: projected,
-                value: mir::Rvalue::Class(value),
-            });
-            object_local = projected;
+            object_local = class_view(object, class, context)?;
         }
     }
     let class = match context.local_type(object_local) {

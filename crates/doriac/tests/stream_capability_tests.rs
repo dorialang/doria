@@ -812,7 +812,7 @@ enum Optional<T> { case Some(T $value); case Empty; }
         ("class Steal { function __construct(borrow writable Counter $counter) {} consuming function steal(): Counter { return $this->counter; } } function main(): void {}", "E0472"),
         // Readonly retention grants no write-through, and writable retention needs a writable place.
         ("class Reader { function __construct(borrow Counter $counter) {} writable function bump(): void { $this->counter->bump(); } } function main(): void {}", "E0203"),
-        ("function main(): void { let $c = new Counter(1); let $h = new Handle($c); }", "E0479"),
+        ("function main(): void { let $c = new Counter(1); let $h = new Handle($c); }", "E0204"),
     ] {
         let source = format!("{declarations}{body}");
         let diagnostics = doriac::check_source("scoped-borrowing.doria", &source).unwrap_err();

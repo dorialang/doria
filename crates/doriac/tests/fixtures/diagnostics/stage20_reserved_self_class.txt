@@ -1,4 +1,4 @@
-code: E0309
+code: E0310
 message: `self` is reserved for the declaring or composing class context and cannot be redeclared as a type
-help: 
+help: choose another name for the class
 span: 0..13

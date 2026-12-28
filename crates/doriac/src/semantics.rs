@@ -1,3 +1,4 @@
+use crate::arg_binding::closest_name;
 use crate::collections::{HashMap, HashSet};
 use crate::tables::{Fixed, Log, Set, Table};
 
@@ -32,6 +33,7 @@ mod return_specialization;
 mod scoped_requests;
 pub(crate) mod specialized_ownership;
 mod type_formation;
+mod unknown_names;
 mod virtual_dispatch;
 pub(crate) use callable_contracts::Admissions as CallableAdmissions;
 pub(crate) use callable_contracts::{
@@ -3023,6 +3025,8 @@ struct Checker<'program> {
     /// The body of each branch whose condition is constant false for the
     /// target: checked, never emitted (Decision 0148 section 17).
     dead_branches: Set<Span>,
+    /// The bracket literals whose own elements do not settle on one type.
+    mixed_literals: Set<Span>,
     /// Each call, construction, hook access and class named as a type by
     /// site, the edges reachability follows.
     reach_sites: Log<(Span, reachability::ReachTarget)>,
@@ -4077,6 +4081,7 @@ impl<'program> Checker<'program> {
             whens: Default::default(),
             constant_conditions: Default::default(),
             dead_branches: Default::default(),
+            mixed_literals: Default::default(),
             reach_sites: Default::default(),
             given_preludes: Default::default(),
             call_targets: Default::default(),
@@ -4208,6 +4213,83 @@ impl<'program> Checker<'program> {
         self.check_pending_integer_literal_ranges();
         self.check_pending_class_conformances();
         self.publish_interface_specializations();
+        self.report_mixed_literals(None);
+    }
+
+    fn elements_disagree(&self, ty: TypeId) -> bool {
+        self.type_contains(ty, &|kind| matches!(kind, TypeKind::Heterogeneous))
+    }
+
+    /// Reports the bracket literals in `within`, or in the whole program,
+    /// whose elements have several types where nothing says which type the
+    /// collection holds.
+    fn report_mixed_literals(&mut self, within: Option<Span>) {
+        // An error may be what left the type open.
+        if within.is_none()
+            && (self.diagnostics.iter())
+                .any(|found| found.severity == crate::diagnostics::DiagnosticSeverity::Error)
+        {
+            return;
+        }
+        let mut literals: Vec<Span> = (self.mixed_literals.iter())
+            .filter(|span| within.is_none_or(|within| within.contains(**span)))
+            .filter(|span| !self.collection_construction_types.contains_key(*span))
+            .copied()
+            .collect();
+        // A literal inside another one is what the outer one is made of.
+        literals.sort_unstable_by_key(|span| (span.end - span.start, span.start));
+        let mut reported: Vec<Span> = Vec::new();
+        for span in literals {
+            if reported.iter().any(|inner| span.contains(*inner)) {
+                continue;
+            }
+            reported.push(span);
+            let several = |what| format!("the {what} of this literal have more than one type");
+            let (message, title, example) = match self.expression_types.get(&span) {
+                Some(ResolvedType::List(_)) => (
+                    several("elements"),
+                    "Collection Type Cannot Be Inferred",
+                    "List<mixed> $values",
+                ),
+                Some(ResolvedType::Dictionary(key, _))
+                    if matches!(**key, ResolvedType::Unsupported) =>
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new("E0539", several("keys"), span)
+                            .with_title("Collection Type Cannot Be Inferred")
+                            .with_help("give every key the same type"),
+                    );
+                    continue;
+                }
+                Some(ResolvedType::Dictionary(_, _)) => (
+                    several("values"),
+                    "Collection Type Cannot Be Inferred",
+                    "Dictionary<string, mixed> $values",
+                ),
+                _ => {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E0539",
+                            "some elements of this literal have a key and some do not",
+                            span,
+                        )
+                        .with_title("Collection Literal Mixes Keys And Plain Values")
+                        .with_help("give every element a key, or none"),
+                    );
+                    continue;
+                }
+            };
+            self.diagnostics.push(
+                Diagnostic::new("E0539", message, span)
+                    .with_title(title)
+                    .with_explanation(
+                        "A collection holds one type. Doria takes it from the elements when they agree and never picks a wider type by itself.",
+                    )
+                    .with_help(format!(
+                        "store the literal in a variable that states the type, for example `{example} = [...]`"
+                    )),
+            );
+        }
     }
 
     fn callable_body_program(&self) -> &'program Program {
@@ -4671,9 +4753,9 @@ impl<'program> Checker<'program> {
                 Diagnostic::new(
                     "E0695",
                     format!(
-                        "attribute `{}` accepts at most {} arguments, but {} were supplied",
+                        "attribute `{}` accepts at most {}, but {} were supplied",
                         schema.schema.canonical_name,
-                        schema.parameters.len(),
+                        call_type_arguments::counted(schema.parameters.len(), "argument"),
                         args.len()
                     ),
                     attribute.span,
@@ -5470,8 +5552,10 @@ impl<'program> Checker<'program> {
                 .next()
                 .unwrap_or(class_decl.name.as_str());
             if let Some(message) = Self::reserved_type_name_message(source_name) {
-                self.diagnostics
-                    .push(Diagnostic::new("E0309", message, class_decl.span));
+                self.diagnostics.push(
+                    Diagnostic::new("E0310", message, class_decl.span)
+                        .with_help("choose another name for the class"),
+                );
                 continue;
             }
 
@@ -6701,6 +6785,8 @@ impl<'program> Checker<'program> {
                         );
                         None
                     }
+                    // A backing type that is not valid is the error itself.
+                    (None, Some(_)) if declaration.backing_type.is_some() => None,
                     (None, Some(_)) => {
                         self.diagnostics.push(
                             Diagnostic::new(
@@ -6898,10 +6984,7 @@ impl<'program> Checker<'program> {
                     Err(error) => self.diagnostics.push(
                         Diagnostic::new(
                             "E0582",
-                            format!(
-                                "enum `{}` has no representable finite inline layout: {error:?}",
-                                definition.name
-                            ),
+                            format!("enum `{}` {error}", definition.name),
                             definition.span,
                         )
                         .with_title("Enum Layout Is Too Large"),
@@ -9871,7 +9954,11 @@ impl<'program> Checker<'program> {
         self.diagnostics.push(
             Diagnostic::new("E0631", message, function.span)
                 .with_title(title)
-                .with_help(help),
+                .with_help(help)
+                .with_helps((displays.iter()).any(|name| name.ends_with("IoError")).then(|| {
+                    "writing output can fail, so `echo` and the `write` functions raise `IoError`"
+                        .to_string()
+                })),
         );
     }
 
@@ -10291,7 +10378,7 @@ impl<'program> Checker<'program> {
         if matches!(kind, TypeKind::String) && param.take {
             self.diagnostics.push(Diagnostic::new(
                 "E0498",
-                "default values for `take string` parameters are not yet supported",
+                "a `take` parameter cannot have a default value",
                 default.span(),
             ));
             return;
@@ -10300,7 +10387,7 @@ impl<'program> Checker<'program> {
         if matches!(kind, TypeKind::String) && param.writable {
             self.diagnostics.push(Diagnostic::new(
                 "E0498",
-                "default values for `writable string` parameters are not yet supported",
+                "a `writable string` parameter cannot have a default value",
                 default.span(),
             ));
             return;
@@ -10330,9 +10417,9 @@ impl<'program> Checker<'program> {
         if let TypeKind::Nullable(inner) = &kind {
             if !nullable_copy_value {
                 let message = if matches!(self.types.kind(*inner), TypeKind::String) {
-                    "default values for nullable string parameters are not yet supported"
+                    "a `?string` parameter cannot have a default value"
                 } else {
-                    "default values for this nullable parameter type are not yet supported"
+                    "a parameter of this nullable type cannot have a default value"
                 };
                 self.diagnostics
                     .push(Diagnostic::new("E0498", message, default.span()));
@@ -10343,7 +10430,7 @@ impl<'program> Checker<'program> {
         if param.take || self.type_is_move_type(ty) {
             self.diagnostics.push(Diagnostic::new(
                 "E0498",
-                "default values for move-type or `take` parameters are not yet supported",
+                "a parameter that takes ownership of its value cannot have a default value",
                 default.span(),
             ));
             return;
@@ -10361,7 +10448,7 @@ impl<'program> Checker<'program> {
         {
             self.diagnostics.push(Diagnostic::new(
                 "E0498",
-                "default values for this parameter type are not yet supported",
+                "a parameter of this type cannot have a default value",
                 default.span(),
             ));
             return;
@@ -10561,7 +10648,9 @@ impl<'program> Checker<'program> {
                     DisplayConversionKind::NonDisplayableClass
                 ) {
                     self.report_non_displayable_class(ty, expr.span());
-                } else if !self.is_display_convertible_type(ty) {
+                } else if !self.is_display_convertible_type(ty)
+                    && !matches!(self.types.kind(ty), TypeKind::Mixed)
+                {
                     self.diagnostics.push(Diagnostic::new(
                         "E0445",
                         format!(
@@ -10838,7 +10927,11 @@ impl<'program> Checker<'program> {
                     }
                 }
                 let plan = self.infer_foreach_type_plan(foreach, scopes, method_context);
-                let iterable_value_ty = plan.value_binding_type;
+                let mut iterable_value_ty = plan.value_binding_type;
+                if matches!(self.types.kind(iterable_value_ty), TypeKind::Heterogeneous) {
+                    self.report_mixed_literals(Some(foreach.iterable.span()));
+                    iterable_value_ty = self.types.unknown();
+                }
 
                 if range_iterable {
                     self.check_expr_with_range_context(
@@ -11042,8 +11135,8 @@ impl<'program> Checker<'program> {
                                 ForeachIterationKind::ValueOnly => unreachable!(),
                             };
                             let mut diagnostic = Diagnostic::new(
-                                "E0520",
-                                format!("foreach {role} bindings are readonly"),
+                                "E0522",
+                                format!("`foreach` {role} bindings are readonly"),
                                 first_binding.writable_span.unwrap_or(first_binding.span),
                             )
                             .with_title(
@@ -11144,11 +11237,16 @@ impl<'program> Checker<'program> {
                     ));
                 }
                 if range_iterable && foreach.value_binding.writable {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0425",
-                        "foreach over integer ranges produces readonly value bindings",
-                        foreach.span,
-                    ));
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E0522",
+                            "`foreach` over an integer range gives readonly values",
+                            foreach.span,
+                        )
+                        .with_help(
+                            "remove `writable`, or copy the value into a `let writable` variable inside the loop",
+                        ),
+                    );
                 }
                 if matches!(
                     self.types.kind(iterable_ty),
@@ -11157,7 +11255,7 @@ impl<'program> Checker<'program> {
                 {
                     self.diagnostics.push(
                         Diagnostic::new(
-                            "E0530",
+                            "E0522",
                             "set elements cannot be written in place",
                             foreach.span,
                         )
@@ -11582,6 +11680,7 @@ impl<'program> Checker<'program> {
                 .collect(),
         );
         self.check_expr(&decl.initializer, scopes, method_context);
+        self.record_stored_captures(&decl.initializer, scopes);
         let value_ty = self.infer_expr_type(&decl.initializer, scopes, method_context);
         self.initializing_bindings.pop();
         if self.is_void_type(value_ty) {
@@ -11631,7 +11730,12 @@ impl<'program> Checker<'program> {
                         ),
                     );
                 }
-                value_ty
+                if self.elements_disagree(value_ty) {
+                    self.report_mixed_literals(Some(decl.initializer.span()));
+                    self.types.unknown()
+                } else {
+                    value_ty
+                }
             }
         };
 
@@ -11804,6 +11908,10 @@ impl<'program> Checker<'program> {
     ) {
         match assignment.op {
             AssignOp::Assign => {
+                self.record_stored_captures(&assignment.value, scopes);
+                if self.reports_replaced_element(&assignment.target, scopes) {
+                    return;
+                }
                 self.check_setter_argument(
                     &assignment.target,
                     &assignment.value,
@@ -11880,12 +11988,14 @@ impl<'program> Checker<'program> {
                         | AssignOp::BitwiseOrAssign
                         | AssignOp::BitwiseXorAssign
                 );
-                let result_ty = self.infer_numeric_binary_type(target.ty, value_ty);
+                let result_ty = self.numeric_binary_type(target.ty, value_ty);
                 if integers_only
-                    && !matches!(
-                        self.types.kind(result_ty),
-                        TypeKind::Integer(_) | TypeKind::Unknown
-                    )
+                    && !result_ty.is_some_and(|result| {
+                        matches!(
+                            self.types.kind(result),
+                            TypeKind::Integer(_) | TypeKind::Unknown
+                        )
+                    })
                 {
                     self.report_integer_operand_mismatch(
                         target.ty,
@@ -11895,7 +12005,7 @@ impl<'program> Checker<'program> {
                     );
                     return;
                 }
-                if !self.is_assignable(target.ty, result_ty) {
+                if !result_ty.is_some_and(|result| self.is_assignable(target.ty, result)) {
                     if matches!(self.types.kind(target.ty), TypeKind::Integer(_))
                         && matches!(self.types.kind(value_ty), TypeKind::Integer(_))
                     {
@@ -11908,7 +12018,7 @@ impl<'program> Checker<'program> {
                     } else {
                         self.check_assignable(
                             target.ty,
-                            result_ty,
+                            value_ty,
                             assignment.value.span(),
                             target.destination,
                         );
@@ -11971,7 +12081,7 @@ impl<'program> Checker<'program> {
         ) {
             self.diagnostics.push(Diagnostic::new(
                 "E0423",
-                format!("{op_name} requires a writable integer or float target"),
+                format!("`{op_name}` requires a writable integer or float target"),
                 target_span,
             ));
         }
@@ -12387,7 +12497,31 @@ impl<'program> Checker<'program> {
             return;
         }
 
-        self.report_return_type_mismatch(context, expected, value, expr.span());
+        let mismatch = self.return_type_mismatch(context, expected, value, expr.span());
+        let mismatch = self.pointing_at_element(mismatch, expected, expr, scopes, method_context);
+        self.diagnostics.push(mismatch);
+    }
+
+    /// Adds the element that does not fit to an error about a bracket literal.
+    fn pointing_at_element(
+        &mut self,
+        diagnostic: Diagnostic,
+        target: TypeId,
+        literal: &Expr,
+        scopes: &ScopeStack,
+        method_context: Option<&MethodContext>,
+    ) -> Diagnostic {
+        let Some((needed, found, span)) =
+            self.element_that_does_not_fit(target, literal, scopes, method_context)
+        else {
+            return diagnostic;
+        };
+        let label = format!(
+            "this element is `{}`, and the collection holds `{}`",
+            self.types.display(found),
+            self.types.display(needed)
+        );
+        diagnostic.with_related(span, label)
     }
 
     fn check_missing_final_return(&mut self, function: &FunctionDecl, context: &ReturnContext) {
@@ -12418,14 +12552,14 @@ impl<'program> Checker<'program> {
         }
     }
 
-    fn report_return_type_mismatch(
-        &mut self,
+    fn return_type_mismatch(
+        &self,
         context: &ReturnContext,
         expected: TypeId,
         value: TypeId,
         span: Span,
-    ) {
-        self.diagnostics.push(Diagnostic::new(
+    ) -> Diagnostic {
+        Diagnostic::new(
             "E0404",
             format!(
                 "cannot return value of type `{}` from {} `{}` with return type `{}`",
@@ -12435,7 +12569,7 @@ impl<'program> Checker<'program> {
                 self.types.display(expected)
             ),
             span,
-        ));
+        )
     }
 
     fn report_missing_return_value(
@@ -12492,6 +12626,65 @@ impl<'program> Checker<'program> {
         );
     }
 
+    /// `value` is stored somewhere else. A captured value that the closure
+    /// owns is given away there, so the closure runs once.
+    fn record_stored_captures(&mut self, value: &Expr, scopes: &ScopeStack) {
+        match value {
+            Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
+                self.record_stored_captures(expr, scopes)
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.record_stored_captures(&arm.value, scopes);
+                }
+            }
+            Expr::Variable { name, span } => {
+                let Some(binding) = scopes.lookup(name).cloned() else {
+                    return;
+                };
+                let owned = self.active_closures.last().is_some_and(|active| {
+                    (active.capture_by_environment.get(&binding.id)).is_some_and(|index| {
+                        active.captures[*index].mode == ClosureCaptureMode::Take
+                    })
+                });
+                if owned && self.type_is_move_type(binding.ty) {
+                    self.record_binding_use(&binding, *span, CaptureRequirement::Take);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Reports an assignment that would put another value in the place of the
+    /// element a loop lends.
+    fn reports_replaced_element(&mut self, target: &Expr, scopes: &ScopeStack) -> bool {
+        let Expr::Variable { name, span } = Self::ungroup_expr(target) else {
+            return false;
+        };
+        let Some(binding) = scopes.lookup(name).cloned().filter(|binding| {
+            matches!(
+                binding.kind,
+                BindingKind::ForeachFirst | BindingKind::ForeachValue
+            )
+        }) else {
+            return false;
+        };
+        if !self.type_is_move_type(binding.declared_ty) {
+            return false;
+        }
+        self.diagnostics.push(
+            Diagnostic::new(
+                "E0505",
+                format!("`${name}` is the element the loop lends and cannot be replaced"),
+                *span,
+            )
+            .with_help(
+                "change the element through its properties and methods, or assign a new one through the collection, as in `$items[$index] = ...`",
+            ),
+        );
+        true
+    }
+
     fn expression_root_binding(&self, expr: &Expr, scopes: &ScopeStack) -> Option<Binding> {
         match expr {
             Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
@@ -12520,8 +12713,39 @@ impl<'program> Checker<'program> {
         self.record_collection_construction_type(expr, expected);
         let span = expr.span();
         self.contextual_expression_types.insert(span, expected);
-        if let Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } = expr {
-            self.record_expected_expression_type(expr, expected);
+        match expr {
+            Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
+                self.record_expected_expression_type(expr, expected);
+            }
+            Expr::Array { elements, .. } => {
+                let (key, value) = match *self.types.kind(self.present_type(expected)) {
+                    TypeKind::TypedArray(value) | TypeKind::List(value) => (None, value),
+                    TypeKind::Dictionary(key, value) => (Some(key), value),
+                    _ => return,
+                };
+                for element in elements {
+                    if let (Some(expected), Some(key)) = (key, &element.key) {
+                        self.record_expected_expression_type(key, expected);
+                    }
+                    self.record_expected_expression_type(&element.value, value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The type a collection of `kind` stores the last argument of `method`
+    /// as, when the method puts a value into it.
+    fn stored_argument_type(kind: &TypeKind, method: &str) -> Option<TypeId> {
+        match (kind, method) {
+            (TypeKind::List(value), "add" | "insertAt")
+            | (TypeKind::Set(value) | TypeKind::SortedSet(value), "add")
+            | (TypeKind::PriorityQueue(value), "push")
+            | (TypeKind::Deque(value), "pushFront" | "pushBack")
+            | (TypeKind::Dictionary(_, value) | TypeKind::SortedDictionary(_, value), "set") => {
+                Some(*value)
+            }
+            _ => None,
         }
     }
 
@@ -12583,6 +12807,12 @@ impl<'program> Checker<'program> {
     ) {
         let object_ty = self.infer_expr_type(object, scopes, method_context);
         if self.record_pointer_method_argument_types(object_ty, method, args) {
+            return;
+        }
+        if let Some(stored) = Self::stored_argument_type(self.types.kind(object_ty), method) {
+            if let Some(argument) = args.last() {
+                self.record_expected_expression_type(&argument.value, stored);
+            }
             return;
         }
         if let TypeKind::List(element) = self.types.kind(object_ty).clone() {
@@ -13742,7 +13972,7 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(
                 Diagnostic::new(
                     "E0717",
-                    format!("fail expects exactly one argument, got {}", args.len()),
+                    format!("`fail` expects exactly 1 argument, got {}", args.len()),
                     span,
                 )
                 .with_title("Expectation Matcher Has Wrong Arity"),
@@ -13933,7 +14163,7 @@ impl<'program> Checker<'program> {
                 if let Some(binding) = scopes.lookup(name) {
                     self.record_binding_use(binding, *span, CaptureRequirement::Readonly);
                 } else {
-                    self.undeclared_variable(name, *span);
+                    self.undeclared_variable("use", name, *span, scopes);
                 }
             }
             Expr::This { span } => {
@@ -13954,11 +14184,13 @@ impl<'program> Checker<'program> {
                 } else if !method_context
                     .is_some_and(|context| context.receiver_access.is_available())
                 {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0102",
-                        "`$this` is only available inside methods",
-                        *span,
-                    ));
+                    let message = if method_context.is_some() {
+                        "a static method has no `$this`"
+                    } else {
+                        "`$this` is only available inside methods"
+                    };
+                    self.diagnostics
+                        .push(Diagnostic::new("E0102", message, *span));
                 } else if let Some(binding) = scopes.lookup("this") {
                     self.record_binding_use(binding, *span, CaptureRequirement::Readonly);
                 }
@@ -13983,6 +14215,7 @@ impl<'program> Checker<'program> {
                         );
                     }
                     self.check_expr(&element.value, scopes, method_context);
+                    self.record_stored_captures(&element.value, scopes);
                 }
             }
             Expr::ArrayRepeat { value, count, .. } => {
@@ -14273,11 +14506,7 @@ impl<'program> Checker<'program> {
                     && method_context.is_some();
                 let class_exists = is_current_class || self.classes.contains_key(class_name);
                 if !class_exists {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0305",
-                        format!("unknown class `{class_name}`"),
-                        *span,
-                    ));
+                    self.report_unknown_class(class_name, *span);
                 }
                 let constructed = class_exists
                     .then(|| {
@@ -14377,11 +14606,7 @@ impl<'program> Checker<'program> {
                     .values
                     .contains_key(&crate::const_eval::ConstKey::TopLevel(name.clone()))
                 {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0491",
-                        format!("unknown constant `{name}`"),
-                        *span,
-                    ));
+                    self.report_unknown_constant(name, *span);
                 }
             }
             Expr::String { .. } | Expr::Bool { .. } | Expr::Null { .. } => {}
@@ -15801,7 +16026,7 @@ impl<'program> Checker<'program> {
             unreachable!("match checking requires a match expression")
         };
         self.check_expr(scrutinee, scopes, method_context);
-        let scrutinee_ty = self.infer_expr_type(scrutinee, scopes, method_context);
+        let mut scrutinee_ty = self.infer_expr_type(scrutinee, scopes, method_context);
         if let MatchMode::Consumed { take_span } = *mode {
             if !self.type_is_move_type(scrutinee_ty) {
                 self.diagnostics.push(
@@ -15837,6 +16062,8 @@ impl<'program> Checker<'program> {
                 .with_title("Ternary Condition Must Be Bool")
                 .with_help("use an explicit comparison that produces `bool`"),
             );
+            // The arms are those of a `bool`, whatever the condition is.
+            scrutinee_ty = self.types.intern(TypeKind::Bool);
         }
 
         let expected = self.contextual_expression_types.get(span).copied();
@@ -15854,19 +16081,6 @@ impl<'program> Checker<'program> {
             let pattern_span = Self::match_pattern_span(&arm.pattern);
             let guard_info = self.classify_match_guard(arm.guard.as_ref());
             let covers_pattern = guard_info.covers_pattern();
-            if seen_default {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "E0589",
-                        "match arm is unreachable after `default`",
-                        pattern_span,
-                    )
-                    .with_title("Unreachable Match Arm")
-                    .with_help("remove the arm or move `default` to the end"),
-                );
-                shape_valid = false;
-            }
-
             let mut arm_scopes = scopes.clone();
             arm_scopes.push();
             let mut bindings = Vec::new();
@@ -16015,9 +16229,10 @@ impl<'program> Checker<'program> {
             if let Some(target) = expected {
                 self.record_expected_expression_type(&arm.value, target);
             }
+            let before_value = self.diagnostics.len();
             self.check_expr(&arm.value, &arm_scopes, method_context);
             let arm_ty = self.infer_expr_type(&arm.value, &arm_scopes, method_context);
-            if self.is_void_type(arm_ty) {
+            if self.is_void_type(arm_ty) && !self.errors_since(before_value) {
                 self.diagnostics.push(
                     Diagnostic::new("E0593", "match arms must produce a value", arm.value.span())
                         .with_title("Match Arm Has No Value")
@@ -16034,7 +16249,7 @@ impl<'program> Checker<'program> {
                     method_context,
                     AssignmentDestination::Type,
                 );
-            } else {
+            } else if !self.is_void_type(arm_ty) {
                 result_ty = self.unify_match_result_type(result_ty, arm_ty, arm.value.span());
             }
 
@@ -16309,7 +16524,7 @@ impl<'program> Checker<'program> {
         if explicit.is_some_and(|ty| self.is_void_type(ty)) {
             self.diagnostics.push(
                 Diagnostic::new("E0608", "a `when` expression cannot have type `void`", span)
-                    .with_title("When Cannot Produce Void"),
+                    .with_title("When Cannot Yield Void"),
             );
         }
         let contextual = self.contextual_expression_types.get(&span).copied();
@@ -16477,6 +16692,7 @@ impl<'program> Checker<'program> {
             MatchPattern::EnumCase {
                 qualifier,
                 case,
+                case_span,
                 bindings: authored_bindings,
                 ..
             } => {
@@ -16552,11 +16768,7 @@ impl<'program> Checker<'program> {
                     };
                 };
                 let Some(case_index) = definition.case_by_name.get(case).copied() else {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0575",
-                        format!("enum `{}` has no case `{case}`", definition.name),
-                        pattern_span,
-                    ));
+                    self.report_unknown_enum_case(&definition, case, *case_span);
                     *shape_valid = false;
                     return ResolvedMatchPattern::EnumCase {
                         case_id: crate::enums::EnumCaseSource {
@@ -16681,7 +16893,7 @@ impl<'program> Checker<'program> {
                         .with_help("use the value directly instead of matching its existing type"),
                     );
                     *shape_valid = false;
-                } else if !compatible {
+                } else if !compatible && !ty.nullable {
                     self.incompatible_match_pattern(
                         &format!("type `{}`", self.types.display(pattern_ty)),
                         scrutinee_ty,
@@ -17618,10 +17830,10 @@ impl<'program> Checker<'program> {
             }
             BinaryOp::Coalesce => {
                 self.check_coalesce_left_can_be_null(left, scopes, method_context);
-                let result = self.infer_binary_type(left, op, right, scopes, method_context);
-                if matches!(self.types.kind(result), TypeKind::Heterogeneous) {
-                    let left_ty = self.infer_expr_type(left, scopes, method_context);
-                    let right_ty = self.infer_expr_type(right, scopes, method_context);
+                self.infer_binary_type(left, op, right, scopes, method_context);
+                let left_ty = self.infer_expr_type(left, scopes, method_context);
+                let right_ty = self.infer_expr_type(right, scopes, method_context);
+                if self.coalesce_binary_type(left_ty, right_ty).is_none() {
                     self.diagnostics.push(
                         Diagnostic::new(
                             "E0512",
@@ -17746,7 +17958,12 @@ impl<'program> Checker<'program> {
             return;
         }
 
-        self.report_integer_operand_mismatch(left_ty, right_ty, span, "integer operator");
+        let operator = if integers_only {
+            "integer operator"
+        } else {
+            "arithmetic"
+        };
+        self.report_integer_operand_mismatch(left_ty, right_ty, span, operator);
     }
 
     fn check_relational_operand_types(&mut self, left: TypeId, right: TypeId, span: Span) {
@@ -17790,17 +18007,45 @@ impl<'program> Checker<'program> {
         if self.report_foreign_operand(left, span) || self.report_foreign_operand(right, span) {
             return;
         }
+        let number = |ty| {
+            matches!(
+                self.types.kind(ty),
+                TypeKind::Integer(_) | TypeKind::Float(_)
+            )
+        };
+        let (left_kind, right_kind) = (self.types.kind(left), self.types.kind(right));
+        let help = match (left_kind, right_kind) {
+            (TypeKind::Integer(target), TypeKind::Integer(_)) => format!(
+                "convert the second operand with `{}::from(...)`",
+                target.companion_name()
+            ),
+            (TypeKind::Integer(_), TypeKind::Float(_))
+            | (TypeKind::Float(_), TypeKind::Integer(_)) => {
+                "convert the integer with `Int::toFloat(...)`".to_string()
+            }
+            (TypeKind::String, _) | (_, TypeKind::String) if number(left) || number(right) => {
+                "read the number in the text with `Int::parse(...)`, which gives `?int`".to_string()
+            }
+            _ => "use two numbers of one type".to_string(),
+        };
+        let types = if matches!(left_kind, TypeKind::Integer(_))
+            && matches!(right_kind, TypeKind::Integer(_))
+        {
+            "integer type"
+        } else {
+            "type"
+        };
         self.diagnostics.push(
             Diagnostic::new(
                 "E0441",
                 format!(
-                    "{operation} operands must have the same integer type, got `{}` and `{}`",
+                    "{operation} operands must have the same {types}, got `{}` and `{}`",
                     self.types.display(left),
                     self.types.display(right)
                 ),
                 span,
             )
-            .with_help("explicitly convert one operand with a companion `::from(...)` call"),
+            .with_help(help),
         );
     }
 
@@ -18003,17 +18248,23 @@ impl<'program> Checker<'program> {
                     (TypeKind::Enum(_), TypeKind::Enum(_))
                 ) =>
             {
+                let backed = (self.enums.get(&enum_type.name))
+                    .is_some_and(|definition| definition.backing_type.is_some());
+                let help = if backed {
+                    "compare its `value` property to compare the backing value"
+                } else {
+                    "compare it with a case of the same enum"
+                };
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E0580",
                         format!(
-                            "enum `{}` cannot be compared with a non-enum value",
+                            "enum `{}` cannot be compared with a value of another type",
                             enum_type.name
                         ),
                         span,
                     )
-                    .with_title("Enum Cannot Be Compared With Its Backing Type")
-                    .with_help("compare the backed enum's `value` property explicitly when the backing value is intended"),
+                    .with_help(help),
                 );
                 return;
             }
@@ -18154,7 +18405,7 @@ impl<'program> Checker<'program> {
             Diagnostic::new(
                 "E0462",
                 format!(
-                    "`{class_name}` cannot be displayed; implement `Displayable` with `function toString(): string`"
+                    "`{class_name}` cannot be displayed"
                 ),
                 span,
             )
@@ -18419,8 +18670,7 @@ impl<'program> Checker<'program> {
             | TypeKind::SortedSet(_)
             | TypeKind::PriorityQueue(_)
             | TypeKind::Deque(_)
-            | TypeKind::EmptyCollection
-            | TypeKind::Heterogeneous => true,
+            | TypeKind::EmptyCollection => true,
             _ => false,
         }
     }
@@ -18707,7 +18957,7 @@ impl<'program> Checker<'program> {
         let mut diagnostic = Diagnostic::new(
                 "E0729",
                 format!(
-                    "override on `{class_name}` does not preserve the contract of `{}'s` open method",
+                    "override on `{class_name}` does not preserve the contract of the open method of `{}`",
                     inherited_class.name
                 ),
                 condition.map_or(method.declaration, |condition| condition.clause),
@@ -19157,7 +19407,7 @@ impl<'program> Checker<'program> {
                 let ty_name = self.types.display(ty);
                 self.diagnostics.push(Diagnostic::new(
                     "E0415",
-                    format!("value of type {ty_name} cannot be interpolated into a string"),
+                    format!("value of type `{ty_name}` cannot be interpolated into a string"),
                     expr.span(),
                 ));
             }
@@ -19214,7 +19464,7 @@ impl<'program> Checker<'program> {
                     })
                 }
                 None => {
-                    self.undeclared_variable(name, *span);
+                    self.undeclared_variable("assign to", name, *span, scopes);
                     None
                 }
             },
@@ -19503,11 +19753,12 @@ impl<'program> Checker<'program> {
                 method_context,
             ),
             _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    "E0204",
-                    "unsupported mutation target",
-                    target.span(),
-                ));
+                self.diagnostics.push(
+                    Diagnostic::new("E0204", "only a place can be assigned", target.span())
+                        .with_help(
+                            "write a variable, a property or an element before the operator",
+                        ),
+                );
                 None
             }
         }
@@ -19598,7 +19849,7 @@ impl<'program> Checker<'program> {
     ) {
         if name == "print" {
             self.diagnostics.push(
-                Diagnostic::new("E0462", "Doria does not support `print`; use `echo`", span)
+                Diagnostic::new("E0461", "Doria does not support `print`; use `echo`", span)
                     .with_help("echo writes output and does not return a value"),
             );
             for arg in args {
@@ -19650,11 +19901,7 @@ impl<'program> Checker<'program> {
                     self.check_expr(&arg.value, scopes, method_context);
                 }
             } else {
-                self.diagnostics.push(Diagnostic::new(
-                    "E0309",
-                    format!("unknown function `{name}`"),
-                    span,
-                ));
+                self.report_unknown_function(name, span);
             }
             return;
         };
@@ -19736,7 +19983,7 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(Diagnostic::new(
                     "E0450",
                     format!(
-                        "{} expects {requirement} {plural}, got {}",
+                        "`{}` expects {requirement} {plural}, got {}",
                         builtin.name(),
                         args.len()
                     ),
@@ -19747,7 +19994,7 @@ impl<'program> Checker<'program> {
         } else if args.is_empty() {
             self.diagnostics.push(Diagnostic::new(
                 "E0451",
-                format!("{} expects a literal format argument", builtin.name()),
+                format!("`{}` expects a literal format argument", builtin.name()),
                 span,
             ));
             return;
@@ -19780,7 +20027,10 @@ impl<'program> Checker<'program> {
                 else {
                     self.diagnostics.push(Diagnostic::new(
                         "E0452",
-                        format!("{} format must be a direct string literal", builtin.name()),
+                        format!(
+                            "the format of `{}` must be a direct string literal",
+                            builtin.name()
+                        ),
                         args[0].value.span(),
                     ));
                     return;
@@ -19889,7 +20139,7 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(Diagnostic::new(
                 "E0453",
                 format!(
-                    "{} expects `Bytes`, got `{}`",
+                    "`{}` expects `Bytes`, got `{}`",
                     builtin.name(),
                     self.types.display(ty)
                 ),
@@ -19910,7 +20160,7 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(Diagnostic::new(
                 "E0453",
                 format!(
-                    "{} expects `string`, got `{}`",
+                    "`{}` expects `string`, got `{}`",
                     builtin.name(),
                     self.types.display(ty)
                 ),
@@ -19932,7 +20182,7 @@ impl<'program> Checker<'program> {
         if args.len() != 1 {
             self.diagnostics.push(Diagnostic::new(
                 "E0434",
-                format!("panic expects exactly 1 argument, got {}", args.len()),
+                format!("`panic` expects exactly 1 argument, got {}", args.len()),
                 span,
             ));
             return;
@@ -20002,7 +20252,7 @@ impl<'program> Checker<'program> {
                     self.diagnostics.push(Diagnostic::new(
                         "E0550",
                         format!(
-                            "`{}::{method}` Takes No Arguments, But {} Were Given",
+                            "`{}::{method}` takes no arguments, but {} were given",
                             kind.source_name(),
                             args.len()
                         ),
@@ -20090,11 +20340,7 @@ impl<'program> Checker<'program> {
         };
         let class_name = class_type.name.clone();
         if !self.classes.contains_key(&class_name) {
-            self.diagnostics.push(Diagnostic::new(
-                "E0305",
-                format!("unknown class `{class_name}`"),
-                span,
-            ));
+            self.report_unknown_class(&class_name, span);
             return;
         }
         let Some((declaring_class, method_info)) = self.lookup_instance_method(&class_type, method)
@@ -20102,11 +20348,14 @@ impl<'program> Checker<'program> {
             if self.class_requires_trait_composition(&class_name) {
                 return;
             }
-            self.diagnostics.push(Diagnostic::new(
+            self.report_unknown_member(
                 "E0304",
-                format!("unknown method `{class_name}::{method}`"),
+                "method",
+                &class_name,
+                method,
+                |class| class.methods.keys().collect(),
                 span,
-            ));
+            );
             return;
         };
 
@@ -20372,8 +20621,11 @@ impl<'program> Checker<'program> {
             else {
                 unreachable!("a member that is not executable is pending")
             };
-            let mut diagnostic =
-                Diagnostic::unsupported_stage("E0304", format!("String::{method} {reason}"), span);
+            let mut diagnostic = Diagnostic::unsupported_stage(
+                "E0304",
+                format!("`String::{method}` {reason}"),
+                span,
+            );
             if let Some(help) = member.pending_help() {
                 diagnostic = diagnostic.with_help(help);
             }
@@ -20663,7 +20915,7 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(Diagnostic::new(
                     "E0443",
                     format!(
-                        "{}::from expects exactly 1 argument, got {}",
+                        "`{}::from` expects exactly 1 argument, got {}",
                         target.companion_name(),
                         args.len()
                     ),
@@ -20686,7 +20938,7 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(Diagnostic::new(
                     "E0443",
                     format!(
-                        "{}::from requires an integer argument, got `{}`",
+                        "`{}::from` requires an integer argument, got `{}`",
                         target.companion_name(),
                         self.types.display(argument_ty)
                     ),
@@ -20751,11 +21003,7 @@ impl<'program> Checker<'program> {
                 self.report_unknown_scalar_operation(class_name, access.member, access.span);
                 return;
             }
-            self.diagnostics.push(Diagnostic::new(
-                "E0305",
-                format!("unknown class `{class_name}`"),
-                access.span,
-            ));
+            self.report_unknown_class(class_name, access.span);
             return;
         }
         let Some(requested_class) =
@@ -20766,11 +21014,14 @@ impl<'program> Checker<'program> {
         let Some((declaring_class, method_info)) =
             self.lookup_static_method(&requested_class, access.member)
         else {
-            self.diagnostics.push(Diagnostic::new(
+            self.report_unknown_member(
                 "E0304",
-                format!("unknown method `{class_name}::{}`", access.member),
+                "method",
+                class_name,
+                access.member,
+                |class| class.methods.keys().collect(),
                 access.span,
-            ));
+            );
             return;
         };
 
@@ -21005,25 +21256,7 @@ impl<'program> Checker<'program> {
 
     fn check_enum_case_member(&mut self, definition: &EnumDefinition, access: StaticAccess<'_>) {
         let Some(index) = definition.case_by_name.get(access.member).copied() else {
-            let candidates = definition
-                .cases
-                .iter()
-                .map(|case| case.name.as_str())
-                .collect::<Vec<_>>();
-            let mut diagnostic = Diagnostic::new(
-                "E0574",
-                format!("unknown case `{}::{}`", definition.name, access.member),
-                access.member_span,
-            )
-            .with_title("Unknown Enum Case");
-            if let Some(suggestion) =
-                crate::arg_binding::unambiguous_name_suggestion(access.member, &candidates)
-            {
-                diagnostic = diagnostic
-                    .with_help(format!("did you mean `{}::{suggestion}`?", definition.name))
-                    .with_fix(access.member_span, suggestion);
-            }
-            self.diagnostics.push(diagnostic);
+            self.report_unknown_enum_case(definition, access.member, access.member_span);
             return;
         };
         let case = &definition.cases[index];
@@ -21064,25 +21297,7 @@ impl<'program> Checker<'program> {
         method_context: Option<&MethodContext>,
     ) {
         let Some(index) = definition.case_by_name.get(access.member).copied() else {
-            let candidates = definition
-                .cases
-                .iter()
-                .map(|case| case.name.as_str())
-                .collect::<Vec<_>>();
-            let mut diagnostic = Diagnostic::new(
-                "E0574",
-                format!("unknown case `{}::{}`", definition.name, access.member),
-                access.member_span,
-            )
-            .with_title("Unknown Enum Case");
-            if let Some(suggestion) =
-                crate::arg_binding::unambiguous_name_suggestion(access.member, &candidates)
-            {
-                diagnostic = diagnostic
-                    .with_help(format!("did you mean `{}::{suggestion}`?", definition.name))
-                    .with_fix(access.member_span, suggestion);
-            }
-            self.diagnostics.push(diagnostic);
+            self.report_unknown_enum_case(definition, access.member, access.member_span);
             return;
         };
         let case = &definition.cases[index];
@@ -21340,11 +21555,7 @@ impl<'program> Checker<'program> {
             return None;
         }
         if !self.classes.contains_key(class_name) {
-            self.diagnostics.push(Diagnostic::new(
-                "E0305",
-                format!("unknown class `{class_name}`"),
-                access.span,
-            ));
+            self.report_unknown_class(class_name, access.span);
             return None;
         }
         let requested_class =
@@ -21404,7 +21615,7 @@ impl<'program> Checker<'program> {
         if args.len() != 1 {
             self.diagnostics.push(Diagnostic::new(
                 "E0443",
-                format!("{name} expects exactly 1 argument, got {}", args.len()),
+                format!("`{name}` expects exactly 1 argument, got {}", args.len()),
                 span,
             ));
             return;
@@ -21415,7 +21626,7 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(Diagnostic::new(
                 "E0443",
                 format!(
-                    "{name} requires a `{}` argument, got `{}`",
+                    "`{name}` requires a `{}` argument, got `{}`",
                     self.types.display(expected),
                     self.types.display(actual)
                 ),
@@ -21438,7 +21649,7 @@ impl<'program> Checker<'program> {
         if args.len() != 1 {
             self.diagnostics.push(Diagnostic::new(
                 "E0443",
-                format!("{name} expects exactly 1 argument, got {}", args.len()),
+                format!("`{name}` expects exactly 1 argument, got {}", args.len()),
                 span,
             ));
             return;
@@ -21451,7 +21662,7 @@ impl<'program> Checker<'program> {
             self.diagnostics.push(Diagnostic::new(
                 "E0443",
                 format!(
-                    "{name} requires a `string` argument, got `{}`",
+                    "`{name}` requires a `string` argument, got `{}`",
                     self.types.display(actual)
                 ),
                 args[0].value.span(),
@@ -22137,10 +22348,10 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E0519",
-                        format!("{callee} does not accept named arguments"),
+                        format!("`{callee}` does not accept named arguments"),
                         name.span,
                     )
-                    .with_help("call this intrinsic with positional arguments"),
+                    .with_help("write the arguments in order, without their names"),
                 );
                 rejected = true;
             }
@@ -22234,7 +22445,7 @@ impl<'program> Checker<'program> {
             return;
         }
 
-        self.diagnostics.push(Diagnostic::new(
+        let mismatch = Diagnostic::new(
             "E0408",
             format!(
                 "argument {} of {callee} expects `{}`, got `{}`",
@@ -22243,7 +22454,9 @@ impl<'program> Checker<'program> {
                 self.types.display(got)
             ),
             arg.span(),
-        ));
+        );
+        let mismatch = self.pointing_at_element(mismatch, param.ty, arg, scopes, method_context);
+        self.diagnostics.push(mismatch);
     }
 
     fn record_mixed_boundary(&mut self, target: TypeId, value_expr: &Expr, value: TypeId) {
@@ -22612,11 +22825,7 @@ impl<'program> Checker<'program> {
         let class_type = self.expr_class_type(object, scopes, method_context)?;
         let class_name = class_type.name.clone();
         if !self.classes.contains_key(&class_name) {
-            self.diagnostics.push(Diagnostic::new(
-                "E0305",
-                format!("unknown class `{class_name}`"),
-                span,
-            ));
+            self.report_unknown_class(&class_name, span);
             return None;
         }
         let Some((declaring_class, property_info)) =
@@ -22625,11 +22834,27 @@ impl<'program> Checker<'program> {
             if self.class_requires_trait_composition(&class_name) {
                 return None;
             }
-            self.diagnostics.push(Diagnostic::new(
+            if self.lookup_static_member(&class_type, property).is_some() {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E0303",
+                        format!(
+                            "`{class_name}::{property}` is static, so an object does not have it"
+                        ),
+                        span,
+                    )
+                    .with_help(format!("write `{class_name}::{property}`")),
+                );
+                return None;
+            }
+            self.report_unknown_member(
                 "E0303",
-                format!("unknown property `{class_name}::{property}`"),
+                "property",
+                &class_name,
+                property,
+                |class| class.properties.keys().collect(),
                 span,
-            ));
+            );
             return None;
         };
 
@@ -23166,10 +23391,9 @@ impl<'program> Checker<'program> {
                 "unknown type `array`",
                 "use typed array suffixes like `T[]` or named collection aliases",
             ),
-            // The superseded shared-ownership spellings. Doria's canonical
-            // vocabulary is complete words (record 0106); these never shipped as
-            // accepted surface and are not retained as aliases.
-            "Shared" | "Weak" | "SharedMut" => {
+            // Short names for shared ownership, which Doria spells out (record
+            // 0106). A program's own class of that name is used.
+            "Shared" | "Weak" | "SharedMut" if !self.classes.contains_key(&ty.name) => {
                 let replacement = match ty.name.as_str() {
                     "Shared" => "SharedReference",
                     "Weak" => "WeakReference",
@@ -23179,7 +23403,7 @@ impl<'program> Checker<'program> {
                     ty,
                     span,
                     "E0547",
-                    format!("Unknown Type `{}`", ty.name),
+                    format!("unknown type `{}`", ty.name),
                     format!("Doria spells this `{replacement}<T>`"),
                 )
             }
@@ -23435,11 +23659,7 @@ impl<'program> Checker<'program> {
                 for arg in ty.type_arguments() {
                     self.resolve_type_ref_in_position(arg, span, TypePosition::Value, declaring_class);
                 }
-                self.diagnostics.push(Diagnostic::new(
-                    "E0401",
-                    format!("unknown type `{name}`"),
-                    span,
-                ));
+                self.report_unknown_type(name, span);
                 self.types.unknown()
             }
         }
@@ -23523,7 +23743,8 @@ impl<'program> Checker<'program> {
                 ),
                 span,
             )
-            .with_help("use an integer, string, or bool key/element; float is not Hashable"),
+            .with_title("Hashable Type Required")
+            .with_help("use an integer, `string`, `bool`, or a type that implements `Hashable`; `float` does not"),
         };
         if !self.diagnostics.iter().any(|existing| {
             existing.code == diagnostic.code && existing.message == diagnostic.message
@@ -23647,7 +23868,7 @@ impl<'program> Checker<'program> {
                 Diagnostic::new(
                     "E0528",
                     format!(
-                        "`{operation}` preserves its source and requires Cloneable for Move element types `{element}`"
+                        "`{operation}` preserves its source and requires `Cloneable` for Move element types `{element}`"
                     ),
                     span,
                 )
@@ -23733,7 +23954,7 @@ impl<'program> Checker<'program> {
                 span,
             )
             .with_title("Comparable Type Required")
-            .with_help("use an integer, bool, or string element; float has no total collection order"),
+            .with_help("use an integer, `string`, `bool`, or a type that implements `Comparable`; `float` does not"),
         };
         if !self.diagnostics.iter().any(|existing| {
             existing.code == diagnostic.code && existing.message == diagnostic.message
@@ -23905,6 +24126,10 @@ impl<'program> Checker<'program> {
         constraint: &str,
         visiting: &mut Vec<TypeId>,
     ) -> bool {
+        // The literal that has such elements is what is wrong.
+        if matches!(self.types.kind(ty), TypeKind::Heterogeneous) {
+            return true;
+        }
         if let (TypeKind::Enum(enum_type), "Equatable" | "Comparable" | "Hashable") =
             (self.types.kind(ty), constraint)
         {
@@ -24065,8 +24290,65 @@ impl<'program> Checker<'program> {
             return true;
         }
 
-        self.check_assignable(target, value, value_expr.span(), destination);
+        let (target, value, span) = self
+            .element_that_does_not_fit(target, value_expr, scopes, method_context)
+            .unwrap_or((target, value, value_expr.span()));
+        self.check_assignable(target, value, span, destination);
         false
+    }
+
+    /// The first element of a bracket literal that keeps it out of `target`,
+    /// with the type it needs and the type it has. A literal whose elements
+    /// agree is wrong as a whole and has none.
+    fn element_that_does_not_fit(
+        &mut self,
+        target: TypeId,
+        literal: &Expr,
+        scopes: &ScopeStack,
+        method_context: Option<&MethodContext>,
+    ) -> Option<(TypeId, TypeId, Span)> {
+        let elements = match literal {
+            Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
+                return self.element_that_does_not_fit(target, expr, scopes, method_context);
+            }
+            Expr::Array { elements, .. } => elements,
+            _ => return None,
+        };
+        let literal_ty = self.infer_expr_type(literal, scopes, method_context);
+        if !self.elements_disagree(literal_ty) {
+            return None;
+        }
+        let (key, value) = match *self.types.kind(self.present_type(target)) {
+            TypeKind::TypedArray(value) | TypeKind::List(value) => (None, value),
+            TypeKind::Dictionary(key, value) => (Some(key), value),
+            _ => return None,
+        };
+        if elements
+            .iter()
+            .any(|element| element.key.is_some() != key.is_some())
+        {
+            return None;
+        }
+        for element in elements {
+            for (needed, found) in [
+                (key, element.key.as_ref()),
+                (Some(value), Some(&element.value)),
+            ] {
+                let (Some(needed), Some(found)) = (needed, found) else {
+                    continue;
+                };
+                if self.is_expr_assignable(needed, found, scopes, method_context) {
+                    continue;
+                }
+                return self
+                    .element_that_does_not_fit(needed, found, scopes, method_context)
+                    .or_else(|| {
+                        let found_ty = self.infer_expr_type(found, scopes, method_context);
+                        Some((needed, found_ty, found.span()))
+                    });
+            }
+        }
+        None
     }
 
     /// An accepted bracket literal has the type its destination constructs,
@@ -24469,7 +24751,7 @@ impl<'program> Checker<'program> {
                         Diagnostic::new(
                             "E0528",
                             format!(
-                                "sequence fill requires Cloneable for Move element type `{}`",
+                                "sequence fill requires `Cloneable` for Move element type `{}`",
                                 self.types.display(element)
                             ),
                             span,
@@ -24790,6 +25072,13 @@ impl<'program> Checker<'program> {
                     };
                     return self.types.intern(TypeKind::SharedHandle(kind, payload));
                 }
+                // The construction itself reports a class it does not know.
+                if class_type.name != "self"
+                    && !self.classes.contains_key(&class_type.name)
+                    && !self.foreign.aggregates.contains_key(&class_type.name)
+                {
+                    return self.types.unknown();
+                }
                 let payload = self.resolve_type_ref_with_class(
                     class_type,
                     *span,
@@ -24806,7 +25095,13 @@ impl<'program> Checker<'program> {
                     payload
                 }
             }
-            Expr::Array { elements, .. } => self.infer_array_type(elements, scopes, method_context),
+            Expr::Array { elements, span } => {
+                let ty = self.infer_array_type(elements, scopes, method_context);
+                if self.elements_disagree(ty) {
+                    self.mixed_literals.insert(*span);
+                }
+                ty
+            }
             Expr::ArrayRepeat { value, .. } => {
                 let element = self.infer_expr_type(value, scopes, method_context);
                 self.types.intern(TypeKind::List(element))
@@ -26046,14 +26341,8 @@ impl<'program> Checker<'program> {
             return true;
         }
         if !backed {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E0577",
-                    format!("unit enum `{}` has no `value` property", enum_type.name),
-                    member_span,
-                )
-                .with_title("Unit Enum Has No Value Property"),
-            );
+            let diagnostic = Self::enum_without_value(&enum_type.name, member_span);
+            self.diagnostics.push(diagnostic);
             return true;
         }
         let mut diagnostic = Diagnostic::new(
@@ -26068,6 +26357,15 @@ impl<'program> Checker<'program> {
         }
         self.diagnostics.push(diagnostic);
         true
+    }
+
+    fn enum_without_value(name: &str, span: Span) -> Diagnostic {
+        Diagnostic::new(
+            "E0577",
+            format!("the cases of enum `{name}` have no backing value"),
+            span,
+        )
+        .with_title("Enum Cases Have No Value")
     }
 
     fn collection_receiver(kind: &TypeKind) -> Option<CollectionReceiver> {
@@ -26325,15 +26623,16 @@ impl<'program> Checker<'program> {
                 );
                 return;
             }
-            let message = if property == "value" {
-                format!("unit enum `{}` has no `value` property", enum_type.name)
+            self.diagnostics.push(if property == "value" {
+                Self::enum_without_value(&enum_type.name, member_span)
             } else {
-                format!("enum `{}` has no property `{property}`", enum_type.name)
-            };
-            self.diagnostics.push(
-                Diagnostic::new("E0577", message, member_span)
-                    .with_title("Unit Enum Has No Value Property"),
-            );
+                Diagnostic::new(
+                    "E0577",
+                    format!("enum `{}` has no property `{property}`", enum_type.name),
+                    member_span,
+                )
+                .with_title("Unknown Enum Member")
+            });
             return;
         }
         if matches!(self.types.kind(ty), TypeKind::String) {
@@ -26357,8 +26656,8 @@ impl<'program> Checker<'program> {
                 }
                 None => self.diagnostics.push(
                     Diagnostic::new(
-                        "E0306",
-                        format!("unknown String property `{property}`"),
+                        "E0303",
+                        format!("unknown `String` property `{property}`"),
                         span,
                     )
                     .with_help(format!(
@@ -26371,11 +26670,14 @@ impl<'program> Checker<'program> {
         }
         if self.is_error_interface_receiver(ty) {
             if property != "message" {
-                self.diagnostics.push(Diagnostic::new(
-                    "E0306",
-                    format!("unknown Error property `{property}`"),
-                    member_span,
-                ));
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E0303",
+                        format!("unknown `Error` property `{property}`"),
+                        member_span,
+                    )
+                    .with_help("a value of type `Error` has one property, `message`; catch the concrete error class to read others"),
+                );
             }
             return;
         }
@@ -26445,7 +26747,7 @@ impl<'program> Checker<'program> {
                 Diagnostic::new(
                     "E0522",
                     format!(
-                        "Dictionary::{property} is a foreach-only projection and cannot be stored or used as a value"
+                        "`Dictionary::{property}` is a `foreach`-only projection and cannot be stored or used as a value"
                     ),
                     span,
                 )
@@ -26591,7 +26893,7 @@ impl<'program> Checker<'program> {
             }
             return true;
         }
-        if self.reject_named_arguments(&format!("collection method `{method}`"), args) {
+        if self.reject_named_arguments(method, args) {
             return true;
         }
 
@@ -26796,7 +27098,7 @@ impl<'program> Checker<'program> {
         let expected_count = if method == "reduce" { 2 } else { 1 };
         if args.len() != expected_count {
             self.report_argument_count_mismatch(
-                &format!("List::{method}"),
+                &format!("`List::{method}`"),
                 expected_count,
                 expected_count,
                 args.len(),
@@ -26815,7 +27117,7 @@ impl<'program> Checker<'program> {
                     Diagnostic::new(
                         "E0665",
                         format!(
-                            "List::{method} expects a function value, got `{}`",
+                            "`List::{method}` expects a function value, got `{}`",
                             self.types.display(callback_ty)
                         ),
                         callback.span(),
@@ -26844,7 +27146,7 @@ impl<'program> Checker<'program> {
                         Diagnostic::new(
                             "E0668",
                             format!(
-                                "writable callback passed to List::{method} requires writable access"
+                                "writable callback passed to `List::{method}` requires writable access"
                             ),
                             callback.span(),
                         )
@@ -26860,7 +27162,7 @@ impl<'program> Checker<'program> {
                     Diagnostic::new(
                         "E0664",
                         format!(
-                            "List::{method} requires a repeatable callback, but this callback is `once`"
+                            "`List::{method}` requires a repeatable callback, but this callback is `once`"
                         ),
                         callback.span(),
                     )
@@ -26930,7 +27232,7 @@ impl<'program> Checker<'program> {
                     self.diagnostics.push(
                         Diagnostic::new(
                             "E0665",
-                            "List::map callback must return a value",
+                            "`List::map` callback must return a value",
                             callback.span(),
                         )
                         .with_title("List Map Callback Cannot Return Void"),
@@ -26942,11 +27244,13 @@ impl<'program> Checker<'program> {
                     self.diagnostics.push(
                         Diagnostic::new(
                             "E0667",
-                            "List::map cannot store a result borrowed from its callback input",
+                            "`List::map` cannot store a result borrowed from its callback input",
                             callback.span(),
                         )
                         .with_title("List Map Result Must Be Owned")
-                        .with_explanation("List::map stores owned result elements in a new List."),
+                        .with_explanation(
+                            "`List::map` stores owned result elements in a new `List`.",
+                        ),
                     );
                     return;
                 }
@@ -27001,7 +27305,7 @@ impl<'program> Checker<'program> {
                         Diagnostic::new(
                             "E0666",
                             format!(
-                                "List::filter requires Cloneable for Move element type `{}`",
+                                "`List::filter` requires `Cloneable` for Move element type `{}`",
                                 self.types.display(*element)
                             ),
                             span,
@@ -27133,7 +27437,7 @@ impl<'program> Checker<'program> {
         self.diagnostics.push(
             Diagnostic::new(
                 "E0665",
-                format!("List::{method} callback must have {expected}"),
+                format!("`List::{method}` callback must have {expected}"),
                 span,
             )
             .with_title(format!("List Algorithm {axis}")),
@@ -27215,9 +27519,9 @@ impl<'program> Checker<'program> {
         let ty = self.infer_expr_type(expr, scopes, method_context);
         match op {
             UnaryOp::Not => match self.types.kind(ty) {
-                TypeKind::Bool => self.types.intern(TypeKind::Bool),
                 TypeKind::Unknown => self.types.unknown(),
-                _ => self.types.intern(TypeKind::Heterogeneous),
+                // A wrong operand is reported where it stands.
+                _ => self.types.intern(TypeKind::Bool),
             },
             UnaryOp::Negate => {
                 if Self::integer_literal_parts(expr).is_some() {
@@ -27240,14 +27544,12 @@ impl<'program> Checker<'program> {
                         self.types.intern(TypeKind::Integer(*integer))
                     }
                     TypeKind::Float(float) => self.types.intern(TypeKind::Float(*float)),
-                    TypeKind::Unknown => self.types.unknown(),
-                    _ => self.types.intern(TypeKind::Heterogeneous),
+                    _ => self.types.unknown(),
                 }
             }
             UnaryOp::BitwiseNot => match self.types.kind(ty) {
                 TypeKind::Integer(integer) => self.types.intern(TypeKind::Integer(*integer)),
-                TypeKind::Unknown => self.types.unknown(),
-                _ => self.types.intern(TypeKind::Heterogeneous),
+                _ => self.types.unknown(),
             },
         }
     }
@@ -27266,7 +27568,9 @@ impl<'program> Checker<'program> {
                 self.contextualize_scalar_literals(inner, right);
             }
             let right_ty = self.infer_expr_type(right, scopes, method_context);
-            return self.infer_coalesce_binary_type(left_ty, right_ty);
+            return self
+                .coalesce_binary_type(left_ty, right_ty)
+                .unwrap_or_else(|| self.types.unknown());
         }
 
         let (left_ty, right_ty) =
@@ -27282,15 +27586,21 @@ impl<'program> Checker<'program> {
             | BinaryOp::ShiftRight
             | BinaryOp::BitwiseAnd
             | BinaryOp::BitwiseXor
-            | BinaryOp::BitwiseOr => self.infer_numeric_binary_type(left_ty, right_ty),
-            BinaryOp::Concat => self.infer_concat_binary_type(left_ty, right_ty),
-            BinaryOp::Equal | BinaryOp::NotEqual => self.types.intern(TypeKind::Bool),
-            BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
-                self.infer_relational_binary_type(left_ty, right_ty)
-            }
-            BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
-                self.infer_logical_binary_type(left_ty, right_ty)
-            }
+            | BinaryOp::BitwiseOr => self
+                .numeric_binary_type(left_ty, right_ty)
+                .unwrap_or_else(|| self.types.unknown()),
+            // A wrong operand is reported where it stands. The operators below
+            // have the same type whatever their operands are.
+            BinaryOp::Concat => self.types.intern(TypeKind::String),
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor => self.types.intern(TypeKind::Bool),
             BinaryOp::Coalesce => unreachable!("coalesce is handled before numeric context"),
         }
     }
@@ -27363,89 +27673,31 @@ impl<'program> Checker<'program> {
         (left_ty, right_ty)
     }
 
-    fn infer_numeric_binary_type(&mut self, left: TypeId, right: TypeId) -> TypeId {
+    /// The type two numeric operands have in common, unless they have none.
+    fn numeric_binary_type(&mut self, left: TypeId, right: TypeId) -> Option<TypeId> {
         if let Some(recovery) = self.recovery_binary_type(left, right) {
-            return recovery;
+            return Some(recovery);
         }
-
-        let left_kind = self.types.kind(left).clone();
-        let right_kind = self.types.kind(right).clone();
-        match (left_kind, right_kind) {
-            (TypeKind::Integer(left), TypeKind::Integer(right)) if left == right => {
-                self.types.intern(TypeKind::Integer(left))
-            }
-            (TypeKind::Float(left), TypeKind::Float(right)) if left == right => {
-                self.types.intern(TypeKind::Float(left))
-            }
-            _ => self.types.intern(TypeKind::Heterogeneous),
+        match (self.types.kind(left), self.types.kind(right)) {
+            (TypeKind::Integer(first), TypeKind::Integer(second)) if first == second => Some(left),
+            (TypeKind::Float(first), TypeKind::Float(second)) if first == second => Some(left),
+            _ => None,
         }
     }
 
-    fn infer_concat_binary_type(&mut self, left: TypeId, right: TypeId) -> TypeId {
+    fn coalesce_binary_type(&mut self, left: TypeId, right: TypeId) -> Option<TypeId> {
         if let Some(recovery) = self.recovery_binary_type(left, right) {
-            return recovery;
+            return Some(recovery);
         }
-
-        let left_is_string = matches!(self.types.kind(left), TypeKind::String);
-        let right_is_string = matches!(self.types.kind(right), TypeKind::String);
-        if (left_is_string && self.is_display_convertible_type(right))
-            || (right_is_string && self.is_display_convertible_type(left))
-        {
-            self.types.intern(TypeKind::String)
-        } else {
-            self.types.intern(TypeKind::Heterogeneous)
-        }
-    }
-
-    fn infer_logical_binary_type(&mut self, left: TypeId, right: TypeId) -> TypeId {
-        if let Some(recovery) = self.recovery_binary_type(left, right) {
-            return recovery;
-        }
-
-        let left_kind = self.types.kind(left).clone();
-        let right_kind = self.types.kind(right).clone();
-        match (left_kind, right_kind) {
-            (TypeKind::Bool, TypeKind::Bool) => self.types.intern(TypeKind::Bool),
-            _ => self.types.intern(TypeKind::Heterogeneous),
-        }
-    }
-
-    fn infer_relational_binary_type(&mut self, left: TypeId, right: TypeId) -> TypeId {
-        if let Some(recovery) = self.recovery_binary_type(left, right) {
-            return recovery;
-        }
-        if self.constrained_relational_operands(left, right) {
-            return self.types.intern(TypeKind::Bool);
-        }
-
-        let left_kind = self.types.kind(left).clone();
-        let right_kind = self.types.kind(right).clone();
-        match (left_kind, right_kind) {
-            (TypeKind::Integer(left), TypeKind::Integer(right)) if left == right => {
-                self.types.intern(TypeKind::Bool)
-            }
-            (TypeKind::Float(left), TypeKind::Float(right)) if left == right => {
-                self.types.intern(TypeKind::Bool)
-            }
-            (TypeKind::String, TypeKind::String) => self.types.intern(TypeKind::Bool),
-            (TypeKind::Bool, TypeKind::Bool) => self.types.intern(TypeKind::Bool),
-            _ => self.types.intern(TypeKind::Heterogeneous),
-        }
-    }
-
-    fn infer_coalesce_binary_type(&mut self, left: TypeId, right: TypeId) -> TypeId {
-        if let Some(recovery) = self.recovery_binary_type(left, right) {
-            return recovery;
-        }
-
-        let left_kind = self.types.kind(left).clone();
-        let right_kind = self.types.kind(right).clone();
-        match (left_kind, right_kind) {
-            (TypeKind::Nullable(inner), _) if self.is_assignable(inner, right) => inner,
-            (TypeKind::Null, _) => right,
-            (_, TypeKind::Null) => left,
-            _ if left == right => left,
-            _ => self.types.intern(TypeKind::Heterogeneous),
+        match (
+            self.types.kind(left).clone(),
+            self.types.kind(right).clone(),
+        ) {
+            (TypeKind::Nullable(inner), _) if self.is_assignable(inner, right) => Some(inner),
+            (TypeKind::Null, _) => Some(right),
+            (_, TypeKind::Null) => Some(left),
+            _ if left == right => Some(left),
+            _ => None,
         }
     }
 
@@ -27847,16 +28099,17 @@ impl<'program> Checker<'program> {
         }
     }
 
-    fn undeclared_variable(&mut self, name: &str, span: Span) {
+    fn undeclared_variable(&mut self, action: &str, name: &str, span: Span, scopes: &ScopeStack) {
         self.diagnostics.push(
             Diagnostic::new(
                 "E0101",
-                format!("cannot assign to undeclared variable `${name}`"),
+                format!("cannot {action} undeclared variable `${name}`"),
                 span,
             )
-            .with_help(format!(
-                "use `let ${name} = ...` or an explicit type declaration"
-            )),
+            .with_help(match closest_name(name, scopes.names()) {
+                Some(meant) => format!("did you mean `${meant}`?"),
+                None => format!("use `let ${name} = ...` or an explicit type declaration"),
+            }),
         );
     }
 }

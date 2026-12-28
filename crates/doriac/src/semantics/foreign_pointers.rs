@@ -194,7 +194,7 @@ impl<'program> Checker<'program> {
             return true;
         }
         let callee = format!("pointer method `{method}`");
-        if self.reject_named_arguments(&callee, args) {
+        if self.reject_named_arguments(method, args) {
             return true;
         }
         let parameters = self
@@ -572,7 +572,7 @@ impl<'program> Checker<'program> {
             return;
         };
         let callee = format!("`{companion}::{member_name}`");
-        if self.reject_named_arguments(&callee, args) {
+        if self.reject_named_arguments(callee.trim_matches('`'), args) {
             return;
         }
         if let Some(operation) = member.operation.unsafe_description() {
@@ -1008,7 +1008,7 @@ impl<'program> Checker<'program> {
             return;
         };
         let callee = format!("`{companion}::{}`", conversion.name());
-        if self.reject_named_arguments(&callee, args) {
+        if self.reject_named_arguments(callee.trim_matches('`'), args) {
             return;
         }
         if args.len() != 1 {

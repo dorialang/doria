@@ -166,7 +166,7 @@ fn superseded_shared_declaration_form_is_rejected_with_migration_help() {
 
 #[test]
 fn shared_writable_new_chain_is_rejected() {
-    assert_code("let $bad = shared writable new Node();", "E0540");
+    assert_code("let $bad = shared writable new Node();", "E0541");
 }
 
 #[test]

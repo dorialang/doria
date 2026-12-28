@@ -1111,10 +1111,10 @@ fn reserved_and_two_clock_qualifiers_are_structural_not_parser_errors() {
     let reserved_source = "class self {}";
     let reserved = diagnostics(reserved_source);
     assert!(reserved.iter().any(|diagnostic| {
-        diagnostic.code == "E0309" && diagnostic.message.contains("reserved")
+        diagnostic.code == "E0310" && diagnostic.message.contains("reserved")
     }));
     assert_eq!(
-        diagnostic_snapshot(reserved_source, "E0309"),
+        diagnostic_snapshot(reserved_source, "E0310"),
         include_str!("fixtures/diagnostics/stage20_reserved_self_class.txt").replace("\r\n", "\n")
     );
 

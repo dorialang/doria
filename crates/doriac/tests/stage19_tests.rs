@@ -91,7 +91,7 @@ fn take_writable_promotion_takes_a_value_and_borrows_nothing() {
     // A parameter that borrows still needs a writable value.
     assert_eq!(
         codes(owned, "let $leaf = new Leaf(); grow($leaf);"),
-        ["E0204", "E0479"]
+        ["E0204"]
     );
 }
 

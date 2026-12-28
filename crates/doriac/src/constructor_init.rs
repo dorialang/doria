@@ -28,6 +28,8 @@ pub struct ConstructorCleanupContext {
     pub parent_class: Option<Span>,
     pub parent_constructor: Option<Span>,
     pub inherited_stored_properties: Vec<Span>,
+    /// Properties whose declared type is an error, which are not checked.
+    pub untyped_properties: Vec<Span>,
 }
 
 /// Fields which may have been initialized when construction exits through a
@@ -217,6 +219,9 @@ fn check_class(
         .filter_map(|member| match member {
             ClassMember::Property(property)
                 if !property.is_static
+                    && !cleanup_context.is_some_and(|context| {
+                        context.untyped_properties.contains(&property.span)
+                    })
                     && !backing_fields
                         .get(&property.span)
                         .is_some_and(|field| field.declaration != property.span)
@@ -1342,6 +1347,7 @@ class Child extends Parent {
                         property(parent, "first"),
                         property(parent, "second"),
                     ],
+                    untyped_properties: Vec::new(),
                 },
             )]),
         );

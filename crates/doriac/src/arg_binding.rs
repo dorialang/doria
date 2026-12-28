@@ -110,7 +110,7 @@ pub fn bind_arguments(
 /// Returns a spelling correction only when one candidate is both close enough
 /// and strictly better than every alternative. This keeps automatic named
 /// argument fixes semantic and deterministic rather than guess-based.
-pub fn unambiguous_name_suggestion<'a>(written: &str, candidates: &'a [&str]) -> Option<&'a str> {
+pub fn unambiguous_name_suggestion<'a>(written: &str, candidates: &[&'a str]) -> Option<&'a str> {
     let mut ranked = candidates
         .iter()
         .copied()
@@ -127,6 +127,33 @@ pub fn unambiguous_name_suggestion<'a>(written: &str, candidates: &'a [&str]) ->
         return None;
     }
     Some(best)
+}
+
+fn last_segment(name: &str) -> &str {
+    name.rsplit('\\').next().unwrap_or(name)
+}
+
+/// The one declared name `written` is a misspelling of. A name of another
+/// namespace is close only when its last segment is the same.
+pub fn closest_name<'a>(written: &str, known: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let namespace = &written[..written.len() - last_segment(written).len()];
+    // Names the compiler makes for itself are of no use to a program.
+    let known: Vec<&str> = known
+        .filter(|name| !last_segment(name).starts_with("__"))
+        .collect();
+    let same: Vec<&str> = (known.iter().copied())
+        .filter(|name| last_segment(name).eq_ignore_ascii_case(last_segment(written)))
+        .collect();
+    if let [name] = same[..] {
+        return Some(name);
+    }
+    if !same.is_empty() {
+        return None;
+    }
+    let near: Vec<&str> = (known.iter().copied())
+        .filter(|name| name[..name.len() - last_segment(name).len()] == *namespace)
+        .collect();
+    unambiguous_name_suggestion(written, &near)
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {
@@ -224,5 +251,21 @@ mod tests {
             "equally close candidates require human review"
         );
         assert_eq!(unambiguous_name_suggestion("payload", &["name"]), None);
+    }
+
+    #[test]
+    fn the_closest_name_is_the_one_probably_meant() {
+        let known = ["App\\Account", "Lib\\Money", "Parcel", "__DoriaParcal"];
+        let closest = |written| closest_name(written, known.into_iter());
+        assert_eq!(closest("Parcal"), Some("Parcel"));
+        assert_eq!(closest("parcel"), Some("Parcel"));
+        assert_eq!(closest("Money"), Some("Lib\\Money"));
+        assert_eq!(closest("App\\Acount"), Some("App\\Account"));
+        assert_eq!(closest("Acount"), None);
+        assert_eq!(closest("Entirely"), None);
+        assert_eq!(
+            closest_name("Money", ["A\\Money", "B\\Money"].into_iter()),
+            None
+        );
     }
 }
