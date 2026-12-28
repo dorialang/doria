@@ -270,12 +270,13 @@ impl BlockSets {
             set(entry, LocalId(local), true);
         }
         let mut reached = vec![false; function.blocks.len()];
-        let mut waiting = vec![false; function.blocks.len()];
-        let mut work = std::collections::VecDeque::from([function.entry_block]);
         reached[function.entry_block.0] = true;
         let mut now = vec![0; words];
-        while let Some(id) = work.pop_front() {
-            waiting[id.0] = false;
+        let mut order = finishing_order(function);
+        order.reverse();
+        let mut work = Work::new(order);
+        work.add(function.entry_block);
+        while let Some(id) = work.next() {
             let block = &function.blocks[id.0];
             let split = results(&block.terminator).iter().any(Option::is_some);
             let targets = block.terminator.targets();
@@ -289,8 +290,8 @@ impl BlockSets {
                     grew |= *now & !*known != 0;
                     *known |= *now;
                 }
-                if grew && !std::mem::replace(&mut waiting[next.0], true) {
-                    work.push_back(*next);
+                if grew {
+                    work.add(*next);
                 }
             }
         }
@@ -320,12 +321,12 @@ impl BlockSets {
                 sources[target.0].push(block.id);
             }
         }
-        let mut work: std::collections::VecDeque<BlockId> =
-            function.blocks.iter().rev().map(|block| block.id).collect();
-        let mut waiting = vec![true; function.blocks.len()];
+        let mut work = Work::new(finishing_order(function));
+        for block in &function.blocks {
+            work.add(block.id);
+        }
         let (mut now, mut arriving) = (vec![0; words], vec![0; words]);
-        while let Some(id) = work.pop_front() {
-            waiting[id.0] = false;
+        while let Some(id) = work.next() {
             let block = &function.blocks[id.0];
             now.fill(0);
             for target in block.terminator.targets() {
@@ -339,9 +340,7 @@ impl BlockSets {
             if now != sets.at(id) {
                 sets.bits[id.0 * words..][..words].copy_from_slice(&now);
                 for source in &sources[id.0] {
-                    if !std::mem::replace(&mut waiting[source.0], true) {
-                        work.push_back(*source);
-                    }
+                    work.add(*source);
                 }
             }
         }
@@ -351,6 +350,74 @@ impl BlockSets {
     fn at(&self, block: BlockId) -> &[u64] {
         &self.bits[block.0 * self.words..][..self.words]
     }
+}
+
+/// The blocks still to visit, in the order that settles most of them at once:
+/// a block comes after the blocks it learns from, except around a loop. Release
+/// blocks run from the last to the first, so the order of their ids would
+/// settle one of them in each round.
+struct Work {
+    order: Vec<BlockId>,
+    /// By `BlockId`, the block's place in `order`.
+    places: Vec<usize>,
+    waiting: std::collections::BinaryHeap<std::cmp::Reverse<usize>>,
+    /// By `BlockId`, whether the block is waiting.
+    is_waiting: Vec<bool>,
+}
+
+impl Work {
+    fn new(order: Vec<BlockId>) -> Self {
+        let mut places = vec![0; order.len()];
+        for (place, block) in order.iter().enumerate() {
+            places[block.0] = place;
+        }
+        Self {
+            is_waiting: vec![false; order.len()],
+            waiting: Default::default(),
+            places,
+            order,
+        }
+    }
+
+    fn add(&mut self, block: BlockId) {
+        if !std::mem::replace(&mut self.is_waiting[block.0], true) {
+            self.waiting.push(std::cmp::Reverse(self.places[block.0]));
+        }
+    }
+
+    fn next(&mut self) -> Option<BlockId> {
+        let std::cmp::Reverse(place) = self.waiting.pop()?;
+        let block = self.order[place];
+        self.is_waiting[block.0] = false;
+        Some(block)
+    }
+}
+
+/// Every block, each after the blocks it leads to, except around a loop.
+fn finishing_order(function: &Function) -> Vec<BlockId> {
+    let mut order = Vec::with_capacity(function.blocks.len());
+    let mut seen = vec![false; function.blocks.len()];
+    let starts = function.blocks.iter().map(|block| block.id);
+    for start in std::iter::once(function.entry_block).chain(starts) {
+        if std::mem::replace(&mut seen[start.0], true) {
+            continue;
+        }
+        let targets = |block: BlockId| function.blocks[block.0].terminator.targets().into_iter();
+        let mut path = vec![(start, targets(start))];
+        while let Some((block, next)) = path.last_mut() {
+            match next.next() {
+                Some(target) if !std::mem::replace(&mut seen[target.0], true) => {
+                    path.push((target, targets(target)));
+                }
+                Some(_) => {}
+                None => {
+                    order.push(*block);
+                    path.pop();
+                }
+            }
+        }
+    }
+    order
 }
 
 /// The string locals that can give up their value once nothing reads it again.
@@ -850,5 +917,62 @@ fn results(terminator: &Terminator) -> [Option<LocalId>; 2] {
         | Terminator::Branch { .. }
         | Terminator::ErrorSwitch { .. }
         | Terminator::PropagateError { .. } => [None, None],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// An error releases what the function holds, one block for each value and
+    /// the last value first. Visiting blocks by their ids once settled one of
+    /// them in each round, so the time grew with the square of their number.
+    #[test]
+    fn a_chain_of_releases_is_settled_in_one_round() {
+        let lists: String = (0..50)
+            .map(|index| format!("let $list{index} = [{index}]; $total += $list{index}->count;\n"))
+            .collect();
+        let source = format!(
+            "function main(): void {{
+                 writable int $total = 0;
+                 {lists}
+                 echo $total;
+             }}"
+        );
+        let program = crate::lower_source_to_mir("releases.doria", source).unwrap();
+        let function = (program.functions.iter())
+            .find(|function| function.blocks.len() > 50)
+            .expect("`main` has a block for each release");
+        // Something has to be carried through the whole chain each way.
+        let marked = LocalId(0);
+        let end = function
+            .blocks
+            .iter()
+            .position(|block| matches!(block.terminator, Terminator::PropagateError { .. }))
+            .expect("`main` passes an error on");
+
+        let visits = Cell::new(0);
+        let forward = BlockSets::forward(
+            function,
+            |local| local == marked.0,
+            |_, _, _| visits.set(visits.get() + 1),
+        );
+        assert!(has(forward.at(BlockId(end)), marked));
+        assert!(visits.get() <= function.blocks.len());
+
+        visits.set(0);
+        let backward = BlockSets::backward(
+            function,
+            |now, block| {
+                visits.set(visits.get() + 1);
+                if block.id.0 == end {
+                    set(now, marked, true);
+                }
+            },
+            |_, _, _| {},
+        );
+        assert!(has(backward.at(function.entry_block), marked));
+        assert_eq!(visits.get(), function.blocks.len());
     }
 }
