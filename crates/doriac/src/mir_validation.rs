@@ -264,6 +264,7 @@ pub(crate) fn validate_structure(program: &mir::Program) -> Result<(), BackendEr
         validate_entry(program, entry)?;
     }
 
+    let entries = DispatchEntries::of(program);
     crate::parallel::check_all(&program.functions, |index, function| {
         if function.id != mir::FunctionId(index) {
             return Err(malformed_mir(format!(
@@ -272,7 +273,7 @@ pub(crate) fn validate_structure(program: &mir::Program) -> Result<(), BackendEr
             )));
         }
         validate_method_identity(program, function)
-            .and_then(|()| validate_function(program, function))
+            .and_then(|()| validate_function(program, function, &entries))
             .and_then(|()| structure::validate(function))
             .map_err(|mut error| {
                 error.message = format!("{} (in function `{}`)", error.message, function.name);
@@ -954,6 +955,7 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
         }
     }
     let mut implementations = HashSet::default();
+    let mut entries = HashSet::default();
     for (index, table) in program.interface_vtables.iter().enumerate() {
         if table.id != mir::InterfaceVtableId(index)
             || !implementations.insert((table.implementing_type, table.interface))
@@ -1008,6 +1010,12 @@ fn validate_interface_metadata(program: &mir::Program) -> Result<(), BackendErro
             }
         }
         for (method, requirement) in table.methods.iter().zip(&interface.methods) {
+            // An entry reads its receiver through its own table.
+            if !entries.insert(*method) {
+                return Err(malformed_mir(
+                    "interface vtable entry serves more than one slot",
+                ));
+            }
             let entry = function_in(program, *method)?;
             let signature = function_type_in(program, requirement.signature)?;
             if entry.id == program.entry
@@ -2188,8 +2196,42 @@ fn covariant_virtual_return(
     }
 }
 
-fn validate_function(program: &mir::Program, function: &mir::Function) -> Result<(), BackendError> {
-    validate_diagnostic_frame(program, function)?;
+/// The functions that the program's dispatch tables name.
+struct DispatchEntries<'a> {
+    interfaces: HashMap<mir::FunctionId, &'a mir::InterfaceVtable>,
+    virtual_methods: HashSet<mir::FunctionId>,
+    closures: HashSet<mir::FunctionId>,
+}
+
+impl<'a> DispatchEntries<'a> {
+    fn of(program: &'a mir::Program) -> Self {
+        Self {
+            interfaces: program
+                .interface_vtables
+                .iter()
+                .flat_map(|table| table.methods.iter().map(move |method| (*method, table)))
+                .collect(),
+            virtual_methods: program
+                .classes
+                .iter()
+                .flat_map(|class| &class.virtual_methods)
+                .filter_map(|entry| entry.implementation)
+                .collect(),
+            closures: program
+                .closure_descriptors
+                .iter()
+                .map(|descriptor| descriptor.entry_function)
+                .collect(),
+        }
+    }
+}
+
+fn validate_function(
+    program: &mir::Program,
+    function: &mir::Function,
+    entries: &DispatchEntries<'_>,
+) -> Result<(), BackendError> {
+    validate_diagnostic_frame(program, function, entries)?;
     let _ = virtual_logical_implementation(program, function)?;
     match (
         function.virtual_slot,
@@ -2472,11 +2514,7 @@ fn validate_function(program: &mir::Program, function: &mir::Function) -> Result
             }
         }
         None => {
-            if program
-                .closure_descriptors
-                .iter()
-                .any(|descriptor| descriptor.entry_function == function.id)
-            {
+            if entries.closures.contains(&function.id) {
                 return Err(malformed_mir(
                     "closure descriptor entry function lacks closure metadata",
                 ));
@@ -2523,6 +2561,7 @@ fn validate_function(program: &mir::Program, function: &mir::Function) -> Result
 fn validate_diagnostic_frame(
     program: &mir::Program,
     function: &mir::Function,
+    entries: &DispatchEntries<'_>,
 ) -> Result<(), BackendError> {
     if function.owns_diagnostic_frame() {
         return Ok(());
@@ -2532,10 +2571,7 @@ fn validate_diagnostic_frame(
             "authored entry or closure cannot forward its diagnostic frame",
         ));
     }
-    let interface_entry = program
-        .interface_vtables
-        .iter()
-        .find(|table| table.methods.contains(&function.id));
+    let interface_entry = entries.interfaces.get(&function.id);
     match function.diagnostic_frame {
         mir::DiagnosticFrame::Authored => unreachable!(),
         mir::DiagnosticFrame::Caller => {
@@ -2561,12 +2597,7 @@ fn validate_diagnostic_frame(
         }
         mir::DiagnosticFrame::Forwarded(target) => {
             let target = function_in(program, target)?;
-            let virtual_entry = program.classes.iter().any(|class| {
-                class
-                    .virtual_methods
-                    .iter()
-                    .any(|entry| entry.implementation == Some(function.id))
-            });
+            let virtual_entry = entries.virtual_methods.contains(&function.id);
             if (interface_entry.is_none() && !virtual_entry)
                 || !target.owns_diagnostic_frame()
                 || target.method.is_none()
@@ -2589,13 +2620,10 @@ fn validate_constructor_phase_cleanup(
     program: &mir::Program,
     function: &mir::Function,
 ) -> Result<(), BackendError> {
-    let Some(class) = program
-        .classes
-        .iter()
-        .find(|class| class.constructor == Some(function.id))
-    else {
+    let Some((class, "__construct")) = lifecycle_role(function) else {
         return Ok(());
     };
+    let class = class_in(program, class)?;
     let receiver = *function
         .params
         .first()
@@ -6877,6 +6905,7 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
     // Each entry is validated as the companion library compiles it, beside
     // the program's functions, which its foreign calls reach.
     let library = mir::companion::library(program).program;
+    let entries = DispatchEntries::of(&library);
     for (index, region) in program.companion.regions.iter().enumerate() {
         let entry = &region.entry;
         let pointer = |local: &mir::LocalId| {
@@ -6896,10 +6925,10 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
                 region.id
             )));
         }
-        validate_function(&library, entry)?;
+        validate_function(&library, entry, &entries)?;
     }
     for callback in &program.companion.callbacks {
-        validate_function(&library, &callback.forwarder)?;
+        validate_function(&library, &callback.forwarder, &entries)?;
     }
     let first = program.functions.len()
         + program.companion.regions.len()
@@ -6911,7 +6940,7 @@ fn validate_companion(program: &mir::Program) -> Result<(), BackendError> {
                 binding.entry.name
             )));
         }
-        validate_function(&library, &binding.entry)?;
+        validate_function(&library, &binding.entry, &entries)?;
     }
     Ok(())
 }
@@ -19813,10 +19842,6 @@ fn validate_class_expression(
                         )
                 )
                 || !table.methods.contains(&function.id)
-                || program
-                    .interface_vtables
-                    .iter()
-                    .any(|other| other.id != *vtable && other.methods.contains(&function.id))
             {
                 return Err(malformed_mir(
                     "interface payload projection has no exact entry-vtable proof",
@@ -22377,26 +22402,47 @@ fn validate_checked_call_args(
     validate_call_args_shape(program, caller, callee, args)
 }
 
+/// The class whose constructor or destructor this function is. Its class names
+/// exactly this function, as `validate_lifecycle_tables` and
+/// `validate_lifecycle` establish before any function is read.
+fn lifecycle_role(function: &mir::Function) -> Option<(ClassId, &'static str)> {
+    let method = function.method.as_ref()?;
+    match method.name.as_str() {
+        "__construct" => Some((method.class, "__construct")),
+        "__destruct" => Some((method.class, "__destruct")),
+        _ => None,
+    }
+}
+
+/// Every entry of an interface's tables takes its receiver as that interface,
+/// so only a function with such a first parameter needs a search.
+fn is_interface_entry(program: &mir::Program, function: &mir::Function) -> bool {
+    let Some(mir::Type::Interface(interface)) = function
+        .params
+        .first()
+        .and_then(|receiver| function.locals.get(receiver.0))
+        .map(|receiver| receiver.ty)
+    else {
+        return false;
+    };
+    program
+        .interface_vtables
+        .iter()
+        .any(|table| table.interface == interface && table.methods.contains(&function.id))
+}
+
 fn validate_call_args_shape(
     program: &mir::Program,
     caller: &mir::Function,
     callee: &mir::Function,
     args: &[mir::Rvalue],
 ) -> Result<(), BackendError> {
-    if program
-        .interface_vtables
-        .iter()
-        .any(|table| table.methods.contains(&callee.id))
-    {
+    if is_interface_entry(program, callee) {
         return Err(malformed_mir(
             "interface entry thunk must be reached through its checked vtable",
         ));
     }
-    let lifecycle_call = program.classes.iter().find_map(|class| {
-        (class.constructor == Some(callee.id))
-            .then_some((class.id, "__construct"))
-            .or_else(|| (class.destructor == Some(callee.id)).then_some((class.id, "__destruct")))
-    });
+    let lifecycle_call = lifecycle_role(callee);
     // A constructor runs on the object its child's constructor is building.
     let valid_parent_constructor = lifecycle_call.is_some_and(|(callee_class, name)| {
         name == "__construct"

@@ -1369,6 +1369,36 @@ fn interface_dispatch_uses_an_ordinary_entry_without_a_closure_environment() {
 }
 
 #[test]
+fn an_interface_entry_serves_one_slot_of_one_table() {
+    let mut program = doriac::lower_source_to_mir(
+        "interface-entries.doria",
+        r#"
+interface Shape { function area(): int; }
+class Square implements Shape { function area(): int { return 4; } }
+class Line implements Shape { function area(): int { return 0; } }
+function measure(Shape $shape): int { return $shape->area(); }
+function main(): void {
+    let $square = new Square();
+    let $line = new Line();
+    echo measure($square) + measure($line);
+}
+"#,
+    )
+    .unwrap();
+    doriac::mir_validation::validate_program(&program).unwrap();
+    let mut tables = program
+        .interface_vtables
+        .iter_mut()
+        .filter(|table| table.methods.len() == 1);
+    let first = tables.next().unwrap().methods[0];
+    tables.next().unwrap().methods[0] = first;
+    assert!(doriac::mir_validation::validate_program(&program)
+        .unwrap_err()
+        .message
+        .contains("interface vtable entry serves more than one slot"));
+}
+
+#[test]
 fn interface_dispatch_rejects_slot_receiver_and_entry_abi_mismatches() {
     let program = interface_dispatch_mir();
     for duplicate in [false, true] {

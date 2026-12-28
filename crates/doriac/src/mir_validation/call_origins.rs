@@ -11,6 +11,8 @@ use local_map::{LocalEntry, LocalMap};
 use retained::possible_callees;
 use stored::Stored;
 
+#[path = "dispatch.rs"]
+mod dispatch;
 #[path = "storage_path.rs"]
 mod storage_path;
 #[path = "stored.rs"]
@@ -47,6 +49,146 @@ mod scheduling_tests {
         assert!(values.join_values(&copy, false));
         assert!(values == copy);
         assert!(values.shares(&copy, 0));
+    }
+
+    /// The functions the calls of `caller` were proven to enter, by name.
+    fn entered(program: &mir::Program, caller: &str) -> Vec<String> {
+        let proof = writeback::validate(program).unwrap();
+        let mut names = Vec::new();
+        for (context, _, callee, _) in proof.calls.keys() {
+            if program.functions[proof.contexts[*context].function.0].name == caller {
+                names.push(program.functions[callee.0].name.clone());
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    const SHAPES: &str = "
+interface Shape { function area(): int; }
+class Square implements Shape { function area(): int { return 4; } }
+class Line implements Shape { function area(): int { return 0; } }
+open class Animal { open function legs(): int { return 0; } }
+class Dog extends Animal { override function legs(): int { return 4; } }
+class Bird extends Animal { override function legs(): int { return 2; } }
+class Holder { function __construct(take writable Shape $shape, take writable Animal $pet) {} }
+function measure(Shape $shape): int { return $shape->area(); }
+function legs(Animal $animal): int { return $animal->legs(); }
+function show(Holder $holder): int { return $holder->shape->area() + $holder->pet->legs(); }
+";
+
+    #[test]
+    fn a_dynamic_call_enters_only_what_its_receiver_can_be() {
+        let lower = |main: &str| {
+            crate::lower_source_to_mir("receivers.doria", format!("{SHAPES}{main}")).unwrap()
+        };
+        let one = lower(
+            "function other(): int { return measure(new Line()) + legs(new Bird()); }
+             function main(): void {
+                 let $holder = new Holder(new Square(), new Dog());
+                 echo show($holder) + other();
+             }",
+        );
+        assert_eq!(
+            entered(&one, "show"),
+            ["Dog::legs", "Square::area::<interface-entry#0>"]
+        );
+        // Each class gets its own proof of the helper it is passed to, and
+        // each proof follows one implementation.
+        assert_eq!(entered(&one, "legs"), ["Bird::legs"]);
+
+        // A replaced value keeps every class it can have had.
+        let replaced = lower(
+            "function swap(writable Holder $holder): void {
+                 $holder->shape = new Line();
+                 $holder->pet = new Bird();
+             }
+             function main(): void {
+                 let writable $holder = new Holder(new Square(), new Dog());
+                 writable int $turn = 0;
+                 while ($turn < 2) { echo show($holder); swap($holder); $turn++; }
+             }",
+        );
+        assert_eq!(
+            entered(&replaced, "show"),
+            [
+                "Bird::legs",
+                "Dog::legs",
+                "Line::area::<interface-entry#1>",
+                "Square::area::<interface-entry#0>"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_receiver_of_unknown_class_reaches_every_implementation() {
+        let program = crate::lower_source_to_mir(
+            "unknown-receiver.doria",
+            format!(
+                "{SHAPES}
+                 function main(): void {{
+                     let $holder = new Holder(new Square(), new Dog());
+                     echo show($holder) + measure(new Line()) + legs(new Bird());
+                 }}"
+            ),
+        )
+        .unwrap();
+        let dispatch = dispatch::Dispatch::of(&program, Purpose::Writeback);
+        let table = program
+            .interface_vtables
+            .iter()
+            .find(|table| !table.methods.is_empty())
+            .unwrap();
+        let class = |name: &str| {
+            let class = program
+                .classes
+                .iter()
+                .find(|class| class.name == name)
+                .unwrap();
+            Some(mir::Type::Class(class.id))
+        };
+        let shape = Some(mir::Type::Interface(table.interface));
+        let shapes = |types: &[Option<mir::Type>]| {
+            dispatch
+                .interface_entries(
+                    &program,
+                    table.interface,
+                    0,
+                    &types.iter().copied().collect(),
+                )
+                .unwrap()
+                .len()
+        };
+        assert_eq!(shapes(&[]), 2);
+        assert_eq!(shapes(&[None]), 2);
+        assert_eq!(shapes(&[shape]), 2);
+        assert_eq!(shapes(&[class("Square"), shape]), 2);
+        assert_eq!(shapes(&[class("Square"), class("Dog")]), 2);
+        assert_eq!(shapes(&[class("Square"), None]), 1);
+        assert_eq!(shapes(&[class("Square"), class("Line")]), 2);
+
+        let legs = program
+            .functions
+            .iter()
+            .find(|function| function.virtual_slot.is_some())
+            .unwrap();
+        let animals = |types: &[Option<mir::Type>]| {
+            dispatch
+                .virtual_entries(&program, legs, &types.iter().copied().collect())
+                .map(|entries| entries.len())
+        };
+        assert_eq!(animals(&[]), None);
+        assert_eq!(animals(&[class("Dog"), Some(mir::Type::Mixed)]), None);
+        assert_eq!(animals(&[class("Dog")]), Some(1));
+        // Constructing a subclass constructs its parent too.
+        assert_eq!(animals(&[class("Animal")]), Some(3));
+
+        let untracked = dispatch::Dispatch::of(&program, Purpose::Pending);
+        assert_eq!(
+            untracked.virtual_entries(&program, legs, &HashSet::from_iter([class("Dog")])),
+            None
+        );
     }
 
     #[test]
@@ -2062,6 +2204,7 @@ struct Exit {
 struct Proof<'a> {
     program: &'a mir::Program,
     purpose: Purpose,
+    dispatch: dispatch::Dispatch,
     contexts: Vec<Context>,
     calls: HashMap<(usize, Site, mir::FunctionId, Option<Closure>), Call>,
     // Keyed by the creating context; values use that context's tree naming.
@@ -2486,6 +2629,7 @@ impl<'a> Proof<'a> {
         Ok(Self {
             program,
             purpose,
+            dispatch: dispatch::Dispatch::of(program, purpose),
             contexts: Vec::new(),
             calls: HashMap::default(),
             environments: HashMap::default(),
@@ -3574,8 +3718,23 @@ impl Proof<'_> {
                                 .then(|| retained::receiver_class(args))
                                 .flatten()
                         });
-                    for target in possible_callees(self.program, function, receiver)? {
-                        let id = self.context(context, site, target.id, None, &inputs, flow)?;
+                    let known = match inputs.first() {
+                        Some(receiver) if parameter_offset == 0 => self.dispatch.virtual_entries(
+                            self.program,
+                            function_in(self.program, function)?,
+                            &receiver.types,
+                        ),
+                        _ => None,
+                    };
+                    let targets = match known {
+                        Some(targets) => targets,
+                        None => possible_callees(self.program, function, receiver)?
+                            .into_iter()
+                            .map(|target| target.id)
+                            .collect(),
+                    };
+                    for target in targets {
+                        let id = self.context(context, site, target, None, &inputs, flow)?;
                         self.apply(id, flow, checking)?;
                     }
                     site.call += 1;
@@ -4475,15 +4634,16 @@ impl Proof<'_> {
         };
         match callee {
             mir::IndirectCallee::InterfaceMethod {
-                interface, slot, ..
+                receiver,
+                interface,
+                slot,
             } => {
-                let targets = self
-                    .program
-                    .interface_vtables
-                    .iter()
-                    .filter(|table| table.interface == *interface)
-                    .map(|table| table.methods[*slot])
-                    .collect::<Vec<_>>();
+                let targets = self.dispatch.interface_entries(
+                    self.program,
+                    *interface,
+                    *slot,
+                    &flow.values[receiver.0].types,
+                )?;
                 for target in targets {
                     let call = self.context(context, call_site, target, None, &inputs, flow)?;
                     result.join(&self.returned(call)?);
@@ -4604,6 +4764,11 @@ impl Proof<'_> {
             // Return provenance belongs to the actual executable call site.
             // Do not merge factory calls by callee name or invent a second call.
             contexts.push(self.calls.get(&(context, site, target.id, None)).copied());
+        }
+        // The call visits every implementation its receiver can have at once,
+        // so one left out beside a visited one is never entered.
+        if contexts.iter().any(Option::is_some) {
+            contexts.retain(Option::is_some);
         }
         Ok(contexts)
     }
@@ -4821,6 +4986,9 @@ impl Proof<'_> {
         };
         if let Some((object, property)) = projected {
             let mut result = Value::default();
+            // Contents that were never recorded can be anything the
+            // declaration allows.
+            let mut recorded = !flow.values[object.0].unknown_contents;
             for owner in &flow.values[object.0].owners {
                 if let Some(value) = flow.field(&owner.project(property)) {
                     result.join(&value);
@@ -4828,10 +4996,12 @@ impl Proof<'_> {
                     .borrowed_source
                     .is_some()
                 {
+                    recorded = false;
                     let mut unknown = Value::owner(Root::Unknown);
                     unknown.mark_unknown_callable(value.ty());
                     result.join(&unknown);
                 } else {
+                    recorded = false;
                     result.owners.insert(owner.project(property));
                     if self.purpose == Purpose::Pending || flow.values[object.0].unknown_contents {
                         result.mark_unknown_callable(value.ty());
@@ -4845,7 +5015,7 @@ impl Proof<'_> {
                 } else if result.homes.is_empty() {
                     result.homes.insert(None);
                 }
-                if result.types.is_empty() {
+                if result.types.is_empty() || !recorded {
                     result.types.insert(Some(value.ty()));
                 }
             }
@@ -5242,9 +5412,12 @@ impl Proof<'_> {
             definition.value
         };
         let mut value = Value::default();
+        let mut recorded = !flow.values[local.0].unknown_contents;
         for owner in &flow.values[local.0].owners {
             let selected = owner.projected(projection.clone());
-            if let Some(stored) = flow.field(&selected) {
+            let contents = flow.field(&selected);
+            recorded &= contents.is_some();
+            if let Some(stored) = contents {
                 value.join(&stored);
             } else if flow.values[local.0].unknown_contents {
                 value.mark_unknown_callable(stored);
@@ -5252,7 +5425,7 @@ impl Proof<'_> {
             value.owners.insert(selected);
         }
         value.homes = HashSet::from_iter([Some(stored)]);
-        if value.types.is_empty() {
+        if value.types.is_empty() || !recorded {
             value.types.insert(Some(stored));
         }
         Ok(value)
