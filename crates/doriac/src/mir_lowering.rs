@@ -26,6 +26,7 @@ use crate::{hir, mir};
 
 mod byte_region;
 mod catch_arrivals;
+mod changed_place;
 #[cfg(test)]
 pub(crate) mod conditional_results;
 mod core_collection;
@@ -945,6 +946,113 @@ struct ClosureLoweringPlan {
     expression: hir::ClosureExpression,
 }
 
+/// Visits the expressions `expr` is made of. A closure body and the blocks of
+/// a `when` are not among them.
+fn for_each_operand(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::Expr)) {
+    match expr {
+        hir::Expr::Assertion(assertion) => {
+            for operand in [
+                assertion.actual.as_deref(),
+                assertion.expected.as_deref(),
+                assertion.user_message.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                visit(operand);
+            }
+        }
+        hir::Expr::CallableCall(call) => {
+            visit(&call.callee);
+            for argument in &call.args {
+                visit(&argument.value);
+            }
+        }
+        hir::Expr::ListAlgorithmCall(call) => {
+            visit(&call.receiver);
+            for argument in &call.arguments {
+                visit(&argument.value);
+            }
+        }
+        hir::Expr::InterpolatedString { parts, .. } => {
+            for part in parts {
+                if let hir::InterpolatedStringPart::Expr(expr) = part {
+                    visit(expr);
+                }
+            }
+        }
+        hir::Expr::Array { elements, .. } => {
+            for element in elements {
+                if let Some(key) = &element.key {
+                    visit(key);
+                }
+                visit(&element.value);
+            }
+        }
+        hir::Expr::ArrayRepeat { value, count, .. }
+        | hir::Expr::Index {
+            collection: value,
+            index: count,
+            ..
+        }
+        | hir::Expr::Binary {
+            left: value,
+            right: count,
+            ..
+        }
+        | hir::Expr::Range {
+            start: value,
+            end: count,
+            ..
+        } => {
+            visit(value);
+            visit(count);
+        }
+        hir::Expr::PropertyAccess { object, .. }
+        | hir::Expr::IsType { expr: object, .. }
+        | hir::Expr::Grouped { expr: object, .. }
+        | hir::Expr::Unary { expr: object, .. } => visit(object),
+        hir::Expr::MethodCall { object, args, .. } => {
+            visit(object);
+            for argument in args {
+                visit(&argument.value);
+            }
+        }
+        hir::Expr::FunctionCall { args, .. }
+        | hir::Expr::StaticCall { args, .. }
+        | hir::Expr::New { args, .. } => {
+            for argument in args {
+                visit(&argument.value);
+            }
+        }
+        hir::Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            visit(scrutinee);
+            for arm in arms {
+                if let hir::MatchPattern::Expression(expr) = &arm.pattern {
+                    visit(expr);
+                }
+                if let Some(guard) = &arm.guard {
+                    visit(&guard.condition);
+                }
+                visit(&arm.value);
+            }
+        }
+        hir::Expr::Closure(_)
+        | hir::Expr::When(_)
+        | hir::Expr::Variable { .. }
+        | hir::Expr::This { .. }
+        | hir::Expr::Identifier { .. }
+        | hir::Expr::String { .. }
+        | hir::Expr::Int { .. }
+        | hir::Expr::Float { .. }
+        | hir::Expr::Bool { .. }
+        | hir::Expr::Null { .. }
+        | hir::Expr::StaticMember { .. } => {}
+    }
+}
+
 fn collect_closure_expressions<'a>(
     block: Option<&hir::Block>,
     expressions: impl IntoIterator<Item = &'a hir::Expr>,
@@ -1068,100 +1176,11 @@ fn collect_closure_expressions<'a>(
 
     fn visit_expr(expr: &hir::Expr, closures: &mut Vec<hir::ClosureExpression>) {
         match expr {
-            hir::Expr::Assertion(assertion) => {
-                for operand in [
-                    assertion.actual.as_deref(),
-                    assertion.expected.as_deref(),
-                    assertion.user_message.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    visit_expr(operand, closures);
-                }
-            }
             hir::Expr::Closure(closure) => {
                 closures.push((**closure).clone());
                 match &closure.body {
                     hir::ClosureBody::Expression(expr) => visit_expr(expr, closures),
                     hir::ClosureBody::Block(block) => visit_block(block, closures),
-                }
-            }
-            hir::Expr::CallableCall(call) => {
-                visit_expr(&call.callee, closures);
-                for argument in &call.args {
-                    visit_expr(&argument.value, closures);
-                }
-            }
-            hir::Expr::ListAlgorithmCall(call) => {
-                visit_expr(&call.receiver, closures);
-                for argument in &call.arguments {
-                    visit_expr(&argument.value, closures);
-                }
-            }
-            hir::Expr::InterpolatedString { parts, .. } => {
-                for part in parts {
-                    if let hir::InterpolatedStringPart::Expr(expr) = part {
-                        visit_expr(expr, closures);
-                    }
-                }
-            }
-            hir::Expr::Array { elements, .. } => {
-                for element in elements {
-                    if let Some(key) = &element.key {
-                        visit_expr(key, closures);
-                    }
-                    visit_expr(&element.value, closures);
-                }
-            }
-            hir::Expr::ArrayRepeat { value, count, .. }
-            | hir::Expr::Index {
-                collection: value,
-                index: count,
-                ..
-            }
-            | hir::Expr::Binary {
-                left: value,
-                right: count,
-                ..
-            }
-            | hir::Expr::Range {
-                start: value,
-                end: count,
-                ..
-            } => {
-                visit_expr(value, closures);
-                visit_expr(count, closures);
-            }
-            hir::Expr::PropertyAccess { object, .. }
-            | hir::Expr::IsType { expr: object, .. }
-            | hir::Expr::Grouped { expr: object, .. }
-            | hir::Expr::Unary { expr: object, .. } => visit_expr(object, closures),
-            hir::Expr::MethodCall { object, args, .. } => {
-                visit_expr(object, closures);
-                for argument in args {
-                    visit_expr(&argument.value, closures);
-                }
-            }
-            hir::Expr::FunctionCall { args, .. }
-            | hir::Expr::StaticCall { args, .. }
-            | hir::Expr::New { args, .. } => {
-                for argument in args {
-                    visit_expr(&argument.value, closures);
-                }
-            }
-            hir::Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                visit_expr(scrutinee, closures);
-                for arm in arms {
-                    if let hir::MatchPattern::Expression(expr) = &arm.pattern {
-                        visit_expr(expr, closures);
-                    }
-                    if let Some(guard) = &arm.guard {
-                        visit_expr(&guard.condition, closures);
-                    }
-                    visit_expr(&arm.value, closures);
                 }
             }
             hir::Expr::When(when) => {
@@ -1178,15 +1197,7 @@ fn collect_closure_expressions<'a>(
                     visit_block(&finally.block, closures);
                 }
             }
-            hir::Expr::Variable { .. }
-            | hir::Expr::This { .. }
-            | hir::Expr::Identifier { .. }
-            | hir::Expr::String { .. }
-            | hir::Expr::Int { .. }
-            | hir::Expr::Float { .. }
-            | hir::Expr::Bool { .. }
-            | hir::Expr::Null { .. }
-            | hir::Expr::StaticMember { .. } => {}
+            _ => for_each_operand(expr, &mut |operand| visit_expr(operand, closures)),
         }
     }
 
@@ -6095,16 +6106,12 @@ fn lower_statement_sequence(
             }
             hir::Stmt::VarDecl(decl) => {
                 lower_with_statement_temporaries_at(context, span, |context| {
-                    lower_change(&decl.initializer, context, |context| {
-                        lower_var_decl(decl, context)
-                    })
+                    lower_var_decl(decl, context)
                 })?;
             }
             hir::Stmt::Assignment(assignment) => {
                 lower_with_statement_temporaries_at(context, span, |context| {
-                    lower_change(&assignment.value, context, |context| {
-                        lower_assignment(assignment, context)
-                    })
+                    lower_assignment(assignment, context)
                 })?;
             }
             hir::Stmt::Increment(increment) => {
@@ -6139,45 +6146,13 @@ fn lower_statement_sequence(
             }
             hir::Stmt::Expr { expr, span } => {
                 lower_with_statement_temporaries_at(context, *span, |context| {
-                    lower_change(expr, context, |context| {
-                        lower_expression_statement(expr, *span, context)
-                    })
+                    lower_expression_statement(expr, *span, context)
                 })?;
             }
         }
     }
 
     Ok(())
-}
-
-/// Lowers the statement that evaluates `value`. A method there that changes a
-/// collection shares one view of the object with its arguments.
-fn lower_change(
-    value: &hir::Expr,
-    context: &mut LoweringContext,
-    lower: impl Fn(&mut LoweringContext) -> DiagnosticResult<()>,
-) -> DiagnosticResult<()> {
-    let mut value = unparenthesized_place(value, context);
-    if let hir::Expr::Binary {
-        left,
-        op: hir::BinaryOp::Coalesce,
-        ..
-    } = value
-    {
-        value = unparenthesized_place(left, context);
-    }
-    if let hir::Expr::MethodCall { object, method, .. } = value {
-        if collection_method_mutates(method)
-            && matches!(
-                context.expression_type(object),
-                Ok(mir::Type::Collection(_))
-            )
-            && in_narrowed_view(object, context, &lower)?.is_some()
-        {
-            return Ok(());
-        }
-    }
-    lower(context)
 }
 
 fn lower_with_statement_temporaries(
@@ -10553,6 +10528,8 @@ struct LoweringContext<'semantic> {
     replaceable_writable_bindings: HashSet<mir::LocalId>,
     local_scopes: Vec<HashMap<String, mir::LocalId>>,
     materialized_collection_places: HashMap<Span, mir::LocalId>,
+    /// Operands of a change that were computed before it began.
+    computed_operands: HashMap<Span, mir::LocalId>,
     scope_owned_locals: Vec<Vec<DropObligation>>,
     statement_owned_locals: Vec<StatementTemporaries>,
     temp_counter: usize,
@@ -10736,6 +10713,7 @@ impl<'semantic> LoweringContext<'semantic> {
             replaceable_writable_bindings: HashSet::default(),
             local_scopes: vec![HashMap::default()],
             materialized_collection_places: HashMap::default(),
+            computed_operands: HashMap::default(),
             scope_owned_locals: vec![Vec::new()],
             statement_owned_locals: Vec::new(),
             temp_counter: 0,
@@ -10926,6 +10904,7 @@ impl<'semantic> LoweringContext<'semantic> {
             self.emit_drop_obligations(&cleanup.drops);
         }
         self.materialized_collection_places.clear();
+        self.computed_operands.clear();
     }
 
     fn take_statement_temporaries(&mut self) -> Vec<DropObligation> {
@@ -19225,6 +19204,7 @@ fn lower_condition(
                     },
                 });
             }
+            changed_place::before_method(object, method, args, context)?;
             if let Some((collection, collection_type)) =
                 lower_collection_receiver(object, collection_method_mutates(method), context)?
             {
@@ -21843,6 +21823,9 @@ fn lower_rvalue_as_expected(
     expected: mir::Type,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Rvalue> {
+    if let Some(value) = changed_place::computed(expr, expected, true, context) {
+        return Ok(value);
+    }
     // An operator of a constant property default initializes the property
     // with its value.
     if let Some(value) = context
@@ -23526,6 +23509,9 @@ fn lower_rvalue_as_borrowed(
     expected: mir::Type,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Rvalue> {
+    if let Some(value) = changed_place::computed(expr, expected, false, context) {
+        return Ok(value);
+    }
     if let hir::Expr::CallableCall(call) = expr {
         let (local, ty, _) = materialize_indirect_call(call, false, context)?
             .ok_or_else(|| vec![unsupported(call.span, "void callable used as a value")])?;
@@ -25282,6 +25268,7 @@ fn lower_list_remove_at(
     if method != "removeAt" {
         return Ok(None);
     }
+    changed_place::before_method(object, method, args, context)?;
     let Some((collection, collection_type)) = lower_collection_receiver(object, true, context)?
     else {
         return Ok(None);
@@ -25648,6 +25635,9 @@ fn materialize_nested_collection_places(
     writable: bool,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<()> {
+    if context.computed_operands.contains_key(&expr.span()) {
+        return Ok(());
+    }
     // Lazy operands are materialized only in the branch that consumes them.
     // The shared collection-place resolver also covers their nested results.
     // An unsafe region walks its own expression inside its blocks.
@@ -25683,6 +25673,9 @@ fn materialize_nested_collection_places(
         hir::Expr::Index {
             collection, index, ..
         } => {
+            if writable {
+                changed_place::before_element_write(collection, index, context)?;
+            }
             materialize_nested_collection_places(collection, writable, context)?;
             if writable {
                 // An indexed write needs the returned place's writable loan,
@@ -25738,7 +25731,13 @@ fn materialize_nested_collection_places(
                 materialize_collection_place(object, false, context)?;
             }
         }
-        hir::Expr::MethodCall { object, method, .. } => {
+        hir::Expr::MethodCall {
+            object,
+            method,
+            args,
+            ..
+        } => {
+            changed_place::before_method(object, method, args, context)?;
             let receiver_writable = method_receiver_is_writable(object, method, context);
             materialize_nested_collection_places(object, receiver_writable, context)?;
             if matches!(
@@ -26592,6 +26591,7 @@ fn lower_collection_method_statement(
     span: Span,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<bool> {
+    changed_place::before_method(object, method, args, context)?;
     let Some((collection, collection_type)) =
         lower_collection_receiver(object, collection_method_mutates(method), context)?
     else {
@@ -27020,6 +27020,7 @@ fn lower_dictionary_get(
         mir::NullableCollectionAccess,
     )>,
 > {
+    changed_place::before_method(object, method, args, context)?;
     let Some((collection, collection_type)) =
         lower_collection_receiver(object, collection_method_mutates(method), context)?
     else {

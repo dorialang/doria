@@ -216,3 +216,127 @@ function main(): void
         );
     }
 }
+
+const STORE: &str = r#"
+class Part { writable int $size = 1; writable function grow(): void { $this->size++; } }
+class Store
+{
+    writable int $value = 1;
+    writable List<int> $list = [1, 5, 6];
+    writable List<string> $names = ["x", "y"];
+    writable List<List<int>> $rows = [[1, 2], [3]];
+    writable Dictionary<string, int> $counts = ["a" => 1];
+    writable Set<int> $set = Set::from([1, 2]);
+    writable Deque<int> $deque = Deque::from([4]);
+    writable List<Part> $parts = [new Part(), new Part()];
+
+    function sum(): int { return $this->value + $this->list->count; }
+    function key(): string { return "k{$this->counts->count}"; }
+    writable function last(): int { return $this->list->removeAt($this->list->count - 1); }
+}
+"#;
+
+/// A change of a collection inside an object computes its operands before it
+/// begins, so they may read the collection or call the object.
+#[test]
+fn a_collection_in_an_object_is_changed_with_what_it_holds() {
+    let mut body = String::new();
+    let mut expected = String::new();
+    for (change, shown, value) in [
+        (
+            "$s->list->add($s->list->count);",
+            "{$s->list->count}{$s->list[3]}",
+            "43",
+        ),
+        ("$s->list->add($s->sum());", "{$s->list[3]}", "4"),
+        (
+            "$s->list->add($s->list->count > 2 ? $s->list[1] : 0);",
+            "{$s->list[3]}",
+            "5",
+        ),
+        (
+            "$s->list->insertAt($s->value, $s->list->count);",
+            "{$s->list[1]}",
+            "3",
+        ),
+        (
+            "$s->list->add($s->list->removeAt(0));",
+            "{$s->list->count}{$s->list[2]}",
+            "31",
+        ),
+        ("echo $s->last();", "{$s->list->count}", "62"),
+        (
+            "$s->list[$s->list->count - 1] = $s->value;",
+            "{$s->list[2]}",
+            "1",
+        ),
+        ("$s->list[$s->list->count - 1] += 2;", "{$s->list[2]}", "8"),
+        ("$s->list[$s->list->count - 1]++;", "{$s->list[2]}", "7"),
+        ("$s->names->add($s->names[0]);", "{$s->names[2]}", "x"),
+        (
+            "$s->names->add(\"{$s->names->count}\");",
+            "{$s->names[2]}",
+            "2",
+        ),
+        (
+            "if ($s->names->remove($s->names[0])) { echo 0; }",
+            "{$s->names[0]}",
+            "0y",
+        ),
+        (
+            "$s->rows[0]->add($s->rows[1]->count);",
+            "{$s->rows[0][2]}",
+            "1",
+        ),
+        (
+            "$s->rows[$s->rows->count - 1]->add(4);",
+            "{$s->rows[1][1]}",
+            "4",
+        ),
+        (
+            "$s->rows[$s->rows->count - 1][$s->rows->count - 2] = 9;",
+            "{$s->rows[1][0]}",
+            "9",
+        ),
+        ("$s->rows->add([$s->rows->count]);", "{$s->rows[2][0]}", "2"),
+        (
+            "$s->counts->set($s->key(), $s->counts->count + 1);",
+            "{$s->counts[\"k1\"]}",
+            "2",
+        ),
+        (
+            "$s->counts[\"k{$s->counts->count}\"] = 3;",
+            "{$s->counts[\"k1\"]}",
+            "3",
+        ),
+        (
+            "echo $s->counts->remove(\"{$s->counts->count}\") ?? 0;",
+            "{$s->counts->count}",
+            "01",
+        ),
+        ("$s->set->remove($s->set->count);", "{$s->set->count}", "1"),
+        (
+            "$s->deque->pushBack($s->deque->count);",
+            "{$s->deque->count}",
+            "2",
+        ),
+        (
+            "$s->parts[$s->parts->count - 1]->grow();",
+            "{$s->parts[1]->size}",
+            "2",
+        ),
+    ] {
+        body += &format!("    {{ let writable $s = new Store(); {change} echo \"{shown};\"; }}\n");
+        expected += &format!("{value};");
+        body += &format!(
+            "    {{ writable ?Store $s = new Store(); if ($s != null) {{ {change} echo \"{shown};\"; }} }}\n"
+        );
+        expected += &format!("{value};");
+    }
+    body += "    { let writable $rows = [[1], [2, 3]]; $rows[$rows->count - 2]->add($rows[1]->count); echo $rows[0][1]; }\n";
+    expected += "2";
+    assert_runs(
+        &format!("{STORE}function main(): void\n{{\n{body}}}\n"),
+        &expected,
+    );
+}

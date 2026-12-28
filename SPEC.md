@@ -426,6 +426,12 @@ ownership. Borrowed locals cannot consume their source, initialize owning
 storage from the borrow, or outlive it; ordinary borrowing adds no allocation
 or runtime access guard.
 
+A collection method that changes its collection computes its arguments before
+the change begins, and a written element computes its index first. Both may read
+the collection, also when an object stores it:
+`$this->items->add($this->items->count);` adds the count from before the call,
+and `$this->items[$this->items->count - 1] = 0;` writes the last element.
+
 Valid:
 
 ```doria
