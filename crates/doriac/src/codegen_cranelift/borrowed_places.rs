@@ -206,7 +206,7 @@ fn define_reader(
 
 #[cfg(test)]
 mod tests {
-    use cranelift_object::object::{File, Object, ObjectSymbol};
+    use cranelift_object::object::{File, Object, ObjectSection, ObjectSymbol};
 
     /// The size of the code of `measure`, with `classes` classes behind the
     /// interface and the open class it uses.
@@ -246,7 +246,16 @@ mod tests {
             .symbols()
             .find(|symbol| symbol.name().is_ok_and(|name| name.contains("measure")))
             .expect("`measure` has a symbol");
-        measure.size()
+        // Only ELF states a symbol's size, so the function ends where the
+        // next one in its section starts.
+        let section = (file.section_by_index(measure.section_index().unwrap())).unwrap();
+        let end = (file.symbols())
+            .filter(|symbol| symbol.section_index() == measure.section_index())
+            .map(|symbol| symbol.address())
+            .filter(|&address| address > measure.address())
+            .min()
+            .unwrap_or(section.address() + section.size());
+        (end - measure.address()).next_multiple_of(64)
     }
 
     /// Reading a borrowed interface value or open object once spelled out
