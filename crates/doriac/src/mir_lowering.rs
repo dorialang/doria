@@ -16806,6 +16806,14 @@ fn materialize_call_receiver(
 ) -> mir::LocalId {
     let ty = value.ty();
     let owned = user_local_type_owns_value(ty) && !value.borrows_move_value();
+    // The arguments cannot replace a readonly local, so the call can read its
+    // receiver there. Any other receiver is settled before them.
+    if let Some(local) = value.direct_place_local().filter(|local| {
+        let definition = &context.locals[local.0];
+        !writable && !owned && !definition.writable && definition.ty == ty
+    }) {
+        return local;
+    }
     let local = context.declare_checked_call_slot(ty, owned);
     context.locals[local.0].writable = writable;
     context.push_statement(mir::Statement::AssignLocal {

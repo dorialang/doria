@@ -10,7 +10,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
@@ -86,6 +86,7 @@ use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerVa
 
 const RUNTIME_RETURNED_TRAP: u8 = 1;
 
+mod borrowed_places;
 mod c_entry;
 mod companion;
 mod parallel;
@@ -255,7 +256,7 @@ fn lower_validated_mir_to_object_for_isa(
                     &optimization.functions[function.id.0],
                 )?;
             }
-            Ok(())
+            borrowed_places::define_readers(module, compiler, program, &declarations)
         })?;
         c_entry::define(&mut module, program, &c_entries, &function_ids)?;
         let mut product = module.finish();
@@ -352,6 +353,7 @@ fn lower_validated_mir_to_object_for_isa(
         for descriptor in &program.closure_descriptors {
             define_closure_drop_function(module, compiler, program, descriptor, &declarations)?;
         }
+        borrowed_places::define_readers(module, compiler, program, &declarations)?;
         Ok(())
     })?;
     c_entry::define(&mut module, program, &c_entries, &function_ids)?;
@@ -2140,18 +2142,8 @@ fn define_class_drop_function(
     class: crate::class_layout::ClassId,
     declarations: &DeclaredNativeItems<'_>,
 ) -> Result<(), BackendError> {
-    let DeclaredNativeItems {
-        function_ids,
-        class_drop_function_ids,
-        collection_drop_function_ids,
-        closure_descriptor_ids,
-        class_descriptor_ids,
-        static_ids,
-        runtime_data,
-        borrow_homes,
-        ..
-    } = declarations;
-    let function_id = *class_drop_function_ids
+    let function_id = *declarations
+        .class_drop_function_ids
         .get(class.0)
         .ok_or_else(|| malformed_mir(format!("class{} drop function was not declared", class.0)))?;
     let pointer = module.target_config().pointer_type();
@@ -2166,43 +2158,8 @@ fn define_class_drop_function(
         builder.switch_to_block(entry);
         let current_frame = builder.block_params(entry)[0];
         let object = builder.block_params(entry)[1];
-        let local_slots = [];
-        let closure_environment_slots = [];
-        let mut resources = LoweringResources {
-            module,
-            program,
-            borrow_homes,
-            function_ids,
-            class_drop_function_ids,
-            collection_drop_function_ids,
-            closure_descriptor_ids,
-            class_descriptor_ids,
-            closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            region_views: HashMap::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            static_ids,
-            local_slots: &local_slots,
-            write_stdout_func_id: None,
-            panic_func_id: None,
-            runtime_functions: HashMap::default(),
-            next_data_id: 0,
-            function_id: program.entry,
-            current_frame,
-            return_address: None,
-            returned_borrow_home_address: None,
-            checked_error_address: None,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-            runtime_data: *runtime_data,
-        };
+        let mut resources =
+            LoweringResources::between_functions(module, program, declarations, current_frame);
         if let Some(ty) = class_definition(program, class)?.inline_copy_type() {
             if ty.requires_owned_cleanup() {
                 let value = if pointer == types::I64 {
@@ -2229,18 +2186,8 @@ fn define_collection_drop_function(
     collection: mir::CollectionTypeId,
     declarations: &DeclaredNativeItems<'_>,
 ) -> Result<(), BackendError> {
-    let DeclaredNativeItems {
-        function_ids,
-        class_drop_function_ids,
-        collection_drop_function_ids,
-        closure_descriptor_ids,
-        class_descriptor_ids,
-        static_ids,
-        runtime_data,
-        borrow_homes,
-        ..
-    } = declarations;
-    let function_id = *collection_drop_function_ids
+    let function_id = *declarations
+        .collection_drop_function_ids
         .get(collection.0)
         .ok_or_else(|| malformed_mir("collection drop function was not declared"))?;
     let pointer = module.target_config().pointer_type();
@@ -2255,43 +2202,8 @@ fn define_collection_drop_function(
         builder.switch_to_block(entry);
         let current_frame = builder.block_params(entry)[0];
         let value = builder.block_params(entry)[1];
-        let local_slots = [];
-        let closure_environment_slots = [];
-        let mut resources = LoweringResources {
-            module,
-            program,
-            borrow_homes,
-            function_ids,
-            class_drop_function_ids,
-            collection_drop_function_ids,
-            closure_descriptor_ids,
-            class_descriptor_ids,
-            closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            region_views: HashMap::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            static_ids,
-            local_slots: &local_slots,
-            write_stdout_func_id: None,
-            panic_func_id: None,
-            runtime_functions: HashMap::default(),
-            next_data_id: 0,
-            function_id: program.entry,
-            current_frame,
-            return_address: None,
-            returned_borrow_home_address: None,
-            checked_error_address: None,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-            runtime_data: *runtime_data,
-        };
+        let mut resources =
+            LoweringResources::between_functions(module, program, declarations, current_frame);
         lower_drop_collection_value(&mut builder, value, collection, &mut resources)?;
         builder.ins().return_(&[]);
         builder.seal_all_blocks();
@@ -2307,19 +2219,8 @@ fn define_closure_drop_function(
     descriptor: &mir::ClosureDescriptor,
     declarations: &DeclaredNativeItems<'_>,
 ) -> Result<(), BackendError> {
-    let DeclaredNativeItems {
-        function_ids,
-        class_drop_function_ids,
-        collection_drop_function_ids,
-        closure_drop_function_ids,
-        closure_descriptor_ids,
-        class_descriptor_ids,
-        static_ids,
-        runtime_data,
-        borrow_homes,
-        ..
-    } = declarations;
-    let function_id = *closure_drop_function_ids
+    let function_id = *declarations
+        .closure_drop_function_ids
         .get(descriptor.id.0)
         .ok_or_else(|| malformed_mir("closure environment drop function was not declared"))?;
     let pointer = module.target_config().pointer_type();
@@ -2343,42 +2244,9 @@ fn define_closure_drop_function(
         builder.switch_to_block(entry);
         let current_frame = builder.block_params(entry)[0];
         let environment = builder.block_params(entry)[1];
-        let local_slots = [];
-        let closure_environment_slots = [];
         let mut resources = LoweringResources {
-            module,
-            program,
-            borrow_homes,
-            function_ids,
-            class_drop_function_ids,
-            collection_drop_function_ids,
-            closure_descriptor_ids,
-            class_descriptor_ids,
-            closure_environment_slots: &closure_environment_slots,
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            region_views: HashMap::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            static_ids,
-            local_slots: &local_slots,
-            write_stdout_func_id: None,
-            panic_func_id: None,
-            runtime_functions: HashMap::default(),
-            next_data_id: 0,
             function_id: descriptor.entry_function,
-            current_frame,
-            return_address: None,
-            returned_borrow_home_address: None,
-            checked_error_address: None,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-            runtime_data: *runtime_data,
+            ..LoweringResources::between_functions(module, program, declarations, current_frame)
         };
         if let Some((logical, native)) = &environment_layout {
             for logical_index in &logical.logical_release_order {
@@ -3489,6 +3357,51 @@ enum DeferredOwnedTemporary {
 }
 
 impl<'module, 'program> LoweringResources<'module, 'program> {
+    /// For a generated function that lowers no Doria function: it has no
+    /// locals, and its parameters are its own.
+    fn between_functions(
+        module: &'module mut ObjectModule,
+        program: &'program mir::Program,
+        declarations: &DeclaredNativeItems<'program>,
+        current_frame: Value,
+    ) -> Self {
+        Self {
+            module,
+            program,
+            borrow_homes: declarations.borrow_homes,
+            function_ids: declarations.function_ids,
+            class_drop_function_ids: declarations.class_drop_function_ids,
+            collection_drop_function_ids: declarations.collection_drop_function_ids,
+            closure_descriptor_ids: declarations.closure_descriptor_ids,
+            class_descriptor_ids: declarations.class_descriptor_ids,
+            closure_environment_slots: &[],
+            closure_bound_fields: HashMap::default(),
+            stack_collection_iterators: HashMap::default(),
+            stack_classes: HashMap::default(),
+            borrowed_strings: HashSet::default(),
+            handed_over: None,
+            local_values: Default::default(),
+            region_views: HashMap::default(),
+            borrow_home_addresses: HashMap::default(),
+            evaluated_borrow_homes: HashMap::default(),
+            writable_parameter_addresses: HashMap::default(),
+            static_ids: declarations.static_ids,
+            local_slots: &[],
+            write_stdout_func_id: None,
+            panic_func_id: None,
+            runtime_functions: HashMap::default(),
+            next_data_id: 0,
+            function_id: program.entry,
+            current_frame,
+            return_address: None,
+            returned_borrow_home_address: None,
+            checked_error_address: None,
+            defer_class_temporary_drops: false,
+            deferred_class_temporary_drops: Vec::new(),
+            runtime_data: declarations.runtime_data,
+        }
+    }
+
     /// Whether the frame holds a reference for this string local, which its
     /// drops and the end of the function give up.
     fn owns_string_local(&self, local: mir::LocalId) -> bool {
@@ -3647,19 +3560,23 @@ fn with_borrow_home_type(
         );
     }
     let done = builder.create_block();
-    for source in source_types {
-        let key = source.key();
-        let matched = builder.create_block();
-        let next = builder.create_block();
-        let equal = builder
-            .ins()
-            .icmp_imm_u(IntCC::Equal, home.source_type, key as i64);
-        builder.ins().brif(equal, matched, &[], next, &[]);
+    let unknown = builder.create_block();
+    let mut dispatch = Switch::new();
+    let cases = source_types
+        .into_iter()
+        .map(|source| {
+            let matched = builder.create_block();
+            dispatch.set_entry(u128::from(source.key()), matched);
+            (source, matched)
+        })
+        .collect::<Vec<_>>();
+    dispatch.emit(builder, home.source_type, unknown);
+    for (source, matched) in cases {
         builder.switch_to_block(matched);
         action(builder, source, resources)?;
         builder.ins().jump(done, &[]);
-        builder.switch_to_block(next);
     }
+    builder.switch_to_block(unknown);
     builder
         .ins()
         .trap(TrapCode::unwrap_user(RUNTIME_RETURNED_TRAP));
@@ -3949,52 +3866,7 @@ fn load_borrow_home_into(
         builder.ins().jump(done, &[]);
     }
     builder.switch_to_block(present);
-    with_borrow_home_type(
-        builder,
-        home,
-        target,
-        resources,
-        |builder, source, resources| {
-            let value = if source.is_boxed_class() {
-                LoweredValue::OpenClass {
-                    object: builder.ins().load(
-                        pointer,
-                        cranelift_codegen::ir::MachMemFlags::trusted(),
-                        home.address,
-                        0,
-                    ),
-                    descriptor: builder.ins().load(
-                        pointer,
-                        cranelift_codegen::ir::MachMemFlags::trusted(),
-                        home.address,
-                        pointer.bytes() as i32,
-                    ),
-                }
-            } else {
-                load_borrow_home_storage(builder, resources.program, source, home.address, pointer)
-            };
-            let value = if native_closure_abi::borrow_home_type_key(target) != 0 {
-                project_stored_value(
-                    builder,
-                    value,
-                    source,
-                    native_closure_abi::BorrowHomeStorage::Value(target),
-                    resources,
-                )?
-            } else {
-                value
-            };
-            store_lowered_to_stack(
-                builder,
-                resources.program,
-                target,
-                target_slot,
-                value,
-                pointer,
-            )?;
-            Ok(())
-        },
-    )?;
+    borrowed_places::read_into(builder, home, target, target_slot, resources)?;
     builder.ins().jump(done, &[]);
     builder.switch_to_block(done);
     Ok(())
