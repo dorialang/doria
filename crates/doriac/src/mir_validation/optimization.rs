@@ -182,7 +182,15 @@ pub(crate) fn optimization_facts_with_metrics(
                                 == mir::FunctionParameterMode::Writable
                             && scalar_payload,
                         nonnull: true,
-                        dereferenceable: class.layout.size,
+                        // The function may release a value it takes, and a
+                        // writable place it replaces, before it returns.
+                        dereferenceable: if function.parameter_modes[index]
+                            == mir::FunctionParameterMode::Readonly
+                        {
+                            class.layout.size
+                        } else {
+                            0
+                        },
                         alignment: class.layout.align,
                     };
                     if let Some(metrics) = metrics.as_deref_mut() {

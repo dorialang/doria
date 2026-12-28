@@ -96,9 +96,13 @@ function change(writable Number $value): void { $value->value++; }
 function copyText(Text $value): string { return $value->value; }
 function nullable(?Number $value): void {}
 function dynamic(Base $value): void {}
+function replace(writable Number $value): void { $value = new Number(); }
+function release(take Number $value): void {}
 function main(): void {
     let writable $number = new Number();
     change($number);
+    replace($number);
+    release(new Number());
     echo read($number);
     echo copyText(new Text());
     nullable(null);
@@ -114,6 +118,9 @@ function main(): void {
     assert_eq!((read.dereferenceable, read.alignment), (8, 8));
     let change = parameter("change");
     assert!(!change.readonly && change.nocapture && change.noalias);
+    // Both release the object they were called with before they return.
+    assert_eq!(parameter("replace").dereferenceable, 0);
+    assert_eq!(parameter("release").dereferenceable, 0);
     assert!(!parameter("copyText").readonly);
     assert_eq!(
         parameter("nullable"),
