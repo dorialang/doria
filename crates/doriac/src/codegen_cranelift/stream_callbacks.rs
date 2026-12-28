@@ -219,9 +219,7 @@ pub(super) fn define(
             builder.seal_all_blocks();
             builder.finalize(module.target_config());
         }
-        module
-            .define_function(callback.function, &mut context)
-            .map_err(|error| backend_failure(format!("stream callback: {error:?}")))?;
+        define_verified(module, callback.function, &mut context)?;
         module.clear_context(&mut context);
     }
     Ok(())

@@ -14,12 +14,15 @@ use cranelift_codegen::Context;
 use cranelift_module::{FuncId, Module, ModuleReloc};
 use cranelift_object::ObjectModule;
 
-use super::backend_failure;
+use super::{backend_failure, verify};
 use crate::backend::BackendError;
 
-/// Lowered functions each worker may have waiting. It bounds the IR held in
-/// memory when lowering is faster than compilation.
-const QUEUED_PER_WORKER: usize = 8;
+/// The functions a worker takes at once. Taking one at a time makes the
+/// workers wait for each other at the queue.
+const BATCH: usize = 8;
+/// The batches each worker may have waiting. It bounds the IR held in memory
+/// when lowering is faster than compilation.
+const QUEUED_PER_WORKER: usize = 2;
 
 struct Job {
     index: usize,
@@ -35,7 +38,8 @@ struct CompiledFunction {
 }
 
 pub(super) struct FunctionCompiler<'isa> {
-    jobs: SyncSender<Job>,
+    jobs: SyncSender<Vec<Job>>,
+    batch: Vec<Job>,
     submitted: usize,
     /// Set when no worker could start: each function compiles as it arrives.
     without_workers: Option<(&'isa dyn TargetIsa, Compiled)>,
@@ -49,8 +53,16 @@ impl FunctionCompiler<'_> {
             compiled.push((index, compile(id, context, *isa)));
             return Ok(());
         }
+        self.batch.push(Job { index, id, context });
+        if self.batch.len() == BATCH {
+            self.send()?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self) -> Result<(), BackendError> {
         self.jobs
-            .send(Job { index, id, context })
+            .send(std::mem::take(&mut self.batch))
             .map_err(|_| backend_failure("the function compiler stopped"))
     }
 }
@@ -71,10 +83,11 @@ pub(super) fn compile_functions(
             .collect::<Vec<_>>();
         let mut compiler = FunctionCompiler {
             jobs,
+            batch: Vec::new(),
             submitted: 0,
             without_workers: handles.is_empty().then(|| (isa, Vec::new())),
         };
-        let lowered = lower(module, &mut compiler);
+        let lowered = lower(module, &mut compiler).and_then(|()| compiler.send());
         let FunctionCompiler {
             jobs,
             without_workers,
@@ -107,17 +120,19 @@ pub(super) fn compile_functions(
 
 type Compiled = Vec<(usize, Result<CompiledFunction, BackendError>)>;
 
-fn compile_jobs(queue: &Mutex<Receiver<Job>>, isa: &dyn TargetIsa) -> Compiled {
+fn compile_jobs(queue: &Mutex<Receiver<Vec<Job>>>, isa: &dyn TargetIsa) -> Compiled {
     let mut compiled = Vec::new();
     loop {
-        let job = queue
+        let batch = queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .recv();
-        let Ok(job) = job else {
+        let Ok(batch) = batch else {
             return compiled;
         };
-        compiled.push((job.index, compile(job.id, job.context, isa)));
+        for job in batch {
+            compiled.push((job.index, compile(job.id, job.context, isa)));
+        }
     }
 }
 
@@ -126,6 +141,7 @@ fn compile(
     mut context: Context,
     isa: &dyn TargetIsa,
 ) -> Result<CompiledFunction, BackendError> {
+    verify(&context, isa)?;
     context
         .compile(isa, &mut Default::default())
         .map_err(|error| backend_failure(format!("{:?}", error.inner)))?;
@@ -143,4 +159,41 @@ fn compile(
             .map(|relocation| ModuleReloc::from_mach_reloc(relocation, &context.func, id))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+    /// A function that takes an `i64` and says it returns `returned`.
+    fn identity(returned: types::Type) -> Context {
+        let mut context = Context::new();
+        let signature = &mut context.func.signature;
+        signature.params.push(AbiParam::new(types::I64));
+        signature.returns.push(AbiParam::new(returned));
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_all_blocks();
+        let value = builder.block_params(entry)[0];
+        builder.ins().return_(&[value]);
+        context
+    }
+
+    #[test]
+    fn a_malformed_function_is_refused_before_it_is_compiled() {
+        let isa = cranelift_native::builder()
+            .unwrap()
+            .finish(super::super::native_flags().unwrap())
+            .unwrap();
+        let compile = |returned| compile(FuncId::from_u32(0), identity(returned), &*isa);
+
+        assert!(!compile(types::I64).unwrap().bytes.is_empty());
+        let refused = compile(types::F64).err().expect("the types disagree");
+        assert!(format!("{refused:?}").contains("Cranelift verification failed"));
+    }
 }

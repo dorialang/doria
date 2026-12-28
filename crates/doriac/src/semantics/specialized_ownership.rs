@@ -18,140 +18,86 @@ pub(crate) struct Facts {
 pub(crate) type FactsByInstance = HashMap<Instance, Arc<Facts>>;
 
 impl SemanticInfo {
-    pub(crate) fn callable_views(&self) -> CallableViews<'_> {
-        CallableViews {
-            program: self,
-            view: None,
-            writable_borrow_sources: crate::source::SpanIndex::default(),
-            applied: Vec::new(),
-        }
-    }
-}
-
-/// The checked program as one concrete callable sees it: its own bindings,
-/// closures and retained sources, and every other declaration's facts as the
-/// program has them.
-pub(crate) struct CallableViews<'a> {
-    program: &'a SemanticInfo,
-    /// One copy for the whole program, made at the first callable that has
-    /// facts of its own. Selecting another callable restores what this one
-    /// replaced.
-    view: Option<Box<SemanticInfo>>,
-    /// The program's own, made with the view.
-    writable_borrow_sources: crate::source::SpanIndex<()>,
-    applied: Vec<Applied>,
-}
-
-struct Applied {
-    declaration: Span,
-    facts: Option<Arc<Facts>>,
-}
-
-impl CallableViews<'_> {
-    pub(crate) fn select(
-        &mut self,
+    /// The program as the callable declared at `declaration` sees it with
+    /// `substitutions`.
+    pub(crate) fn callable_view(
+        &self,
         declaration: Span,
         substitutions: &HashMap<String, ResolvedType>,
-    ) -> &SemanticInfo {
+    ) -> CallableView<'_> {
         let instance = Instance::new(declaration, substitutions);
-        let facts = self.program.specialized_ownership.get(&instance);
-        let returned = self.program.specialized_return_borrows.get(&instance);
-        if facts.is_none() && returned.is_none() {
-            return self.program;
-        }
-        let program = self.program;
-        if self.view.is_none() {
-            self.writable_borrow_sources = crate::source::SpanIndex::new(
-                program
-                    .writable_borrow_sources
-                    .iter()
-                    .map(|span| (*span, ())),
-            );
-        }
-        let view = self.view.get_or_insert_with(|| Box::new(program.clone()));
-        for applied in self.applied.drain(..) {
-            applied.restore(program, &self.writable_borrow_sources, view);
-        }
-        match returned {
-            Some(Some(borrow)) => {
-                view.return_borrows.insert(declaration, *borrow);
-            }
-            Some(None) => {
-                view.return_borrows.remove(&declaration);
-            }
-            None => {}
-        }
-        if let Some(facts) = facts {
-            for (id, ownership) in &facts.bindings {
-                if let Some(binding) = view.binding_resolution.declarations_by_id.get_mut(id) {
-                    binding.ownership = *ownership;
-                }
-            }
-            view.closure_ownership.extend(facts.closures.clone());
-            view.retained_callables
-                .extend(facts.retained_callables.clone());
-            for (span, ()) in self.writable_borrow_sources.within(declaration) {
-                view.writable_borrow_sources.remove(span);
-            }
-            view.writable_borrow_sources
-                .extend(&facts.writable_borrow_sources);
-        }
-        self.applied.push(Applied {
+        CallableView {
+            program: self,
             declaration,
-            facts: facts.cloned(),
-        });
-        view
+            facts: self.specialized_ownership.get(&instance).map(Arc::as_ref),
+            returned: self.specialized_return_borrows.get(&instance).copied(),
+        }
+    }
+
+    /// The program as its declarations see it.
+    pub(crate) fn declared_view(&self) -> CallableView<'_> {
+        CallableView {
+            program: self,
+            declaration: Span::default(),
+            facts: None,
+            returned: None,
+        }
     }
 }
 
-impl Applied {
-    fn restore(
-        self,
-        program: &SemanticInfo,
-        writable_borrow_sources: &crate::source::SpanIndex<()>,
-        view: &mut SemanticInfo,
-    ) {
-        fn entry<K: Copy + Eq + std::hash::Hash, V: Clone>(
-            view: &mut HashMap<K, V>,
-            program: &HashMap<K, V>,
-            key: K,
-        ) {
-            match program.get(&key) {
-                Some(value) => view.insert(key, value.clone()),
-                None => view.remove(&key),
-            };
+/// The ownership facts one concrete callable reads: its own where its types
+/// gave it some, and otherwise the program's. These five kinds of fact differ
+/// between instances of one declaration, so a reader that has an instance
+/// asks here instead of the program.
+#[derive(Clone, Copy)]
+pub(crate) struct CallableView<'a> {
+    program: &'a SemanticInfo,
+    declaration: Span,
+    facts: Option<&'a Facts>,
+    returned: Option<Option<ReturnBorrow>>,
+}
+
+impl<'a> CallableView<'a> {
+    pub(crate) fn binding_ownership(&self, id: BindingId) -> Option<BindingOwnership> {
+        let own = self.facts.and_then(|facts| facts.bindings.get(&id));
+        own.copied().or_else(|| {
+            let bindings = &self.program.binding_resolution.declarations_by_id;
+            bindings.get(&id).map(|binding| binding.ownership)
+        })
+    }
+
+    pub(crate) fn closure_ownership(
+        &self,
+        id: ClosureId,
+    ) -> Option<&'a ownership::ClosureOwnershipInfo> {
+        self.facts
+            .and_then(|facts| facts.closures.get(&id))
+            .or_else(|| self.program.closure_ownership.get(&id))
+    }
+
+    pub(crate) fn retained_callable(
+        &self,
+        span: Span,
+    ) -> Option<&'a ownership::RetainedCallableInfo> {
+        self.facts
+            .and_then(|facts| facts.retained_callables.get(&span))
+            .or_else(|| self.program.retained_callables.get(&span))
+    }
+
+    pub(crate) fn is_writable_borrow_source(&self, span: Span) -> bool {
+        match self.facts {
+            Some(facts) if self.declaration.contains(span) => {
+                facts.writable_borrow_sources.contains(&span)
+            }
+            _ => self.program.writable_borrow_sources.contains(&span),
         }
-        entry(
-            &mut view.return_borrows,
-            &program.return_borrows,
-            self.declaration,
-        );
-        let Some(facts) = self.facts else { return };
-        for id in facts.bindings.keys() {
-            entry(
-                &mut view.binding_resolution.declarations_by_id,
-                &program.binding_resolution.declarations_by_id,
-                *id,
-            );
-        }
-        for id in facts.closures.keys() {
-            entry(&mut view.closure_ownership, &program.closure_ownership, *id);
-        }
-        for span in facts.retained_callables.keys() {
-            entry(
-                &mut view.retained_callables,
-                &program.retained_callables,
-                *span,
-            );
-        }
-        for span in &facts.writable_borrow_sources {
-            view.writable_borrow_sources.remove(span);
-        }
-        view.writable_borrow_sources.extend(
-            writable_borrow_sources
-                .within(self.declaration)
-                .map(|(span, ())| *span),
-        );
+    }
+
+    /// What the result of the callable declared at `span` borrows.
+    pub(crate) fn return_borrow(&self, span: Span) -> Option<ReturnBorrow> {
+        self.returned
+            .filter(|_| span == self.declaration)
+            .unwrap_or_else(|| self.program.return_borrows.get(&span).copied())
     }
 }
 

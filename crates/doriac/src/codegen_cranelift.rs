@@ -7,8 +7,9 @@ use cranelift_codegen::ir::{
     types, AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, Signature, StackSlot,
     StackSlotData, StackSlotKind, TrapCode, Type as ClifType, Value,
 };
-use cranelift_codegen::isa::TargetFrontendConfig;
+use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
@@ -152,14 +153,41 @@ pub(crate) fn lower_companion_object(
 /// The C boundary to `doria-rt` passes 128-bit values as two words, and
 /// `declare_runtime` rejects an `i128` there. The extension also lets System
 /// V return a third integer register, which `DIRECT_RETURN_SLOTS` never uses.
+///
+/// `enable_verifier` is off because Cranelift would verify each function four
+/// times: as it arrives, and again around its own clean-up passes.
+/// `verify` checks each function once, before Cranelift starts on it.
 fn native_flags() -> Result<settings::Flags, BackendError> {
     let mut flag_builder = settings::builder();
-    for (name, value) in [("is_pic", "true"), ("enable_llvm_abi_extensions", "true")] {
+    for (name, value) in [
+        ("is_pic", "true"),
+        ("enable_llvm_abi_extensions", "true"),
+        ("enable_verifier", "false"),
+    ] {
         flag_builder
             .set(name, value)
             .map_err(|error| backend_failure(error.to_string()))?;
     }
     Ok(settings::Flags::new(flag_builder))
+}
+
+/// Checks the IR of one generated function: its types, its operands and the
+/// order values are made in.
+fn verify(context: &Context, isa: &dyn TargetIsa) -> Result<(), BackendError> {
+    cranelift_codegen::verify_function(&context.func, isa)
+        .map_err(|errors| backend_failure(format!("Cranelift verification failed: {errors}")))
+}
+
+/// Compiles one function in place, for the few that serve the whole program.
+fn define_verified(
+    module: &mut ObjectModule,
+    id: FuncId,
+    context: &mut Context,
+) -> Result<(), BackendError> {
+    verify(context, module.isa())?;
+    module
+        .define_function(id, context)
+        .map_err(|error| backend_failure(format!("{error:?}")))
 }
 
 /// Lowers for the target `isa_builder` describes. Executables use the host's;
@@ -3202,9 +3230,7 @@ fn define_process_main(
         builder.finalize(module.target_config());
     }
 
-    module
-        .define_function(process_main_id, &mut context)
-        .map_err(|error| backend_failure(error.to_string()))?;
+    define_verified(module, process_main_id, &mut context)?;
     module.clear_context(&mut context);
     Ok(())
 }

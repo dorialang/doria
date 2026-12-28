@@ -17,6 +17,7 @@ use crate::monomorphization::{
 use crate::numeric::{parse_decimal_magnitude, FloatType, FloatValue, IntegerType, IntegerValue};
 use crate::semantics::class_table::ClassTable;
 use crate::semantics::executable_effects::InstanceEffects;
+use crate::semantics::specialized_ownership::CallableView;
 use crate::semantics::{CallableTarget, GenericArgument, SemanticInfo};
 use crate::source::Span;
 use crate::symbols::BindingId;
@@ -866,6 +867,7 @@ fn lower_virtual_family(
         SignatureContext {
             class_ids: classes,
             semantic_info,
+            callable: semantic_info.declared_view(),
             substitutions: &substitutions,
             executable_effects: None,
         },
@@ -1205,6 +1207,7 @@ struct ClosurePlanBuildContext<'a> {
     first_function_id: usize,
     source: &'a crate::source::SourceFile,
     semantic_info: &'a SemanticInfo,
+    callable: CallableView<'a>,
     substitutions: &'a HashMap<String, ResolvedType>,
     class_ids: &'a ClassIds,
     registry: &'a mut NativeTypeRegistry,
@@ -1226,9 +1229,8 @@ fn build_closure_plans(
             .get(&expression.closure_id)
             .expect("checked closure has semantic metadata");
         let ownership = context
-            .semantic_info
-            .closure_ownership
-            .get(&expression.closure_id)
+            .callable
+            .closure_ownership(expression.closure_id)
             .expect("checked closure has ownership metadata");
         let resolved =
             substitute_resolved_type(&semantic.execution_function_type, context.substitutions);
@@ -1428,8 +1430,8 @@ fn extend_unique<T: PartialEq>(target: &mut Vec<T>, values: impl IntoIterator<It
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-/// Opt-in counters accumulated while MIR nodes are already being materialized.
-/// Ordinary lowering passes no collector and allocates no report state.
+/// Opt-in counters for the performance report. Ordinary lowering passes no
+/// collector and allocates no report state.
 pub(crate) struct StructuralMetrics {
     pub(crate) enum_count: usize,
     pub(crate) unit_enum_count: usize,
@@ -1468,6 +1470,74 @@ pub(crate) struct StructuralMetrics {
     pub(crate) terminator_count: usize,
 }
 
+impl StructuralMetrics {
+    fn count_bodies(&mut self, functions: &[mir::Function]) {
+        for function in functions {
+            let mut parents = HashMap::default();
+            for block in &function.blocks {
+                self.basic_block_count += 1;
+                self.statement_count += block.statements.len();
+                self.terminator_count += 1;
+                for statement in &block.statements {
+                    let mir::Statement::ControlFlowPlan(plan) = statement else {
+                        continue;
+                    };
+                    if let mir::ControlFlowPlan::Finalizer(plan) = plan {
+                        parents.insert(plan.id, plan.parent);
+                    }
+                    self.count_plan(plan);
+                }
+            }
+            for parent in parents.values() {
+                let outer = std::iter::successors(*parent, |region| parents[region]);
+                self.maximum_finalizer_nesting_depth =
+                    self.maximum_finalizer_nesting_depth.max(1 + outer.count());
+            }
+        }
+    }
+
+    fn count_plan(&mut self, plan: &mir::ControlFlowPlan) {
+        match plan {
+            mir::ControlFlowPlan::Assertion(_)
+            | mir::ControlFlowPlan::RetainedSources(_)
+            | mir::ControlFlowPlan::CoreValue(_)
+            | mir::ControlFlowPlan::ElementDuplication(_)
+            | mir::ControlFlowPlan::CollectionBuild(_)
+            | mir::ControlFlowPlan::Foreach(_)
+            | mir::ControlFlowPlan::PublicForeach(_)
+            | mir::ControlFlowPlan::ListAlgorithm(_) => {}
+            mir::ControlFlowPlan::When(plan) => {
+                self.when_expression_count += 1;
+                self.else_when_branch_count += plan.branches.len().saturating_sub(2);
+            }
+            mir::ControlFlowPlan::Given(plan) => {
+                self.given_prelude_count += 1;
+                self.given_predicate_count += plan.predicates.len();
+            }
+            mir::ControlFlowPlan::DoWhile(_) => self.do_while_count += 1,
+            mir::ControlFlowPlan::Finalizer(plan) => {
+                self.finalizer_count += 1;
+                for exit in &plan.exits {
+                    let places = exit.sources.len();
+                    self.structured_exit_count += places;
+                    match exit.kind {
+                        mir::StructuredExitKind::FunctionReturn { .. } => {
+                            self.finalized_return_count += places;
+                        }
+                        mir::StructuredExitKind::Break => self.finalized_break_count += places,
+                        mir::StructuredExitKind::Continue => {
+                            self.finalized_continue_count += places;
+                        }
+                        mir::StructuredExitKind::Normal
+                        | mir::StructuredExitKind::WhenYield { .. }
+                        | mir::StructuredExitKind::CheckedError { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn lower_program(program: &hir::Program) -> DiagnosticResult<mir::Program> {
     lower_program_impl(program, None).and_then(check_emitted_code)
 }
@@ -1492,6 +1562,7 @@ pub(crate) fn lower_program_with_metrics(
 ) -> DiagnosticResult<(mir::Program, StructuralMetrics)> {
     let mut metrics = StructuralMetrics::default();
     let program = check_emitted_code(lower_program_impl(program, Some(&mut metrics))?)?;
+    metrics.count_bodies(&program.functions);
     Ok((program, metrics))
 }
 
@@ -1953,12 +2024,10 @@ fn lower_program_impl(
         let _ = intern_resolved_collection_types(argument, &class_ids, &mut collection_registry);
     }
     let checked_types = CheckedTypes::of(&program.semantic_info);
-    let mut callable_semantics = program.semantic_info.callable_views();
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
         let function = declaration.function;
         let substitutions = type_substitutions(declaration, &instance.arguments)?;
-        let signature_semantics = callable_semantics.select(function.span, &substitutions);
         let entry_body = main_indices
             .contains(&instance.declaration)
             .then(|| entry_process_body(function, &selected_entry_statements));
@@ -1982,7 +2051,10 @@ fn lower_program_impl(
             &mut collection_registry,
             SignatureContext {
                 class_ids: &class_ids,
-                semantic_info: signature_semantics,
+                semantic_info: &program.semantic_info,
+                callable: program
+                    .semantic_info
+                    .callable_view(function.span, &substitutions),
                 substitutions: &substitutions,
                 executable_effects: program
                     .semantic_info
@@ -2118,7 +2190,9 @@ fn lower_program_impl(
         instances.iter().zip(&instance_substitutions).enumerate()
     {
         let declaration = declarations[instance.declaration];
-        let semantic_info = callable_semantics.select(declaration.function.span, substitutions);
+        let callable = program
+            .semantic_info
+            .callable_view(declaration.function.span, substitutions);
         let containing_name = inputs_method_name(
             declaration.function,
             declaration.class,
@@ -2139,7 +2213,8 @@ fn lower_program_impl(
                 source: program
                     .source(declaration.function.span.source)
                     .unwrap_or(&source),
-                semantic_info,
+                semantic_info: &program.semantic_info,
+                callable,
                 substitutions,
                 class_ids: &class_ids,
                 registry: &mut collection_registry,
@@ -2172,6 +2247,7 @@ fn lower_program_impl(
                     .source(initializer.expression.span().source)
                     .unwrap_or(&source),
                 semantic_info: &program.semantic_info,
+                callable: program.semantic_info.declared_view(),
                 substitutions: &initializer.type_substitutions,
                 class_ids: &class_ids,
                 registry: &mut collection_registry,
@@ -2191,15 +2267,12 @@ fn lower_program_impl(
             .id
     });
     let entry = selected_entry.unwrap_or(mir::FunctionId(usize::MAX));
-    let mut functions = Vec::with_capacity(instances.len());
-    let mut direct_functions = Vec::with_capacity(direct_method_ids.len());
     let mut parameter_defaults = std::collections::BTreeMap::new();
     let mut implicit_constructors = std::collections::BTreeSet::new();
-    for (((instance, signature), substitutions), closure_plans) in instances
+    for ((instance, signature), substitutions) in instances
         .iter()
-        .zip(callable_signatures)
+        .zip(&callable_signatures)
         .zip(&instance_substitutions)
-        .zip(&instance_closure_plans)
     {
         if !instance.arguments.is_empty() {
             if let Some(metrics) = metrics.as_deref_mut() {
@@ -2239,44 +2312,58 @@ fn lower_program_impl(
         if declaration.origin == crate::monomorphization::CallableOrigin::SyntheticConstructor {
             implicit_constructors.insert(signature.id);
         }
-        let semantic_info = callable_semantics.select(declaration.function.span, substitutions);
-        let inputs = FunctionLoweringInputs {
-            signatures: &signatures,
-            method_signatures: &method_signatures,
-            semantic_info,
-            property_initializers: &property_initializers,
-            static_ids: &static_ids,
-            constant_ids: &constant_ids,
-            collection_registry: &collection_registry,
-            enum_types: &class_ids.enum_types,
-            enum_instances: &class_ids.enum_instances,
-            type_substitutions: substitutions,
-            error_descriptor_ids: &error_descriptor_ids,
-            error_origin_ids: &error_origin_ids,
-            closure_plans,
-            closure_environment_layouts: &closure_environment_layouts,
-            executable_effects: program
+    }
+
+    // A body reads what the whole program settled above and nothing another
+    // body lowers to, so the bodies are lowered at once and kept in order.
+    let lower_body =
+        |_: &mut (), index: usize| -> DiagnosticResult<(mir::Function, Option<mir::Function>)> {
+            let instance = &instances[index];
+            let signature = callable_signatures[index].clone();
+            let substitutions = &instance_substitutions[index];
+            let declaration = declarations[instance.declaration];
+            let callable = program
                 .semantic_info
-                .executable_effects
-                .instance(declaration.function.span, substitutions)
-                .map(|effects| effects.as_ref()),
-        };
-        let direct = signature.direct_signature();
-        let virtual_id = signature.id;
-        functions.push(lower_function(
-            declaration.function,
-            signature,
-            inputs,
-            declaration.class,
-            declaration.receiver,
-            if main_indices.contains(&instance.declaration) {
-                selected_entry_statements.as_slice()
-            } else {
-                &[]
-            },
-            metrics.as_deref_mut(),
-        )?);
-        if let Some(direct) = direct {
+                .callable_view(declaration.function.span, substitutions);
+            let inputs = FunctionLoweringInputs {
+                signatures: &signatures,
+                method_signatures: &method_signatures,
+                semantic_info: &program.semantic_info,
+                callable,
+                property_initializers: &property_initializers,
+                static_ids: &static_ids,
+                constant_ids: &constant_ids,
+                collection_registry: &collection_registry,
+                enum_types: &class_ids.enum_types,
+                enum_instances: &class_ids.enum_instances,
+                type_substitutions: substitutions,
+                error_descriptor_ids: &error_descriptor_ids,
+                error_origin_ids: &error_origin_ids,
+                closure_plans: &instance_closure_plans[index],
+                closure_environment_layouts: &closure_environment_layouts,
+                executable_effects: program
+                    .semantic_info
+                    .executable_effects
+                    .instance(declaration.function.span, substitutions)
+                    .map(|effects| effects.as_ref()),
+            };
+            let direct = signature.direct_signature();
+            let virtual_id = signature.id;
+            let function = lower_function(
+                declaration.function,
+                signature,
+                inputs,
+                declaration.class,
+                declaration.receiver,
+                if main_indices.contains(&instance.declaration) {
+                    selected_entry_statements.as_slice()
+                } else {
+                    &[]
+                },
+            )?;
+            let Some(direct) = direct else {
+                return Ok((function, None));
+            };
             let mut implementation = lower_function(
                 declaration.function,
                 direct,
@@ -2284,86 +2371,82 @@ fn lower_program_impl(
                 declaration.class,
                 declaration.receiver,
                 &[],
-                metrics.as_deref_mut(),
             )?;
             implementation.name = format!("{}::<direct>", implementation.name);
             if let Some(method) = implementation.method.as_mut() {
                 method.direct_entry_of = Some(virtual_id);
             }
-            direct_functions.push(implementation);
-        }
+            Ok((function, Some(implementation)))
+        };
+    let mut functions = Vec::with_capacity(first_closure_function_id + closure_descriptors.len());
+    let mut direct_functions = Vec::with_capacity(direct_method_ids.len());
+    let mut workers = vec![(); crate::parallel::body_workers(instances.len())];
+    for lowered in crate::parallel::map_with(&mut workers, instances.len(), lower_body) {
+        let (function, direct) = lowered?;
+        functions.push(function);
+        direct_functions.extend(direct);
     }
     functions.extend(direct_functions);
 
+    let mut closures = Vec::with_capacity(closure_descriptors.len());
     for ((instance, substitutions), closure_plans) in instances
         .iter()
         .zip(&instance_substitutions)
         .zip(&instance_closure_plans)
     {
         let declaration = declarations[instance.declaration];
-        let mut ordered_plans = closure_plans.values().collect::<Vec<_>>();
-        ordered_plans.sort_by_key(|plan| plan.descriptor.0);
-        for plan in ordered_plans {
-            functions.push(lower_closure_function(
+        let effects = program
+            .semantic_info
+            .executable_effects
+            .instance(declaration.function.span, substitutions)
+            .map(|effects| effects.as_ref());
+        closures.extend(closure_plans.values().map(|plan| {
+            (
                 plan,
-                FunctionLoweringInputs {
-                    signatures: &signatures,
-                    method_signatures: &method_signatures,
-                    semantic_info: &program.semantic_info,
-                    property_initializers: &property_initializers,
-                    static_ids: &static_ids,
-                    constant_ids: &constant_ids,
-                    collection_registry: &collection_registry,
-                    enum_types: &class_ids.enum_types,
-                    enum_instances: &class_ids.enum_instances,
-                    type_substitutions: substitutions,
-                    error_descriptor_ids: &error_descriptor_ids,
-                    error_origin_ids: &error_origin_ids,
-                    closure_plans,
-                    closure_environment_layouts: &closure_environment_layouts,
-                    executable_effects: program
-                        .semantic_info
-                        .executable_effects
-                        .instance(declaration.function.span, substitutions)
-                        .map(|effects| effects.as_ref()),
-                },
+                closure_plans,
+                substitutions,
+                effects,
                 declaration.class,
-                metrics.as_deref_mut(),
-            )?);
-        }
+            )
+        }));
     }
-    let mut property_ids = property_initializers.keys().copied().collect::<Vec<_>>();
-    property_ids.sort();
-    for property_id in property_ids {
-        let initializer = property_initializers
-            .get(&property_id)
-            .expect("collected property initializer exists");
-        let mut ordered_plans = initializer.closure_plans.values().collect::<Vec<_>>();
-        ordered_plans.sort_by_key(|plan| plan.descriptor.0);
-        for plan in ordered_plans {
-            functions.push(lower_closure_function(
-                plan,
-                FunctionLoweringInputs {
-                    signatures: &signatures,
-                    method_signatures: &method_signatures,
-                    semantic_info: &program.semantic_info,
-                    property_initializers: &property_initializers,
-                    static_ids: &static_ids,
-                    constant_ids: &constant_ids,
-                    collection_registry: &collection_registry,
-                    enum_types: &class_ids.enum_types,
-                    enum_instances: &class_ids.enum_instances,
-                    type_substitutions: &initializer.type_substitutions,
-                    error_descriptor_ids: &error_descriptor_ids,
-                    error_origin_ids: &error_origin_ids,
-                    closure_plans: &initializer.closure_plans,
-                    closure_environment_layouts: &closure_environment_layouts,
-                    executable_effects: None,
-                },
-                Some(initializer.class),
-                metrics.as_deref_mut(),
-            )?);
-        }
+    for initializer in property_initializers.values() {
+        let plans = &initializer.closure_plans;
+        closures.extend(plans.values().map(|plan| {
+            let substitutions = &initializer.type_substitutions;
+            (plan, plans, substitutions, None, Some(initializer.class))
+        }));
+    }
+    // A closure's function follows the callables at its descriptor's index.
+    closures.sort_by_key(|(plan, ..)| plan.descriptor.0);
+    let lower_closure = |_: &mut (), index: usize| {
+        let (plan, closure_plans, type_substitutions, executable_effects, class) = closures[index];
+        lower_closure_function(
+            plan,
+            FunctionLoweringInputs {
+                signatures: &signatures,
+                method_signatures: &method_signatures,
+                semantic_info: &program.semantic_info,
+                callable: program.semantic_info.declared_view(),
+                property_initializers: &property_initializers,
+                static_ids: &static_ids,
+                constant_ids: &constant_ids,
+                collection_registry: &collection_registry,
+                enum_types: &class_ids.enum_types,
+                enum_instances: &class_ids.enum_instances,
+                type_substitutions,
+                error_descriptor_ids: &error_descriptor_ids,
+                error_origin_ids: &error_origin_ids,
+                closure_plans,
+                closure_environment_layouts: &closure_environment_layouts,
+                executable_effects,
+            },
+            class,
+        )
+    };
+    let mut workers = vec![(); crate::parallel::body_workers(closures.len())];
+    for lowered in crate::parallel::map_with(&mut workers, closures.len(), lower_closure) {
+        functions.push(lowered?);
     }
     let mut materialized_instances = HashMap::default();
     for (index, instance) in instances.iter().enumerate() {
@@ -2451,6 +2534,7 @@ fn lower_program_impl(
                     SignatureContext {
                         class_ids: &class_ids,
                         semantic_info: &program.semantic_info,
+                        callable: program.semantic_info.declared_view(),
                         substitutions: &substitutions,
                         executable_effects: None,
                     },
@@ -2512,6 +2596,7 @@ fn lower_program_impl(
                         SignatureContext {
                             class_ids: &class_ids,
                             semantic_info: &program.semantic_info,
+                            callable: program.semantic_info.declared_view(),
                             substitutions: &substitutions,
                             executable_effects: None,
                         },
@@ -3763,6 +3848,7 @@ fn collect_function_signature(
     let SignatureContext {
         class_ids,
         semantic_info,
+        callable,
         substitutions,
         executable_effects,
     } = context;
@@ -3892,10 +3978,8 @@ fn collect_function_signature(
         source_declaration: Some(function.span),
         direct: None,
         return_type,
-        return_borrow: semantic_info
-            .return_borrows
-            .get(&function.span)
-            .copied()
+        return_borrow: callable
+            .return_borrow(function.span)
             .filter(|borrow| {
                 let source = match borrow.source {
                     crate::symbols::BorrowSource::Receiver => None,
@@ -4005,6 +4089,7 @@ fn collect_function_signature(
 struct SignatureContext<'a> {
     class_ids: &'a ClassIds,
     semantic_info: &'a SemanticInfo,
+    callable: CallableView<'a>,
     substitutions: &'a HashMap<String, crate::types::ResolvedType>,
     /// This specialization's executable effects, when it has its own.
     executable_effects: Option<&'a InstanceEffects>,
@@ -4190,6 +4275,7 @@ struct FunctionLoweringInputs<'a> {
     signatures: &'a HashMap<FunctionInstanceKey, FunctionSignature>,
     method_signatures: &'a HashMap<MethodInstanceKey, FunctionSignature>,
     semantic_info: &'a SemanticInfo,
+    callable: CallableView<'a>,
     property_initializers: &'a HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
     static_ids: &'a HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
     /// Every constant declaration, by its class and name.
@@ -4213,7 +4299,6 @@ fn lower_function(
     class: Option<ClassId>,
     receiver: Option<ClassId>,
     entry_prelude: &[hir::Stmt],
-    metrics: Option<&mut StructuralMetrics>,
 ) -> DiagnosticResult<mir::Function> {
     let mut context = LoweringContext::new(&inputs);
     context.current_class = class;
@@ -4501,8 +4586,8 @@ fn lower_function(
         mut blocks,
         unsafe_regions,
         structure,
-    } = context.finish(metrics)?;
-    let retained = inputs.semantic_info.retained_callables.get(&function.span);
+    } = context.finish()?;
+    let retained = inputs.callable.retained_callable(function.span);
     let source_parameter = |source: crate::symbols::BorrowSource| match source {
         crate::symbols::BorrowSource::Receiver => params[0],
         crate::symbols::BorrowSource::Parameter(index) => {
@@ -4945,7 +5030,6 @@ fn lower_closure_function(
     plan: &ClosureLoweringPlan,
     inputs: FunctionLoweringInputs<'_>,
     current_class: Option<ClassId>,
-    metrics: Option<&mut StructuralMetrics>,
 ) -> DiagnosticResult<mir::Function> {
     let definition = inputs
         .collection_registry
@@ -5096,7 +5180,7 @@ fn lower_closure_function(
         mut blocks,
         unsafe_regions,
         structure,
-    } = context.finish(metrics)?;
+    } = context.finish()?;
     let selector_captures = inputs
         .semantic_info
         .closures
@@ -5108,10 +5192,7 @@ fn lower_closure_function(
         .collect::<Vec<_>>();
     insert_retained_sources_plan(
         &mut blocks,
-        inputs
-            .semantic_info
-            .retained_callables
-            .get(&plan.expression.span),
+        inputs.callable.retained_callable(plan.expression.span),
         |source| match source {
             crate::symbols::BorrowSource::Parameter(index) => params[index + 1],
             crate::symbols::BorrowSource::Receiver => {
@@ -10418,6 +10499,7 @@ struct LoweringContext<'semantic> {
     signatures: &'semantic HashMap<FunctionInstanceKey, FunctionSignature>,
     method_signatures: &'semantic HashMap<MethodInstanceKey, FunctionSignature>,
     semantic_info: &'semantic SemanticInfo,
+    callable: CallableView<'semantic>,
     executable_effects: Option<&'semantic InstanceEffects>,
     property_initializers: &'semantic HashMap<crate::class_layout::PropertyId, PropertyInitializer>,
     static_ids: &'semantic HashMap<(ClassId, String), (mir::StaticId, mir::Type)>,
@@ -10600,6 +10682,7 @@ impl<'semantic> LoweringContext<'semantic> {
             signatures: inputs.signatures,
             method_signatures: inputs.method_signatures,
             semantic_info: inputs.semantic_info,
+            callable: inputs.callable,
             executable_effects: inputs.executable_effects,
             property_initializers: inputs.property_initializers,
             static_ids: inputs.static_ids,
@@ -10644,77 +10727,14 @@ impl<'semantic> LoweringContext<'semantic> {
         }
     }
 
-    fn finish(self, metrics: Option<&mut StructuralMetrics>) -> DiagnosticResult<LoweredBody> {
-        let mut metrics = metrics;
-        if let Some(metrics) = metrics.as_deref_mut() {
-            let mut depths = Vec::with_capacity(self.finalizer_regions.len());
-            for region in &self.finalizer_regions {
-                let depth = region.parent.map_or(1, |parent| depths[parent.0] + 1);
-                depths.push(depth);
-                metrics.maximum_finalizer_nesting_depth =
-                    metrics.maximum_finalizer_nesting_depth.max(depth);
-            }
-        }
+    fn finish(self) -> DiagnosticResult<LoweredBody> {
         let blocks = self
             .blocks
             .into_iter()
-            .map(|block| {
-                if let Some(metrics) = metrics.as_deref_mut() {
-                    metrics.basic_block_count += 1;
-                    metrics.statement_count += block.statements.len();
-                    metrics.terminator_count += 1;
-                    for statement in &block.statements {
-                        let mir::Statement::ControlFlowPlan(plan) = statement else {
-                            continue;
-                        };
-                        match plan {
-                            mir::ControlFlowPlan::Assertion(_)
-                            | mir::ControlFlowPlan::RetainedSources(_)
-                            | mir::ControlFlowPlan::CoreValue(_)
-                            | mir::ControlFlowPlan::ElementDuplication(_)
-                            | mir::ControlFlowPlan::CollectionBuild(_) => {}
-                            mir::ControlFlowPlan::When(plan) => {
-                                metrics.when_expression_count += 1;
-                                metrics.else_when_branch_count +=
-                                    plan.branches.len().saturating_sub(2);
-                            }
-                            mir::ControlFlowPlan::Given(plan) => {
-                                metrics.given_prelude_count += 1;
-                                metrics.given_predicate_count += plan.predicates.len();
-                            }
-                            mir::ControlFlowPlan::DoWhile(_) => metrics.do_while_count += 1,
-                            mir::ControlFlowPlan::Foreach(_)
-                            | mir::ControlFlowPlan::PublicForeach(_) => {}
-                            mir::ControlFlowPlan::ListAlgorithm(_) => {}
-                            mir::ControlFlowPlan::Finalizer(plan) => {
-                                metrics.finalizer_count += 1;
-                                for exit in &plan.exits {
-                                    let places = exit.sources.len();
-                                    metrics.structured_exit_count += places;
-                                    match exit.kind {
-                                        mir::StructuredExitKind::FunctionReturn { .. } => {
-                                            metrics.finalized_return_count += places;
-                                        }
-                                        mir::StructuredExitKind::Break => {
-                                            metrics.finalized_break_count += places;
-                                        }
-                                        mir::StructuredExitKind::Continue => {
-                                            metrics.finalized_continue_count += places;
-                                        }
-                                        mir::StructuredExitKind::Normal
-                                        | mir::StructuredExitKind::WhenYield { .. }
-                                        | mir::StructuredExitKind::CheckedError { .. } => {}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                mir::BasicBlock {
-                    id: block.id,
-                    statements: block.statements,
-                    terminator: block.terminator.unwrap_or(mir::Terminator::Unreachable),
-                }
+            .map(|block| mir::BasicBlock {
+                id: block.id,
+                statements: block.statements,
+                terminator: block.terminator.unwrap_or(mir::Terminator::Unreachable),
             })
             .collect::<Vec<_>>();
         let regions =
@@ -11805,7 +11825,7 @@ impl<'semantic> LoweringContext<'semantic> {
     /// in. It is writable where the result lends writable access, because
     /// borrow checking then required that access of every branch.
     fn declare_borrowed_branch_result(&mut self, site: Span, ty: mir::Type) -> mir::LocalId {
-        let writable = self.semantic_info.writable_borrow_sources.contains(&site);
+        let writable = self.callable.is_writable_borrow_source(site);
         self.declare_borrowed_temp(ty, writable)
     }
 
@@ -12960,8 +12980,7 @@ fn lower_var_decl(decl: &hir::VarDecl, context: &mut LoweringContext) -> Diagnos
         .bindings
         .first()
         .and_then(|binding| bindings.declaration_by_span.get(&binding.span))
-        .and_then(|id| bindings.declarations_by_id.get(id))
-        .map(|binding| binding.ownership);
+        .and_then(|id| context.callable.binding_ownership(*id));
     // A writable alias of an element needs a writable place to borrow it from.
     let writable_alias = ownership == Some(crate::symbols::BindingOwnership::WritableBorrow);
     materialize_nested_collection_places(&decl.initializer, writable_alias, context)?;
@@ -17226,10 +17245,7 @@ fn lower_coalesce_rvalue(
     } else {
         context.declare_borrowed_temp(
             left_type,
-            context
-                .semantic_info
-                .writable_borrow_sources
-                .contains(&left.span()),
+            context.callable.is_writable_borrow_source(left.span()),
         )
     };
     context.push_statement(mir::Statement::AssignLocal {
@@ -21154,9 +21170,8 @@ fn lower_function_expression(
                 .get(&closure.closure_id)
                 .expect("checked closure has capture metadata");
             let ownership = context
-                .semantic_info
-                .closure_ownership
-                .get(&closure.closure_id)
+                .callable
+                .closure_ownership(closure.closure_id)
                 .expect("checked closure has ownership metadata");
             let mut captures = Vec::with_capacity(ownership.acquisitions.len());
             for acquisition in &ownership.acquisitions {

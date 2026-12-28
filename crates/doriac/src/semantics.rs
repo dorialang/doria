@@ -30,7 +30,7 @@ mod property_hooks;
 mod reachability;
 mod return_specialization;
 mod scoped_requests;
-mod specialized_ownership;
+pub(crate) mod specialized_ownership;
 mod type_formation;
 mod virtual_dispatch;
 pub(crate) use callable_contracts::Admissions as CallableAdmissions;
