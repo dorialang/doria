@@ -118,6 +118,11 @@ impl LocalEntry for Contents {
                 .iter()
                 .all(|member| seen.insert((&member.identity, &member.path)))
     }
+
+    /// What a join adds depends on the sources of both locals.
+    fn is_plain(&self) -> bool {
+        false
+    }
 }
 
 impl Contents {
@@ -2437,7 +2442,7 @@ mod tests {
 
     fn state(contents: Contents, loans: HashSet<Source>) -> State {
         State {
-            roots: LocalMap::new(1, HashSet::from_iter([Place::local(mir::LocalId(0))])),
+            roots: ViewedPlaces::new(1),
             loans: LocalMap::new(1, loans),
             payload_loans: HashMap::default(),
             parents: LocalMap::new(1, HashSet::default()),

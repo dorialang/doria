@@ -189,9 +189,66 @@ fn is_child_pipe_receiver(
         && args.first().and_then(mir::Rvalue::direct_place_local) == Some(local))
 }
 
+/// The places each local's value is or views, and which other locals view
+/// each local, so that the end of one finds its views without a search.
+#[derive(Clone, PartialEq, Eq)]
+struct ViewedPlaces {
+    places: Roots,
+    viewers: LocalMap<HashSet<mir::LocalId>>,
+}
+
+impl ViewedPlaces {
+    fn new(count: usize) -> Self {
+        Self {
+            places: retained::own_places(count),
+            viewers: LocalMap::new(count, HashSet::default()),
+        }
+    }
+
+    fn set(&mut self, local: mir::LocalId, places: HashSet<Place>) {
+        let others = |places: &HashSet<Place>| {
+            let locals = places.iter().map(|place| place.local);
+            locals.filter(|other| *other != local).collect()
+        };
+        let before: HashSet<_> = others(&self.places[local.0]);
+        let after: HashSet<_> = others(&places);
+        for viewed in before.difference(&after) {
+            self.viewers[viewed.0].remove(&local);
+        }
+        for viewed in after.difference(&before) {
+            self.viewers[viewed.0].insert(local);
+        }
+        self.places.set(local.0, places);
+    }
+
+    fn extend(&mut self, other: &Self) {
+        self.places.extend(&other.places);
+        self.viewers.extend(&other.viewers);
+    }
+
+    /// The other locals with a place in `local`.
+    fn viewers(&self, local: mir::LocalId) -> &HashSet<mir::LocalId> {
+        &self.viewers[local.0]
+    }
+}
+
+impl retained::LocalPlaces for ViewedPlaces {
+    fn places_of(&self, local: mir::LocalId) -> std::borrow::Cow<'_, HashSet<Place>> {
+        self.places.places_of(local)
+    }
+}
+
+impl std::ops::Deref for ViewedPlaces {
+    type Target = Roots;
+
+    fn deref(&self) -> &Roots {
+        &self.places
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
-    roots: Roots,
+    roots: ViewedPlaces,
     loans: Loans,
     payload_loans: HashMap<mir::LocalId, PayloadLoans>,
     parents: byte_regions::Parents,
@@ -218,7 +275,7 @@ impl State {
         Self {
             storage: stored_owners::Storage::new(program, function),
             payload_loans: HashMap::default(),
-            roots: retained::own_places(function.locals.len()),
+            roots: ViewedPlaces::new(function.locals.len()),
             loans: function
                 .locals
                 .iter()
@@ -295,16 +352,8 @@ impl State {
             }
         }
         let mut pending = live.iter().copied().collect::<Vec<_>>();
-        // Only these held locals lead on to another one.
-        pending.extend(
-            self.roots
-                .active()
-                .map(|(local, _)| local)
-                .chain(self.parents.active().map(|(local, _)| local))
-                .chain(self.loans.active().map(|(local, _)| local))
-                .map(mir::LocalId)
-                .filter(|local| held(*local)),
-        );
+        pending.extend(holds.active().map(|(local, _)| mir::LocalId(local)));
+        pending.extend(function.params.iter().copied().filter(|local| held(*local)));
         while let Some(local) = pending.pop() {
             if self.ended.contains(&local) {
                 continue;
@@ -349,10 +398,8 @@ impl State {
 
     fn end(&mut self, local: mir::LocalId) {
         self.ended.insert(local);
-        for (index, roots) in self.roots.active() {
-            if roots.iter().any(|place| place.local == local) {
-                self.ended.insert(mir::LocalId(index));
-            }
+        for view in self.roots.viewers(local) {
+            self.ended.insert(*view);
         }
         for (index, loans) in self.loans.active() {
             if loans
@@ -377,12 +424,13 @@ impl State {
         // instead have no owner: preserve its neutral root set through aliases
         // and joins instead of inventing a temporary lifetime.
         let definition = &function.locals[local.0];
-        self.roots[local.0] =
-            if roots.is_empty() && (definition.owned || !definition.ty.has_move_ownership()) {
-                HashSet::from_iter([Place::local(local)])
-            } else {
-                roots
-            };
+        let absent = roots.is_empty();
+        let roots = if absent && (definition.owned || !definition.ty.has_move_ownership()) {
+            HashSet::from_iter([Place::local(local)])
+        } else {
+            roots
+        };
+        self.roots.set(local, roots);
         self.ended.remove(&local);
         if !definition.owned
             && definition.ty.has_move_ownership()
@@ -773,12 +821,11 @@ impl State {
                     // views into that storage. Views of the argument's own
                     // object or its ancestors keep their object (Decision 0136).
                     let mut viewers = std::collections::BTreeSet::new();
-                    if !mutated.is_empty() {
-                        viewers.extend(self.roots.active().map(|(local, _)| local));
-                        // Any other local is only its own place.
-                        viewers.extend(mutated.iter().map(|place| place.local.0));
+                    for place in &mutated {
+                        viewers.insert(place.local);
+                        viewers.extend(self.roots.viewers(place.local));
                     }
-                    for local in viewers.into_iter().map(|local| &function.locals[local]) {
+                    for local in viewers.into_iter().map(|local| &function.locals[local.0]) {
                         if local.owned
                             || function.params.contains(&local.id)
                             || direct_inputs.contains(&local.id)
@@ -1848,7 +1895,7 @@ impl State {
                     place.widen_on_cycle(old.iter());
                     place
                 });
-                incoming.roots.set(local, widened.collect());
+                incoming.roots.set(mir::LocalId(local), widened.collect());
             }
             for (local, next) in incoming.loans.clone().active() {
                 let mut next = next.clone();
@@ -2570,7 +2617,9 @@ function main(): void { let $sum = split(Split::Both(fn() => 1, fn() => 2), fn()
             .collect();
         state.payload_loans.insert(*source, exact);
         let mut guarded = state.clone();
-        guarded.roots[a.0] = HashSet::from_iter([Place::local(*source)]);
+        guarded
+            .roots
+            .set(*a, HashSet::from_iter([Place::local(*source)]));
         guarded.view_access[a.0] = Some(false);
         let error = guarded
             .statement(&program, function, binding, true, None)
@@ -2877,6 +2926,38 @@ mod guard_tests {
             }
         }
         errors
+    }
+
+    #[test]
+    fn the_views_of_a_local_are_those_with_a_place_in_it() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % limit
+        };
+        let mut states = vec![ViewedPlaces::new(20); 3];
+        for _ in 0..2_000 {
+            let at = random(3);
+            if random(5) == 0 {
+                let other = states[random(3)].clone();
+                states[at].extend(&other);
+            } else {
+                let places = (0..random(4)).map(|_| Place::local(mir::LocalId(random(20))));
+                let places = places.collect();
+                states[at].set(mir::LocalId(random(20)), places);
+            }
+            for viewed in (0..20).map(mir::LocalId) {
+                let views = states[at].active().map(|(local, places)| {
+                    let views = places.iter().any(|place| place.local == viewed);
+                    (mir::LocalId(local), views)
+                });
+                let views = views.filter(|(local, views)| *views && *local != viewed);
+                let views = views.map(|(local, _)| local).collect::<HashSet<_>>();
+                assert_eq!(*states[at].viewers(viewed), views);
+            }
+        }
     }
 
     #[test]

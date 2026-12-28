@@ -1,15 +1,32 @@
 //! What the storage a flow can name holds.
 
 use super::local_map::LocalEntry;
+use super::shared_map::{SharedEntry, SharedMap};
 use super::{HashMap, Owner, Root, Shared, Value};
 
 type Group = HashMap<Owner, Shared<Value>>;
 
 /// Values by the storage that holds them, grouped by root. Two names can
 /// denote the same storage only below one root, so every lookup and join
-/// stays inside a group. Copies share a group until one of them changes it.
+/// stays inside a group. Copies share what neither has changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Stored(HashMap<Root, Shared<Group>>);
+pub(super) struct Stored(SharedMap<Root, Shared<Group>>);
+
+impl SharedEntry for Shared<Group> {
+    fn is_settled(&self) -> bool {
+        self.values().all(|value| value.is_settled())
+    }
+
+    /// No path covers another, and no value has parts to combine.
+    fn is_plain(&self) -> bool {
+        self.iter()
+            .all(|(owner, value)| !owner.opaque && value.is_single())
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.same(other)
+    }
+}
 
 impl Stored {
     pub(super) fn is_empty(&self) -> bool {
@@ -21,7 +38,7 @@ impl Stored {
     }
 
     pub(super) fn roots(&self) -> impl Iterator<Item = Root> + '_ {
-        self.0.keys().copied()
+        self.0.iter().map(|(root, _)| *root)
     }
 
     /// Everything stored below one root.
@@ -30,7 +47,7 @@ impl Stored {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&Owner, &Shared<Value>)> {
-        self.0.values().flat_map(|group| group.iter())
+        self.0.iter().flat_map(|(_, group)| group.iter())
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &Shared<Value>> {
@@ -39,19 +56,16 @@ impl Stored {
 
     /// The slot for `owner`, empty if nothing was stored there.
     pub(super) fn slot(&mut self, owner: Owner) -> &mut Shared<Value> {
-        let group = self.0.entry(owner.root).or_default();
-        group.entry(owner).or_default()
+        self.0.entry(owner.root).entry(owner).or_default()
     }
 
     pub(super) fn insert(&mut self, owner: Owner, value: Shared<Value>) {
-        let group = self.0.entry(owner.root).or_default();
-        group.insert(owner, value);
+        self.0.entry(owner.root).insert(owner, value);
     }
 
     /// Stores a value, together with what the same name already holds.
     pub(super) fn merge(&mut self, owner: Owner, value: Value) {
-        let group = self.0.entry(owner.root).or_default();
-        match group.entry(owner) {
+        match self.0.entry(owner.root).entry(owner) {
             std::collections::hash_map::Entry::Occupied(mut stored) => {
                 stored.get_mut().join(&value);
             }
@@ -62,7 +76,7 @@ impl Stored {
     }
 
     pub(super) fn retain_roots(&mut self, keep: impl Fn(Root) -> bool) {
-        self.0.retain(|root, _| keep(*root));
+        self.0.retain(|root| keep(*root));
     }
 
     /// The roots below which some value matches.
@@ -85,21 +99,13 @@ impl Stored {
     }
 
     /// [`Stored::join`] without a back edge, for a flow that many records
-    /// join in turn. A group the flow rebuilt with what an earlier visit
-    /// recorded becomes that record's copy, so the next record that holds it
+    /// join in turn. What the flow rebuilt as an earlier visit recorded it
+    /// becomes that record's copy, so the next record that holds it
     /// recognizes it without comparing what is inside.
     pub(super) fn record(&mut self, flow: &mut Shared<Self>) -> bool {
-        let Self(groups) = &**flow;
-        let rebuilt = groups
-            .iter()
-            .filter_map(|(root, group)| {
-                let recorded = self.0.get(root)?;
-                (!recorded.same(group) && recorded == group).then(|| (*root, recorded.clone()))
-            })
-            .collect::<Vec<_>>();
-        if !rebuilt.is_empty() {
+        if !self.is_empty() {
             let Self(groups) = &mut **flow;
-            groups.extend(rebuilt);
+            groups.share_equal(&self.0);
         }
         self.join(flow, false)
     }
@@ -107,25 +113,22 @@ impl Stored {
     /// Adds everything `incoming` holds and reports whether that is new.
     /// Across a back edge, paths that a cycle lengthens are shortened.
     pub(super) fn join(&mut self, incoming: &Self, cyclic: bool) -> bool {
-        let mut changed = false;
-        for (root, incoming) in &incoming.0 {
-            match self.0.entry(*root) {
-                std::collections::hash_map::Entry::Occupied(mut group) => {
-                    if cyclic || !holds(group.get(), incoming) {
-                        changed |= join_group(group.get_mut(), incoming, cyclic);
-                    }
+        self.0.join(
+            &incoming.0,
+            cyclic,
+            |own, incoming| {
+                if (!cyclic || own.is_settled()) && holds(own, incoming) {
+                    return None;
                 }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    changed = true;
-                    if !cyclic && is_plain(incoming) {
-                        slot.insert(incoming.clone());
-                    } else {
-                        join_group(slot.insert(Shared::default()), incoming, cyclic);
-                    }
-                }
-            }
-        }
-        changed
+                let mut group = own.clone();
+                join_group(&mut group, incoming, cyclic).then_some(group)
+            },
+            |incoming| {
+                let mut group = Shared::default();
+                join_group(&mut group, incoming, cyclic);
+                group
+            },
+        )
     }
 }
 
@@ -147,14 +150,6 @@ fn holds(group: &Shared<Group>, incoming: &Shared<Group>) -> bool {
                 .get(owner)
                 .is_some_and(|stored| stored.same(value) || stored.holds(value))
         })
-}
-
-/// Whether joining the group into nothing gives the group itself: no path
-/// covers another, and no value has parts to combine.
-fn is_plain(group: &Group) -> bool {
-    group
-        .iter()
-        .all(|(owner, value)| !owner.opaque && value.is_settled())
 }
 
 fn join_group(destination: &mut Group, incoming: &Group, cyclic: bool) -> bool {
@@ -185,7 +180,7 @@ fn join_group(destination: &mut Group, incoming: &Group, cyclic: bool) -> bool {
                 changed |= stored.get_mut().join_on_cycle(value, cyclic);
             }
             // One owner and one closure have nothing to combine with.
-            std::collections::hash_map::Entry::Vacant(slot) if value.is_settled() => {
+            std::collections::hash_map::Entry::Vacant(slot) if value.is_single() => {
                 slot.insert(value.clone());
             }
             std::collections::hash_map::Entry::Vacant(slot) => {
@@ -200,6 +195,12 @@ fn join_group(destination: &mut Group, incoming: &Group, cyclic: bool) -> bool {
 mod tests {
     use super::*;
     use crate::mir::LocalId;
+
+    impl Stored {
+        fn group(&self, root: Root) -> &Shared<Group> {
+            self.0.get(&root).unwrap()
+        }
+    }
 
     #[test]
     fn a_flow_takes_over_the_equal_groups_a_record_holds() {
@@ -222,10 +223,12 @@ mod tests {
         assert_eq!(record, expected);
         // The flow still holds what it did, and no copy of it has changed.
         assert_eq!(*flow, *kept);
-        let Stored(flow_groups) = &*flow;
         for (local, shared) in [(0, true), (1, false), (2, true)] {
             let root = name(local).root;
-            assert_eq!(record.0[&root].same(&flow_groups[&root]), shared);
+            assert_eq!(
+                Stored::group(&record, root).same(Stored::group(&flow, root)),
+                shared
+            );
         }
         assert!(!record.record(&mut flow));
         assert_eq!(record, expected);
