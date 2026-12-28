@@ -90,7 +90,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.context.ptr_sized_int_type(self.target_data, None),
                 address,
                 name,
-                CollectionMemoryRegion::Header,
+                MemoryRegion::CollectionHeader,
             )?
             .into_int_value())
     }
@@ -126,7 +126,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.context.ptr_type(AddressSpace::default()),
                 address,
                 name,
-                CollectionMemoryRegion::Header,
+                MemoryRegion::CollectionHeader,
             )?
             .into_pointer_value())
     }
@@ -138,7 +138,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         value: IntValue<'ctx>,
     ) -> Result<(), BackendError> {
         let address = self.collection_field_address(collection, field)?;
-        self.store_collection_memory(address, value.into(), CollectionMemoryRegion::Header)
+        self.store_collection_memory(address, value.into(), MemoryRegion::CollectionHeader)
     }
 
     fn begin_collection_paths(&self) -> Result<Paths<'ctx>, BackendError> {
@@ -325,7 +325,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 ty,
                 address,
                 "collection.value",
-                CollectionMemoryRegion::Values,
+                MemoryRegion::CollectionValues,
             )
             .map(BasicValueEnum::into_int_value)
         };
@@ -365,7 +365,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(), BackendError> {
         let word_type = self.context.i64_type();
         let store = |address, value: IntValue<'ctx>| {
-            self.store_collection_memory(address, value.into(), CollectionMemoryRegion::Values)
+            self.store_collection_memory(address, value.into(), MemoryRegion::CollectionValues)
         };
         if let Some(present) = present {
             self.store_collection_field(
@@ -860,7 +860,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.leave_for_runtime(paths, missing)?;
         let flag = |field, name| {
             let address = self.collection_field_address(collection, field)?;
-            self.load_collection_memory(byte, address, name, CollectionMemoryRegion::Header)
+            self.load_collection_memory(byte, address, name, MemoryRegion::CollectionHeader)
                 .map(BasicValueEnum::into_int_value)
         };
         let other_kind = build(self.builder.build_int_compare(

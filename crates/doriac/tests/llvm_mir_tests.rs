@@ -1397,18 +1397,28 @@ function main(): void
     );
 
     let values_tag = tag(tagged_line("collection.value = load"));
-    let value_store = ir
-        .lines()
-        .find(|line| line.trim_start().starts_with("store ") && line.contains("!tbaa !"))
-        .unwrap_or_else(|| panic!("collection value store was not tagged with TBAA:\n{ir}"));
+    let tagged_store = |target: &str| {
+        ir.lines()
+            .find(|line| {
+                line.trim_start().starts_with("store ")
+                    && line.contains(target)
+                    && line.contains("!tbaa !")
+            })
+            .unwrap_or_else(|| panic!("the store to {target} was not tagged with TBAA:\n{ir}"))
+    };
     assert_eq!(
-        tag(value_store),
+        tag(tagged_store("%collection.value.address")),
         values_tag.clone(),
         "collection element reads and writes should share the values alias type"
     );
     assert_ne!(
         header_tag, values_tag,
         "collection headers and value buffers must remain disjoint alias types"
+    );
+    let site_tag = tag(tagged_store("%doria.frame.active"));
+    assert!(
+        site_tag != header_tag && site_tag != values_tag,
+        "a diagnostic frame is neither a collection header nor a value buffer"
     );
     assert!(ir.contains("Doria collection header"));
     assert!(ir.contains("Doria collection values"));

@@ -2604,9 +2604,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
 }
 
 #[derive(Clone, Copy)]
-enum CollectionMemoryRegion {
-    Header,
-    Values,
+enum MemoryRegion {
+    CollectionHeader,
+    CollectionValues,
+    /// The word of a diagnostic frame that names the active source site.
+    ActiveSite,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2645,22 +2647,24 @@ enum DeferredOwnedTemporary<'ctx> {
 }
 
 impl<'ctx> FunctionLowerer<'ctx, '_> {
-    /// Marks accesses using the runtime invariant that a collection header and
-    /// its value buffer are separate allocations. Header fields remain one
-    /// conservative alias class, as do all elements within the value buffer.
-    fn tag_collection_memory_access(
+    /// Marks accesses using the invariant that a collection header, its value
+    /// buffer and a diagnostic frame are separate allocations. Header fields
+    /// remain one conservative alias class, as do all elements within the
+    /// value buffer. Writing the active site in a loop therefore changes no
+    /// length or address that the loop reads.
+    fn tag_memory_access(
         &self,
         instruction: InstructionValue<'ctx>,
-        region: CollectionMemoryRegion,
+        region: MemoryRegion,
     ) -> Result<(), BackendError> {
         let zero = self.context.i64_type().const_zero();
-        let root = self.context.metadata_node(&[self
+        let root = self
             .context
-            .metadata_string("Doria collection memory")
-            .into()]);
+            .metadata_node(&[self.context.metadata_string("Doria memory").into()]);
         let name = match region {
-            CollectionMemoryRegion::Header => "Doria collection header",
-            CollectionMemoryRegion::Values => "Doria collection values",
+            MemoryRegion::CollectionHeader => "Doria collection header",
+            MemoryRegion::CollectionValues => "Doria collection values",
+            MemoryRegion::ActiveSite => "Doria active site",
         };
         let scalar = self.context.metadata_node(&[
             self.context.metadata_string(name).into(),
@@ -2672,11 +2676,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .metadata_node(&[scalar.into(), scalar.into(), zero.into()]);
         instruction
             .set_metadata(access, self.context.get_kind_id("tbaa"))
-            .map_err(|error| {
-                backend_failure(format!(
-                    "failed to attach collection alias metadata: {error}"
-                ))
-            })
+            .map_err(|error| backend_failure(format!("failed to attach alias metadata: {error}")))
     }
 
     fn load_collection_memory<T: BasicType<'ctx>>(
@@ -2684,13 +2684,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         ty: T,
         address: PointerValue<'ctx>,
         name: &str,
-        region: CollectionMemoryRegion,
+        region: MemoryRegion,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let value = build(self.builder.build_load(ty, address, name))?;
         let instruction = value
             .as_instruction_value()
             .ok_or_else(|| backend_failure("collection load did not produce an instruction"))?;
-        self.tag_collection_memory_access(instruction, region)?;
+        self.tag_memory_access(instruction, region)?;
         Ok(value)
     }
 
@@ -2698,10 +2698,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &self,
         address: PointerValue<'ctx>,
         value: BasicValueEnum<'ctx>,
-        region: CollectionMemoryRegion,
+        region: MemoryRegion,
     ) -> Result<(), BackendError> {
         let instruction = build(self.builder.build_store(address, value))?;
-        self.tag_collection_memory_access(instruction, region)
+        self.tag_memory_access(instruction, region)
     }
 
     /// Allocates a scratch slot in the function's entry block.
@@ -6139,7 +6139,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let (data, length) = self.byte_region_parts(region)?;
                 self.set_active_panic_site(*index_span)?;
                 let address = self.checked_byte_address((data, length), index.into_int_value())?;
-                self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
+                self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
             }
             mir::Statement::CopyWithinByteRegion {
                 region,
@@ -13806,7 +13806,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 usize_type,
                 length_address,
                 "collection.length",
-                CollectionMemoryRegion::Header,
+                MemoryRegion::CollectionHeader,
             )?
             .into_int_value();
         let values_address = build(self.builder.build_struct_gep(
@@ -13820,7 +13820,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.context.ptr_type(AddressSpace::default()),
                 values_address,
                 "collection.values",
-                CollectionMemoryRegion::Header,
+                MemoryRegion::CollectionHeader,
             )?
             .into_pointer_value();
         Ok((values, length))
@@ -13919,7 +13919,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.context.i8_type(),
             address,
             "byte.value",
-            CollectionMemoryRegion::Values,
+            MemoryRegion::CollectionValues,
         )?;
         self.evaluated_borrow_homes.insert(
             value,
@@ -13942,7 +13942,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .get_field_type_at_index(index)
                 .ok_or_else(|| backend_failure("a byte buffer header has two fields"))?;
             let address = build(self.builder.build_struct_gep(header, bytes, index, name))?;
-            self.load_collection_memory(ty, address, name, CollectionMemoryRegion::Header)
+            self.load_collection_memory(ty, address, name, MemoryRegion::CollectionHeader)
         };
         let data = field(BYTES_DATA_FIELD, "bytes.data")?.into_pointer_value();
         let length = field(BYTES_LENGTH_FIELD, "bytes.length")?.into_int_value();
@@ -16011,7 +16011,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             let elements = self.byte_region_parts(region)?;
             let address =
                 self.checked_element_address(elements, index, definition.value, "P1310")?;
-            return self.store_collection_memory(address, value, CollectionMemoryRegion::Values);
+            return self.store_collection_memory(address, value, MemoryRegion::CollectionValues);
         }
         let collection_value = self.collection_pointer(collection)?;
         let index = self.lower_rvalue(index)?;
@@ -16162,7 +16162,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if definition.kind == mir::CollectionKind::Bytes {
             let bytes = self.bytes_parts(collection_value)?;
             let address = self.checked_byte_address(bytes, index.into_int_value())?;
-            self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
+            self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
             return Ok(());
         }
         if let Some(key_type) = definition.key.filter(|_| !positional) {
@@ -16226,7 +16226,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             storage_type,
             address,
             "collection.value",
-            CollectionMemoryRegion::Values,
+            MemoryRegion::CollectionValues,
         )?;
         let value = match value_type {
             mir::Type::Scalar(mir::ScalarType::Bool) if foreign => {
@@ -16302,7 +16302,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 pointer,
                 index_address,
                 "collection.membership.index",
-                CollectionMemoryRegion::Header,
+                MemoryRegion::CollectionHeader,
             )?
             .into_pointer_value();
         let indexed = build(
@@ -16337,7 +16337,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.builder.position_at_end(direct_block);
         let elements = self.collection_elements(collection)?;
         let address = self.checked_element_address(elements, index, value_type, "P1310")?;
-        self.store_collection_memory(address, value, CollectionMemoryRegion::Values)?;
+        self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
         build(self.builder.build_unconditional_branch(done_block))?;
 
         self.builder.position_at_end(done_block);
@@ -26546,6 +26546,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             "doria.frame.active",
         ))?;
         let store = build(self.builder.build_store(field, self.active_word(active)?))?;
+        self.tag_memory_access(store, MemoryRegion::ActiveSite)?;
         self.active_site
             .set(block.map(|block| (block, active, store)));
         Ok(())

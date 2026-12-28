@@ -862,3 +862,39 @@ fn drops(function: &mir::Function) -> Vec<(usize, usize)> {
         .map(|(block, index, _)| (block, index))
         .collect()
 }
+
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn a_loop_over_elements_reads_the_length_once() {
+    // Every step can panic, so it names its source site. Writing that name
+    // must not make the loop read the length of the collection again.
+    let program = program(
+        r#"
+function total(int[] $numbers, int $step): int {
+    let writable $total = 0;
+    let writable $index = 0;
+    while ($index < 1000) {
+        $total ^= $numbers[$index];
+        $index += $step;
+    }
+    return $total;
+}
+function main(): void {
+    int[] $numbers = [5; 1000];
+    let $first = total($numbers, Int::parse("3") ?? 1);
+    let $second = total($numbers, Int::parse("7") ?? 1);
+    echo $first + $second;
+}
+"#,
+    );
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    let steps = optimized
+        .split("\n\n")
+        .filter(|block| block.contains(" xor i64 "))
+        .collect::<Vec<_>>();
+    assert!(!steps.is_empty(), "{optimized}");
+    for block in steps {
+        assert!(!block.contains("collection.length"), "{block}");
+        assert!(!block.contains("doria.frame"), "{block}");
+    }
+}
