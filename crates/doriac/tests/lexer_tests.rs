@@ -401,8 +401,8 @@ fn lexes_accepted_control_flow_keywords() {
 #[test]
 fn rejected_php_operator_surfaces_have_targeted_diagnostics() {
     for (source, expected) in [
-        ("2 ** 3", "typed numeric `pow` API"),
-        ("$value **= 3", "typed numeric `pow` API"),
+        ("2 ** 3", "`$value * $value`"),
+        ("$value **= 3", "`$value * $value`"),
         ("$left <=> $right", "`Comparable`"),
         ("@$fallible", "error suppression"),
         ("`uname`", "backtick process execution"),
@@ -423,6 +423,20 @@ fn rejected_php_operator_surfaces_have_targeted_diagnostics() {
             "expected targeted guidance containing {expected}, got {diagnostics:#?}"
         );
     }
+}
+
+#[test]
+fn one_backtick_command_is_one_error() {
+    for source in ["`uname`", r"`echo \`date\``", "`uname"] {
+        let file = SourceFile::new("test.doria", format!("{source} + 1;"));
+        let diagnostics = Lexer::new(&file).lex().expect_err("PHP syntax");
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:#?}");
+        let help = diagnostics[0].help.as_deref().unwrap_or_default();
+        assert!(help.contains("Command::executable"), "{help}");
+    }
+    let file = SourceFile::new("test.doria", "`uname`; `id`;");
+    let diagnostics = Lexer::new(&file).lex().expect_err("PHP syntax");
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
 }
 
 #[test]

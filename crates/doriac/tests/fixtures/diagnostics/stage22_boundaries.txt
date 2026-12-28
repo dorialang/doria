@@ -8,5 +8,5 @@ help: write `?T` with a concrete type, such as `?string` or `?Person`
 help: -
 [E0401] `object` does not exist as a Doria type
 help: use a concrete class type, or `mixed` at a dynamic boundary and narrow it with `is`
-[E0432] `resource` is reserved for PHP interop through the future Phase I bridge and is not a Doria value type
+[E0432] `resource` is reserved for PHP interop and is not a Doria value type
 help: -

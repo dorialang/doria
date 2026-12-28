@@ -1579,11 +1579,11 @@ impl Evaluator {
             Diagnostic::new(
                 "E0485",
                 format!(
-                    "{operation} is not const-evaluable; runtime-initialized statics require a future accepted decision record"
+                    "{operation} cannot be computed while compiling, and a static property needs an initializer that can"
                 ),
                 span,
             )
-            .with_help("use a const-evaluable initializer or defer this static until runtime initialization semantics are accepted")
+            .with_help("use a literal, a constant or an expression of constants, or set the property when the program starts")
         } else {
             Diagnostic::new(
                 "E0485",

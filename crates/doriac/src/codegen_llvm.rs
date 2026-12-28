@@ -13154,7 +13154,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             | mir::Type::NullableCollection(_)
             | mir::Type::NullableMixed => {
                 return Err(malformed_mir(
-                    "nullable collection elements are not supported by Stage 23 Slice 1",
+                    "nullable collection elements have no form in this operation",
                 ));
             }
             mir::Type::PayloadEnum(_) | mir::Type::NullablePayloadEnum(_) => {
@@ -13253,7 +13253,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::Type::NullableScalar(_)
             | mir::Type::NullableString
             | mir::Type::NullableClass(_) => Err(malformed_mir(
-                "nullable collection elements are not supported by Stage 23 Slice 1",
+                "nullable collection elements have no form in this operation",
             )),
             mir::Type::PayloadEnum(_) | mir::Type::NullablePayloadEnum(_) => Err(malformed_mir(
                 "payload enum collection values require aggregate transport",
@@ -13356,7 +13356,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             | mir::Type::NullableString
             | mir::Type::NullableClass(_) => {
                 return Err(malformed_mir(
-                    "nullable collection elements are not supported by Stage 23 Slice 1",
+                    "nullable collection elements have no form in this operation",
                 ));
             }
             mir::Type::PayloadEnum(_) | mir::Type::NullablePayloadEnum(_) => {
@@ -14120,9 +14120,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     self.target_data.get_pointer_byte_size(None) as u8,
                 )
                 .ok_or_else(|| {
-                    malformed_mir(
-                        "nullable collection elements are not supported by Stage 23 Slice 3",
-                    )
+                    malformed_mir("nullable collection elements have no form in this operation")
                 })?;
                 let result = if let Some(kind) = stage26_collection_kind(definition.kind) {
                     self.call_runtime(
@@ -14532,7 +14530,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         )
                         .ok_or_else(|| {
                             malformed_mir(
-                                "nullable collection elements are not supported by Stage 23 Slice 3",
+                                "nullable collection elements have no form in this operation",
                             )
                         })?,
                     ),
@@ -16714,7 +16712,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if let Some(kind) = stage26_collection_kind(target_definition.kind) {
             if transfer {
                 return Err(malformed_mir(
-                    "Stage 26 collection construction must preserve its source",
+                    "collection construction must preserve its source",
                 ));
             }
             let comparator = target_definition
@@ -16786,9 +16784,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                             .into(),
                     ],
                 )?
-                .ok_or_else(|| {
-                    backend_failure("Stage 26 collection conversion produced no result")
-                })?
+                .ok_or_else(|| backend_failure("collection conversion produced no result"))?
                 .into_pointer_value();
             self.retain_copied_collection_claims(result, &target_definition)?;
             return Ok(result);
@@ -16823,7 +16819,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                                 )
                                 .ok_or_else(|| {
                                     malformed_mir(
-                                        "nullable collection elements are not supported by Stage 23 Slice 3",
+                                        "nullable collection elements have no form in this operation",
                                     )
                                 })?,
                             ),
@@ -26756,7 +26752,7 @@ fn collection_storage_type<'ctx>(
         | mir::Type::NullableClass(_)
         | mir::Type::NullableCollection(_) => {
             return Err(malformed_mir(
-                "nullable collection elements are not supported by Stage 23 Slice 3",
+                "nullable collection elements have no form in this operation",
             ));
         }
         mir::Type::PayloadEnum(_) | mir::Type::NullablePayloadEnum(_) => {

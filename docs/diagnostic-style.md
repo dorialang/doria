@@ -24,8 +24,9 @@ label or explanation, not in an ever-growing title.
 Use Doria vocabulary. Say that a value was given away and is still being used;
 say readonly, writable, owns, and ownership transfer. Do not teach users Rust
 terms such as borrow checker, lifetime, move semantics, or mutable reference.
-Development stages are planning vocabulary, not product vocabulary. A
-temporarily unsupported accepted feature should say that it is not available
+Stages, slices and decision records are planning vocabulary, not product
+vocabulary, and no text the compiler shows or writes names one by number. A
+help line names only operations the reader can use today. A temporarily unsupported accepted feature should say that it is not available
 yet and may link to its landing documentation.
 
 ## Capitalization

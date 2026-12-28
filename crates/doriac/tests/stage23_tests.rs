@@ -459,11 +459,9 @@ function main(): void
     $bytes->append(2);
 }
 "#,
-        "E0524",
+        "E0521",
     );
-    assert!(deferred
-        .message
-        .contains("future Bytes method-surface record"));
+    assert_eq!(deferred.message, "`Bytes` has no method `append`");
 }
 
 #[test]
@@ -758,7 +756,7 @@ function main(): void
 }
 
 #[test]
-fn deferred_collection_family_members_keep_named_gates() {
+fn members_a_collection_does_not_have_are_named() {
     let closures = diagnostic(
         r#"
 function main(): void
@@ -769,7 +767,7 @@ function main(): void
 "#,
         "E0521",
     );
-    assert!(closures.message.contains("Decision 0113"));
+    assert_eq!(closures.message, "`Set<int>` has no method `map`");
 
     let family = diagnostic(
         r#"
@@ -781,8 +779,7 @@ function main(): void
 "#,
         "E0521",
     );
-    // 0113 amends 0100 and is now the record the surface gate names.
-    assert!(family.message.contains("Decision 0113"));
+    assert_eq!(family.message, "`List<int>` has no method `sort`");
 }
 
 #[test]

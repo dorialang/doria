@@ -2403,7 +2403,7 @@ pub fn rejected_type_name(name: &str) -> Option<RejectedTypeName> {
         },
         "resource" => RejectedTypeName {
             code: "E0432",
-            message: "`resource` is reserved for PHP interop through the future Phase I bridge and is not a Doria value type",
+            message: "`resource` is reserved for PHP interop and is not a Doria value type",
             help: None,
             literal: false,
         },

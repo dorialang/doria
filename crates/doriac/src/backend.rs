@@ -427,7 +427,7 @@ fn emit_debug(
             if error.diagnostics.is_empty() {
                 BackendError::from_diagnostics(vec![Diagnostic::new(
                     "M1102",
-                    format!("MIR interpreter failure: {error}"),
+                    format!("the interpreter could not run this program: {error}"),
                     Span::default(),
                 )])
             } else {

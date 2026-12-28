@@ -398,7 +398,7 @@ function main(): void throws Doria\Std\Io\IoError
         diagnostic.code == "E0485"
             && diagnostic
                 .message
-                .contains("runtime-initialized statics require a future accepted decision record")
+                .contains("a static property needs an initializer that can")
     }));
     assert_diagnostic(
         "class Store { static int $left = Store::right; static int $right = Store::left; }",

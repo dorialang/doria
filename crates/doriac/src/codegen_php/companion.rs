@@ -240,8 +240,8 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
 
     /**
      * Calls the extern declaration's function of binding `$index` with
-     * `$values`, its arguments, through its binding entry in the companion
-     * (Decision 0148 section 23), and returns its result.
+     * `$values`, its arguments, through its binding entry in the companion,
+     * and returns its result.
      */
     public static function binding(int $index, array $values): mixed
     {
@@ -670,7 +670,7 @@ __DORIA_COMPANION_DECLARATIONS__DORIA_COMPANION_ABI, $path);
      * The pointer `$count` elements of `$scale` bytes from `$pointer`. A
      * step that overflows, wraps past either end of the address space or
      * reaches zero, which no pointer holds, panics with P1703 at the
-     * operation (Decision 0148 section 4), as native code does.
+     * operation, as native code does.
      */
     public static function offset(int $pointer, int $count, int $scale,
         int $start, int $end, string $callable): int

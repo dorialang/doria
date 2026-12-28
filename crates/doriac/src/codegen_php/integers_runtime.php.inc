@@ -177,7 +177,7 @@ function __doria_integer_fits(int $value, int $sourceBits, bool $sourceSigned,
 
 // `Target::from(value)` for a conversion that can fail: the value must be one
 // the target type holds. The panic points at the value, inside the conversion:
-// P1109, or P1701 for a C boundary type (Decision 0148 section 5).
+// P1109, or P1701 for a C boundary type.
 function __doria_integer_convert(int $value, int $sourceBits, bool $sourceSigned,
     int $targetBits, bool $targetSigned, int $start, int $end,
     int $valueStart, int $valueEnd, string $callable, string $code = "P1109"): int

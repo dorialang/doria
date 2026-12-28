@@ -9638,7 +9638,7 @@ fn collection_key_at_rvalue(
         )),
         _ => Err(vec![unsupported(
             Span::new(0, 0),
-            "Stage 23 Slice 1 dictionary keys must be scalar or string values",
+            "dictionary keys must be scalar or string values",
         )]),
     }
 }
@@ -10060,7 +10060,7 @@ fn foreach_local_rvalue(local: mir::LocalId, ty: mir::Type) -> DiagnosticResult<
         )),
         _ => Err(vec![unsupported(
             Span::new(0, 0),
-            "this foreach binding cannot be written back in Stage 23 Slice 3",
+            "this foreach binding cannot be written back",
         )]),
     }
 }
@@ -24281,8 +24281,7 @@ fn lower_mixed_expression(
             box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::Class(class) => {
-            let value =
-                mir::Rvalue::Class(lower_class_expression(expr, class, transfer, context)?);
+            let value = mir::Rvalue::Class(lower_class_expression(expr, class, transfer, context)?);
             box_mixed_payload(expr, value, transfer, context)
         }
         mir::Type::PayloadEnum(ty) => {
@@ -24307,7 +24306,7 @@ fn lower_mixed_expression(
         mir::Type::Collection(_) | mir::Type::NullableCollection(_) => {
             Err(vec![Diagnostic::unsupported_stage(
                 "M1101",
-                "boxing collections, typed arrays, or Bytes into `mixed` lands after Stage 23 Slice 3",
+                "a collection, typed array or `Bytes` value cannot be stored in `mixed` yet",
                 expr.span(),
             )])
         }
@@ -24337,7 +24336,7 @@ fn lower_mixed_expression(
         | mir::Type::NullableInterface(_)
         | mir::Type::NullableMixed => Err(vec![Diagnostic::unsupported_stage(
             "M1101",
-            "boxing nullable values into `mixed` lands after Stage 23 Slice 3",
+            "a nullable value cannot be stored in `mixed` yet",
             expr.span(),
         )]),
         mir::Type::NullableFunction(_) => Err(vec![Diagnostic::unsupported_stage(
@@ -24369,7 +24368,7 @@ fn lower_mixed_expression(
         }
         mir::Type::NullableForeignAggregate(_) => Err(vec![Diagnostic::unsupported_stage(
             "M1101",
-            "boxing nullable values into `mixed` lands after Stage 23 Slice 3",
+            "a nullable value cannot be stored in `mixed` yet",
             expr.span(),
         )]),
     }
@@ -25028,7 +25027,7 @@ fn lower_collection_expression(
         }
         _ => Err(vec![unsupported(
             expr.span(),
-            "this collection expression is not supported by Stage 23 Slice 1",
+            "this collection expression cannot be compiled yet",
         )]),
     }
 }
@@ -28867,7 +28866,7 @@ fn unsupported_int_expr(expr: &hir::Expr) -> Diagnostic {
         hir::Expr::Identifier { .. } => "this identifier cannot be used as an integer expression",
         hir::Expr::Unary { .. } => "this unary expression cannot be used as an integer expression",
         hir::Expr::Range { .. } => "a range cannot be used as an integer expression",
-        hir::Expr::Match { .. } => "a match expression cannot be used before Stage 28",
+        hir::Expr::Match { .. } => "a match expression cannot be used as an integer expression",
         hir::Expr::When(_) => "this when expression has no executable MIR form",
         hir::Expr::Binary {
             op:
@@ -28913,12 +28912,12 @@ fn unsupported(span: Span, detail: impl Into<String>) -> Diagnostic {
 }
 
 /// Accepted shared-ownership spellings whose payload lacks a native
-/// representation reach a stage-named diagnostic rather than losing their type
+/// representation reach a diagnostic of their own rather than losing their type
 /// identity or failing as an internal compiler error.
 pub(crate) fn shared_ownership_runtime_unsupported(span: Span) -> Diagnostic {
     Diagnostic::unsupported_stage(
         "M1102",
-        "Stage 25a Shared-Ownership Payload Is Not Yet Supported By The Native Runtime",
+        "a shared-ownership handle of this type cannot be compiled yet",
         span,
     )
 }
@@ -28926,7 +28925,7 @@ pub(crate) fn shared_ownership_runtime_unsupported(span: Span) -> Diagnostic {
 fn shared_ownership_mixed_runtime_unsupported(span: Span) -> Diagnostic {
     Diagnostic::unsupported_stage(
         "M1102",
-        "Stage 25a Shared-Reference Values Through mixed Are Not Yet Supported",
+        "a shared-ownership handle cannot be stored in `mixed` yet",
         span,
     )
 }
@@ -28937,11 +28936,7 @@ fn unsupported_native_type(
     detail: impl Into<String>,
 ) -> Diagnostic {
     if type_ref_contains_mixed(ty) {
-        Diagnostic::unsupported_stage(
-            "M1101",
-            "the boxed `dr_mixed` runtime representation lands in Stage 23 Slice 3",
-            span,
-        )
+        Diagnostic::unsupported_stage("M1101", "this use of `mixed` cannot be compiled yet", span)
     } else {
         unsupported(span, detail)
     }

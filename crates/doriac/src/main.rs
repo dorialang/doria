@@ -1823,7 +1823,7 @@ fn decode_runtime_assertion_outcome(
     let difference = decoder.text(difference_length)?;
     let user_message = decoder.text(user_message_length)?;
     if error_type != ASSERTION_ERROR {
-        return Err("native program returned an invalid Slice-2 assertion identity".into());
+        return Err("native program returned an invalid assertion identity".into());
     }
     let matcher = doriac::assertions::matcher_from_fact_name(&matcher_name)
         .ok_or_else(|| "native program returned an unknown assertion matcher".to_string())?;
@@ -3267,6 +3267,6 @@ function relay(int $depth): void {
             .position(|window| window == error_type)
             .expect("encoded assertion error type");
         invalid_identity[error_type_offset] = b'X';
-        assert!(decode_error(&invalid_identity).contains("invalid Slice-2 assertion identity"));
+        assert!(decode_error(&invalid_identity).contains("invalid assertion identity"));
     }
 }

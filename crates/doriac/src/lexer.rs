@@ -363,8 +363,8 @@ impl<'source> Lexer<'source> {
                     if self.match_byte(b'*') {
                         self.match_byte(b'=');
                         self.unsupported_syntax(
-                            "Doria does not support `**` or `**=`; use a typed numeric `pow` API",
-                            "use `Int::pow` or `Float::pow` with explicit operands",
+                            "Doria does not support `**` or `**=`",
+                            "write a square as `$value * $value`, or multiply in a loop",
                             start,
                             self.index,
                         );
@@ -518,9 +518,17 @@ impl<'source> Lexer<'source> {
                     continue;
                 }
                 b'`' => {
+                    // One command is one error, up to the backtick that ends it.
+                    let mut escaped = false;
+                    let end = self.bytes[self.index..].iter().position(|byte| {
+                        let ends = *byte == b'`' && !escaped;
+                        escaped = *byte == b'\\' && !escaped;
+                        ends
+                    });
+                    self.index += end.map_or(0, |end| end + 1);
                     self.unsupported_syntax(
                         "Doria does not support backtick process execution",
-                        "use the typed process API when that standard-library surface lands",
+                        "start the program with `Command::executable(...)` from `Doria\\Std\\Process`",
                         start,
                         self.index,
                     );

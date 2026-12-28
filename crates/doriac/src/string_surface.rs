@@ -312,7 +312,7 @@ pub const STRING_MEMBERS: &[StringMember] = &[
     property_entry(
         "displayWidth",
         T::Int,
-        "Returns the number of terminal cells the text occupies (Decision 0146).",
+        "Returns the number of terminal cells the text occupies.",
     ),
     property_entry(
         "byteLength",
@@ -337,7 +337,7 @@ pub const STRING_MEMBERS: &[StringMember] = &[
     property_entry(
         "graphemes",
         T::StringIterable,
-        "Walks the string's extended grapheme clusters in order, each as a string, without copying the text first (Decision 0147).",
+        "Walks the string's extended grapheme clusters in order, each as a string, without copying the text first.",
     ),
     pending(
         property_entry(

@@ -44,14 +44,6 @@ pub enum ImplementationStatus {
     Executable,
 }
 
-impl ImplementationStatus {
-    pub const fn slice(self) -> Option<u8> {
-        match self {
-            Self::Executable => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectionMemberSuggestion {
     pub input: &'static str,
@@ -60,7 +52,6 @@ pub struct CollectionMemberSuggestion {
     pub member_kind: CollectionMemberKind,
     pub arguments: ArgumentShape,
     pub applicability: FixApplicability,
-    pub decision_owner: &'static str,
     pub implementation: ImplementationStatus,
 }
 
@@ -111,7 +102,6 @@ macro_rules! suggestion {
             member_kind: CollectionMemberKind::$kind,
             arguments: $arguments,
             applicability: FixApplicability::$applicability,
-            decision_owner: "Decision 0113",
             implementation: ImplementationStatus::$status,
         }
     };

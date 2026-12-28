@@ -310,7 +310,7 @@ fn clear_uses_existing_collection_diagnostics() {
         ),
         (
             "function main(): void { Bytes $v = Bytes::fromArray([1]); $v->clear(); }",
-            "E0524",
+            "E0521",
         ),
     ] {
         let errors = rejected(source);
@@ -439,5 +439,111 @@ fn collection_fixes_survive_human_concise_and_json_projection() {
                 "containsKey"
             );
         }
+    }
+}
+
+#[test]
+fn an_unknown_member_is_named_with_the_type_it_was_looked_up_on() {
+    for (statement, expected) in [
+        (
+            "$list->shove(\"x\");",
+            "`List<string>` has no method `shove`",
+        ),
+        (
+            "echo $list->capacity;",
+            "`List<string>` has no property `capacity`",
+        ),
+        ("$bytes->append(2);", "`Bytes` has no method `append`"),
+        (
+            "let $all = Bytes::join($bytes);",
+            "`Bytes` has no method `Bytes::join`",
+        ),
+        (
+            "Set<int> $set = Set::of([1]);",
+            "`Set` has no static method `of`",
+        ),
+        (
+            "SortedSet<int> $set = SortedSet::of([1]);",
+            "`SortedSet` has no static method `of`",
+        ),
+    ] {
+        let source = format!(
+            "function visit(writable List<string> $list, writable Bytes $bytes): void\n{{\n    {statement}\n}}\nfunction main(): void {{}}\n"
+        );
+        let diagnostics =
+            doriac::check_source("members.doria", &source).expect_err("the member does not exist");
+        let found = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "E0521")
+            .unwrap_or_else(|| panic!("{statement}: {diagnostics:#?}"));
+        assert_eq!(found.message, expected);
+        assert!(
+            found.labels.iter().any(|label| label.message == expected),
+            "{:#?}",
+            found.labels
+        );
+        assert!(found.help.is_some(), "{found:#?}");
+    }
+}
+
+#[test]
+fn an_unknown_number_operation_lists_the_ones_there_are() {
+    for (call, message, help) in [
+        (
+            "Int::pow(2, 3)",
+            "`Int` has no operation `pow`",
+            "`Int::toFloat`",
+        ),
+        (
+            "UInt8::parse2(\"1\")",
+            "`UInt8` has no operation `parse2`",
+            "`UInt8::from`",
+        ),
+        (
+            "Float::round(1.5)",
+            "`Float` has no operation `round`",
+            "`Float::toInt`",
+        ),
+        (
+            "Bool::parse(\"true\")",
+            "`Bool` has no operation `parse`",
+            "no operations yet",
+        ),
+    ] {
+        let errors = rejected(&format!("function main(): void {{ let $x = {call}; }}"));
+        let found = errors
+            .iter()
+            .find(|error| error.code == "E0304")
+            .unwrap_or_else(|| panic!("{call}: {errors:#?}"));
+        assert_eq!(found.message, message);
+        assert!(
+            found
+                .help
+                .as_deref()
+                .is_some_and(|text| text.contains(help)),
+            "{found:#?}"
+        );
+    }
+}
+
+/// Every operation the help lists is one the compiler knows.
+#[test]
+fn listed_number_operations_exist() {
+    for call in [
+        "Int::from(1)",
+        "Int::parse(\"1\")",
+        "Int::toFloat(1)",
+        "Int64::from(1)",
+        "Int64::parse(\"1\")",
+        "UInt8::from(1)",
+        "Float::parse(\"1.5\")",
+        "Float::toInt(1.0)",
+        "Float64::parse(\"1.5\")",
+    ] {
+        doriac::check_source(
+            "listed.doria",
+            format!("function main(): void {{ let $x = {call}; }}"),
+        )
+        .unwrap_or_else(|errors| panic!("{call}: {errors:#?}"));
     }
 }

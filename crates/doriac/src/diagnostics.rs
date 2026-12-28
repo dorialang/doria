@@ -418,12 +418,10 @@ impl Diagnostic {
             is_catalogued_code(code),
             "diagnostic code `{code}` is missing from the central catalogue"
         );
-        if kind != DiagnosticKind::UnsupportedDevelopmentSurface {
-            debug_assert!(
-                !contains_development_stage_reference(&message),
-                "user-facing diagnostic `{code}` exposes a development stage: {message}"
-            );
-        }
+        debug_assert!(
+            !names_internal_plan(&message),
+            "user-facing diagnostic `{code}` names an internal plan: {message}"
+        );
         let metadata = catalogue_metadata(code);
         let kind = if kind == DiagnosticKind::Language {
             metadata.kind
@@ -554,8 +552,8 @@ impl Diagnostic {
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         let help = help.into();
         debug_assert!(
-            !contains_development_stage_reference(&help),
-            "user-facing help for `{}` exposes a development stage: {help}",
+            !names_internal_plan(&help),
+            "user-facing help for `{}` names an internal plan: {help}",
             self.code
         );
         self.help = Some(help.clone());
@@ -1849,45 +1847,48 @@ fn is_catalogued_code(code: &str) -> bool {
     CATALOGUED_CODES.contains(&code)
 }
 
-fn contains_development_stage_reference(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    while let Some(word) = words.next() {
-        if word.trim_matches(|character: char| !character.is_ascii_alphanumeric()) == "Stage"
-            && words.next().is_some_and(|next| {
-                next.trim_matches(|character: char| !character.is_ascii_alphanumeric())
-                    .starts_with(|character: char| character.is_ascii_digit())
-            })
-        {
-            return true;
-        }
-    }
-    false
+/// Whether a text names a numbered stage, slice or decision record. Those
+/// order the work on the compiler and mean nothing to its users.
+fn names_internal_plan(text: &str) -> bool {
+    let words: Vec<&str> = text
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.windows(2).any(|pair| {
+        ["stage", "slice", "decision"]
+            .iter()
+            .any(|kind| pair[0].eq_ignore_ascii_case(kind))
+            && pair[1].starts_with(|character: char| character.is_ascii_digit())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_development_stage_reference, display_line_col, is_title_case, render_diagnostics,
-        render_label, ColorChoice, Diagnostic, DiagnosticFormat, DiagnosticKind,
-        DiagnosticSeverity, DiagnosticSource, FixApplicability, FixEdit, LabelRole, RenderOptions,
-        RuntimeFact, RuntimeFactValue, RuntimeOutcomeDetails, RuntimeOutcomeOrigin,
-        TerminationBehavior,
+        display_line_col, is_title_case, names_internal_plan, render_diagnostics, render_label,
+        ColorChoice, Diagnostic, DiagnosticFormat, DiagnosticKind, DiagnosticSeverity,
+        DiagnosticSource, FixApplicability, FixEdit, LabelRole, RenderOptions, RuntimeFact,
+        RuntimeFactValue, RuntimeOutcomeDetails, RuntimeOutcomeOrigin, TerminationBehavior,
     };
     use crate::source::{SourceFile, Span};
     use doria_diagnostic_catalogue::source_excerpt::{self, SourceExcerpt};
     use unicode_width::UnicodeWidthStr;
 
     #[test]
-    fn user_facing_diagnostics_reject_numbered_development_stages() {
-        assert!(contains_development_stage_reference(
-            "unsupported MIR Stage 11 coverage"
-        ));
-        assert!(contains_development_stage_reference(
-            "planned for Stage 35."
-        ));
-        assert!(!contains_development_stage_reference(
+    fn user_facing_diagnostics_reject_numbered_plans() {
+        for text in [
+            "unsupported MIR Stage 11 coverage",
+            "planned for Stage 35.",
+            "settled by Decision 0113",
+            "reserved by decision 0105",
+            "an invalid Slice-2 identity",
+        ] {
+            assert!(names_internal_plan(text), "{text}");
+        }
+        assert!(!names_internal_plan(
             "class property access is not supported by native compilation"
         ));
+        assert!(!names_internal_plan("the slice 'a' has 3 elements"));
     }
 
     #[test]
@@ -2355,8 +2356,11 @@ mod tests {
     #[test]
     fn development_backend_and_internal_envelopes_keep_boundaries_clear() {
         let source = SourceFile::new("main.doria", "value;\n");
-        let development =
-            Diagnostic::unsupported_stage("M1101", "planned for Stage 31", Span::new(0, 5));
+        let development = Diagnostic::unsupported_stage(
+            "M1101",
+            "this value cannot be compiled yet",
+            Span::new(0, 5),
+        );
         let backend = Diagnostic::new(
             "B0001",
             "ld: raw linker implementation detail",

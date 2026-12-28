@@ -13445,7 +13445,7 @@ fn collection_compare_kind(ty: mir::Type) -> Result<i64, BackendError> {
         | mir::Type::NullableCollection(_)
         | mir::Type::NullableInterface(_)
         | mir::Type::NullablePayloadEnum(_) => Err(malformed_mir(
-            "nullable collection elements are not supported by Stage 23 Slice 3",
+            "nullable collection elements have no form in this operation",
         )),
         mir::Type::Function(_)
         | mir::Type::NullableFunction(_)
@@ -14095,7 +14095,7 @@ fn lower_collection_expression(
                     collection_value_width(definition.value, pointer.bytes() as u8).ok_or_else(
                         || {
                             malformed_mir(
-                                "nullable collection elements are not supported by Stage 23 Slice 3",
+                                "nullable collection elements have no form in this operation",
                             )
                         },
                     )?,
@@ -14474,7 +14474,7 @@ fn lower_collection_expression(
                     collection_value_width(definition.value, pointer.bytes() as u8).ok_or_else(
                         || {
                             malformed_mir(
-                                "nullable collection elements are not supported by Stage 23 Slice 3",
+                                "nullable collection elements have no form in this operation",
                             )
                         },
                     )?,
@@ -16286,7 +16286,7 @@ fn lower_set_from(
     if let Some(kind) = stage26_collection_kind(target_definition.kind) {
         if transfer {
             return Err(malformed_mir(
-                "Stage 26 collection construction must preserve its source",
+                "collection construction must preserve its source",
             ));
         }
         let kind = builder.ins().iconst(types::I8, i64::from(kind));
@@ -16347,7 +16347,7 @@ fn lower_set_from(
             ],
             resources,
         )?
-        .ok_or_else(|| backend_failure("Stage 26 collection conversion produced no result"))?;
+        .ok_or_else(|| backend_failure("collection conversion produced no result"))?;
         retain_copied_collection_claims(builder, result, &target_definition, resources)?;
         return Ok(result);
     }
@@ -16363,11 +16363,7 @@ fn lower_set_from(
         types::I8,
         i64::from(
             collection_value_width(target_definition.value, pointer.bytes() as u8).ok_or_else(
-                || {
-                    malformed_mir(
-                        "nullable collection elements are not supported by Stage 23 Slice 3",
-                    )
-                },
+                || malformed_mir("nullable collection elements have no form in this operation"),
             )?,
         ),
     );

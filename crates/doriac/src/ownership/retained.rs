@@ -2430,7 +2430,7 @@ impl Checker<'_> {
             {
                 self.diagnostics.push(Diagnostic::new(
                     "E0653",
-                    "returning a borrow from a captured environment is not yet supported (Decision 0121)",
+                    "a closure cannot return a borrow of a value it captured yet",
                     span,
                 ).with_title("Captured Environment Borrow Cannot Be Returned")
                  .with_help("pass the source as a typed argument, or return an independently owned value"));
@@ -2470,7 +2470,7 @@ impl Checker<'_> {
                     "returned borrow-bound value requires one proven argument source in the closure type",
                     span,
                 ).with_title("Closure Has Multiple Incompatible Return Roots")
-                 .with_help("return a view tied to one borrowed argument; general callable lifetime contracts remain deferred by Decision 0121"));
+                 .with_help("return a view tied to one borrowed argument; a function type cannot name several sources yet"));
                 return false;
             }
         }
@@ -2488,12 +2488,15 @@ impl Checker<'_> {
                     .next()
                     .is_some_and(|root| roots.any(|other| other != root))
                 {
-                    self.diagnostics.push(Diagnostic::new(
-                        "E0478",
-                        "returned byte region has multiple incompatible source roots",
-                        span,
-                    ).with_title("Returned Borrow Has Ambiguous Source")
-                     .with_help("return a region tied to `$this` or to one borrowed parameter, as required by Decision 0089"));
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E0478",
+                            "returned byte region has multiple incompatible source roots",
+                            span,
+                        )
+                        .with_title("Returned Borrow Has Ambiguous Source")
+                        .with_help("return a region tied to `$this` or to one borrowed parameter"),
+                    );
                     return false;
                 }
             }

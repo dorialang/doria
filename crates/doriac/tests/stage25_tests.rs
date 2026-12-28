@@ -149,7 +149,7 @@ function main(): void
 }
 
 #[test]
-fn default_type_arguments_are_retained_for_a_decision_named_diagnostic() {
+fn default_type_arguments_are_retained_for_their_own_diagnostic() {
     let errors = diagnostics(
         r#"
 class Box<T = int> {}
@@ -157,7 +157,10 @@ function main(): void {}
 "#,
     );
     assert!(errors.iter().any(|diagnostic| {
-        diagnostic.code == "E0534" && diagnostic.message.contains("decision 0105")
+        diagnostic.code == "E0534"
+            && diagnostic
+                .message
+                .contains("default type arguments are not available yet")
     }));
 }
 
@@ -287,7 +290,7 @@ function main(): void
 }
 
 #[test]
-fn value_arguments_parse_then_receive_the_decision_0105_fence() {
+fn value_arguments_parse_and_are_reported_as_not_available() {
     let errors = diagnostics(
         r#"
 class Buffer<T> {}
@@ -297,7 +300,7 @@ function main(): void {}
     );
     assert!(errors.iter().any(|diagnostic| {
         diagnostic.code == "E0536"
-            && diagnostic.message.contains("decision 0105")
+            && diagnostic.message.contains("not available yet")
             && diagnostic.message.contains("4096")
     }));
     assert!(

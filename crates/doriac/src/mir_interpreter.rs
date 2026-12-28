@@ -5399,7 +5399,7 @@ impl<'a> Interpreter<'a> {
                         .map(|value| mir::ScalarValue::Float(FloatValue::from_f64(value))),
                     _ => {
                         return Err(InterpreterError::new(
-                            "parse only supports `int` and `float` in Stage 23",
+                            "parse only supports `int` and `float`",
                         ));
                     }
                 };

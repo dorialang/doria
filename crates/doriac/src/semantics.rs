@@ -1980,6 +1980,18 @@ fn collect_class_hierarchy_semantics(
         .collect()
 }
 
+/// The operations of a number or `bool` companion, or `None` for another name.
+fn scalar_companion_operations(companion: &str) -> Option<&'static [&'static str]> {
+    match companion {
+        "Int" => Some(&["from", "parse", "toFloat"]),
+        "Int64" => Some(&["from", "parse"]),
+        "Float" => Some(&["parse", "toInt"]),
+        "Float64" => Some(&["parse"]),
+        "Float32" | "Bool" => Some(&[]),
+        _ => IntegerType::from_companion_name(companion).map(|_| ["from"].as_slice()),
+    }
+}
+
 fn collect_concrete_instances(program: &Program, checker: &mut Checker<'_>) {
     checker.check_generic_pointee_arguments();
     let mut expanded_nominals = HashSet::default();
@@ -7671,7 +7683,7 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(Diagnostic::unsupported_stage(
                     "E0534",
                     format!(
-                        "{owner} cannot give type parameter `{}` a default type; decision 0105 reserves default type arguments beyond v1.0",
+                        "{owner} cannot give type parameter `{}` a default type; default type arguments are not available yet",
                         param.name
                     ),
                     param.span,
@@ -9230,7 +9242,7 @@ impl<'program> Checker<'program> {
                     property.span,
                 )
                 .with_help(
-                    "owned-static lifetime and concurrency rules are deferred pending Sendable/Shareable design",
+                    "a static property can hold a number, `bool`, `string` or enum value; keep the owned value in an object and pass that object to the code that needs it",
                 ),
             );
         }
@@ -15981,7 +15993,9 @@ impl<'program> Checker<'program> {
                 self.diagnostics.push(
                     Diagnostic::new("E0593", "match arms must produce a value", arm.value.span())
                         .with_title("Match Arm Has No Value")
-                        .with_help("use `if` or future `when` for side-effect-only branching"),
+                        .with_help(
+                            "use `if` or a `when` statement to run code without producing a value",
+                        ),
                 );
                 shape_valid = false;
             } else if let Some(target) = expected {
@@ -17875,11 +17889,14 @@ impl<'program> Checker<'program> {
             {
                 return;
             }
-            self.diagnostics.push(Diagnostic::unsupported_stage(
-                "E0525",
-                "collection equality is not supported in Stage 23; only `Bytes` values have value equality",
-                span,
-            ));
+            self.diagnostics.push(
+                Diagnostic::unsupported_stage(
+                    "E0525",
+                    "collections cannot be compared with `==` or `!=` yet; only `Bytes` values can",
+                    span,
+                )
+                .with_help("compare `count` and then each pair of elements in a loop"),
+            );
             return;
         }
         let enum_operand_kind = |kind| match kind {
@@ -20348,7 +20365,7 @@ impl<'program> Checker<'program> {
                     span,
                 )
                 .with_help(
-                    "use the canonical `String::` surface documented in the standard-library reference",
+                    "use one of the `String::` operations in the standard-library reference",
                 ),
             );
             return;
@@ -20504,14 +20521,7 @@ impl<'program> Checker<'program> {
         }
         if class_name == "Set" {
             if access.member != "from" {
-                self.diagnostics.push(Diagnostic::unsupported_stage(
-                    "E0521",
-                    format!(
-                        "collection method `Set::{}` is not part of the collection surface settled by Decision 0113",
-                        access.member
-                    ),
-                    access.span,
-                ));
+                self.report_unknown_collection_companion("Set", access.member, access.span);
                 return;
             }
             if self.reject_named_arguments("Set::from", args) {
@@ -20570,14 +20580,11 @@ impl<'program> Checker<'program> {
                     member.kind == crate::byte_intrinsics::ByteMemberKind::StaticMethod
                 });
             let Some(intrinsic) = intrinsic else {
-                self.diagnostics.push(Diagnostic::unsupported_stage(
-                    "E0524",
-                    format!(
-                        "Bytes method `Bytes::{}` is deferred to the future Bytes method-surface record",
-                        access.member
-                    ),
+                self.report_unknown_bytes_method(
+                    &format!("Bytes::{}", access.member),
+                    crate::byte_intrinsics::ByteMemberKind::StaticMethod,
                     access.span,
-                ));
+                );
                 return;
             };
             let name = format!("Bytes::{}", intrinsic.name);
@@ -20621,14 +20628,7 @@ impl<'program> Checker<'program> {
                 return;
             }
             if access.member != "from" {
-                self.diagnostics.push(Diagnostic::new(
-                    "E0304",
-                    format!(
-                        "unknown integer companion intrinsic `{class_name}::{}`; `{class_name}::from(...)` and `Int::parse(...)` are available",
-                        access.member
-                    ),
-                    access.span,
-                ));
+                self.report_unknown_scalar_operation(class_name, access.member, access.span);
                 return;
             }
             if args.len() != 1 {
@@ -20719,6 +20719,10 @@ impl<'program> Checker<'program> {
             return;
         }
         if !self.classes.contains_key(class_name) {
+            if scalar_companion_operations(class_name).is_some() {
+                self.report_unknown_scalar_operation(class_name, access.member, access.span);
+                return;
+            }
             self.diagnostics.push(Diagnostic::new(
                 "E0305",
                 format!("unknown class `{class_name}`"),
@@ -20923,7 +20927,7 @@ impl<'program> Checker<'program> {
             });
         } else {
             diagnostic = diagnostic.with_help(
-                "iterate the source into an explicitly typed literal-constructible collection; general cross-collection materialization remains deferred",
+                "create an empty collection with a declared type and add the values in a loop; there is no direct conversion between these collection types yet",
             );
         }
         self.diagnostics.push(diagnostic);
@@ -23015,9 +23019,7 @@ impl<'program> Checker<'program> {
             }
             self.diagnostics.push(Diagnostic::unsupported_stage(
                 "E0536",
-                format!(
-                    "compile-time value arguments in `{ty}` are reserved by decision 0105 but are not available in v1.0"
-                ),
+                format!("compile-time value arguments, as in `{ty}`, are not available yet"),
                 span,
             ));
             return self.types.unknown();
@@ -23513,17 +23515,7 @@ impl<'program> Checker<'program> {
         method_context: Option<&MethodContext>,
     ) {
         if method != "from" {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E0521",
-                    format!("Unknown {collection} Companion Operation `{collection}::{method}`"),
-                    span,
-                )
-                .with_title("Unknown Collection Operation")
-                .with_help(format!(
-                    "construct this collection with `{collection}::from(...)`"
-                )),
-            );
+            self.report_unknown_collection_companion(collection, method, span);
             return;
         }
         if self.reject_named_arguments(&format!("{collection}::from"), args) {
@@ -24422,7 +24414,10 @@ impl<'program> Checker<'program> {
         if !self.type_is_move_type(element) && !supported_copy {
             self.diagnostics.push(Diagnostic::unsupported_stage(
                 "E0528",
-                format!("sequence fill for `{}` is not yet supported by the Decision 0102 fill representation", self.types.display(element)),
+                format!(
+                    "a collection cannot be filled with copies of a `{}` value yet",
+                    self.types.display(element)
+                ),
                 span,
             ));
             return false;
@@ -26061,6 +26056,63 @@ impl<'program> Checker<'program> {
         }
     }
 
+    fn report_unknown_scalar_operation(&mut self, companion: &str, operation: &str, span: Span) {
+        let operations: Vec<String> = scalar_companion_operations(companion)
+            .unwrap_or_default()
+            .iter()
+            .map(|name| format!("`{companion}::{name}`"))
+            .collect();
+        let help = match operations.as_slice() {
+            [] => format!("`{companion}` has no operations yet"),
+            [only] => format!("the operation is {only}"),
+            _ => format!("the operations are {}", operations.join(", ")),
+        };
+        self.diagnostics.push(
+            Diagnostic::new(
+                "E0304",
+                format!("`{companion}` has no operation `{operation}`"),
+                span,
+            )
+            .with_help(help),
+        );
+    }
+
+    fn report_unknown_collection_companion(&mut self, collection: &str, method: &str, span: Span) {
+        self.diagnostics.push(
+            Diagnostic::new(
+                "E0521",
+                format!("`{collection}` has no static method `{method}`"),
+                span,
+            )
+            .with_title("Unknown Collection Operation")
+            .with_help(format!(
+                "construct this collection with `{collection}::from(...)`"
+            )),
+        );
+    }
+
+    fn report_unknown_bytes_method(
+        &mut self,
+        written: &str,
+        kind: crate::byte_intrinsics::ByteMemberKind,
+        span: Span,
+    ) {
+        let methods: Vec<String> = crate::byte_intrinsics::members(&ResolvedType::Bytes, kind)
+            .iter()
+            .map(|member| match kind {
+                crate::byte_intrinsics::ByteMemberKind::StaticMethod => {
+                    format!("`Bytes::{}`", member.name)
+                }
+                _ => format!("`{}`", member.name),
+            })
+            .collect();
+        self.diagnostics.push(
+            Diagnostic::new("E0521", format!("`Bytes` has no method `{written}`"), span)
+                .with_title("Unknown Collection Member")
+                .with_help(format!("the methods are {}", methods.join(", "))),
+        );
+    }
+
     fn report_unknown_collection_member(
         &mut self,
         receiver_ty: TypeId,
@@ -26073,19 +26125,17 @@ impl<'program> Checker<'program> {
         let mut diagnostic = Diagnostic::new(
             "E0521",
             format!(
-                "unknown collection member `{written}` on `{}`; did you mean `{}`?",
+                "`{}` has no member `{written}`; did you mean `{}`?",
                 self.types.display(receiver_ty),
                 suggestion.canonical
             ),
             member_span,
         )
         .with_title("Unknown Collection Member")
-        .with_primary_label("This Member Name Is Not Available On The Receiver")
         .with_explanation(format!(
-            "`{}` uses `{}` for this operation under {}'s collection naming rules.",
+            "`{}` names this operation `{}`.",
             receiver.source_name(),
-            suggestion.canonical,
-            suggestion.decision_owner
+            suggestion.canonical
         ))
         .with_help(format!(
             "replace `{written}` with `{}`",
@@ -26382,17 +26432,16 @@ impl<'program> Checker<'program> {
                 Diagnostic::new(
                     "E0521",
                     format!(
-                        "unknown collection property `{property}` on `{}`; it is not part of the surface settled by Decision 0113",
+                        "`{}` has no property `{property}`",
                         self.types.display(ty),
                     ),
                     member_span,
                 )
                 .with_title("Unknown Collection Member")
-                .with_primary_label("This Property Is Not Available On The Receiver")
                 .with_explanation(
-                    "Collection members are resolved from the receiver type, so names from another collection family do not apply here.",
+                    "Each collection type has its own members, so a name from another collection type may not exist here.",
                 )
-                .with_help("use a member documented for this collection type"),
+                .with_help("use a member this collection type has; `doriac explain E0521` lists common ones"),
             );
         }
     }
@@ -26641,13 +26690,11 @@ impl<'program> Checker<'program> {
                 "clear",
             ) => (vec![], true),
             (TypeKind::Bytes, _) => {
-                self.diagnostics.push(Diagnostic::unsupported_stage(
-                    "E0524",
-                    format!(
-                        "Bytes method `{method}` is deferred to the future Bytes method-surface record"
-                    ),
-                    span,
-                ));
+                self.report_unknown_bytes_method(
+                    method,
+                    crate::byte_intrinsics::ByteMemberKind::Method,
+                    member_span,
+                );
                 return true;
             }
             _ => {
@@ -26655,17 +26702,16 @@ impl<'program> Checker<'program> {
                     Diagnostic::new(
                         "E0521",
                         format!(
-                            "unknown collection method `{method}` on `{}`; it is not part of the surface settled by Decision 0113",
+                            "`{}` has no method `{method}`",
                             self.types.display(ty),
                         ),
                         member_span,
                     )
                     .with_title("Unknown Collection Member")
-                    .with_primary_label("This Method Is Not Available On The Receiver")
                     .with_explanation(
-                        "Collection members are resolved from the receiver type, so names from another collection family do not apply here.",
+                        "Each collection type has its own members, so a name from another collection type may not exist here.",
                     )
-                    .with_help("use a member documented for this collection type"),
+                    .with_help("use a member this collection type has; `doriac explain E0521` lists common ones"),
                 );
                 return true;
             }

@@ -7194,11 +7194,11 @@ impl Checker<'_> {
         }
         let diagnostic = Diagnostic::unsupported_stage(
             "E0661",
-            format!("function-value storage in {destination} is accepted Doria but is not implemented yet"),
+            format!("a function value cannot be stored in {destination} yet"),
             span,
         )
         .with_title(title)
-        .with_help("keep the function value in approved local or owned aggregate storage until this representation lands");
+        .with_help("keep the function value in a local variable, a property or a collection");
         self.diagnostics
             .push(self.with_function_value_cause(diagnostic, value));
         false

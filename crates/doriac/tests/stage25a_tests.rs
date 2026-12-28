@@ -1664,8 +1664,8 @@ function main(): void throws Doria\Std\Io\IoError
     let diagnostic = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code == "M1102")
-        .expect("the mixed boundary should keep its Stage 25a runtime-pending diagnostic");
-    assert!(diagnostic.message.contains("Through mixed"));
+        .expect("the mixed boundary should have a diagnostic of its own");
+    assert!(diagnostic.message.contains("cannot be stored in `mixed`"));
 }
 
 // --- Payload domains -----------------------------------------------------

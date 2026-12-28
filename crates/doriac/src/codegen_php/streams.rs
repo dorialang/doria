@@ -833,7 +833,7 @@ final class __DoriaFileOwner
 /// Emitted only for programs that reach `Doria\Std\Process\Child`; the
 /// stream runtime above serves every program.
 const CHILD_RUNTIME: &str = r#"
-/** Decision 0110 child processes over the shared runtime's `Child` owner. */
+/** Child processes over the shared runtime's `Child` owner. */
 final class __DoriaChildProcess
 {
     private static function word(FFI $runtime, ?FFI\CData $pointer): int

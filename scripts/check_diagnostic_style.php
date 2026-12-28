@@ -84,6 +84,37 @@ foreach (glob($root . '/crates/doriac/src/*.rs') ?: [] as $path) {
     }
 }
 
+// Stages, slices and decision records order the work on the compiler. No text
+// the compiler shows or writes names one.
+$sources = new RegexIterator(
+    new RecursiveIteratorIterator(new RecursiveDirectoryIterator(
+        $root . '/crates',
+        FilesystemIterator::SKIP_DOTS,
+    )),
+    '~/crates/[^/]+/src/(?!.*tests?(?:/|\.rs$)).*\.(?:rs|inc)$~',
+);
+foreach ($sources as $file) {
+    $path = $file->getPathname();
+    $relative = str_replace($root . '/', '', $path);
+    $isRust = str_ends_with($path, '.rs');
+    foreach (file($path, FILE_IGNORE_NEW_LINES) ?: [] as $index => $line) {
+        if ($isRust && preg_match('/^(?:mod|pub mod) tests \{/', $line) === 1) {
+            break;
+        }
+        if ($isRust && preg_match('~^\s*//~', $line) === 1) {
+            continue;
+        }
+        if (preg_match('/\b(?:stage|slice|decision)[ -]\d+/i', $line, $match) === 1) {
+            $failures[] = sprintf(
+                '%s:%d: `%s` names an internal plan; say what the program can do instead',
+                $relative,
+                $index + 1,
+                $match[0],
+            );
+        }
+    }
+}
+
 foreach ([
     'crates/doria-rt/src/lib.rs',
     'crates/doriac/src/mir_interpreter.rs',
