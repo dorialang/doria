@@ -24,6 +24,7 @@ pub(super) struct WordElements {
     /// Bytes per element. Sixteen is a presence word followed by the value.
     width: u8,
     nullable: bool,
+    region: MemoryRegion,
 }
 
 /// Which element of a collection an access names.
@@ -62,6 +63,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             kind: definition.kind,
             width,
             nullable,
+            region: MemoryRegion::elements(definition.value),
         })
     }
 
@@ -321,13 +323,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), BackendError> {
         let word_type = self.context.i64_type();
         let load = |ty: IntType<'ctx>, address| {
-            self.load_collection_memory(
-                ty,
-                address,
-                "collection.value",
-                MemoryRegion::CollectionValues,
-            )
-            .map(BasicValueEnum::into_int_value)
+            self.load_collection_memory(ty, address, "collection.value", elements.region)
+                .map(BasicValueEnum::into_int_value)
         };
         let (tag, word) = if elements.width == 16 {
             let tag = load(word_type, address)?;
@@ -365,7 +362,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(), BackendError> {
         let word_type = self.context.i64_type();
         let store = |address, value: IntValue<'ctx>| {
-            self.store_collection_memory(address, value.into(), MemoryRegion::CollectionValues)
+            self.store_collection_memory(address, value.into(), elements.region)
         };
         if let Some(present) = present {
             self.store_collection_field(
@@ -485,6 +482,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             Some(parameter(2)?.into_int_value())
         } else {
             None
+        };
+        // The function serves every element type of this form.
+        let elements = WordElements {
+            region: MemoryRegion::CollectionValues,
+            ..elements
         };
         self.append_word_directly(
             parameter(0)?.into_pointer_value(),

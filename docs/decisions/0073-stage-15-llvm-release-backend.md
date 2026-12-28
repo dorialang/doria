@@ -32,6 +32,13 @@ build target before exercising a native compile and execution.
 
 The LLVM module uses the host triple and data layout, is verified before optimization, runs LLVM's `default<O3>` pipeline, is verified again, and is emitted by the host target machine. The initial implementation uses a generic host CPU rather than host-specific feature specialization. LTO and cross-compilation remain outside Stage 15.
 
+Between the passes of `default<O3>` that simplify the program and those that
+vectorize and unroll loops, the compiler runs one pass of its own. For a loop
+over a collection it tests the index bounds and integer ranges of all rounds
+once, in front of the loop, and runs a copy of the loop without those checks
+when the tests hold. Otherwise the loop runs as written, so a failing program
+panics in the same round, after the same effects and with the same report.
+
 ## Semantic constraints
 
 The release profile changes compilation time, optimization strategy, and artifact quality only. It does not change any Doria-visible behavior.

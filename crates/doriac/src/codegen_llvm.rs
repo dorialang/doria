@@ -16,8 +16,8 @@ use inkwell::types::{
 };
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue as LlvmFloatValue,
-    FunctionValue, GlobalValue, InstructionValue, IntValue, PointerValue, StructValue,
-    UnnamedAddress,
+    FunctionValue, GlobalValue, InstructionValue, IntValue, MetadataValue, PointerValue,
+    StructValue, UnnamedAddress,
 };
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
@@ -90,11 +90,13 @@ use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
 
 mod c_entry;
+mod checked_loops;
 mod collection_access;
 mod companion;
 mod inlining;
 mod machine_code;
 mod nested_calls;
+mod optimization_passes;
 mod process;
 mod readiness_set;
 mod shared_control;
@@ -209,15 +211,20 @@ fn optimize_module(
     target_machine: &TargetMachine,
 ) -> Result<(), BackendError> {
     inlining::limit_merging(module);
-    let pass_options = PassBuilderOptions::create();
-    // `build_module` verified the module, and the result is verified below.
-    // Checking it after every pass as well finds which LLVM pass broke it. That
-    // walks the whole program each time, so only a compiler built with debug
-    // assertions does it.
-    pass_options.set_verify_each(cfg!(debug_assertions));
-    module
-        .run_passes("default<O3>", target_machine, pass_options)
-        .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))?;
+    let run = |passes: &str| {
+        let pass_options = PassBuilderOptions::create();
+        // `build_module` verified the module, and the result is verified below.
+        // Checking it after every pass as well finds which LLVM pass broke it.
+        // That walks the whole program each time, so only a compiler built with
+        // debug assertions does it.
+        pass_options.set_verify_each(cfg!(debug_assertions));
+        module
+            .run_passes(passes, target_machine, pass_options)
+            .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))
+    };
+    run(optimization_passes::SIMPLIFY)?;
+    checked_loops::leave_out_checks(module);
+    run(optimization_passes::FINISH)?;
     sum_terms::limit_sum_terms(module);
     module
         .verify()
@@ -1546,16 +1553,19 @@ fn define_body<'ctx>(
         let frame_type = diagnostic_frame_type(context);
         let frame = build(builder.build_alloca(frame_type, "doria.frame"))?;
         let callable = callable_record(context, module, target_data, program, function);
-        build(builder.build_store(frame, parent))?;
+        let store = build(builder.build_store(frame, parent))?;
+        MemoryRegion::DiagnosticFrame.mark(context, store)?;
         let field = build(builder.build_struct_gep(frame_type, frame, 1, "doria.frame.callable"))?;
-        build(builder.build_store(field, callable))?;
+        let store = build(builder.build_store(field, callable))?;
+        MemoryRegion::DiagnosticFrame.mark(context, store)?;
         let field = build(builder.build_struct_gep(frame_type, frame, 2, "doria.frame.active"))?;
         let active = active_span_word(function, function.source_span);
         let active = match &nested_calls {
             Some(nested) => nested.active_word(&builder, context.i64_type(), active)?,
             None => context.i64_type().const_int(active, false),
         };
-        build(builder.build_store(field, active))?;
+        let store = build(builder.build_store(field, active))?;
+        MemoryRegion::ActiveSite.mark(context, store)?;
         frame
     } else {
         parent
@@ -2603,12 +2613,106 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MemoryRegion {
     CollectionHeader,
+    /// Element storage that can hold a value of any type.
     CollectionValues,
+    /// Element storage, or a borrowed place, that holds a scalar.
+    ScalarValues,
+    /// A borrowed place that holds the address of a collection. The place can
+    /// itself be an element of a collection, never one that holds scalars.
+    CollectionHandle,
+    /// The address and type key that name a borrowed place.
+    BorrowHome,
     /// The word of a diagnostic frame that names the active source site.
     ActiveSite,
+    /// The words of a diagnostic frame that name its function and its caller.
+    DiagnosticFrame,
+}
+
+impl MemoryRegion {
+    /// The element storage of a collection with elements of type `ty`.
+    fn elements(ty: mir::Type) -> Self {
+        match ty {
+            mir::Type::Scalar(_) | mir::Type::NullableScalar(_) => Self::ScalarValues,
+            _ => Self::CollectionValues,
+        }
+    }
+
+    /// The place a borrow names, when its type settles the region.
+    fn borrowed_place(storage: native_closure_abi::BorrowHomeStorage) -> Option<Self> {
+        match storage {
+            native_closure_abi::BorrowHomeStorage::Value(mir::Type::Scalar(_)) => {
+                Some(Self::ScalarValues)
+            }
+            native_closure_abi::BorrowHomeStorage::Value(
+                mir::Type::Collection(_) | mir::Type::NullableCollection(_),
+            ) => Some(Self::CollectionHandle),
+            _ => None,
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        [
+            Self::CollectionHeader,
+            Self::CollectionValues,
+            Self::ScalarValues,
+            Self::CollectionHandle,
+            Self::BorrowHome,
+            Self::ActiveSite,
+            Self::DiagnosticFrame,
+        ]
+        .into_iter()
+        .find(|region| region.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::CollectionHeader => "Doria collection header",
+            Self::CollectionValues => "Doria collection values",
+            Self::ScalarValues => "Doria scalar values",
+            Self::CollectionHandle => "Doria collection handle",
+            Self::BorrowHome => "Doria borrow home",
+            Self::ActiveSite => "Doria active site",
+            Self::DiagnosticFrame => "Doria diagnostic frame",
+        }
+    }
+
+    /// The region this one is a part of. Accesses of a region and of a part
+    /// of it can touch the same memory; accesses of two parts cannot.
+    fn parent(self) -> Option<Self> {
+        match self {
+            Self::ScalarValues | Self::CollectionHandle => Some(Self::CollectionValues),
+            _ => None,
+        }
+    }
+
+    /// Marks a load or store as one of this region.
+    fn mark<'ctx>(
+        self,
+        context: &'ctx Context,
+        access: InstructionValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        let zero = context.i64_type().const_zero();
+        let region = self.node(context);
+        let access_type = context.metadata_node(&[region.into(), region.into(), zero.into()]);
+        access
+            .set_metadata(access_type, context.get_kind_id("tbaa"))
+            .map_err(|error| backend_failure(format!("failed to attach alias metadata: {error}")))
+    }
+
+    fn node<'ctx>(self, context: &'ctx Context) -> MetadataValue<'ctx> {
+        let parent = match self.parent() {
+            Some(parent) => parent.node(context),
+            None => context.metadata_node(&[context.metadata_string("Doria memory").into()]),
+        };
+        context.metadata_node(&[
+            context.metadata_string(self.name()).into(),
+            parent.into(),
+            context.i64_type().const_zero().into(),
+        ])
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2648,35 +2752,16 @@ enum DeferredOwnedTemporary<'ctx> {
 
 impl<'ctx> FunctionLowerer<'ctx, '_> {
     /// Marks accesses using the invariant that a collection header, its value
-    /// buffer and a diagnostic frame are separate allocations. Header fields
-    /// remain one conservative alias class, as do all elements within the
-    /// value buffer. Writing the active site in a loop therefore changes no
-    /// length or address that the loop reads.
+    /// buffer, the descriptor of a borrowed place and a diagnostic frame are
+    /// separate allocations. Header fields remain one conservative alias
+    /// class. Writing the active site or a scalar element in a loop therefore
+    /// changes no length or address that the loop reads.
     fn tag_memory_access(
         &self,
         instruction: InstructionValue<'ctx>,
         region: MemoryRegion,
     ) -> Result<(), BackendError> {
-        let zero = self.context.i64_type().const_zero();
-        let root = self
-            .context
-            .metadata_node(&[self.context.metadata_string("Doria memory").into()]);
-        let name = match region {
-            MemoryRegion::CollectionHeader => "Doria collection header",
-            MemoryRegion::CollectionValues => "Doria collection values",
-            MemoryRegion::ActiveSite => "Doria active site",
-        };
-        let scalar = self.context.metadata_node(&[
-            self.context.metadata_string(name).into(),
-            root.into(),
-            zero.into(),
-        ]);
-        let access = self
-            .context
-            .metadata_node(&[scalar.into(), scalar.into(), zero.into()]);
-        instruction
-            .set_metadata(access, self.context.get_kind_id("tbaa"))
-            .map_err(|error| backend_failure(format!("failed to attach alias metadata: {error}")))
+        region.mark(self.context, instruction)
     }
 
     fn load_collection_memory<T: BasicType<'ctx>>(
@@ -2687,10 +2772,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         region: MemoryRegion,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let value = build(self.builder.build_load(ty, address, name))?;
-        let instruction = value
-            .as_instruction_value()
-            .ok_or_else(|| backend_failure("collection load did not produce an instruction"))?;
-        self.tag_memory_access(instruction, region)?;
+        self.tag_memory_access(loaded_by(value)?, region)?;
         Ok(value)
     }
 
@@ -3892,22 +3974,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         address: PointerValue<'ctx>,
     ) -> Result<BorrowHome<'ctx>, BackendError> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let source = build(
-            self.builder
-                .build_load(pointer, address, "borrow.home.address"),
-        )?
-        .into_pointer_value();
+        let source = self
+            .load_collection_memory(
+                pointer,
+                address,
+                "borrow.home.address",
+                MemoryRegion::BorrowHome,
+            )?
+            .into_pointer_value();
         let type_address = self.byte_offset(
             address,
             self.target_data.get_pointer_byte_size(None),
             "borrow.home.type.address",
         )?;
-        let source_type = build(self.builder.build_load(
-            self.context.ptr_sized_int_type(self.target_data, None),
-            type_address,
-            "borrow.home.type",
-        ))?
-        .into_int_value();
+        let source_type = self
+            .load_collection_memory(
+                self.context.ptr_sized_int_type(self.target_data, None),
+                type_address,
+                "borrow.home.type",
+                MemoryRegion::BorrowHome,
+            )?
+            .into_int_value();
         Ok(BorrowHome {
             address: source,
             source_type,
@@ -3919,14 +4006,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         address: PointerValue<'ctx>,
         home: BorrowHome<'ctx>,
     ) -> Result<(), BackendError> {
-        build(self.builder.build_store(address, home.address))?;
+        self.store_collection_memory(address, home.address.into(), MemoryRegion::BorrowHome)?;
         let type_address = self.byte_offset(
             address,
             self.target_data.get_pointer_byte_size(None),
             "borrow.home.type.address",
         )?;
-        build(self.builder.build_store(type_address, home.source_type))?;
-        Ok(())
+        self.store_collection_memory(
+            type_address,
+            home.source_type.into(),
+            MemoryRegion::BorrowHome,
+        )
     }
 
     fn borrow_home_argument(
@@ -4701,9 +4791,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 "borrow.home.value",
             ))?
         };
-        build(
-            self.builder
-                .build_load(payload, address, "borrow.home.original"),
+        self.load_collection_memory(
+            payload,
+            address,
+            "borrow.home.original",
+            MemoryRegion::ScalarValues,
         )
         .map(Some)
     }
@@ -4760,6 +4852,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     home.address,
                     "borrow.home.original",
                 ))?;
+                if let Some(region) = MemoryRegion::borrowed_place(source) {
+                    self.tag_memory_access(loaded_by(value)?, region)?;
+                }
                 let value = self.project_stored_value(
                     value,
                     source,
@@ -6139,7 +6234,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let (data, length) = self.byte_region_parts(region)?;
                 self.set_active_panic_site(*index_span)?;
                 let address = self.checked_byte_address((data, length), index.into_int_value())?;
-                self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
+                self.store_collection_memory(address, value, MemoryRegion::ScalarValues)?;
             }
             mir::Statement::CopyWithinByteRegion {
                 region,
@@ -13919,7 +14014,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.context.i8_type(),
             address,
             "byte.value",
-            MemoryRegion::CollectionValues,
+            MemoryRegion::ScalarValues,
         )?;
         self.evaluated_borrow_homes.insert(
             value,
@@ -16011,7 +16106,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             let elements = self.byte_region_parts(region)?;
             let address =
                 self.checked_element_address(elements, index, definition.value, "P1310")?;
-            return self.store_collection_memory(address, value, MemoryRegion::CollectionValues);
+            return self.store_collection_memory(address, value, MemoryRegion::ScalarValues);
         }
         let collection_value = self.collection_pointer(collection)?;
         let index = self.lower_rvalue(index)?;
@@ -16162,7 +16257,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         if definition.kind == mir::CollectionKind::Bytes {
             let bytes = self.bytes_parts(collection_value)?;
             let address = self.checked_byte_address(bytes, index.into_int_value())?;
-            self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
+            self.store_collection_memory(address, value, MemoryRegion::ScalarValues)?;
             return Ok(());
         }
         if let Some(key_type) = definition.key.filter(|_| !positional) {
@@ -16226,7 +16321,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             storage_type,
             address,
             "collection.value",
-            MemoryRegion::CollectionValues,
+            MemoryRegion::elements(value_type),
         )?;
         let value = match value_type {
             mir::Type::Scalar(mir::ScalarType::Bool) if foreign => {
@@ -16337,7 +16432,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.builder.position_at_end(direct_block);
         let elements = self.collection_elements(collection)?;
         let address = self.checked_element_address(elements, index, value_type, "P1310")?;
-        self.store_collection_memory(address, value, MemoryRegion::CollectionValues)?;
+        self.store_collection_memory(address, value, MemoryRegion::ScalarValues)?;
         build(self.builder.build_unconditional_branch(done_block))?;
 
         self.builder.position_at_end(done_block);
@@ -27244,6 +27339,13 @@ fn build<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, BackendErro
     result.map_err(|error| backend_failure(format!("LLVM builder failure: {error}")))
 }
 
+/// The load that produced `value`.
+fn loaded_by(value: BasicValueEnum<'_>) -> Result<InstructionValue<'_>, BackendError> {
+    value
+        .as_instruction_value()
+        .ok_or_else(|| backend_failure("a load did not produce an instruction"))
+}
+
 fn malformed_mir(message: impl Into<String>) -> BackendError {
     BackendError::new(format!(
         "backend emission failure: malformed MIR: {}",
@@ -27509,6 +27611,48 @@ mod tests {
             "{imports:?}"
         );
         crate::codegen_cranelift::runtime_data_tests::assert_exports_entries(&companion, &library);
+    }
+
+    /// A new version of LLVM can order its passes in another way. The two parts
+    /// then have to be printed again.
+    #[test]
+    fn the_two_optimization_parts_are_the_whole_sequence() {
+        let source = r#"
+function total(int[] $numbers, int $count): int {
+    let writable $total = 0;
+    for (let writable $i = 0; $i < $count; $i++) {
+        if ($numbers[$i] > 3) { $total ^= $numbers[$i] * 5; }
+    }
+    return $total;
+}
+function text(int $count): string {
+    let writable $text = "";
+    foreach (1..$count as int $i) { $text = $text . $i . ($i % 3 == 0 ? "," : " "); }
+    return $text;
+}
+function main(): void {
+    writable int[] $numbers = [5; 64];
+    foreach (0..<64 as int $i) { $numbers[$i] += $i / 3; }
+    echo total($numbers, 64) + total($numbers, 32);
+    echo text(12) . text(5);
+}
+"#;
+        let program = crate::lower_source_to_mir("parts.doria", source)
+            .unwrap_or_else(|errors| panic!("{errors:#?}"));
+        let machine = host_target_machine().unwrap();
+        let context = Context::create();
+        let optimized = |sequences: &[&str]| {
+            let module = build_module(&context, &machine, &program, None, None).unwrap();
+            for passes in sequences {
+                module
+                    .run_passes(passes, &machine, PassBuilderOptions::create())
+                    .unwrap();
+            }
+            module.print_to_string().to_string()
+        };
+        let whole = optimized(&["default<O3>"]);
+        let parts = optimized(&[optimization_passes::SIMPLIFY, optimization_passes::FINISH]);
+        assert!(whole == parts, "whole:\n{whole}\nparts:\n{parts}");
     }
 
     #[test]

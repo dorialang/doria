@@ -898,3 +898,58 @@ function main(): void {
         assert!(!block.contains("doria.frame"), "{block}");
     }
 }
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_loop_over_an_array_tests_its_checks_once() {
+    // Each function has one loop. The usual path of it uses vector
+    // instructions, which needs a round without a branch to a panic.
+    let program = program(
+        r#"
+function shift(writable int[] $numbers, int $count, int $by): void {
+    for (let writable $i = 0; $i < $count; $i++) { $numbers[$i] ^= $by; }
+}
+function scale(writable float[] $to, float[] $from, int $count): void {
+    for (let writable $i = 0; $i < $count; $i++) { $to[$i] += $from[$i] * 0.25; }
+}
+function marked(int32[] $numbers, int $count): int32 {
+    let writable $marked = Int32::from(0);
+    foreach (0..<$count as int $i) {
+        if ($numbers[$i] == Int32::from(7)) { $marked++; }
+    }
+    return $marked;
+}
+function total(int[] $numbers, int $count): int {
+    let writable $total = 0;
+    for (let writable $i = 0; $i < $count; $i++) { $total += $numbers[$i]; }
+    return $total;
+}
+function main(): void {
+    writable int[] $numbers = [5; 1000];
+    int32[] $small = [Int32::from(5); 1000];
+    writable float[] $to = [0.5; 1000];
+    writable float[] $from = [1.5; 1000];
+    shift($numbers, Int::parse("900") ?? 1, 2);
+    shift($numbers, Int::parse("800") ?? 1, 3);
+    scale($to, $from, Int::parse("900") ?? 1);
+    scale($to, $from, Int::parse("800") ?? 1);
+    let $first = marked($small, Int::parse("900") ?? 1);
+    let $second = marked($small, Int::parse("800") ?? 1);
+    echo $first + $second;
+    echo $to[3];
+    let $all = total($numbers, Int::parse("900") ?? 1);
+    let $most = total($numbers, Int::parse("800") ?? 1);
+    echo $all + $most;
+}
+"#,
+    );
+    let optimized = doriac::codegen_llvm::lower_mir_to_optimized_llvm_ir(&program).unwrap();
+    for operation in [" = xor <", " = fmul <", " = icmp eq <", " = or <"] {
+        let round = optimized
+            .split("\n\n")
+            .find(|block| block.contains(operation))
+            .unwrap_or_else(|| panic!("{operation} has no vector form:\n{optimized}"));
+        assert!(!round.contains("panic"), "{round}");
+        assert!(!round.contains("doria.frame"), "{round}");
+    }
+}

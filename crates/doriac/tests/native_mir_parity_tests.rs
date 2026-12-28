@@ -89,6 +89,223 @@ function main(): void
     }
 }
 
+/// Loops over arrays, each run with lengths, steps and values that let it
+/// finish, stop it in the first, a middle or the last round, or keep it from
+/// starting. The optimizer may test a loop's checks in front of it, so the
+/// report, the earlier output and the results must stay those of the round
+/// that fails.
+#[test]
+fn loops_over_arrays_do_the_same_in_every_backend() {
+    const SOURCE: &str = r#"
+function count(int[] $a, int $n, int $limit): int {
+    let writable $count = 0;
+    for (let writable $i = 0; $i < $n; $i++) {
+        if ($a[$i] < $limit) { $count++; }
+    }
+    return $count;
+}
+function countTo(bool[] $p, int $n): int {
+    let writable $count = 0;
+    foreach (0..$n as int $i) {
+        if ($p[$i]) { $count++; }
+    }
+    return $count;
+}
+function mark(writable bool[] $p, int $from, int $n, int $step): int {
+    let writable $i = $from;
+    while ($i <= $n) {
+        $p[$i] = false;
+        $i += $step;
+    }
+    return $i;
+}
+function down(writable int[] $a, int $n, int $step): int {
+    let writable $last = 0;
+    for (let writable $i = $n - 1; $i >= 0; $i -= $step) {
+        $a[$i] += $i * 2;
+        $last = $a[$i];
+    }
+    return $last;
+}
+function sum(int[] $a, int $n): int {
+    let writable $sum = 0;
+    for (let writable $i = 0; $i < $n; $i++) { $sum += $a[$i]; }
+    return $sum;
+}
+function balance(int[] $a, int[] $b, int $n, int $start): int {
+    let writable $balance = $start;
+    let writable $places = 0;
+    foreach (0..<$n as int $i) {
+        if ($a[$i] % 2 == 0) { $balance += $a[$i]; } else { $balance -= $b[$i]; }
+        $places += $i;
+    }
+    return $balance - $places;
+}
+function find(int[] $a, int $n, int $wanted): int {
+    for (let writable $i = 0; $i < $n; $i++) {
+        if ($a[$i] == $wanted) { return $i; }
+    }
+    return -1;
+}
+function rows(writable int[] $a, int[] $b, int $n, int $width): int {
+    let writable $rounds = 0;
+    for (let writable $row = 0; $row * $width < $n; $row++) {
+        for (let writable $column = 0; $column < $width; $column++) {
+            $a[$row * $width + $column] += $b[$row * $width + $column] - $column;
+            $rounds++;
+        }
+    }
+    return $rounds;
+}
+function reach(writable bool[] $p, int $n, int $step): int {
+    let writable $i = 0;
+    while ($i <= $n && $p[$i - $step]) { $i += $step; }
+    return $i;
+}
+function narrow(writable uint8[] $a, int $n, uint8 $by): void {
+    for (let writable $i = 0; $i < $n; $i++) { $a[$i] += $by; }
+}
+function main(List<string> $args): void {
+    let $which = $args[0];
+    let $size = Int::parse($args[1]) ?? 0;
+    let $n = Int::parse($args[2]) ?? 0;
+    let $step = Int::parse($args[3]) ?? 0;
+    let $large = Int::parse($args[4]) ?? 0;
+    writable int[] $a = [0; $size];
+    writable int[] $b = [2; $size];
+    writable bool[] $p = [true; $size];
+    writable uint8[] $bytes = [UInt8::from(100); $size];
+    for (let writable $i = 0; $i < $size; $i++) { $a[$i] = $i * 7 % 10 + $large; }
+    if ($a->contains(3) && $which == "indexed") { $b[0] = 5; }
+    echo "start ";
+    if ($which == "count") { echo count($a, $n, $large + 5); }
+    if ($which == "countTo") { echo countTo($p, $n); }
+    if ($which == "mark") {
+        echo mark($p, $step, $n, $step);
+        echo " " . countTo($p, $size - 1);
+    }
+    if ($which == "down") { echo down($a, $n, $step); }
+    if ($which == "sum") { echo sum($a, $n); }
+    if ($which == "balance") { echo balance($a, $b, $n, $step); }
+    if ($which == "find") { echo find($a, $n, $large + $step); }
+    if ($which == "rows") { echo rows($a, $b, $n, $step); }
+    if ($which == "reach") { echo reach($p, $n, $step); }
+    if ($which == "narrow") { narrow($bytes, $n, UInt8::from($step)); echo $bytes[0]; }
+    if ($which == "indexed") {
+        echo down($a, $n, $step);
+        echo $a->contains($n * 2) ? " found" : " missing";
+    }
+    foreach ($a as int $value) { echo " " . $value; }
+}
+"#;
+    const NEAR_LIMIT: &str = "9223372036854775790";
+    let runs = [
+        ["count", "40", "40", "0", "0"],
+        ["count", "40", "41", "0", "0"],
+        ["count", "40", "9223372036854775807", "0", "0"],
+        ["count", "40", "0", "0", "0"],
+        ["count", "0", "1", "0", "0"],
+        ["count", "40", "-5", "0", "0"],
+        ["countTo", "40", "39", "0", "0"],
+        ["countTo", "40", "40", "0", "0"],
+        ["countTo", "1", "0", "0", "0"],
+        ["mark", "90", "89", "3", "0"],
+        ["mark", "90", "90", "3", "0"],
+        ["mark", "90", "89", "88", "0"],
+        [
+            "mark",
+            "90",
+            "9223372036854775807",
+            "4611686018427387904",
+            "0",
+        ],
+        ["down", "50", "50", "1", "0"],
+        ["down", "50", "50", "3", "0"],
+        ["down", "50", "51", "1", "0"],
+        ["down", "50", "50", "1", NEAR_LIMIT],
+        ["sum", "60", "60", "0", "0"],
+        ["sum", "60", "61", "0", "0"],
+        ["sum", "60", "60", "0", "4000000000000000000"],
+        ["sum", "60", "60", "0", "-4000000000000000000"],
+        // Sums of numbers around the size that every round may add.
+        ["sum", "60", "60", "0", "72057594037927925"],
+        ["sum", "60", "60", "0", "72057594037927936"],
+        ["sum", "60", "60", "0", "-72057594037927936"],
+        ["sum", "60", "60", "0", "-72057594037927940"],
+        ["sum", "60", "60", "0", "153722867280912925"],
+        ["sum", "60", "60", "0", "153722867280912926"],
+        ["sum", "60", "60", "0", "-153722867280912931"],
+        ["sum", "60", "60", "0", "-153722867280912940"],
+        ["balance", "70", "70", "0", "0"],
+        ["balance", "70", "71", "0", "0"],
+        ["balance", "70", "70", "4611686018427387903", "0"],
+        ["balance", "70", "70", "4611686018427387904", "0"],
+        ["balance", "70", "70", "9223372036854775800", "0"],
+        ["balance", "70", "70", "-4611686018427387905", "0"],
+        [
+            "balance",
+            "70",
+            "70",
+            "9000000000000000000",
+            "9000000000000000000",
+        ],
+        [
+            "balance",
+            "70",
+            "70",
+            "-9000000000000000000",
+            "9000000000000000000",
+        ],
+        ["find", "60", "60", "9", "0"],
+        ["find", "60", "61", "11", "0"],
+        ["find", "60", "61", "9", "0"],
+        ["rows", "80", "80", "8", "0"],
+        ["rows", "81", "81", "10", "0"],
+        ["rows", "80", "80", "8", NEAR_LIMIT],
+        ["reach", "60", "50", "1", "0"],
+        ["reach", "60", "50", "-1", "0"],
+        ["reach", "60", "50", "-7", "0"],
+        ["reach", "60", "-1", "3", "0"],
+        ["narrow", "30", "30", "155", "0"],
+        ["narrow", "30", "30", "156", "0"],
+        ["narrow", "30", "31", "1", "0"],
+        ["indexed", "40", "40", "1", "0"],
+        ["indexed", "40", "41", "1", "0"],
+    ];
+    if !host_linker_is_available() {
+        return;
+    }
+    let name = "loops.doria";
+    let mir = doriac::lower_source_to_mir(name, SOURCE).unwrap_or_else(|errors| {
+        panic!("the loops compile: {errors:#?}");
+    });
+    let nothing = IoFixture::default();
+    let programs: Vec<_> = NativeProfile::AVAILABLE
+        .iter()
+        .map(|&profile| {
+            let backend = match profile {
+                NativeProfile::Fast => "Cranelift",
+                NativeProfile::Release => "LLVM",
+            };
+            let (directory, program) = compile(&mir, profile, name, backend, &nothing);
+            (profile, backend, directory, program)
+        })
+        .collect();
+    for arguments in runs {
+        let fixture = IoFixture {
+            args: arguments.map(String::from).to_vec(),
+            ..IoFixture::default()
+        };
+        let case = arguments.join(" ");
+        let interpreted = fixture.interpret(&mir, name);
+        assert!(interpreted.output.stdout.starts_with(b"start "), "{case}");
+        for (profile, backend, _directory, program) in &programs {
+            let native = run(program, name, backend, &fixture);
+            assert_matches_interpreter(&case, backend, Some(*profile), &interpreted, &native);
+        }
+    }
+}
+
 #[test]
 fn release_panic_projection_preserves_output_and_omits_only_frames() {
     let expected = b"prefix\nPanic[P1000]: Program Panicked\n\nCall Path\nfail \xc2\xb7 source.doria:2\nmain \xc2\xb7 source.doria:5\n\nProcess Exited With Status 101\n";
@@ -547,6 +764,18 @@ fn compile_and_run(
     backend: &str,
     fixture: &IoFixture,
 ) -> NativeRun {
+    let (_artifacts, program) = compile(mir, profile, relative_path, backend, fixture);
+    run(&program, relative_path, backend, fixture)
+}
+
+/// The executable, and the directory that holds it.
+fn compile(
+    mir: &doriac::mir::Program,
+    profile: NativeProfile,
+    relative_path: &str,
+    backend: &str,
+    fixture: &IoFixture,
+) -> (ExecutionDirectory, PathBuf) {
     let executable =
         doriac::codegen_native::generate_linked_executable(mir, profile, &fixture.linking)
             .unwrap_or_else(|error| {
@@ -569,10 +798,14 @@ fn compile_and_run(
     .unwrap_or_else(|error| {
         panic!("failed to publish {backend} parity executable for {relative_path}: {error:?}")
     });
+    (artifacts, program)
+}
+
+fn run(program: &Path, relative_path: &str, backend: &str, fixture: &IoFixture) -> NativeRun {
     let working_directory = ExecutionDirectory::new();
     fixture.seed_native_files(working_directory.path(), relative_path);
     let output = run_native_executable(
-        &program,
+        program,
         working_directory.path(),
         &fixture.stdin,
         &fixture.args,
