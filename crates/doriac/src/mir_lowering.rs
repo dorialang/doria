@@ -11259,11 +11259,9 @@ impl<'semantic> LoweringContext<'semantic> {
                 | mir::StructureShape::Switch { merge: slot, .. }
                 | mir::StructureShape::Try { merge: slot, .. }
                 | mir::StructureShape::Finalizer { merge: slot, .. }
-                | mir::StructureShape::Labeled { merge: slot, .. } => *slot = merge,
+                | mir::StructureShape::Labeled { merge: slot, .. }
+                | mir::StructureShape::Dispatch { merge: slot, .. } => *slot = merge,
                 mir::StructureShape::Loop { exit, .. } => *exit = merge,
-                mir::StructureShape::Dispatch { .. } => {
-                    unreachable!("a dispatch has no continuation")
-                }
             }
         }
     }
@@ -11525,12 +11523,14 @@ impl<'semantic> LoweringContext<'semantic> {
             }
         }
 
-        let statement_temporaries = self.statement_owned_locals.clone();
+        // Once a case has destroyed what was pending, every case continues
+        // alike. Going outward once keeps a `finally` around this one from
+        // repeating its own cases for each of these.
+        let merge = (case_entries.len() > 1).then(|| self.create_block());
         let mut cases = Vec::with_capacity(exits.len());
         for (pending_exit, (exit, entry)) in
             exits.iter().zip(case_entries.iter().copied()).enumerate()
         {
-            self.statement_owned_locals = statement_temporaries.clone();
             self.current_block = Some(entry);
             let dropped_payload = match exit.route.exit {
                 StructuredExit::FunctionReturn { value: Some(value) } => {
@@ -11563,23 +11563,26 @@ impl<'semantic> LoweringContext<'semantic> {
                 | StructuredExit::Break { .. }
                 | StructuredExit::Continue { .. } => None,
             };
-            if replacement_error != target.error {
-                self.push_statement(mir::Statement::AssignLocal {
-                    target: target.error,
-                    value: mir::Rvalue::error(mir::InterfaceValue::Local {
-                        local: replacement_error,
-                        transfer: true,
-                    }),
-                });
+            if let Some(merge) = merge {
+                self.terminate_current(mir::Terminator::Jump(merge));
+                self.current_block = Some(merge);
             }
-            self.route_checked_error(target.error, effects);
             cases.push(mir::FinalizerReplacementCasePlan {
                 pending_exit,
                 entry,
                 dropped_payload,
             });
         }
-        self.statement_owned_locals = statement_temporaries;
+        if replacement_error != target.error {
+            self.push_statement(mir::Statement::AssignLocal {
+                target: target.error,
+                value: mir::Rvalue::error(mir::InterfaceValue::Local {
+                    local: replacement_error,
+                    transfer: true,
+                }),
+            });
+        }
+        self.route_checked_error(target.error, effects);
         self.executing_finalizers.insert(executing_index, executing);
         let discriminator = self.finalizer_regions[executing.region.0].discriminator;
         self.record_structure(
@@ -11589,6 +11592,7 @@ impl<'semantic> LoweringContext<'semantic> {
                 discriminator,
                 tests,
                 cases: case_entries,
+                merge,
             },
         );
         self.finalizer_regions[executing.region.0]
@@ -12933,6 +12937,7 @@ fn finish_finalizer_region_block(
                 discriminator,
                 tests,
                 cases: continuations.clone(),
+                merge: None,
             },
         );
     }

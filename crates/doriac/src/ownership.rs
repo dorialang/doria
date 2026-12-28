@@ -22,6 +22,7 @@ use crate::types::{
 };
 
 pub mod cleanup;
+mod finally;
 mod instances;
 mod later_uses;
 mod live;
@@ -2618,8 +2619,29 @@ pub(crate) fn function_return_borrow_with_bindings(
     bindings: &BindingResolution,
     graph: &crate::control_flow::ControlFlowGraph<'_>,
 ) -> Option<ReturnBorrow> {
+    if !can_return_borrow(function, &borrowed_parameters) {
+        return None;
+    }
     infer_return_borrows_with_bindings(function, borrowed_parameters, resolve_call, bindings, graph)
         .returned
+}
+
+/// Whether the body has something it could return a borrow of: a borrowed
+/// parameter, or a receiver it uses.
+pub(crate) fn can_return_borrow(
+    function: &ast::FunctionDecl,
+    borrowed_parameters: &[usize],
+) -> bool {
+    if !borrowed_parameters.is_empty() {
+        return true;
+    }
+    let mut uses_receiver = false;
+    if let Some(body) = function.body.as_block() {
+        crate::ast::visit::block(body, &mut |expr| {
+            uses_receiver |= matches!(expr, Expr::This { .. });
+        });
+    }
+    uses_receiver
 }
 
 struct ReturnBorrowInference {
@@ -2696,7 +2718,7 @@ fn infer_return_borrows_with_bindings(
     graph: &crate::control_flow::ControlFlowGraph<'_>,
 ) -> ReturnBorrowInference {
     use crate::control_flow::NodeAction;
-    let mut entry = HashMap::default();
+    let mut entry = ReturnBorrowState::default();
     for index in borrowed_parameters {
         let parameter = &function.params[index];
         if let Some(id) = bindings.declaration_by_span.get(&parameter.span) {
@@ -2715,10 +2737,39 @@ fn infer_return_borrows_with_bindings(
     for parameter in &function.params {
         if let Some(id) = bindings.declaration_by_span.get(&parameter.span) {
             if let Some(binding) = bindings.declarations_by_id.get(id) {
-                entry
-                    .entry(ReturnBorrowPlace::Binding(*id))
-                    .or_insert_with(|| ReturnBorrowAlias::local(binding));
+                let place = ReturnBorrowPlace::Binding(*id);
+                if !entry.contains(&place) {
+                    entry.insert(place, ReturnBorrowAlias::local(binding));
+                }
             }
+        }
+    }
+    // Every other place starts unknown, as one that is missing is. All states
+    // then have the same places, and share what they do not change.
+    let declared = graph.nodes.iter().flat_map(|node| match &node.action {
+        NodeAction::Statement(Stmt::VarDecl(declaration))
+        | NodeAction::ForInitializer(ast::ForInitializer::VarDecl(declaration)) => {
+            declaration.bindings.as_slice()
+        }
+        _ => &[],
+    });
+    let bound = declared
+        .map(|binding| &binding.span)
+        .chain(
+            graph
+                .match_bindings
+                .values()
+                .flat_map(|source| &source.bindings),
+        )
+        .filter_map(|span| bindings.declaration_by_span.get(span))
+        .map(|id| ReturnBorrowPlace::Binding(*id));
+    let results = graph
+        .value_yields
+        .values()
+        .map(|(result, _)| ReturnBorrowPlace::Conditional(*result));
+    for place in bound.chain(results) {
+        if !entry.contains(&place) {
+            entry.insert(place, ReturnBorrowAlias::Unknown);
         }
     }
     let analysis = ReturnBorrowAliases {
@@ -2805,10 +2856,14 @@ enum ReturnBorrowPlace {
     Conditional(Span),
 }
 
+/// What each place holds. One that is missing is unknown.
+type ReturnBorrowState =
+    crate::collections::shared_table::SharedTable<ReturnBorrowPlace, ReturnBorrowAlias>;
+
 struct ReturnBorrowAliases<'a> {
     function: &'a ast::FunctionDecl,
     bindings: &'a BindingResolution,
-    entry: HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
+    entry: ReturnBorrowState,
     resolve_call: std::cell::RefCell<&'a mut dyn FnMut(&Expr) -> ReturnBorrowLookup>,
     value_yields: &'a HashMap<crate::control_flow::NodeId, (Span, &'a Expr)>,
     match_bindings:
@@ -2816,11 +2871,7 @@ struct ReturnBorrowAliases<'a> {
 }
 
 impl ReturnBorrowAliases<'_> {
-    fn expression(
-        &self,
-        expr: &Expr,
-        state: &HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
-    ) -> ReturnBorrowAlias {
+    fn expression(&self, expr: &Expr, state: &ReturnBorrowState) -> ReturnBorrowAlias {
         let lookup = (self.resolve_call.borrow_mut())(expr);
         if matches!(lookup, ReturnBorrowLookup::OwnedValue) {
             return ReturnBorrowAlias::Unknown;
@@ -2866,11 +2917,7 @@ impl ReturnBorrowAliases<'_> {
         }
     }
 
-    fn projected(
-        &self,
-        source: &Expr,
-        state: &HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
-    ) -> ReturnBorrowAlias {
+    fn projected(&self, source: &Expr, state: &ReturnBorrowState) -> ReturnBorrowAlias {
         match self.expression(source, state) {
             ReturnBorrowAlias::Places(mut origins) => {
                 origins.writable = false;
@@ -2886,7 +2933,7 @@ impl ReturnBorrowAliases<'_> {
         receiver: Option<&Expr>,
         args: &[Argument],
         lookup: ReturnBorrowLookup,
-        state: &HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
+        state: &ReturnBorrowState,
     ) -> ReturnBorrowAlias {
         let (returned, source) = match lookup {
             ReturnBorrowLookup::Resolved(Some(returned)) => {
@@ -2930,11 +2977,7 @@ impl ReturnBorrowAliases<'_> {
         }
     }
 
-    fn declare(
-        &self,
-        declaration: &ast::VarDecl,
-        state: &mut HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
-    ) {
+    fn declare(&self, declaration: &ast::VarDecl, state: &mut ReturnBorrowState) {
         let value = self.expression(&declaration.initializer, state);
         for binding in &declaration.bindings {
             if let Some(id) = self.bindings.declaration_by_span.get(&binding.span) {
@@ -2943,11 +2986,7 @@ impl ReturnBorrowAliases<'_> {
         }
     }
 
-    fn assign(
-        &self,
-        assignment: &ast::Assignment,
-        state: &mut HashMap<ReturnBorrowPlace, ReturnBorrowAlias>,
-    ) {
+    fn assign(&self, assignment: &ast::Assignment, state: &mut ReturnBorrowState) {
         let Expr::Variable { span, .. } = ungroup_expr(&assignment.target) else {
             return;
         };
@@ -2965,7 +3004,7 @@ impl ReturnBorrowAliases<'_> {
 
 impl crate::dataflow::ForwardAnalysis for ReturnBorrowAliases<'_> {
     // None is unreachable, distinct from a reachable value with unknown roots.
-    type State = Option<HashMap<ReturnBorrowPlace, ReturnBorrowAlias>>;
+    type State = Option<ReturnBorrowState>;
 
     fn bottom(&self) -> Self::State {
         None
@@ -3039,23 +3078,23 @@ impl crate::dataflow::ForwardAnalysis for ReturnBorrowAliases<'_> {
             *state = Some(incoming.clone());
             return true;
         };
-        let mut merged = current.clone();
-        for id in current.keys().chain(incoming.keys()) {
-            let left = current
-                .get(id)
-                .cloned()
-                .unwrap_or(ReturnBorrowAlias::Unknown);
-            let right = incoming
-                .get(id)
-                .cloned()
-                .unwrap_or(ReturnBorrowAlias::Unknown);
-            merged.insert(*id, left.join(right));
+        let changes = current
+            .unshared(incoming)
+            .filter_map(|position| {
+                let (place, known) = current.at(position);
+                let joined = match incoming.get(place) {
+                    Some(other) if other == known => return None,
+                    Some(other) => known.clone().join(other.clone()),
+                    None => ReturnBorrowAlias::Unknown,
+                };
+                (joined != *known).then_some((position, joined))
+            })
+            .collect::<Vec<_>>();
+        let changed = !changes.is_empty();
+        for (position, joined) in changes {
+            *current.at_mut(position) = joined;
         }
-        if *current == merged {
-            return false;
-        }
-        *current = merged;
-        true
+        changed
     }
 }
 
@@ -3666,9 +3705,10 @@ struct ExceptionScope {
 }
 
 impl ExceptionScope {
-    /// Adds an Error on its way out. A `finally` is checked once for every way
-    /// into it, so one place in it can raise the same Error many times over:
-    /// those leave as one, from any of the states the place was reached in.
+    /// Adds an Error on its way out. A `finally` is checked once for every
+    /// state it is entered in, so one place in it can raise the same Error
+    /// many times over: those leave as one, from any of the states the place
+    /// was reached in.
     fn add(&mut self, exit: ExceptionalExit) {
         match self.places.entry((exit.site, exit.effect.clone())) {
             std::collections::hash_map::Entry::Vacant(place) => {
@@ -4114,35 +4154,6 @@ impl Checker<'_> {
                 .expect("parent exception scope")
                 .add(exit);
         }
-    }
-
-    fn apply_finally_to_exceptional_exits(
-        &mut self,
-        finally: &ast::Block,
-        exits: &mut Vec<ExceptionalExit>,
-        return_move_type: bool,
-    ) -> Flow {
-        let diagnostics_before = self.diagnostics.len();
-        let mut overrides = Flow::stops();
-        exits.retain_mut(|exit| {
-            exit.scopes.1.put(
-                cleanup::Slot::PendingError(exit.site),
-                exit.values.clone(),
-                0,
-            );
-            let mut flow = self.check_block(finally, &mut exit.scopes, return_move_type, true);
-            self.cleanup_superseded_control_exit(&mut flow, finally.span);
-            if flow.falls_through {
-                exit.values = exit.scopes.1.take(&cleanup::Slot::PendingError(exit.site));
-            }
-            overrides.backedges.append(&mut flow.backedges);
-            overrides.breaks.append(&mut flow.breaks);
-            overrides.returns.append(&mut flow.returns);
-            overrides.yields.append(&mut flow.yields);
-            flow.falls_through
-        });
-        self.deduplicate_diagnostics_from(diagnostics_before);
-        overrides
     }
 
     fn check_function(&mut self, function: &ast::FunctionDecl, receiver_class: Option<&str>) {
@@ -5657,22 +5668,14 @@ impl Checker<'_> {
                 }
 
                 if let Some(finally) = &statement.finally {
-                    let mut overrides = self.apply_finally_to_exceptional_exits(
+                    let finalized = self.apply_finally(
                         &finally.body,
+                        scopes,
+                        protected_flow,
                         &mut propagating_exits,
                         return_move_type,
                     );
                     self.propagate_exceptional_exits(propagating_exits);
-                    let mut finalized = self.apply_finally_to_flow(
-                        &finally.body,
-                        scopes,
-                        protected_flow,
-                        return_move_type,
-                    );
-                    finalized.backedges.append(&mut overrides.backedges);
-                    finalized.breaks.append(&mut overrides.breaks);
-                    finalized.returns.append(&mut overrides.returns);
-                    finalized.yields.append(&mut overrides.yields);
                     finalized
                 } else {
                     self.propagate_exceptional_exits(propagating_exits);
@@ -5688,45 +5691,6 @@ impl Checker<'_> {
                 yields: Vec::new(),
             },
         }
-    }
-
-    fn apply_finally_to_flow(
-        &mut self,
-        finally: &ast::Block,
-        scopes: &mut Scopes,
-        flow: Flow,
-        return_move_type: bool,
-    ) -> Flow {
-        let mut result = if flow.falls_through {
-            self.check_block(finally, scopes, return_move_type, true)
-        } else {
-            Flow::stops()
-        };
-        self.cleanup_superseded_control_exit(&mut result, finally.span);
-        for (kind, exits) in [
-            (0, flow.backedges),
-            (1, flow.breaks),
-            (2, flow.returns),
-            (3, flow.yields),
-        ] {
-            for mut state in exits {
-                let mut finalized = self.check_block(finally, &mut state, return_move_type, true);
-                self.cleanup_superseded_control_exit(&mut finalized, finally.span);
-                if finalized.falls_through {
-                    match kind {
-                        0 => result.backedges.push(state),
-                        1 => result.breaks.push(state),
-                        2 => result.returns.push(state),
-                        _ => result.yields.push(state),
-                    }
-                }
-                result.backedges.append(&mut finalized.backedges);
-                result.breaks.append(&mut finalized.breaks);
-                result.returns.append(&mut finalized.returns);
-                result.yields.append(&mut finalized.yields);
-            }
-        }
-        result
     }
 
     fn check_given_setup<'a>(
@@ -5783,7 +5747,13 @@ impl Checker<'_> {
     ) -> Flow {
         if let Some(finally) = &statement.finally {
             let flow = self.check_if_branches(statement, scopes, return_move_type);
-            return self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type);
+            return self.apply_finally(
+                &finally.block,
+                scopes,
+                flow,
+                &mut Vec::new(),
+                return_move_type,
+            );
         }
         self.check_if_branches(statement, scopes, return_move_type)
     }
@@ -5859,7 +5829,13 @@ impl Checker<'_> {
     ) -> Flow {
         if let Some(finally) = &statement.finally {
             let flow = self.check_do_while_body(statement, scopes, return_move_type);
-            return self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type);
+            return self.apply_finally(
+                &finally.block,
+                scopes,
+                flow,
+                &mut Vec::new(),
+                return_move_type,
+            );
         }
         self.check_do_while_body(statement, scopes, return_move_type)
     }
@@ -5973,7 +5949,13 @@ impl Checker<'_> {
             return self.check_while_statement(statement, predicates, scopes, return_move_type);
         };
         let flow = self.check_while_statement(statement, predicates, scopes, return_move_type);
-        self.apply_finally_to_flow(&finally.block, scopes, flow, return_move_type)
+        self.apply_finally(
+            &finally.block,
+            scopes,
+            flow,
+            &mut Vec::new(),
+            return_move_type,
+        )
     }
 
     fn check_foreach_iteration(
@@ -8352,10 +8334,11 @@ impl Checker<'_> {
                     let mut branch_flow =
                         self.check_block(&branch.block, &mut branch_scopes, false, true);
                     if let Some(finally) = &when.finally {
-                        branch_flow = self.apply_finally_to_flow(
+                        branch_flow = self.apply_finally(
                             &finally.block,
                             &mut branch_scopes,
                             branch_flow,
+                            &mut Vec::new(),
                             false,
                         );
                     }

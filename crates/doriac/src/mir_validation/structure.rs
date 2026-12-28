@@ -248,7 +248,12 @@ impl<'function> Walk<'function> {
                     merge.map(block_in).transpose()?;
                     anchors.entry(*body).or_default().push((3, id));
                 }
-                StructureShape::Dispatch { tests, cases, .. } => {
+                StructureShape::Dispatch {
+                    tests,
+                    cases,
+                    merge,
+                    ..
+                } => {
                     if tests.is_empty() || tests.len() != cases.len() {
                         return Err(malformed_mir(
                             "structure dispatch needs one test block per case",
@@ -260,6 +265,7 @@ impl<'function> Walk<'function> {
                     for case in cases {
                         block_in(*case)?;
                     }
+                    merge.map(block_in).transpose()?;
                     dispatches.insert(tests[0], id);
                 }
             }
@@ -932,7 +938,12 @@ impl<'function> Walk<'function> {
     }
 
     fn dispatch(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {
-        let StructureShape::Dispatch { tests, cases, .. } = self.plan.construct(id).shape.clone()
+        let StructureShape::Dispatch {
+            tests,
+            cases,
+            merge,
+            ..
+        } = self.plan.construct(id).shape.clone()
         else {
             unreachable!("dispatches index dispatch constructs");
         };
@@ -956,12 +967,15 @@ impl<'function> Walk<'function> {
                 ));
             }
         }
-        for case in cases {
-            if self.reachable[case.0] {
-                self.region(case)?;
+        self.with_frame(Frame::Arm { stop: merge }, |walk| {
+            for case in cases {
+                if walk.reachable[case.0] {
+                    walk.region(case)?;
+                }
             }
-        }
-        Ok(None)
+            Ok(())
+        })?;
+        self.continue_after(merge)
     }
 
     fn switch(&mut self, id: StructureId) -> Result<Option<BlockId>, BackendError> {

@@ -184,6 +184,172 @@ fn blocks_inside_each_other_grow_evenly() {
 }
 
 #[test]
+fn blocks_inside_the_finally_of_another_do_not_multiply() {
+    let blocks = |levels: usize| {
+        let source = format!(
+            "function main(): void {{ {}echo \"in\";{} }}",
+            "try { echo \"on\"; } finally { ".repeat(levels),
+            " }".repeat(levels),
+        );
+        let program = doriac::lower_source_to_mir("nested.doria", &source).unwrap();
+        program
+            .functions
+            .iter()
+            .map(|function| function.blocks.len())
+            .sum::<usize>() as i64
+    };
+    // The failure of one block passes every block around it once, so a level
+    // adds a little more than the one before, and always the same amount more.
+    let counts = (2..8).map(blocks).collect::<Vec<_>>();
+    let added = counts
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect::<Vec<_>>();
+    let more = added
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect::<Vec<_>>();
+    assert!(more.iter().all(|step| *step == more[0]), "{counts:?}");
+}
+
+#[test]
+fn a_failing_finally_destroys_everything_that_was_pending() {
+    assert_parity(
+        r#"
+class Item
+{
+    function __construct(string $name) {}
+    function __destruct(): void { try { echo "-{$this->name} "; } catch (Error $error) {} }
+}
+class Lost implements Error
+{
+    function __construct(string $message) {}
+    function __destruct(): void { try { echo "-{$this->message} "; } catch (Error $error) {} }
+}
+function lose(string $name, bool $now): void throws Lost { if ($now) { throw new Lost($name); } }
+function run(int $at): Item throws Bad, Lost
+{
+    try {
+        lose("first", $at % 2 == 1);
+        return new Item("result");
+    } finally {
+        let $outer = new Item("outer");
+        try {
+            lose("second", $at % 4 >= 2);
+        } finally {
+            let $inner = new Item("inner");
+            hit(1, $at / 4);
+            echo "done ";
+        }
+    }
+}
+function main(): void
+{
+    for (let writable $at = 0; $at < 8; $at++) {
+        try { let $item = run($at); echo "got "; }
+        catch (Bad $error) { echo "{$error->message} "; }
+        catch (Lost $error) { echo "lost {$error->message} "; }
+        echo "\n";
+    }
+}
+"#,
+        "done -inner -outer got -result \n\
+         done -inner -outer lost first -first \n\
+         -result done -inner -outer lost second -second \n\
+         -first done -inner -outer lost second -second \n\
+         -result -inner -outer bad 1 \n\
+         -first -inner -outer bad 1 \n\
+         -result -second -inner -outer bad 1 \n\
+         -first -second -inner -outer bad 1 \n",
+    );
+}
+
+#[test]
+fn a_finally_is_checked_for_each_state_it_is_entered_in() {
+    let codes = |first: &str, second: &str| {
+        let source = format!(
+            r#"
+{DECLARATIONS}
+class Item {{ function __construct(string $name) {{}} }}
+function keep(take Item $item): void {{}}
+function run(int $at): void throws Bad
+{{
+    let $item = new Item("item");
+    try {{
+        hit(1, $at);
+        {first}
+        hit(2, $at);
+        {second}
+        hit(3, $at);
+    }} finally {{
+        echo $item->name;
+    }}
+}}
+function main(): void {{}}
+"#
+        );
+        match doriac::check_source("finally-states.doria", &source) {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect::<Vec<_>>(),
+        }
+    };
+    // Only some of the ways into the block have given the value away.
+    assert!(codes("", "").is_empty());
+    let last = codes("", "keep($item);");
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert_eq!(codes("keep($item);", ""), last);
+}
+
+#[test]
+fn the_cases_of_a_failing_finally_join_before_its_error_goes_on() {
+    let program = doriac::lower_source_to_mir(
+        "joined-cases.doria",
+        "function main(): void { try { echo \"a\"; } finally { echo \"b\"; } }",
+    )
+    .unwrap();
+    let replacement = &finalizers(&program)[0].replacements[0];
+    let entries = replacement
+        .cases
+        .iter()
+        .map(|case| case.entry)
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 2);
+    let function = program
+        .functions
+        .iter()
+        .position(|function| function.name == "main")
+        .unwrap();
+    let mir::Terminator::Jump(joined) = program.functions[function].blocks[entries[0].0].terminator
+    else {
+        panic!("a case goes on to the block they share");
+    };
+    let refused = |change: &dyn Fn(&mut mir::Function)| {
+        let mut program = program.clone();
+        change(&mut program.functions[function]);
+        doriac::mir_validation::validate_program(&program)
+            .expect_err("cases that do not join must be refused")
+            .message
+    };
+    let apart = refused(&|function| {
+        let copy = mir::BlockId(function.blocks.len());
+        let mut block = function.blocks[joined.0].clone();
+        block.id = copy;
+        function.blocks.push(block);
+        function.blocks[entries[1].0].terminator = mir::Terminator::Jump(copy);
+    });
+    assert!(apart.contains("cases do not join"), "{apart}");
+    let kept = refused(&|function| {
+        function.blocks[joined.0]
+            .statements
+            .retain(|statement| !matches!(statement, mir::Statement::AssignLocal { .. }));
+    });
+    assert!(kept.contains("is not forwarded"), "{kept}");
+}
+
+#[test]
 fn places_that_leave_alike_share_one_exit() {
     let source = r#"
 function main(): void

@@ -118,14 +118,13 @@ impl<'a> ControlFlowGraph<'a> {
     }
 
     fn add_edge(&mut self, from: NodeId, to: NodeId) {
-        if !self.nodes[from.0].successors.contains(&to) {
-            self.nodes[from.0].successors.push(to);
-            self.nodes[from.0].successors.sort_unstable();
-        }
-        if !self.nodes[to.0].predecessors.contains(&from) {
-            self.nodes[to.0].predecessors.push(from);
-            self.nodes[to.0].predecessors.sort_unstable();
-        }
+        let add = |neighbours: &mut Vec<NodeId>, node| {
+            if let Err(position) = neighbours.binary_search(&node) {
+                neighbours.insert(position, node);
+            }
+        };
+        add(&mut self.nodes[from.0].successors, to);
+        add(&mut self.nodes[to.0].predecessors, from);
     }
 
     fn connect_all(&mut self, from: &[NodeId], to: NodeId) {

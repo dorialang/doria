@@ -7828,8 +7828,12 @@ impl<'program> Checker<'program> {
             callables
                 .iter()
                 .filter_map(|(function, _, _)| {
-                    self.return_borrow_graph(function, &terminal_assertions)
-                        .map(|graph| (function.span, graph))
+                    let signature = self.function_signatures.get(&function.span)?;
+                    let borrowed = self.return_borrow_parameters(signature);
+                    let graph = crate::ownership::can_return_borrow(function, &borrowed)
+                        .then(|| self.return_borrow_graph(function, &terminal_assertions))
+                        .flatten();
+                    Some((function.span, graph))
                 })
                 .collect::<HashMap<_, _>>()
         } else {
@@ -7868,14 +7872,7 @@ impl<'program> Checker<'program> {
                         ReceiverAccess::Readonly
                     },
                 });
-                let borrowed_parameters = crate::ownership::return_borrow_parameters(
-                    signature.params.iter().map(|param| {
-                        (
-                            self.parameter_can_supply_return_borrow(param.ty, param.take),
-                            self.type_is_symbolic(param.ty),
-                        )
-                    }),
-                );
+                let borrowed_parameters = self.return_borrow_parameters(&signature);
                 // The body is checked again as its callable, as `check_function`
                 // checks it.
                 let previous_callable = self.current_callable.replace(function.span);
@@ -7895,7 +7892,8 @@ impl<'program> Checker<'program> {
                 } else {
                     HashMap::default()
                 };
-                let inferred = if let Some(graph) = graphs.get(&function.span) {
+                let has_body = function.body.as_block().is_some();
+                let inferred = if let Some(Some(graph)) = graphs.get(&function.span) {
                     crate::ownership::function_return_borrow_with_bindings(
                         function,
                         borrowed_parameters,
@@ -7908,6 +7906,9 @@ impl<'program> Checker<'program> {
                         &self.binding_resolution,
                         graph,
                     )
+                } else if checked_bodies && has_body {
+                    // The body has nothing it could return a borrow of.
+                    None
                 } else {
                     crate::ownership::function_return_borrow_with_calls(
                         function,
@@ -7957,6 +7958,16 @@ impl<'program> Checker<'program> {
                 break;
             }
         }
+    }
+
+    /// The parameters whose borrow a result of the callable may pass on.
+    fn return_borrow_parameters(&self, signature: &FunctionInfo) -> Vec<usize> {
+        crate::ownership::return_borrow_parameters(signature.params.iter().map(|param| {
+            (
+                self.parameter_can_supply_return_borrow(param.ty, param.take),
+                self.type_is_symbolic(param.ty),
+            )
+        }))
     }
 
     fn returned_closure_source_lifetimes(&mut self) -> HashMap<ResolvedType, RetainedLifetime> {

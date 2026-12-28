@@ -3304,7 +3304,12 @@ impl<'c, 'a> Walk<'c, 'a> {
 
     /// A dispatch over pending cases: an `if` chain over its tests.
     fn dispatch(&mut self, id: StructureId) -> Emit<Option<BlockId>> {
-        let StructureShape::Dispatch { tests, cases, .. } = self.plan.construct(id).shape.clone()
+        let StructureShape::Dispatch {
+            tests,
+            cases,
+            merge,
+            ..
+        } = self.plan.construct(id).shape.clone()
         else {
             return malformed("dispatches index dispatch constructs");
         };
@@ -3350,7 +3355,7 @@ impl<'c, 'a> Walk<'c, 'a> {
                 _ => return malformed("a dispatch test does not select its case"),
             }
             if self.reachable[case.0] {
-                self.region(case)?;
+                self.with_frame(Frame::Arm { stop: merge }, |walk| walk.region(case))?;
             }
         }
         if chained {
@@ -3359,7 +3364,7 @@ impl<'c, 'a> Walk<'c, 'a> {
         for _ in 0..nested {
             self.close("}");
         }
-        Ok(None)
+        self.continue_after(merge)
     }
 
     fn switch(&mut self, id: StructureId) -> Emit<Option<BlockId>> {

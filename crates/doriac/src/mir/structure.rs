@@ -161,13 +161,15 @@ pub enum StructureShape {
     },
     /// Selection of a pending case by `discriminator`. `tests` is the chain
     /// of blocks comparing the discriminator; the first starts the dispatch
-    /// and each case runs from its entry to an exit. A finalizer resumes its
-    /// pending exit this way, and a finalizer that raises an Error destroys
-    /// the pending exit's payload this way.
+    /// and each case runs from its entry to an exit or to `merge`. A
+    /// finalizer resumes its pending exit this way, each case with an exit
+    /// of its own. A finalizer that raises an Error destroys the pending
+    /// exit's payload this way, and the Error goes outward from `merge`.
     Dispatch {
         discriminator: LocalId,
         tests: Vec<BlockId>,
         cases: Vec<BlockId>,
+        merge: Option<BlockId>,
     },
 }
 
@@ -429,12 +431,14 @@ impl fmt::Display for StructureShape {
                 discriminator,
                 tests,
                 cases,
+                merge,
             } => write!(
                 formatter,
-                "dispatch local{} tests [{}] cases [{}]",
+                "dispatch local{} tests [{}] cases [{}] merge {}",
                 discriminator.0,
                 block_list(tests),
-                block_list(cases)
+                block_list(cases),
+                optional_block(*merge)
             ),
         }
     }

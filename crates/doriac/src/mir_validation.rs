@@ -18005,6 +18005,19 @@ fn validate_finalizer_replacements(
             ));
         }
 
+        // Several cases join before the Error goes outward. A single case
+        // takes it outward itself.
+        let joined = match &replacement.cases[..] {
+            [_, _, ..] => match block_in(function, replacement.cases[0].entry)?.terminator {
+                mir::Terminator::Jump(joined) if plan.body_blocks.contains(&joined) => Some(joined),
+                _ => {
+                    return Err(malformed_mir(
+                        "finalizer replacement cases do not join before the Error goes outward",
+                    ))
+                }
+            },
+            _ => None,
+        };
         let mut dispatch = replacement.source;
         let mut pending_exits = HashSet::default();
         for (case_index, case) in replacement.cases.iter().enumerate() {
@@ -18068,7 +18081,18 @@ fn validate_finalizer_replacements(
                     "finalizer replacement does not destroy its superseded payload exactly once",
                 ));
             }
-            let forwards_replacement = entry.statements.iter().any(|statement| {
+            if joined.is_some_and(|joined| {
+                !matches!(entry.terminator, mir::Terminator::Jump(target) if target == joined)
+            }) {
+                return Err(malformed_mir(
+                    "finalizer replacement cases do not join before the Error goes outward",
+                ));
+            }
+            let forward = match joined {
+                Some(joined) => block_in(function, joined)?,
+                None => entry,
+            };
+            let forwards_replacement = forward.statements.iter().any(|statement| {
                 matches!(
                     statement,
                     mir::Statement::AssignLocal {
@@ -19624,15 +19648,7 @@ fn validate_class_local_lifetimes_with_aliases(
     }
 
     let mut nodes = moved_on_entry.iter().collect::<Vec<_>>();
-    nodes.sort_by_key(|((block, selections), _)| {
-        (
-            block.0,
-            selections
-                .iter()
-                .map(|(completion, index)| (completion.0, *index))
-                .collect::<Vec<_>>(),
-        )
-    });
+    nodes.sort_by_key(|(node, _)| *node);
     for ((block_id, _), moved_at_entry) in nodes {
         let block = block_in(function, *block_id)?;
         let mut moved = moved_at_entry.clone();

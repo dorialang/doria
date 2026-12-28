@@ -190,6 +190,9 @@ struct Entry {
     depth: usize,
 }
 
+/// What ways out of a statement carry through its `finally`.
+pub(super) struct Carried(Vec<(Slot, Entry)>);
+
 impl Entry {
     fn new(values: HashSet<ValueId>, depth: usize) -> Self {
         Self {
@@ -397,6 +400,33 @@ impl State {
 
     pub fn take_pending_errors(&mut self) -> HashSet<ValueId> {
         self.drain_matching(|slot, _| matches!(slot, Slot::PendingError(_)))
+    }
+
+    /// Takes the values that go on past a `finally`. Code in the block cannot
+    /// reach them. A result that holds borrows stays, because those restrict
+    /// what the block may do.
+    pub(super) fn take_carried(&mut self) -> Carried {
+        let mut carried = Vec::new();
+        self.slots.retain(|slot, entry| {
+            let goes_on = matches!(
+                slot,
+                Slot::PendingReturn(_) | Slot::PendingYield(_) | Slot::PendingError(_)
+            ) && entry.borrows.is_empty();
+            if goes_on {
+                carried.push((*slot, entry.clone()));
+            }
+            !goes_on
+        });
+        Carried(carried)
+    }
+
+    pub(super) fn carry(&mut self, carried: &Carried) {
+        for (slot, entry) in &carried.0 {
+            self.slots
+                .entry(*slot)
+                .and_modify(|known| known.join(entry))
+                .or_insert_with(|| entry.clone());
+        }
     }
 
     fn drain_bindings(&mut self, mut predicate: impl FnMut(&Entry) -> bool) -> HashSet<ValueId> {

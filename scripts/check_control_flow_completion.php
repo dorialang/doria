@@ -30,6 +30,7 @@ $parserPath = 'crates/doriac/src/parser.rs';
 $semanticsPath = 'crates/doriac/src/semantics.rs';
 $controlFlowPath = 'crates/doriac/src/control_flow.rs';
 $ownershipPath = 'crates/doriac/src/ownership.rs';
+$ownershipFinallyPath = 'crates/doriac/src/ownership/finally.rs';
 $mirPath = 'crates/doriac/src/mir.rs';
 $loweringPath = 'crates/doriac/src/mir_lowering.rs';
 $validationPath = 'crates/doriac/src/mir_validation.rs';
@@ -49,6 +50,7 @@ $parser = $read($parserPath);
 $semantics = $read($semanticsPath);
 $controlFlow = $read($controlFlowPath);
 $ownership = $read($ownershipPath);
+$ownershipFinally = $read($ownershipFinallyPath);
 $mir = $read($mirPath);
 $lowering = $read($loweringPath);
 $validation = $read($validationPath);
@@ -145,8 +147,12 @@ $require($controlFlowPath, $controlFlow, [
     'NodeKind::ReturnExit',
     'NodeKind::DivergeExit',
 ]);
+$require($ownershipFinallyPath, $ownershipFinally, [
+    'fn apply_finally(',
+    'fn check_finally(',
+]);
 $require($ownershipPath, $ownership, [
-    'apply_finally_to_flow',
+    'self.apply_finally(',
     'flow.returns',
     'flow.yields',
 ]);

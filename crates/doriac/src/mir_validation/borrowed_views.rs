@@ -1931,20 +1931,11 @@ impl BlockOrder {
 /// continuation. Pushing a queued node again does not duplicate it.
 pub(super) struct NodeWorklist {
     blocks: BlockOrder,
-    pending: std::collections::BTreeSet<NodeKey>,
+    /// Each node with its block's rank.
+    pending: std::collections::BTreeSet<(usize, Node)>,
 }
-
-/// A node ordered by its block's rank, then block and selections.
-type NodeKey = (usize, usize, Vec<(usize, usize)>);
 
 pub(super) type Node = (mir::BlockId, super::FinalizerSelections);
-
-pub(super) fn node_key(selections: &super::FinalizerSelections) -> Vec<(usize, usize)> {
-    selections
-        .iter()
-        .map(|(completion, index)| (completion.0, *index))
-        .collect()
-}
 
 impl NodeWorklist {
     pub(super) fn new(function: &mir::Function) -> Result<Self, BackendError> {
@@ -1957,21 +1948,13 @@ impl NodeWorklist {
         Ok(worklist)
     }
 
-    pub(super) fn push(&mut self, (block, selections): Node) {
-        self.pending
-            .insert((self.blocks.ranks[block.0], block.0, node_key(&selections)));
+    pub(super) fn push(&mut self, node: Node) {
+        let rank = self.blocks.ranks[node.0 .0];
+        self.pending.insert((rank, node));
     }
 
     pub(super) fn pop(&mut self) -> Option<Node> {
-        self.pending.pop_first().map(|(_, block, selections)| {
-            (
-                mir::BlockId(block),
-                selections
-                    .into_iter()
-                    .map(|(completion, index)| (mir::BlockId(completion), index))
-                    .collect(),
-            )
-        })
+        self.pending.pop_first().map(|(_, node)| node)
     }
 
     pub(super) fn is_back_edge(&self, from: mir::BlockId, to: mir::BlockId) -> bool {
@@ -2308,7 +2291,7 @@ pub(super) fn validate(
         }
     }
     let mut nodes = entries.into_iter().collect::<Vec<_>>();
-    nodes.sort_by_key(|((block, selections), _)| (block.0, node_key(selections)));
+    nodes.sort_by(|(left, _), (right, _)| left.cmp(right));
     for ((block_id, _), mut state) in nodes {
         let block = block_in(function, block_id)?;
         for (index, statement) in block.statements.iter().enumerate() {

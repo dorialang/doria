@@ -2921,9 +2921,7 @@ impl Proof<'_> {
         // Diagnose only converged CFG entries, never an intermediate bottom state.
         if checking {
             let mut nodes = entries.iter().collect::<Vec<_>>();
-            nodes.sort_by_key(|((block, selections), _)| {
-                (block.0, borrowed_views::node_key(selections))
-            });
+            nodes.sort_by_key(|(node, _)| *node);
             for ((block_id, _), entry) in nodes {
                 let block = block_in(function, *block_id)?;
                 let mut flow = entry.clone();
