@@ -40,6 +40,7 @@ function check_stage31_slice2_package_graph(string $root): array
         'incremental' => 'crates/doriac/src/incremental.rs',
         'lib' => 'crates/doriac/src/lib.rs',
         'cli' => 'crates/doriac/src/main.rs',
+        'commandLine' => 'crates/doriac/src/command_line.rs',
         'hir' => 'crates/doriac/src/hir.rs',
         'mir' => 'crates/doriac/src/mir.rs',
         'mirValidation' => 'crates/doriac/src/mir_validation.rs',
@@ -142,9 +143,11 @@ function check_stage31_slice2_package_graph(string $root): array
         'compile_compilation_graph',
     ]);
     $require($paths['cli'], $files['cli'], [
-        '--build-plan',
         'cannot override compiler settings from a build plan',
         'build-plan run accepts no compiler overrides',
+    ]);
+    $require($paths['commandLine'], $files['commandLine'], [
+        '--build-plan',
     ]);
     $require($paths['hir'], $files['hir'], ['pub sources: Vec<SourceUnit>', 'pub packages: Vec<PackageUnit>']);
     $require($paths['mir'], $files['mir'], ['pub sources: Vec<SourceUnit>', 'pub packages: Vec<PackageUnit>', 'pub selected_entry: Option<FunctionId>']);

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -74,6 +74,68 @@ fn explain_prints_an_entry_lists_the_catalogue_and_names_what_is_wrong() {
             "{arguments:?} should say what to run: {stderr}"
         );
     }
+}
+
+#[test]
+fn commands_describe_themselves_and_take_options_in_any_order() {
+    for command in ["check", "ast", "hir", "mir", "metadata", "compile", "run"] {
+        for arguments in [
+            vec![command, "--help"],
+            vec![command, "missing.doria", "-h"],
+        ] {
+            let output = Command::new(doriac_bin())
+                .args(&arguments)
+                .output()
+                .expect("doriac binary should run");
+            assert_success(command, output.clone());
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.starts_with("USAGE:\n    doriac "), "{text}");
+            assert!(text.contains(command), "{text}");
+        }
+        let output = Command::new(doriac_bin())
+            .args([command, "missing.doria", "--fast"])
+            .output()
+            .expect("doriac binary should run");
+        assert_failure_contains(
+            command,
+            output,
+            &format!("unknown {command} option `--fast`\n\nUsage:\n    doriac "),
+        );
+    }
+
+    let directory = temp_dir_path("doriac_option_order");
+    fs::create_dir_all(&directory).expect("temp dir should be created");
+    let source = directory.join("main.doria");
+    let out = directory.join("main.php");
+    fs::write(&source, "function main(): void { echo 1; }\n").expect("source should be written");
+    let output = Command::new(doriac_bin())
+        .args(["compile", "--target", "php", "--out"])
+        .args([&out, &source])
+        .output()
+        .expect("doriac binary should run");
+    assert_success("compile with options first", output);
+    assert!(out.is_file());
+    fs::remove_dir_all(&directory).expect("temp dir should be removed");
+}
+
+#[test]
+fn a_reader_may_close_the_output_early() {
+    let directory = temp_dir_path("doriac_closed_output");
+    fs::create_dir_all(&directory).expect("temp dir should be created");
+    let source = directory.join("main.doria");
+    fs::write(&source, "function main(): void { echo 1; }\n").expect("source should be written");
+    let mut child = Command::new(doriac_bin())
+        .arg("hir")
+        .arg(&source)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("doriac binary should run");
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("doriac should finish");
+    assert_success("hir with a closed reader", output.clone());
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+    fs::remove_dir_all(&directory).expect("temp dir should be removed");
 }
 
 #[test]

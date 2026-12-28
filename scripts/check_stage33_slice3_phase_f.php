@@ -33,6 +33,7 @@ function check_stage33_slice3_phase_f(string $root): array
         'attributes' => 'crates/doriac/src/attributes.rs',
         'library' => 'crates/doriac/src/lib.rs',
         'cli' => 'crates/doriac/src/main.rs',
+        'commandLine' => 'crates/doriac/src/command_line.rs',
         'tests' => 'crates/doriac/tests/stage33_metadata_tests.rs',
         'cliTests' => 'crates/doriac/tests/cli_tests.rs',
     ];
@@ -92,6 +93,8 @@ function check_stage33_slice3_phase_f(string $root): array
     $require($paths['cli'], $files['cli'], [
         'metadata_schema_version',
         'unsupported metadata schema version',
+    ]);
+    $require($paths['commandLine'], $files['commandLine'], [
         '[--schema-version 1|2|3|4]',
     ]);
     $require($paths['tests'], $files['tests'], [

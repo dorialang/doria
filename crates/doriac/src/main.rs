@@ -16,6 +16,22 @@ use doriac::diagnostics::{
 use doriac::source::{SourceFile, SourceId, Span};
 
 mod allocator;
+mod command_line;
+
+use command_line::{asks_for_help, input_and_options, unknown_option, usage_error, Input};
+
+/// `print!` for output a reader may stop reading at any point.
+macro_rules! output {
+    ($($text:tt)*) => { command_line::write_output(format_args!($($text)*)) };
+}
+
+macro_rules! output_line {
+    ($($text:tt)*) => { command_line::write_output(format_args!("{}\n", format_args!($($text)*))) };
+}
+
+macro_rules! error_line {
+    ($($text:tt)*) => { command_line::write_error(format_args!("{}\n", format_args!($($text)*))) };
+}
 
 #[global_allocator]
 static ALLOCATOR: allocator::CompilerAllocator = allocator::CompilerAllocator;
@@ -77,7 +93,7 @@ impl CliError {
 
     fn emit(self) {
         match self {
-            Self::Message(message) => eprintln!("Error: {message}"),
+            Self::Message(message) => error_line!("Error: {message}"),
             Self::Diagnostics {
                 path,
                 text,
@@ -87,9 +103,9 @@ impl CliError {
                 let rendered =
                     doriac::render_diagnostics_with_options(path, text, &diagnostics, options);
                 if options.format == DiagnosticFormat::Json {
-                    println!("{rendered}");
+                    output_line!("{rendered}");
                 } else {
-                    eprintln!("{rendered}");
+                    error_line!("{rendered}");
                 }
             }
             Self::GraphDiagnostics {
@@ -103,9 +119,9 @@ impl CliError {
                     options,
                 );
                 if options.format == DiagnosticFormat::Json {
-                    println!("{rendered}");
+                    output_line!("{rendered}");
                 } else {
-                    eprintln!("{rendered}");
+                    error_line!("{rendered}");
                 }
             }
         }
@@ -128,7 +144,7 @@ fn report_warnings(sources: WarningSources<'_>, warnings: &[Diagnostic], options
             doriac::diagnostics::render_diagnostics_with_source_map(map, warnings, options)
         }
     };
-    eprintln!("{rendered}");
+    error_line!("{rendered}");
 }
 
 #[derive(Clone, Copy)]
@@ -209,18 +225,28 @@ fn run() -> Result<ExitCode, CliError> {
         .unwrap_or_else(|| OsString::from("doriac"));
     let args = process_args.collect::<Vec<_>>();
     let Some(command) = args.first() else {
-        print_help();
+        output!("{}", command_line::help());
         return Ok(ExitCode::SUCCESS);
     };
     let command = command
         .to_str()
         .ok_or_else(|| "doriac command must be valid UTF-8".to_string())?;
-    if command == "--help" || command == "-h" {
-        print_help();
+    if asks_for_help(command) {
+        output!("{}", command_line::help());
         return Ok(ExitCode::SUCCESS);
     }
     if command == "--version" || command == "-V" {
         return version_command(&args[1..]).map_err(Into::into);
+    }
+    let own_arguments = args[1..].iter().take_while(|argument| *argument != "--");
+    if own_arguments
+        .filter_map(|argument| argument.to_str())
+        .any(asks_for_help)
+    {
+        if let Some(help) = command_line::command_help(command) {
+            output!("{help}");
+            return Ok(ExitCode::SUCCESS);
+        }
     }
     if command == "run" {
         return run_command(&args[1..]);
@@ -233,45 +259,47 @@ fn run() -> Result<ExitCode, CliError> {
     match command {
         "check" => {
             let (args, options) = parse_diagnostic_options(&args[1..])?;
-            if let Some(plan_path) = build_plan_argument(&args)? {
-                let (_, graph) = load_cli_graph(plan_path, options)?;
-                let analysis = doriac::analyze_compilation_graph_for_ide(&graph);
-                let warnings = match doriac::diagnostics::separate_errors(analysis.diagnostics) {
-                    Ok(warnings) => warnings,
-                    Err(diagnostics) => {
-                        return Err(CliError::graph_diagnostics(
-                            graph.source_map,
-                            diagnostics,
-                            options,
-                        ))
-                    }
-                };
-                if options.format == DiagnosticFormat::Json {
-                    println!(
-                        "{}",
-                        doriac::diagnostics::render_diagnostics_with_source_map(
-                            &graph.source_map,
+            let input = match only_input(command, &args)? {
+                Input::Source(input) => input,
+                Input::BuildPlan(plan_path) => {
+                    let (_, graph) = load_cli_graph(plan_path, options)?;
+                    let analysis = doriac::analyze_compilation_graph_for_ide(&graph);
+                    let warnings = match doriac::diagnostics::separate_errors(analysis.diagnostics)
+                    {
+                        Ok(warnings) => warnings,
+                        Err(diagnostics) => {
+                            return Err(CliError::graph_diagnostics(
+                                graph.source_map,
+                                diagnostics,
+                                options,
+                            ))
+                        }
+                    };
+                    if options.format == DiagnosticFormat::Json {
+                        output_line!(
+                            "{}",
+                            doriac::diagnostics::render_diagnostics_with_source_map(
+                                &graph.source_map,
+                                &warnings,
+                                options,
+                            )
+                        );
+                    } else {
+                        report_warnings(
+                            WarningSources::Graph(&graph.source_map),
                             &warnings,
                             options,
-                        )
-                    );
-                } else {
-                    report_warnings(WarningSources::Graph(&graph.source_map), &warnings, options);
-                    println!("OK");
+                        );
+                        output_line!("OK");
+                    }
+                    return Ok(ExitCode::SUCCESS);
                 }
-                return Ok(ExitCode::SUCCESS);
-            }
-            let input = args
-                .first()
-                .ok_or_else(|| "missing input file".to_string())?;
-            if let Some(option) = args.get(1) {
-                return Err(format!("unknown check option `{option}`").into());
-            }
+            };
             let (path, text) = read_source(input)?;
             match doriac::check_source_with_warnings(path.clone(), text.clone()) {
                 Ok((_, warnings)) => {
                     if options.format == DiagnosticFormat::Json {
-                        println!(
+                        output_line!(
                             "{}",
                             doriac::render_diagnostics_with_options(path, text, &warnings, options)
                         );
@@ -284,7 +312,7 @@ fn run() -> Result<ExitCode, CliError> {
                             &warnings,
                             options,
                         );
-                        println!("OK");
+                        output_line!("OK");
                     }
                     Ok(ExitCode::SUCCESS)
                 }
@@ -324,21 +352,26 @@ fn explain_command(args: &[String]) -> Result<(), CliError> {
                 Some("json") => json = true,
                 Some("human") => json = false,
                 Some(other) => {
-                    return Err(
-                        format!("unknown explain format `{other}`\n\n{EXPLAIN_USAGE}").into(),
-                    );
+                    return Err(usage_error(
+                        "explain",
+                        format_args!("unknown explain format `{other}`"),
+                    )
+                    .into());
                 }
                 None => {
-                    return Err(format!("`--format` needs a value\n\n{EXPLAIN_USAGE}").into());
+                    return Err(
+                        usage_error("explain", format_args!("`--format` needs a value")).into(),
+                    );
                 }
             },
             option if option.starts_with('-') => {
-                return Err(format!("unknown explain option `{option}`\n\n{EXPLAIN_USAGE}").into());
+                return Err(unknown_option("explain", option).into());
             }
             value if code.is_none() => code = Some(value),
             value => {
-                return Err(format!(
-                    "`doriac explain` takes one code, and `{value}` is a second\n\n{EXPLAIN_USAGE}"
+                return Err(usage_error(
+                    "explain",
+                    format_args!("`doriac explain` takes one code, and `{value}` is a second"),
                 )
                 .into());
             }
@@ -346,16 +379,19 @@ fn explain_command(args: &[String]) -> Result<(), CliError> {
     }
 
     match (code, all) {
-        (Some(_), true) => Err(format!(
-            "`doriac explain` takes a code or `--all`, and both were given\n\n{EXPLAIN_USAGE}"
+        (Some(_), true) => Err(usage_error(
+            "explain",
+            format_args!("`doriac explain` takes a code or `--all`, and both were given"),
         )
         .into()),
-        (None, false) => Err(format!("`doriac explain` needs a code\n\n{EXPLAIN_USAGE}").into()),
+        (None, false) => {
+            Err(usage_error("explain", format_args!("`doriac explain` needs a code")).into())
+        }
         (Some(code), false) => {
             let entry =
                 doriac::diagnostic_entries::lookup(code).map_err(|error| error.to_string())?;
             if json {
-                println!(
+                output_line!(
                     "{}",
                     serde_json::to_string_pretty(&doriac::diagnostic_entries::entry_document(
                         &entry
@@ -363,7 +399,7 @@ fn explain_command(args: &[String]) -> Result<(), CliError> {
                     .map_err(|error| error.to_string())?
                 );
             } else {
-                print!("{}", doriac::diagnostic_entries::render(&entry));
+                output!("{}", doriac::diagnostic_entries::render(&entry));
             }
             Ok(())
         }
@@ -371,26 +407,24 @@ fn explain_command(args: &[String]) -> Result<(), CliError> {
             if json {
                 let document =
                     doriac::diagnostic_entries::export().map_err(|error| error.to_string())?;
-                println!(
+                output_line!(
                     "{}",
                     serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?
                 );
             } else {
                 let entries =
                     doriac::diagnostic_entries::all().map_err(|error| error.to_string())?;
-                print!("{}", doriac::diagnostic_entries::render_index(&entries));
+                output!("{}", doriac::diagnostic_entries::render_index(&entries));
             }
             Ok(())
         }
     }
 }
 
-const EXPLAIN_USAGE: &str = "Usage:\n    doriac explain <code> [--format human|json]\n    doriac explain --all [--format human|json]";
-
 fn version_command(args: &[OsString]) -> Result<ExitCode, String> {
     let args = utf8_cli_arguments(args)?;
     match args.as_slice() {
-        [] => println!("doriac {}", doriac::TOOLCHAIN_VERSION),
+        [] => output_line!("doriac {}", doriac::TOOLCHAIN_VERSION),
         [option] if option == "--json" => {
             let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
             // Which backends this binary was compiled with. Tooling that
@@ -414,7 +448,7 @@ fn version_command(args: &[OsString]) -> Result<ExitCode, String> {
                 "commit": doriac::BUILD_COMMIT,
                 "backends": backends,
             });
-            println!(
+            output_line!(
                 "{}",
                 serde_json::to_string(&identity)
                     .map_err(|error| format!("failed to encode version metadata: {error}"))?
@@ -444,15 +478,14 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
         .chain(args.iter().map(OsString::from))
         .collect::<Vec<_>>();
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
-    let plan_path = build_plan_argument(&args)?;
-    let input = if plan_path.is_some() {
-        None
-    } else {
-        Some(
-            args.first()
-                .ok_or_else(|| "missing input file".to_string())?
-                .as_str(),
-        )
+    let with_value: Vec<&str> = doriac::native_link::LINK_FLAGS
+        .into_iter()
+        .chain(["--target", "--out", "--performance-report"])
+        .collect();
+    let (input, options) = input_and_options("compile", &args, &with_value)?;
+    let plan_path = match input {
+        Input::BuildPlan(path) => Some(path),
+        Input::Source(_) => None,
     };
     let mut target = BackendTarget::Native;
     let mut target_override = false;
@@ -463,47 +496,26 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
     let mut link_flags = false;
     let working_directory = env::current_dir()
         .map_err(|error| format!("cannot read the working directory: {error}"))?;
-    let mut index = if plan_path.is_some() { 2 } else { 1 };
-    while index < args.len() {
-        match args[index].as_str() {
-            flag if doriac::native_link::LINK_FLAGS.contains(&flag) => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| format!("missing value for {flag}"))?;
-                linking.apply_flag(flag, value, &working_directory)?;
-                link_flags = true;
-                index += 2;
-            }
+    let mut options = options.into_iter();
+    while let Some(option) = options.next() {
+        let mut value = || {
+            options
+                .next()
+                .ok_or_else(|| usage_error("compile", format_args!("missing value for {option}")))
+        };
+        match option {
             "--target" => {
-                let target_value = args
-                    .get(index + 1)
-                    .ok_or_else(|| "missing value for --target".to_string())?
-                    .clone();
-                target = BackendTarget::from_str(&target_value)?;
+                target = BackendTarget::from_str(value()?)?;
                 target_override = true;
-                index += 2;
             }
-            "--out" => {
-                out = Some(
-                    args.get(index + 1)
-                        .ok_or_else(|| "missing value for --out".to_string())?
-                        .clone(),
-                );
-                index += 2;
+            "--out" => out = Some(value()?.to_string()),
+            "--release" => release = true,
+            "--performance-report" => performance_report = Some(value()?.to_string()),
+            flag if doriac::native_link::LINK_FLAGS.contains(&flag) => {
+                linking.apply_flag(flag, value()?, &working_directory)?;
+                link_flags = true;
             }
-            "--release" => {
-                release = true;
-                index += 1;
-            }
-            "--performance-report" => {
-                performance_report = Some(
-                    args.get(index + 1)
-                        .ok_or_else(|| "missing value for --performance-report".to_string())?
-                        .clone(),
-                );
-                index += 2;
-            }
-            flag => return Err(format!("unknown compile option `{flag}`").into()),
+            flag => return Err(unknown_option("compile", flag).into()),
         }
     }
 
@@ -538,48 +550,36 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
     linking.finish_flags()?;
 
     let source_load_started = Instant::now();
-    if let Some(plan_path) = plan_path {
-        let (document, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        let graph_load = source_load_started.elapsed();
-        let target = backend_target_for_plan(&graph.build_plan)?;
-        if performance_report.is_some() && target != BackendTarget::Native {
-            return Err("--performance-report requires a native build-plan target".into());
-        }
-        let out_path = out.map_or_else(
-            || default_build_plan_output_path(&graph.build_plan, target),
-            PathBuf::from,
-        );
-        validate_compile_destinations(
-            std::iter::once(Path::new(plan_path)).chain(graph.sources.values().map(|source| {
-                source
-                    .canonical_path
-                    .as_deref()
-                    .unwrap_or_else(|| Path::new(&source.display_path))
-            })),
-            &out_path,
-            performance_report.as_deref().map(Path::new),
-        )?;
-        let (output, report, warnings) = if performance_report.is_some() {
-            let compilation = doriac::performance::compile_native_graph(
-                &graph,
-                plan_path,
-                graph_load,
-                utf8_cli_arguments(&invocation)?,
-            )
-            .map_err(|diagnostics| {
-                CliError::graph_diagnostics(
-                    graph.source_map.clone(),
-                    diagnostics,
-                    diagnostic_options,
+    let input = match input {
+        Input::Source(input) => input,
+        Input::BuildPlan(plan_path) => {
+            let (document, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            let graph_load = source_load_started.elapsed();
+            let target = backend_target_for_plan(&graph.build_plan)?;
+            if performance_report.is_some() && target != BackendTarget::Native {
+                return Err("--performance-report requires a native build-plan target".into());
+            }
+            let out_path = out.map_or_else(
+                || default_build_plan_output_path(&graph.build_plan, target),
+                PathBuf::from,
+            );
+            validate_compile_destinations(
+                std::iter::once(Path::new(plan_path)).chain(graph.sources.values().map(|source| {
+                    source
+                        .canonical_path
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(&source.display_path))
+                })),
+                &out_path,
+                performance_report.as_deref().map(Path::new),
+            )?;
+            let (output, report, warnings) = if performance_report.is_some() {
+                let compilation = doriac::performance::compile_native_graph(
+                    &graph,
+                    plan_path,
+                    graph_load,
+                    utf8_cli_arguments(&invocation)?,
                 )
-            })?;
-            (
-                compilation.output,
-                Some(compilation.report),
-                compilation.warnings,
-            )
-        } else {
-            let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph)
                 .map_err(|diagnostics| {
                     CliError::graph_diagnostics(
                         graph.source_map.clone(),
@@ -587,36 +587,50 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
                         diagnostic_options,
                     )
                 })?;
-            (output, None, warnings)
-        };
-        report_warnings(
-            WarningSources::Graph(&graph.source_map),
-            &warnings,
-            diagnostic_options,
-        );
-        write_backend_output(&out_path, output).map_err(|error| {
-            CliError::graph_diagnostics(
-                graph.source_map.clone(),
-                publication_diagnostics(error),
+                (
+                    compilation.output,
+                    Some(compilation.report),
+                    compilation.warnings,
+                )
+            } else {
+                let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph)
+                    .map_err(|diagnostics| {
+                        CliError::graph_diagnostics(
+                            graph.source_map.clone(),
+                            diagnostics,
+                            diagnostic_options,
+                        )
+                    })?;
+                (output, None, warnings)
+            };
+            report_warnings(
+                WarningSources::Graph(&graph.source_map),
+                &warnings,
                 diagnostic_options,
-            )
-        })?;
-        if let (Some(report_path), Some(mut report)) = (performance_report, report) {
-            report["totalDurationNs"] = serde_json::Value::from(
-                u64::try_from(source_load_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
             );
-            write_performance_report(
-                Path::new(&report_path),
-                &report,
-                &document.path,
-                &document.text,
-                diagnostic_options,
-            )?;
+            write_backend_output(&out_path, output).map_err(|error| {
+                CliError::graph_diagnostics(
+                    graph.source_map.clone(),
+                    publication_diagnostics(error),
+                    diagnostic_options,
+                )
+            })?;
+            if let (Some(report_path), Some(mut report)) = (performance_report, report) {
+                report["totalDurationNs"] = serde_json::Value::from(
+                    u64::try_from(source_load_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                );
+                write_performance_report(
+                    Path::new(&report_path),
+                    &report,
+                    &document.path,
+                    &document.text,
+                    diagnostic_options,
+                )?;
+            }
+            output_line!("{}", out_path.display());
+            return Ok(());
         }
-        println!("{}", out_path.display());
-        return Ok(());
-    }
-    let input = input.expect("source input exists without a build plan");
+    };
     let (path, text) = read_source(input)?;
     let source_load = source_load_started.elapsed();
     let out_path = match out {
@@ -696,7 +710,7 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
             diagnostic_options,
         )?;
     }
-    println!("{}", out_path.display());
+    output_line!("{}", out_path.display());
     Ok(())
 }
 
@@ -780,14 +794,13 @@ fn performance_report_error(
     )
 }
 
-fn build_plan_argument(args: &[String]) -> Result<Option<&str>, String> {
-    if args.first().map(String::as_str) != Some("--build-plan") {
-        return Ok(None);
+/// The input of a command that has no options of its own.
+fn only_input<'a>(command: &str, args: &'a [String]) -> Result<Input<'a>, String> {
+    let (input, options) = input_and_options(command, args, &[])?;
+    match options.first() {
+        Some(option) => Err(unknown_option(command, option)),
+        None => Ok(input),
     }
-    args.get(1)
-        .map(String::as_str)
-        .map(Some)
-        .ok_or_else(|| "missing value for --build-plan".to_string())
 }
 
 fn load_cli_graph(
@@ -881,56 +894,52 @@ fn default_build_plan_output_path(
 
 fn ast_command(args: &[String]) -> Result<(), CliError> {
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
-    if let Some(plan_path) = build_plan_argument(&args)? {
-        let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        for (identity, source) in &graph.sources {
-            println!("Source {identity}\n{:#?}", source.authored);
+    let input = match only_input("ast", &args)? {
+        Input::Source(input) => input,
+        Input::BuildPlan(plan_path) => {
+            let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            for (identity, source) in &graph.sources {
+                output_line!("Source {identity}\n{:#?}", source.authored);
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    let input = args
-        .first()
-        .ok_or_else(|| "missing input file".to_string())?;
+    };
     let (path, text) = read_source(input)?;
     let ast = doriac::parse_source(path.clone(), text.clone()).map_err(|diagnostics| {
         CliError::diagnostics(path, text, diagnostics, diagnostic_options)
     })?;
-    println!("{ast:#?}");
+    output_line!("{ast:#?}");
     Ok(())
 }
 
 fn metadata_command(args: &[String]) -> Result<(), CliError> {
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
     let (args, schema_version) = metadata_schema_version(args)?;
-    let document = if let Some(plan_path) = build_plan_argument(&args)? {
-        if args.len() != 2 {
-            return Err(format!("unknown metadata option `{}`", args[2]).into());
+    let document = match only_input("metadata", &args)? {
+        Input::BuildPlan(plan_path) => {
+            let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            let (document, warnings) =
+                doriac::metadata_compilation_graph_with_warnings(&graph, schema_version).map_err(
+                    |diagnostics| {
+                        CliError::graph_diagnostics(
+                            graph.source_map.clone(),
+                            diagnostics,
+                            diagnostic_options,
+                        )
+                    },
+                )?;
+            report_warnings(
+                WarningSources::Graph(&graph.source_map),
+                &warnings,
+                diagnostic_options,
+            );
+            encode_metadata(&document)?
         }
-        let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        let (document, warnings) = doriac::metadata_compilation_graph_with_warnings(
-            &graph,
-            schema_version,
-        )
-        .map_err(|diagnostics| {
-            CliError::graph_diagnostics(graph.source_map.clone(), diagnostics, diagnostic_options)
-        })?;
-        report_warnings(
-            WarningSources::Graph(&graph.source_map),
-            &warnings,
-            diagnostic_options,
-        );
-        encode_metadata(&document)?
-    } else {
-        let input = args
-            .first()
-            .ok_or_else(|| "missing input file".to_string())?;
-        if let Some(option) = args.get(1) {
-            return Err(format!("unknown metadata option `{option}`").into());
-        }
-        let (path, text) = read_source(input)?;
-        let (document, warnings) =
-            doriac::metadata_source_with_warnings(path.clone(), text.clone(), schema_version)
-                .map_err(|diagnostics| {
+        Input::Source(input) => {
+            let (path, text) = read_source(input)?;
+            let (document, warnings) =
+                doriac::metadata_source_with_warnings(path.clone(), text.clone(), schema_version)
+                    .map_err(|diagnostics| {
                     CliError::diagnostics(
                         path.clone(),
                         text.clone(),
@@ -938,17 +947,18 @@ fn metadata_command(args: &[String]) -> Result<(), CliError> {
                         diagnostic_options,
                     )
                 })?;
-        report_warnings(
-            WarningSources::Source {
-                path: &path,
-                text: &text,
-            },
-            &warnings,
-            diagnostic_options,
-        );
-        encode_metadata(&document)?
+            report_warnings(
+                WarningSources::Source {
+                    path: &path,
+                    text: &text,
+                },
+                &warnings,
+                diagnostic_options,
+            );
+            encode_metadata(&document)?
+        }
     };
-    println!("{document}");
+    output_line!("{document}");
     Ok(())
 }
 
@@ -997,22 +1007,26 @@ fn metadata_schema_version(
 
 fn hir_command(args: &[String]) -> Result<(), CliError> {
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
-    if let Some(plan_path) = build_plan_argument(&args)? {
-        let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        let hir = doriac::lower_compilation_graph(&graph).map_err(|diagnostics| {
-            CliError::graph_diagnostics(graph.source_map.clone(), diagnostics, diagnostic_options)
-        })?;
-        report_warnings(
-            WarningSources::Graph(&graph.source_map),
-            &hir.semantic_info.warnings,
-            diagnostic_options,
-        );
-        println!("{hir:#?}");
-        return Ok(());
-    }
-    let input = args
-        .first()
-        .ok_or_else(|| "missing input file".to_string())?;
+    let input = match only_input("hir", &args)? {
+        Input::Source(input) => input,
+        Input::BuildPlan(plan_path) => {
+            let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            let hir = doriac::lower_compilation_graph(&graph).map_err(|diagnostics| {
+                CliError::graph_diagnostics(
+                    graph.source_map.clone(),
+                    diagnostics,
+                    diagnostic_options,
+                )
+            })?;
+            report_warnings(
+                WarningSources::Graph(&graph.source_map),
+                &hir.semantic_info.warnings,
+                diagnostic_options,
+            );
+            output_line!("{hir:#?}");
+            return Ok(());
+        }
+    };
     let (path, text) = read_source(input)?;
     let hir = doriac::lower_source(path.clone(), text.clone()).map_err(|diagnostics| {
         CliError::diagnostics(path.clone(), text.clone(), diagnostics, diagnostic_options)
@@ -1025,30 +1039,34 @@ fn hir_command(args: &[String]) -> Result<(), CliError> {
         &hir.semantic_info.warnings,
         diagnostic_options,
     );
-    println!("{hir:#?}");
+    output_line!("{hir:#?}");
     Ok(())
 }
 
 fn mir_command(args: &[String]) -> Result<(), CliError> {
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
-    if let Some(plan_path) = build_plan_argument(&args)? {
-        let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        let to_cli = |diagnostics| {
-            CliError::graph_diagnostics(graph.source_map.clone(), diagnostics, diagnostic_options)
-        };
-        let hir = doriac::lower_compilation_graph(&graph).map_err(to_cli)?;
-        report_warnings(
-            WarningSources::Graph(&graph.source_map),
-            &hir.semantic_info.warnings,
-            diagnostic_options,
-        );
-        let mir = doriac::lower_hir_to_mir(&hir).map_err(to_cli)?;
-        print!("{mir}");
-        return Ok(());
-    }
-    let input = args
-        .first()
-        .ok_or_else(|| "missing input file".to_string())?;
+    let input = match only_input("mir", &args)? {
+        Input::Source(input) => input,
+        Input::BuildPlan(plan_path) => {
+            let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            let to_cli = |diagnostics| {
+                CliError::graph_diagnostics(
+                    graph.source_map.clone(),
+                    diagnostics,
+                    diagnostic_options,
+                )
+            };
+            let hir = doriac::lower_compilation_graph(&graph).map_err(to_cli)?;
+            report_warnings(
+                WarningSources::Graph(&graph.source_map),
+                &hir.semantic_info.warnings,
+                diagnostic_options,
+            );
+            let mir = doriac::lower_hir_to_mir(&hir).map_err(to_cli)?;
+            output!("{mir}");
+            return Ok(());
+        }
+    };
     let (path, text) = read_source(input)?;
     let to_cli = |diagnostics| {
         CliError::diagnostics(path.clone(), text.clone(), diagnostics, diagnostic_options)
@@ -1063,7 +1081,7 @@ fn mir_command(args: &[String]) -> Result<(), CliError> {
         diagnostic_options,
     );
     let mir = doriac::lower_hir_to_mir(&hir).map_err(to_cli)?;
-    print!("{mir}");
+    output!("{mir}");
     Ok(())
 }
 
@@ -1356,81 +1374,82 @@ fn run_command(args: &[OsString]) -> Result<ExitCode, CliError> {
     };
     let compiler_args = utf8_cli_arguments(compiler_args)?;
     let (compiler_args, diagnostic_options) = parse_diagnostic_options(&compiler_args)?;
-    let plan_path = build_plan_argument(&compiler_args)?;
-    if let Some(plan_path) = plan_path {
-        if compiler_args.len() != 2 {
-            return Err("build-plan run accepts no compiler overrides".into());
-        }
-        let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
-        if graph.build_plan.selected_target.kind != doriac::build_plan::TargetKind::Binary {
-            return Err("running a build plan requires a selected binary target".into());
-        }
-        if graph.build_plan.compiler.target != doriac::build_plan::CompilerTarget::Native {
-            return Err("running a build plan requires compiler.target `native`".into());
-        }
-        let (output, warnings) =
-            doriac::compile_compilation_graph_with_warnings(&graph).map_err(|diagnostics| {
-                CliError::graph_diagnostics(
-                    graph.source_map.clone(),
-                    diagnostics,
-                    diagnostic_options,
-                )
-            })?;
-        report_warnings(
-            WarningSources::Graph(&graph.source_map),
-            &warnings,
-            diagnostic_options,
-        );
-        let (status, runtime_payload) = execute_native_output(plan_path, output, program_args)?;
-        if let Some(payload) = runtime_payload {
-            let fallback_path = graph
-                .selected_entry
-                .as_ref()
-                .and_then(|entry| graph.sources.get(&entry.0))
-                .map(|source| source.display_path.as_str())
-                .unwrap_or(plan_path);
-            let diagnostic = decode_runtime_outcome_with_sources(
-                &payload,
-                fallback_path,
-                Some(&graph.source_map),
-            )?;
-            let options = RenderOptions {
-                context_lines: 0,
-                ..diagnostic_options
-            };
-            let rendered = doriac::diagnostics::render_diagnostics_with_source_map(
-                &graph.source_map,
-                &[diagnostic],
-                options,
-            );
-            if options.format == DiagnosticFormat::Json {
-                println!("{rendered}");
-            } else {
-                eprintln!("{rendered}");
+    let (input, options) =
+        input_and_options("run", &compiler_args, &doriac::native_link::LINK_FLAGS)?;
+    let input = match input {
+        Input::Source(input) => input,
+        Input::BuildPlan(plan_path) => {
+            if !options.is_empty() {
+                return Err("build-plan run accepts no compiler overrides".into());
             }
+            let (_, graph) = load_cli_graph(plan_path, diagnostic_options)?;
+            if graph.build_plan.selected_target.kind != doriac::build_plan::TargetKind::Binary {
+                return Err("running a build plan requires a selected binary target".into());
+            }
+            if graph.build_plan.compiler.target != doriac::build_plan::CompilerTarget::Native {
+                return Err("running a build plan requires compiler.target `native`".into());
+            }
+            let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph)
+                .map_err(|diagnostics| {
+                    CliError::graph_diagnostics(
+                        graph.source_map.clone(),
+                        diagnostics,
+                        diagnostic_options,
+                    )
+                })?;
+            report_warnings(
+                WarningSources::Graph(&graph.source_map),
+                &warnings,
+                diagnostic_options,
+            );
+            let (status, runtime_payload) = execute_native_output(plan_path, output, program_args)?;
+            if let Some(payload) = runtime_payload {
+                let fallback_path = graph
+                    .selected_entry
+                    .as_ref()
+                    .and_then(|entry| graph.sources.get(&entry.0))
+                    .map(|source| source.display_path.as_str())
+                    .unwrap_or(plan_path);
+                let diagnostic = decode_runtime_outcome_with_sources(
+                    &payload,
+                    fallback_path,
+                    Some(&graph.source_map),
+                )?;
+                let options = RenderOptions {
+                    context_lines: 0,
+                    ..diagnostic_options
+                };
+                let rendered = doriac::diagnostics::render_diagnostics_with_source_map(
+                    &graph.source_map,
+                    &[diagnostic],
+                    options,
+                );
+                if options.format == DiagnosticFormat::Json {
+                    output_line!("{rendered}");
+                } else {
+                    error_line!("{rendered}");
+                }
+            }
+            return Ok(exit_code_from_status(status)?);
         }
-        return Ok(exit_code_from_status(status)?);
-    }
-    let input = compiler_args
-        .first()
-        .ok_or_else(|| "missing input file".to_string())?;
+    };
     let mut release = false;
     let mut linking = doriac::native_link::NativeLinking::default();
     let working_directory = env::current_dir()
         .map_err(|error| format!("cannot read the working directory: {error}"))?;
     // Everything after `--` belongs to the program, not to `doriac`, so a
     // program argument can safely look like a compiler option (decision 0099).
-    let mut options = compiler_args[1..].iter();
+    let mut options = options.into_iter();
     while let Some(option) = options.next() {
-        match option.as_str() {
+        match option {
             "--release" => release = true,
             flag if doriac::native_link::LINK_FLAGS.contains(&flag) => {
                 let value = options
                     .next()
-                    .ok_or_else(|| format!("missing value for {flag}"))?;
+                    .ok_or_else(|| usage_error("run", format_args!("missing value for {flag}")))?;
                 linking.apply_flag(flag, value, &working_directory)?;
             }
-            option => return Err(format!("unknown run option `{option}`").into()),
+            option => return Err(unknown_option("run", option).into()),
         }
     }
     linking.finish_flags()?;
@@ -1473,9 +1492,9 @@ fn run_command(args: &[OsString]) -> Result<ExitCode, CliError> {
         let rendered =
             doriac::render_diagnostics_with_options(path, text, &[diagnostic], diagnostic_options);
         if diagnostic_options.format == DiagnosticFormat::Json {
-            println!("{rendered}");
+            output_line!("{rendered}");
         } else {
-            eprintln!("{rendered}");
+            error_line!("{rendered}");
         }
     }
     Ok(exit_code_from_status(status)?)
@@ -2198,13 +2217,6 @@ fn direct_executable_hint(path: &Path) -> String {
     } else {
         display
     }
-}
-
-fn print_help() {
-    println!(
-        "doriac {}\n\nUSAGE:\n    doriac check <source.doria> [diagnostic options]\n    doriac check --build-plan <plan.json> [diagnostic options]\n    doriac ast|hir|mir <source.doria> [diagnostic options]\n    doriac ast|hir|mir --build-plan <plan.json> [diagnostic options]\n    doriac metadata <source.doria> [--schema-version 1|2|3|4] [diagnostic options]\n    doriac metadata --build-plan <plan.json> [--schema-version 1|2|3|4] [diagnostic options]\n    doriac compile <source.doria> [--release] [--out <file>] [--performance-report <file>] [link options] [diagnostic options]\n    doriac compile <source.doria> --target php [--out <file>] [diagnostic options]\n    doriac compile --build-plan <plan.json> [--out <file>] [--performance-report <file>] [diagnostic options]\n    doriac run <source.doria> [--release] [link options] [diagnostic options] [-- <program args>...]\n    doriac run --build-plan <plan.json> [diagnostic options] [-- <program args>...]\n    doriac explain <code> [--format human|json]\n    doriac explain --all [--format human|json]\n\nDIAGNOSTIC OPTIONS:\n    --diagnostic-format human|concise|json    default: human\n    --diagnostic-color auto|always|never      default: auto; NO_COLOR disables auto color\n\nHuman and concise diagnostics are written to stderr. Versioned JSON diagnostics are written to stdout.\n\nLINK OPTIONS (repeatable; a build plan carries these in nativeLibraries):\n    --link-library <library>=[static:]<name>    link a library by name\n    --link-search <library>=<directory>         search a directory for libraries\n    --link-framework <library>=<framework>      link a macOS framework\n    --link-file <library>=<path>                link a library file by path\n    --runtime-file <library>=<path>             place a file the program loads beside it\n    --windows-subsystem console|gui             Windows subsystem; default: console\n\nNATIVE PROFILES:\n    fast       default Cranelift profile for rapid local feedback\n    release    LLVM optimized profile selected with --release\n\nTARGETS:\n    native    default target for standalone executables\n    php       compatibility and inspection backend\n    debug     MIR interpreter debug artifact\n    wasm      planned WebAssembly backend",
-        doriac::TOOLCHAIN_VERSION
-    );
 }
 
 fn parse_diagnostic_options(args: &[String]) -> Result<(Vec<String>, RenderOptions), String> {
