@@ -94,6 +94,8 @@ mod checked_loops;
 mod collection_access;
 mod companion;
 mod inlining;
+#[cfg(llvm_opened_on_first_use)]
+mod library;
 mod machine_code;
 mod nested_calls;
 mod optimization_passes;
@@ -449,6 +451,8 @@ fn build_module<'ctx>(
 }
 
 fn initialize_native_target() -> Result<(), BackendError> {
+    #[cfg(llvm_opened_on_first_use)]
+    library::load()?;
     static INITIALIZATION: OnceLock<Result<(), String>> = OnceLock::new();
     INITIALIZATION
         .get_or_init(|| Target::initialize_native(&InitializationConfig::default()))
@@ -27579,6 +27583,7 @@ mod tests {
         };
         use crate::native_abi::FOREIGN_CALL_FRAME;
 
+        initialize_native_target().unwrap();
         Target::initialize_x86(&InitializationConfig::default());
         let triple = inkwell::targets::TargetTriple::create("x86_64-pc-windows-msvc");
         let machine = target_machine(&triple).expect("the x86-64 LLVM target exists");
@@ -27658,6 +27663,7 @@ function main(): void {
 
     #[test]
     fn bytes_header_layout_matches_the_runtime_abi() {
+        initialize_native_target().unwrap();
         let context = Context::create();
         let target_data = TargetData::create("");
         let header = bytes_header_type(&context, &target_data);

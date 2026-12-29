@@ -116,8 +116,8 @@ mod tests {
         }
         source.push_str("    echo $sum;\n}\n");
         let program = crate::lower_source_to_mir("callers.doria", source).unwrap();
-        let context = Context::create();
         let machine = host_target_machine().unwrap();
+        let context = Context::create();
         let module = build_module(&context, &machine, &program, None, None).unwrap();
         limit_merging(&module);
         let separate = Attribute::get_named_enum_kind_id("noinline");

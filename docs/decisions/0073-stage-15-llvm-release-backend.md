@@ -10,6 +10,8 @@ Stages 11 through 14 established one typed MIR consumed by the semantic interpre
 
 Stage 15 adds an LLVM 18 optimized release backend through pinned `inkwell` 0.9.0. The optional Cargo feature is `llvm-backend`, using inkwell's `llvm18-1-prefer-dynamic` integration feature. LLVM 18.1.x is the supported toolchain line; tier-1 CI installs LLVM 18.1.8 where the platform package ecosystem exposes a patch version and otherwise installs the LLVM 18 formula/package line.
 
+Only optimized builds use LLVM, and opening the shared library takes longer than checking a small program. On Linux and macOS, a `doriac` built with a shared LLVM therefore does not load it at startup. It opens the LLVM 18.1 library when an optimized build first needs it, first from the folder of the LLVM it was built with and then from the platform's library folders. Checking, running and fast builds work without the library, and `--release` reports a missing one. When the LLVM installation has no shared library, llvm-sys links the static libraries into `doriac`, which then needs no LLVM on the machine it runs on. Windows links LLVM as before.
+
 Native remains one Doria target with two explicit compiler-owned profiles:
 
 - the fast profile uses Cranelift and remains the default for direct `doriac compile` and `doriac run`;
