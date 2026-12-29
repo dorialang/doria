@@ -13,6 +13,8 @@ use stored::Stored;
 
 #[path = "dispatch.rs"]
 mod dispatch;
+#[path = "shared_map.rs"]
+mod shared_map;
 #[path = "storage_path.rs"]
 mod storage_path;
 #[path = "stored.rs"]
@@ -1725,18 +1727,26 @@ impl Value {
             .closures
             .into_iter()
             .map(|mut closure| {
-                closure.home.widen_on_cycle(
-                    self.closures
-                        .iter()
-                        .filter(|old| {
-                            old.creator == closure.creator && old.descriptor == closure.descriptor
-                        })
-                        .map(|old| &old.home),
-                );
+                self.widen_closure_on_cycle(&mut closure);
                 closure
             })
             .collect();
         self.join(&incoming)
+    }
+
+    fn widen_closure_on_cycle(&self, closure: &mut Closure) {
+        let (creator, descriptor) = (closure.creator, closure.descriptor);
+        closure.home.widen_on_cycle(
+            self.closures
+                .iter()
+                .filter(|old| old.creator == creator && old.descriptor == descriptor)
+                .map(|old| &old.home),
+        );
+    }
+
+    /// Whether the value has no owners or closures to combine.
+    fn is_single(&self) -> bool {
+        self.owners.len() <= 1 && self.closures.len() <= 1
     }
 }
 
@@ -1770,16 +1780,28 @@ impl LocalEntry for Value {
     }
 
     /// A join across a back edge first widens each owner against the others
-    /// and each closure home against the other homes. One owner and one
-    /// closure have nothing to widen against.
+    /// and each closure home against the other homes. What that gives is
+    /// already here if no loop lengthens a path.
     fn is_settled(&self) -> bool {
-        self.owners.len() <= 1 && self.closures.len() <= 1
+        self.is_single()
+            || self.owners.iter().all(|owner| {
+                let mut owner = owner.clone();
+                owner.widen_on_cycle(self.owners.iter());
+                self.owners.contains(&owner)
+            }) && self.closures.iter().all(|closure| {
+                let mut closure = closure.clone();
+                self.widen_closure_on_cycle(&mut closure);
+                self.closures.contains(&closure)
+            })
+    }
+
+    fn is_plain(&self) -> bool {
+        self.is_single()
     }
 }
 
 impl LocalValues {
     fn join_values(&mut self, incoming: &Self, cyclic: bool) -> bool {
-        let mut changed = false;
         self.join(
             incoming,
             |own, incoming| {
@@ -1787,11 +1809,9 @@ impl LocalValues {
             },
             |_, own, incoming| {
                 let mut value = own.clone();
-                changed |= value.join_on_cycle(incoming, cyclic);
-                (value != *own).then_some(value)
+                value.join_on_cycle(incoming, cyclic).then_some(value)
             },
-        );
-        changed
+        )
     }
 
     /// Applies `change` to every value `matches` selects. A value that says
@@ -1842,9 +1862,7 @@ impl Shared<Value> {
     /// [`Value::join_on_cycle`], which leaves a value another copy shares
     /// alone unless the join adds something to it.
     fn join_on_cycle(&mut self, other: &Self, cyclic: bool) -> bool {
-        if (!cyclic || self.is_settled() && other.is_settled())
-            && (self.same(other) || self.holds(other))
-        {
+        if (self.same(other) || self.holds(other)) && (!cyclic || self.is_settled()) {
             return false;
         }
         if let Some(value) = std::rc::Rc::get_mut(&mut self.0) {

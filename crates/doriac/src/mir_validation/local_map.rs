@@ -27,6 +27,11 @@ pub(super) trait LocalEntry: Clone + PartialEq {
     fn is_settled(&self) -> bool {
         true
     }
+
+    /// Whether joining the entry into an idle one gives the entry itself.
+    fn is_plain(&self) -> bool {
+        Self::IDLE_ADDS_NOTHING
+    }
 }
 
 enum Slots<T> {
@@ -43,12 +48,13 @@ impl<T> Clone for Slots<T> {
     }
 }
 
-/// A run of locals. The two summaries are found when first asked for and
+/// A run of locals. The summaries are found when first asked for and
 /// forgotten when the node changes.
 pub(super) struct Node<T> {
     slots: Slots<T>,
     idle: Cell<Option<bool>>,
     settled: Cell<Option<bool>>,
+    plain: Cell<Option<bool>>,
 }
 
 impl<T> Clone for Node<T> {
@@ -63,6 +69,7 @@ impl<T> Node<T> {
             slots,
             idle: Cell::new(None),
             settled: Cell::new(None),
+            plain: Cell::new(None),
         }
     }
 }
@@ -86,6 +93,13 @@ impl<T: LocalEntry> Node<T> {
         summary(&self.settled, || match &self.slots {
             Slots::Entries(entries) => entries.iter().all(|entry| entry.is_settled()),
             Slots::Nodes(nodes) => nodes.iter().all(|node| node.is_settled()),
+        })
+    }
+
+    fn is_plain(&self) -> bool {
+        summary(&self.plain, || match &self.slots {
+            Slots::Entries(entries) => entries.iter().all(|entry| entry.is_plain()),
+            Slots::Nodes(nodes) => nodes.iter().all(|node| node.is_plain()),
         })
     }
 }
@@ -137,7 +151,10 @@ impl<T: LocalEntry> LocalMap<T> {
 
     /// Joins `other` into this map. `join` gives the joined entry of one
     /// local, or nothing when the entry stays as it is. It is not asked about
-    /// a run of locals for which `skip` holds.
+    /// a run of locals for which `skip` holds, nor about an idle run that
+    /// becomes its part of `other`. What ends up equal to its part
+    /// of `other` is shared with it, so joining a successor of `other` later
+    /// visits only what changed since. Reports whether any entry changed.
     pub(super) fn join(
         &mut self,
         other: &Self,
@@ -145,12 +162,25 @@ impl<T: LocalEntry> LocalMap<T> {
         mut join: impl FnMut(usize, &T, &T) -> Option<T>,
     ) -> bool {
         debug_assert_eq!(self.span, other.span);
-        let joined = join_nodes(&self.root, &other.root, 0, self.span, &skip, &mut join);
-        let changed = joined.is_some();
-        if let Some(root) = joined {
+        let changed = Cell::new(false);
+        let mut join = |local, own: &Rc<T>, other: &Rc<T>| {
+            let joined = join(local, own, other);
+            changed.set(changed.get() || joined.is_some());
+            if joined.as_ref().unwrap_or(own) == &**other {
+                return (!Rc::ptr_eq(own, other)).then(|| Rc::clone(other));
+            }
+            joined.map(Rc::new)
+        };
+        let filled = |own: Run<'_, T>, other: Run<'_, T>| {
+            let filled = own.is_idle() && other.is_plain();
+            changed.set(changed.get() || filled && !other.is_idle());
+            filled
+        };
+        let rules = (&skip, &filled);
+        if let Some(root) = join_nodes(&self.root, &other.root, 0, self.span, rules, &mut join) {
             self.root = root;
         }
-        changed
+        changed.get()
     }
 
     /// [`Self::join`] for entries that a join with themselves leaves as they
@@ -239,16 +269,29 @@ impl<T: LocalEntry> Run<'_, T> {
             Part::Node(node) => node.is_settled(),
         }
     }
+
+    fn is_plain(&self) -> bool {
+        match self.part {
+            Part::Entry(entry) => entry.is_plain(),
+            Part::Node(node) => node.is_plain(),
+        }
+    }
 }
 
+/// What `node` becomes, or nothing when it stays as it is. The first rule
+/// tells which runs stay, and the second which become those of `other`.
 fn join_nodes<T: LocalEntry>(
     node: &Rc<Node<T>>,
     other: &Rc<Node<T>>,
     base: usize,
     span: usize,
-    skip: &impl Fn(Run<'_, T>, Run<'_, T>) -> bool,
-    join: &mut impl FnMut(usize, &T, &T) -> Option<T>,
+    rules: (
+        &impl Fn(Run<'_, T>, Run<'_, T>) -> bool,
+        &impl Fn(Run<'_, T>, Run<'_, T>) -> bool,
+    ),
+    join: &mut impl FnMut(usize, &Rc<T>, &Rc<T>) -> Option<Rc<T>>,
 ) -> Option<Rc<Node<T>>> {
+    let (skip, filled) = rules;
     let at = Position { base, span };
     let run = |node| Run {
         part: Part::Node(node),
@@ -257,9 +300,12 @@ fn join_nodes<T: LocalEntry>(
     if skip(run(node), run(other)) {
         return None;
     }
+    if filled(run(node), run(other)) {
+        return Some(Rc::clone(other));
+    }
     let slots = match (&node.slots, &other.slots) {
         (Slots::Entries(entries), Slots::Entries(others)) => {
-            Slots::Entries(joined(entries, others, |index, entry, other| {
+            let joined = joined(entries, others, |index, entry, other| {
                 let at = Position {
                     base: base + index,
                     span: 1,
@@ -271,33 +317,43 @@ fn join_nodes<T: LocalEntry>(
                 if skip(run(entry), run(other)) {
                     return None;
                 }
-                join(at.base, entry, other).map(Rc::new)
-            })?)
+                if filled(run(entry), run(other)) {
+                    return Some(Rc::clone(other));
+                }
+                join(at.base, entry, other)
+            })?;
+            joined.map(Slots::Entries)
         }
         (Slots::Nodes(nodes), Slots::Nodes(others)) => {
             let span = span / WIDTH;
-            Slots::Nodes(joined(nodes, others, |index, node, other| {
-                join_nodes(node, other, base + index * span, span, skip, join)
-            })?)
+            let joined = joined(nodes, others, |index, node, other| {
+                join_nodes(node, other, base + index * span, span, rules, join)
+            })?;
+            joined.map(Slots::Nodes)
         }
         _ => unreachable!("maps of one function have one shape"),
     };
-    Some(Rc::new(Node::new(slots)))
+    Some(slots.map_or_else(|| Rc::clone(other), |slots| Rc::new(Node::new(slots))))
 }
 
 /// `slots` with what `join` gives for each, or nothing when it gives nothing.
-fn joined<S: Clone>(
-    slots: &[S],
-    others: &[S],
-    mut join: impl FnMut(usize, &S, &S) -> Option<S>,
-) -> Option<Vec<S>> {
-    let mut changed = None::<Vec<S>>;
+/// The inner value is missing when every slot is then the one of `others`.
+fn joined<S>(
+    slots: &[Rc<S>],
+    others: &[Rc<S>],
+    mut join: impl FnMut(usize, &Rc<S>, &Rc<S>) -> Option<Rc<S>>,
+) -> Option<Option<Vec<Rc<S>>>> {
+    let mut changed = None::<Vec<Rc<S>>>;
     for (index, (slot, other)) in slots.iter().zip(others).enumerate() {
         if let Some(joined) = join(index, slot, other) {
             changed.get_or_insert_with(|| slots.to_vec())[index] = joined;
         }
     }
-    changed
+    let mut pairs = changed.as_deref().unwrap_or(slots).iter().zip(others);
+    if pairs.all(|(slot, other)| Rc::ptr_eq(slot, other)) {
+        return Some(None);
+    }
+    changed.map(Some)
 }
 
 /// The locals of a map that hold something.
@@ -399,6 +455,7 @@ impl<T: Clone> std::ops::IndexMut<usize> for LocalMap<T> {
             let changed = Rc::make_mut(node);
             changed.idle.set(None);
             changed.settled.set(None);
+            changed.plain.set(None);
             match &mut changed.slots {
                 Slots::Entries(entries) => return Rc::make_mut(&mut entries[local % WIDTH]),
                 Slots::Nodes(nodes) => {
@@ -509,6 +566,10 @@ mod tests {
         fn is_settled(&self) -> bool {
             self.is_multiple_of(2)
         }
+
+        fn is_plain(&self) -> bool {
+            self.is_settled()
+        }
     }
 
     fn joined(left: u32, right: u32) -> u32 {
@@ -590,11 +651,56 @@ mod tests {
     }
 
     #[test]
+    fn a_join_shares_what_equals_the_other_map() {
+        let greater = |_, left: &u32, right: &u32| (right > left).then_some(*right);
+        let mut path = LocalMap::new(4_096, 0_u32);
+        let mut meeting = path.clone();
+        for local in 0..300 {
+            path[local] = 2;
+            meeting.join_settled(&path, greater);
+        }
+        assert!(meeting.shares(&path, 7));
+        assert!(Rc::ptr_eq(&meeting.root, &path.root));
+
+        // Each later path costs what it changed, however long it is.
+        path[300] = 2;
+        let mut visited = 0;
+        assert!(meeting.join_settled(&path, |local, left, right| {
+            visited += 1;
+            greater(local, left, right)
+        }));
+        assert_eq!(visited, 0);
+        path[7] = 4;
+        assert!(meeting.join_settled(&path, |local, left, right| {
+            visited += 1;
+            greater(local, left, right)
+        }));
+        assert_eq!(visited, 1);
+
+        // A map that lacks most of what the other one holds takes it whole.
+        let mut start = LocalMap::new(4_096, 0_u32);
+        start[7] = 6;
+        assert!(start.join_settled(&path, |local, left, right| {
+            visited += 1;
+            greater(local, left, right)
+        }));
+        assert_eq!(visited, 2);
+        assert_eq!((start[7], start[0], start[300], start[301]), (6, 2, 2, 0));
+
+        // An equal entry of another origin is shared without a change.
+        path[7] = 4;
+        assert!(!meeting.shares(&path, 7));
+        assert!(!meeting.join_settled(&path, greater));
+        assert!(meeting.shares(&path, 7));
+    }
+
+    #[test]
     fn a_join_visits_only_what_differs() {
         let mut map = LocalMap::new(4_096, 0_u32);
         map[7] = 2;
         let mut copy = map.clone();
         copy[4_000] = 4;
+        map[4_000] = 2;
         let mut visited = Vec::new();
         assert!(map.join(
             &copy,

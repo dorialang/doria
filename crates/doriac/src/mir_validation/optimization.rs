@@ -202,6 +202,7 @@ pub(crate) fn optimization_facts_with_metrics(
                 })
                 .collect();
             let mut stack_classes = HashMap::default();
+            let repeating = OnceCell::new();
             // Bound the total added frame, not each allocation independently. Large
             // objects keep the heap path.
             let mut stack_bytes = 0_u32;
@@ -225,7 +226,8 @@ pub(crate) fn optimization_facts_with_metrics(
                         || program.classes[class.0].runtime_payload.is_some()
                         || !function.locals[target.0].owned
                         || uses_of(function).assignments[target.0] != 1
-                        || !ends_before_next_construction(function, block.id, index, *target)
+                        || repeating.get_or_init(|| repeating_blocks(function))[block.id.0]
+                            && !ends_before_next_construction(function, block.id, index, *target)
                         || root_effects(program, function, uses_of(function), *target, &effects)
                             .captures
                         || constructor.is_some_and(|id| effects[id.0][0].captures)
@@ -332,6 +334,65 @@ fn points_into_strings(program: &mir::Program, ty: mir::Type) -> bool {
             | mir::Type::NullableForeignAggregate(_)
             | mir::Type::ClosureEnvironment(_)
     ) || program.carries_retained_sources(ty)
+}
+
+/// Which blocks can run again after they have run: those on a cycle.
+fn repeating_blocks(function: &mir::Function) -> Vec<bool> {
+    let successors = function
+        .blocks
+        .iter()
+        .map(|block| block.terminator.targets());
+    let successors = successors.collect::<Vec<_>>();
+    let mut predecessors = vec![Vec::new(); successors.len()];
+    for (block, targets) in successors.iter().enumerate() {
+        for target in targets {
+            predecessors[target.0].push(block);
+        }
+    }
+    // Blocks in the order in which a depth-first walk leaves them. The blocks
+    // that reach the last one left, among those not yet grouped, share every
+    // cycle with it.
+    let mut left = Vec::with_capacity(successors.len());
+    let mut seen = vec![false; successors.len()];
+    for start in 0..successors.len() {
+        let mut path = Vec::new();
+        if !std::mem::replace(&mut seen[start], true) {
+            path.push((start, 0));
+        }
+        while let Some((block, next)) = path.last_mut() {
+            if let Some(target) = successors[*block].get(*next) {
+                *next += 1;
+                if !std::mem::replace(&mut seen[target.0], true) {
+                    path.push((target.0, 0));
+                }
+            } else {
+                left.push(*block);
+                path.pop();
+            }
+        }
+    }
+    let mut repeating = vec![false; successors.len()];
+    let mut grouped = vec![false; successors.len()];
+    for last in left.into_iter().rev() {
+        if std::mem::replace(&mut grouped[last], true) {
+            continue;
+        }
+        let mut group = vec![last];
+        let mut index = 0;
+        while let Some(block) = group.get(index).copied() {
+            index += 1;
+            for predecessor in &predecessors[block] {
+                if !std::mem::replace(&mut grouped[*predecessor], true) {
+                    group.push(*predecessor);
+                }
+            }
+        }
+        let own = successors[last].iter().any(|target| target.0 == last);
+        if group.len() > 1 || own {
+            group.iter().for_each(|block| repeating[*block] = true);
+        }
+    }
+    repeating
 }
 
 /// Whether every path from the object's construction back to that same
@@ -702,4 +763,63 @@ fn root_effects(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeating_blocks_are_those_that_reach_themselves() {
+        let program = crate::lower_source_to_mir(
+            "loop.doria",
+            "function main(): void { writable int $n = 0; while ($n < 3) { $n++; } }",
+        )
+        .unwrap();
+        let mut function = program.functions[program.entry.0].clone();
+        let branches = |block: &mir::BasicBlock| block.terminator.targets().len() == 2;
+        let branch = function.blocks.iter().find(|block| branches(block));
+        let branch = branch.unwrap().terminator.clone();
+        let mut seed = 0x9e37_79b9_u64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % limit
+        };
+        for _ in 0..500 {
+            let count = 1 + random(9);
+            let block = function.blocks[0].clone();
+            function.blocks = (0..count)
+                .map(|id| {
+                    let mut block = block.clone();
+                    block.id = mir::BlockId(id);
+                    block.terminator = match random(3) {
+                        0 => mir::Terminator::ReturnVoid,
+                        1 => mir::Terminator::Jump(mir::BlockId(random(count))),
+                        _ => {
+                            let mut branch = branch.clone();
+                            for target in branch.targets_mut() {
+                                *target = mir::BlockId(random(count));
+                            }
+                            branch
+                        }
+                    };
+                    block
+                })
+                .collect();
+            let reaches_itself = |block: usize| {
+                let mut pending = function.blocks[block].terminator.targets();
+                let mut seen = HashSet::default();
+                while let Some(next) = pending.pop() {
+                    if seen.insert(next) {
+                        pending.extend(function.blocks[next.0].terminator.targets());
+                    }
+                }
+                seen.contains(&mir::BlockId(block))
+            };
+            let expected = (0..count).map(reaches_itself).collect::<Vec<_>>();
+            assert_eq!(repeating_blocks(&function), expected);
+        }
+    }
 }
