@@ -28,10 +28,7 @@ fn target<'a>(
 
 fn renamed(source: &str, target: &MemberRenameTarget, name: &str) -> String {
     assert_eq!(target.refusal, None, "{target:#?}");
-    assert!(!target
-        .forbidden_names
-        .iter()
-        .any(|forbidden| forbidden == name));
+    assert!(!target.forbids(name));
     let mut spans = target.references.clone();
     spans.push(target.name_span);
     spans.sort();
@@ -205,17 +202,9 @@ class Child extends Base { function childOnly(): int { return 3; } }
             .iter()
             .find(|target| target.name == name)
             .unwrap();
-        assert!(
-            member
-                .forbidden_names
-                .iter()
-                .any(|name| name == "childOnly"),
-            "{member:#?}"
-        );
-        assert!(
-            member.forbidden_names.iter().any(|name| name == "payload"),
-            "{member:#?}"
-        );
+        assert!(member.forbids("childOnly"), "{member:#?}");
+        assert!(member.forbids("payload"), "{member:#?}");
+        assert!(!member.forbids(name), "{member:#?}");
     }
 }
 

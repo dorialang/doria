@@ -2,6 +2,7 @@
 //! clients must additionally prove that the containing source graph is editable.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::ast::{self, ClassMember, Expr, FunctionDecl, Item, Program, TraitAdaptationKind};
 use crate::collections::HashMap;
@@ -24,9 +25,18 @@ pub struct MemberRenameTarget {
     pub declarations: Vec<Span>,
     /// Exact authored member tokens, excluding the target's declaration token.
     pub references: Vec<Span>,
-    pub forbidden_names: Vec<String>,
+    /// The names in use wherever the member is. Members of one scope share its
+    /// list, so a class of many members holds each name once.
+    names_in_use: Vec<Arc<BTreeSet<String>>>,
     /// `None` proves the occurrence set only within this analyzed source graph.
     pub refusal: Option<MemberRenameRefusal>,
+}
+
+impl MemberRenameTarget {
+    /// Whether another member already answers to `name` where this one does.
+    pub fn forbids(&self, name: &str) -> bool {
+        name != self.name && self.names_in_use.iter().any(|names| names.contains(name))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +73,7 @@ pub fn composition_rename_facts(
             Item::Trait(declaration) => &declaration.members,
             _ => continue,
         };
-        let mut names = Vec::new();
+        let mut names = BTreeSet::new();
         let mut local_targets = Vec::new();
         for member in members {
             match member {
@@ -74,7 +84,7 @@ pub fn composition_rename_facts(
                         } = &adaptation.kind
                         {
                             proof.add_target(&alias.text, alias.span, None);
-                            names.push(alias.text.clone());
+                            names.insert(alias.text.clone());
                             local_targets.push(alias.span.authored());
                         }
                     }
@@ -82,7 +92,7 @@ pub fn composition_rename_facts(
                 _ => {
                     let (name, name_span, declaration) = member_identity(member).unwrap();
                     proof.add_target(name, name_span, Some(declaration));
-                    names.push(name.to_owned());
+                    names.insert(name.to_owned());
                     local_targets.push(name_span.authored());
                     if let ClassMember::Method(method) = member {
                         if matches!(method.name.as_str(), "__construct" | "__destruct") {
@@ -92,13 +102,10 @@ pub fn composition_rename_facts(
                 }
             }
         }
+        let names = Arc::new(names);
         for target in local_targets {
-            proof
-                .targets
-                .get_mut(&target)
-                .unwrap()
-                .forbidden_names
-                .extend(names.clone());
+            let target = proof.targets.get_mut(&target).unwrap();
+            target.names_in_use.push(names.clone());
         }
     }
 
@@ -159,17 +166,20 @@ pub fn composition_rename_facts(
         }
     }
 
+    let mut candidates_of = HashMap::<_, Vec<_>>::default();
+    for candidate in &info.trait_adaptation_surfaces {
+        let class = candidates_of.entry(&candidate.composing_class);
+        class.or_default().push(candidate);
+    }
     for surface in &info.class_member_surfaces {
         let mut affected = surface
             .members
             .iter()
             .filter_map(|member| proof.declarations.get(&member.declaration).copied())
             .collect::<BTreeSet<_>>();
-        let candidates = info
-            .trait_adaptation_surfaces
-            .iter()
-            .filter(|candidate| candidate.composing_class == surface.receiver.name)
-            .collect::<Vec<_>>();
+        let candidates = candidates_of
+            .get(&surface.receiver.name)
+            .map_or(&[][..], Vec::as_slice);
         affected.extend(
             candidates
                 .iter()
@@ -180,10 +190,11 @@ pub fn composition_rename_facts(
             .iter()
             .map(|member| member.name.clone())
             .chain(candidates.iter().map(|candidate| candidate.name.clone()))
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
+        let names = Arc::new(names);
         for key in affected {
             let target = proof.targets.get_mut(&key).unwrap();
-            target.forbidden_names.extend(names.clone());
+            target.names_in_use.push(names.clone());
             if !surface.valid {
                 target.refusal = Some(MemberRenameRefusal::InvalidComposition);
             }
@@ -240,18 +251,14 @@ pub fn composition_rename_facts(
             }
         }
     }
+    let unresolved = Arc::new(proof.unresolved_names);
     for target in proof.targets.values_mut() {
-        if target.declarations.is_empty() || proof.unresolved_names.contains(&target.name) {
+        if target.declarations.is_empty() || unresolved.contains(&target.name) {
             target
                 .refusal
                 .get_or_insert(MemberRenameRefusal::IncompleteOccurrences);
         }
-        target
-            .forbidden_names
-            .extend(proof.unresolved_names.iter().cloned());
-        target.forbidden_names.retain(|name| name != &target.name);
-        target.forbidden_names.sort();
-        target.forbidden_names.dedup();
+        target.names_in_use.push(unresolved.clone());
         target.declarations.sort();
         target.declarations.dedup();
         target.references.sort();
@@ -282,7 +289,7 @@ impl Proof<'_> {
                 name_span: key,
                 declarations: declaration.into_iter().collect(),
                 references: Vec::new(),
-                forbidden_names: Vec::new(),
+                names_in_use: Vec::new(),
                 refusal: None,
             });
         if let Some(declaration) = declaration {
