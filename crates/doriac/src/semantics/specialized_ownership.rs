@@ -127,6 +127,45 @@ struct InstanceFacts<K, V> {
     replaced: Vec<(K, V)>,
 }
 
+impl<K, V> Default for InstanceFacts<K, V> {
+    fn default() -> Self {
+        Self {
+            positions: Default::default(),
+            replaced: Vec::new(),
+        }
+    }
+}
+
+/// A copy of a whole-program map whose entries become those of one concrete
+/// instance after another.
+struct Specialized<K, V> {
+    entries: HashMap<K, V>,
+    facts: InstanceFacts<K, V>,
+}
+
+impl<K, V> Default for Specialized<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::default(),
+            facts: InstanceFacts::default(),
+        }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash, V: Clone> Specialized<K, V> {
+    fn new(entries: &HashMap<K, V>, position: impl Fn(&K) -> Option<Span>) -> Self {
+        Self {
+            entries: entries.clone(),
+            facts: InstanceFacts::new(entries, |key, _| position(key)),
+        }
+    }
+
+    fn select(&mut self, declaration: Span, specialize: impl FnMut(&mut V)) {
+        self.facts
+            .select(&mut self.entries, declaration, specialize);
+    }
+}
+
 impl<K: Copy + Eq + std::hash::Hash, V: Clone> InstanceFacts<K, V> {
     fn new(entries: &HashMap<K, V>, position: impl Fn(&K, &V) -> Option<Span>) -> Self {
         Self {
@@ -163,6 +202,33 @@ pub(super) fn analyze(
     types: &TypeRegistry,
     checked: Option<ownership::CheckedTables>,
 ) -> (FactsByInstance, ownership::OwnershipAnalysis) {
+    let mut facts = HashMap::default();
+    let mut result = ownership::OwnershipAnalysis::default();
+    let specialized = instances
+        .iter()
+        .filter_map(|instance| {
+            let substitutions = (instance.bindings.iter())
+                .map(|(name, ty)| (name.clone(), types.resolved(*ty)))
+                .collect::<HashMap<_, _>>();
+            let body = callable_contracts::BodyInstance::new(
+                body_program,
+                instance.declaration,
+                substitutions.clone(),
+                context.composition,
+            );
+            let own_body = body.declaration == instance.declaration;
+            // A compiler-owned runtime payload (a file, readiness set, transfer
+            // plan or group, cancellation source) is an opaque owned value with
+            // no Doria-visible fields: exactly how the template already treats a
+            // type parameter. Specializing for it changes no ownership fact, and
+            // lookups fall back to the template's facts.
+            let as_declared = own_body && substitutions.values().all(is_opaque_runtime_class);
+            (!as_declared).then_some((instance, substitutions, body))
+        })
+        .collect::<Vec<_>>();
+    if specialized.is_empty() {
+        return (facts, result);
+    }
     let mut functions = HashMap::default();
     for item in &program.items {
         match item {
@@ -192,72 +258,52 @@ pub(super) fn analyze(
             _ => {}
         }
     }
-    let mut facts = HashMap::default();
-    let mut result = ownership::OwnershipAnalysis::default();
-    if instances.is_empty() {
-        return (facts, result);
-    }
-    let mut resolved_types = context.resolved_types.clone();
-    let mut resolved_types_facts = InstanceFacts::new(&resolved_types, |span, _| Some(*span));
-    let mut conversion_types = context.interface_conversion_types.clone();
-    let mut conversion_types_facts = InstanceFacts::new(&conversion_types, |span, _| Some(*span));
-    let mut calls = context.callable_value_calls.clone();
-    let mut calls_facts = InstanceFacts::new(&calls, |span, _| Some(*span));
-    let mut targets = context.call_targets.clone();
-    let mut targets_facts = InstanceFacts::new(&targets, |span, _| Some(*span));
-    let mut accessors = context.property_accessor_calls.clone();
-    let mut accessors_facts = InstanceFacts::new(&accessors, |span, _| Some(*span));
-    let mut algorithms = context.list_algorithm_calls.clone();
-    let mut algorithms_facts = InstanceFacts::new(&algorithms, |span, _| Some(*span));
-    let mut generic_calls = context.generic_call_specializations.clone();
-    let mut generic_calls_facts = InstanceFacts::new(&generic_calls, |span, _| Some(*span));
-    let mut closures = context.closures.clone();
-    let mut closure_facts = InstanceFacts::new(&closures, |id, _| Some(id.span()));
+    let by_span = |span: &Span| Some(*span);
+    let mut resolved_types = Specialized::default();
+    let mut conversion_types = Specialized::default();
+    let mut calls = Specialized::default();
+    let mut targets = Specialized::default();
+    let mut accessors = Specialized::default();
+    let mut algorithms = Specialized::default();
+    let mut generic_calls = Specialized::default();
+    let mut closures = Specialized::default();
     let mut bindings = context.binding_resolution.clone();
-    let mut binding_facts =
-        InstanceFacts::new(&bindings.declarations_by_id, |_, binding| binding.span);
+    let mut binding_facts = InstanceFacts::default();
+    let copies: Vec<crate::parallel::Job<'_>> = vec![
+        Box::new(|| resolved_types = Specialized::new(context.resolved_types, by_span)),
+        Box::new(|| {
+            binding_facts =
+                InstanceFacts::new(&bindings.declarations_by_id, |_, binding| binding.span);
+        }),
+        Box::new(|| {
+            conversion_types = Specialized::new(context.interface_conversion_types, by_span);
+        }),
+        Box::new(|| calls = Specialized::new(context.callable_value_calls, by_span)),
+        Box::new(|| targets = Specialized::new(context.call_targets, by_span)),
+        Box::new(|| accessors = Specialized::new(context.property_accessor_calls, by_span)),
+        Box::new(|| algorithms = Specialized::new(context.list_algorithm_calls, by_span)),
+        Box::new(|| {
+            generic_calls = Specialized::new(context.generic_call_specializations, by_span);
+        }),
+        Box::new(|| closures = Specialized::new(context.closures, |id| Some(id.span()))),
+    ];
+    crate::parallel::run_all(crate::parallel::body_workers(functions.len()), copies);
     let mut return_borrows = context.return_borrows.clone();
     let mut previous_declaration = None;
     let mut instance_checker = ownership::InstanceChecker::new(program, context, checked);
-    for instance in instances {
-        let substitutions = instance
-            .bindings
-            .iter()
-            .map(|(name, ty)| (name.clone(), types.resolved(*ty)))
-            .collect::<HashMap<_, _>>();
+    for (instance, substitutions, body) in specialized {
+        let declaration = body.declaration;
         let copy = |ty: &ResolvedType| {
             !ownership::resolved_type_requires_conservative_move(ty)
                 && !ownership::resolved_type_is_move_type(ty, context.move_enum_names)
         };
-        let body = callable_contracts::BodyInstance::new(
-            body_program,
-            instance.declaration,
-            substitutions.clone(),
-            context.composition,
-        );
-        let declaration = body.declaration;
-        if substitutions.is_empty() && declaration == instance.declaration {
-            continue;
-        }
-        // A compiler-owned runtime payload (a file, readiness set, transfer
-        // plan or group, cancellation source) is an opaque owned value with
-        // no Doria-visible fields: exactly how the template already treats a
-        // type parameter. Specializing for it changes no ownership fact, and
-        // lookups fall back to the template's facts.
-        if declaration == instance.declaration
-            && substitutions.values().all(is_opaque_runtime_class)
-        {
-            continue;
-        }
         let Some(function) = functions.get(&declaration) else {
             continue;
         };
 
         let substitute = |ty: &ResolvedType| body.substitute(ty);
-        resolved_types_facts.select(&mut resolved_types, declaration, |ty| *ty = substitute(ty));
-        conversion_types_facts.select(&mut conversion_types, declaration, |ty| {
-            *ty = substitute(ty)
-        });
+        resolved_types.select(declaration, |ty| *ty = substitute(ty));
+        conversion_types.select(declaration, |ty| *ty = substitute(ty));
         binding_facts.select(&mut bindings.declarations_by_id, declaration, |binding| {
             if let Some(ty) = &mut binding.source_type {
                 *ty = substitute(ty);
@@ -290,7 +336,7 @@ pub(super) fn analyze(
                 }
             }
         }
-        closure_facts.select(&mut closures, declaration, |closure| {
+        closures.select(declaration, |closure| {
             closure.function_type = substitute(&closure.function_type);
             closure.execution_function_type = substitute(&closure.execution_function_type);
             closure.inferred_return_type = substitute(&closure.inferred_return_type);
@@ -308,7 +354,7 @@ pub(super) fn analyze(
                 }
             }
         });
-        calls_facts.select(&mut calls, declaration, |call| {
+        calls.select(declaration, |call| {
             call.function_type = substitute(&call.function_type);
             call.return_type = substitute(&call.return_type);
             for effects in [
@@ -322,12 +368,12 @@ pub(super) fn analyze(
                 }
             }
         });
-        targets_facts.select(&mut targets, declaration, |target| {
+        targets.select(declaration, |target| {
             if let Some(specialized) = target.specialize(substitute) {
                 *target = specialized;
             }
         });
-        accessors_facts.select(&mut accessors, declaration, |calls| {
+        accessors.select(declaration, |calls| {
             for accessor in calls.getter.iter_mut().chain(calls.setter.iter_mut()) {
                 accessor.declaring_type = substitute(&accessor.declaring_type);
                 accessor.return_type = substitute(&accessor.return_type);
@@ -349,7 +395,7 @@ pub(super) fn analyze(
                 }
             }
         });
-        algorithms_facts.select(&mut algorithms, declaration, |call| {
+        algorithms.select(declaration, |call| {
             for ty in [
                 &mut call.receiver_type,
                 &mut call.element_type,
@@ -372,7 +418,7 @@ pub(super) fn analyze(
                 }
             }
         });
-        generic_calls_facts.select(&mut generic_calls, declaration, |call| {
+        generic_calls.select(declaration, |call| {
             for GenericArgument::Type(ty) in &mut call.arguments {
                 *ty = substitute(ty);
             }
@@ -381,16 +427,16 @@ pub(super) fn analyze(
         // body owns its local summaries; only callee summaries cross instances.
         let analysis = instance_checker.check(
             &OwnershipAnalysisContext {
-                resolved_types: &resolved_types,
-                interface_conversion_types: &conversion_types,
+                resolved_types: &resolved_types.entries,
+                interface_conversion_types: &conversion_types.entries,
                 binding_resolution: &bindings,
                 return_borrows: &return_borrows,
-                closures: &closures,
-                callable_value_calls: &calls,
-                call_targets: &targets,
-                property_accessor_calls: &accessors,
-                list_algorithm_calls: &algorithms,
-                generic_call_specializations: &generic_calls,
+                closures: &closures.entries,
+                callable_value_calls: &calls.entries,
+                call_targets: &targets.entries,
+                property_accessor_calls: &accessors.entries,
+                list_algorithm_calls: &algorithms.entries,
+                generic_call_specializations: &generic_calls.entries,
                 ..*context
             },
             declaration,
