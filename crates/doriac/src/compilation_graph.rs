@@ -461,6 +461,7 @@ fn load_compilation_graph_inner(
             parsed
         };
         if options.project_structure == ProjectStructureAuthority::Authoritative {
+            let mut misplaced = Vec::new();
             validate_layout(
                 package_specs
                     .get(pending_source.package.display_name())
@@ -469,8 +470,12 @@ fn load_compilation_graph_inner(
                 &authored,
                 document.plan.selected_target.entry_source.as_deref()
                     == Some(&pending_source.identity.0),
-                &mut diagnostics,
+                &mut misplaced,
             );
+            diagnostics.extend(retarget_diagnostics(
+                misplaced,
+                &pending_source.provided.display_path,
+            ));
         }
         let unsafe_policy = package_specs
             .get(pending_source.package.display_name())
@@ -1424,8 +1429,10 @@ fn validate_external_type_filename(
             &source.provided.display_path,
         )
         .with_title("Source Contains Several External Types");
-        for (_, span) in external_types {
-            diagnostic = diagnostic.with_related(*span, "external type declared here");
+        for (index, (_, span)) in external_types.iter().enumerate() {
+            if index != 1 {
+                diagnostic = diagnostic.with_related(*span, "external type declared here");
+            }
         }
         diagnostics.push(diagnostic);
     } else if source.scope != SourceScope::Generated && !is_entry {

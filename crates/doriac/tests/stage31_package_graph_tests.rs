@@ -11,6 +11,7 @@ use doriac::compilation_graph::{
     load_compilation_graph_with_completeness, package_visible_packages, visible_packages,
     GraphCompleteness, GraphLoadOptions, ProjectStructureAuthority,
 };
+use doriac::diagnostics::{DiagnosticSource, LabelRole};
 use doriac::source_provider::InMemorySourceProvider;
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -314,6 +315,48 @@ fn unknown_schema_version_is_rejected_before_schema_one_fields() {
         diagnostics[0].title,
         "Build Plan Schema Version Is Unsupported"
     );
+}
+
+#[test]
+fn a_file_with_several_external_types_is_the_place_of_each() {
+    let entry = "acme/application:app.doria";
+    let document = plan(
+        vec![package(
+            "acme/application",
+            vec![source("acme/application", "app.doria", SourceOrigin::Entry)],
+            Vec::new(),
+        )],
+        entry,
+    );
+    let mut provider = InMemorySourceProvider::new();
+    provider.insert(
+        "acme/application",
+        "app.doria",
+        "class One {}\nclass Two {}\nclass Three {}\nfunction main(): void {}\n",
+    );
+    let errors = load_compilation_graph(&document, &provider).expect_err("several external types");
+    let [error] = errors.as_slice() else {
+        panic!("{errors:#?}");
+    };
+    assert_eq!(error.code, "E0680");
+    let places = (error.labels.iter()).map(|label| (label.span.start, label.source.clone()));
+    let mut places = places.collect::<Vec<_>>();
+    places.sort_by_key(|(start, _)| *start);
+    let source = primary_source(error);
+    assert!(matches!(&source, DiagnosticSource::Path(path) if path.ends_with("app.doria")));
+    assert_eq!(
+        places,
+        [6, 19, 32].map(|start| (start, source.clone())),
+        "each type is named once, in its own file"
+    );
+}
+
+fn primary_source(error: &doriac::diagnostics::Diagnostic) -> DiagnosticSource {
+    let primary = (error.labels.iter()).find(|label| label.role == LabelRole::Primary);
+    primary
+        .expect("an error has a primary place")
+        .source
+        .clone()
 }
 
 #[test]
