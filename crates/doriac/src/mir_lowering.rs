@@ -23,6 +23,7 @@ use crate::source::Span;
 use crate::symbols::BindingId;
 use crate::types::{resolved_type_is_symbolic, substitute_resolved_type, ClassType, ResolvedType};
 use crate::{hir, mir};
+use function_conversion::FunctionValuePlans;
 
 mod byte_region;
 mod catch_arrivals;
@@ -34,6 +35,7 @@ mod core_enum;
 mod core_ordered;
 mod core_value;
 mod foreign;
+mod function_conversion;
 mod inline_value;
 mod interface;
 mod iteration;
@@ -934,7 +936,7 @@ struct PropertyInitializer {
     replaces_inherited: bool,
     expression: hir::Expr,
     type_substitutions: HashMap<String, ResolvedType>,
-    closure_plans: HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>,
+    function_values: FunctionValuePlans,
 }
 
 #[derive(Clone)]
@@ -1053,163 +1055,159 @@ fn for_each_operand(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::Expr)) {
     }
 }
 
-fn collect_closure_expressions<'a>(
+/// Visits every expression of `block` and `expression`, the bodies of their
+/// closures included.
+fn for_each_expression(
     block: Option<&hir::Block>,
-    expressions: impl IntoIterator<Item = &'a hir::Expr>,
-) -> Vec<hir::ClosureExpression> {
-    fn visit_block(block: &hir::Block, closures: &mut Vec<hir::ClosureExpression>) {
+    expression: Option<&hir::Expr>,
+    visit: &mut dyn FnMut(&hir::Expr),
+) {
+    fn visit_block(block: &hir::Block, visit: &mut dyn FnMut(&hir::Expr)) {
         for statement in &block.statements {
-            visit_statement(statement, closures);
+            visit_statement(statement, visit);
         }
     }
 
-    fn visit_statement(statement: &hir::Stmt, closures: &mut Vec<hir::ClosureExpression>) {
+    fn visit_statement(statement: &hir::Stmt, visit: &mut dyn FnMut(&hir::Expr)) {
         match statement {
-            hir::Stmt::Block(block) => visit_block(block, closures),
-            hir::Stmt::VarDecl(decl) => visit_expr(&decl.initializer, closures),
+            hir::Stmt::Block(block) => visit_block(block, visit),
+            hir::Stmt::VarDecl(decl) => visit_expr(&decl.initializer, visit),
             hir::Stmt::Assignment(assignment) => {
-                visit_expr(&assignment.target, closures);
-                visit_expr(&assignment.value, closures);
+                visit_expr(&assignment.target, visit);
+                visit_expr(&assignment.value, visit);
             }
             hir::Stmt::Echo { expr, .. }
             | hir::Stmt::Throw(hir::ThrowStmt { expr, .. })
-            | hir::Stmt::Expr { expr, .. } => visit_expr(expr, closures),
+            | hir::Stmt::Expr { expr, .. } => visit_expr(expr, visit),
             hir::Stmt::Return { expr, .. } => {
                 if let Some(expr) = expr {
-                    visit_expr(expr, closures);
+                    visit_expr(expr, visit);
                 }
             }
             hir::Stmt::Try(statement) => {
-                visit_block(&statement.body, closures);
+                visit_block(&statement.body, visit);
                 for clause in &statement.catches {
-                    visit_block(&clause.body, closures);
+                    visit_block(&clause.body, visit);
                 }
                 if let Some(finally) = &statement.finally {
-                    visit_block(&finally.body, closures);
+                    visit_block(&finally.body, visit);
                 }
             }
             hir::Stmt::If(statement) => {
                 if let Some(given) = &statement.given {
-                    visit_block(&given.block, closures);
+                    visit_block(&given.block, visit);
                 }
-                visit_expr(&statement.condition, closures);
-                visit_block(&statement.then_block, closures);
+                visit_expr(&statement.condition, visit);
+                visit_block(&statement.then_block, visit);
                 if let Some(branch) = &statement.else_branch {
-                    visit_else(branch, closures);
+                    visit_else(branch, visit);
                 }
                 if let Some(finally) = &statement.finally {
-                    visit_block(&finally.block, closures);
+                    visit_block(&finally.block, visit);
                 }
             }
             hir::Stmt::While(statement) => {
                 if let Some(given) = &statement.given {
-                    visit_block(&given.block, closures);
+                    visit_block(&given.block, visit);
                 }
-                visit_expr(&statement.condition, closures);
-                visit_block(&statement.body, closures);
+                visit_expr(&statement.condition, visit);
+                visit_block(&statement.body, visit);
                 if let Some(finally) = &statement.finally {
-                    visit_block(&finally.block, closures);
+                    visit_block(&finally.block, visit);
                 }
             }
             hir::Stmt::DoWhile(statement) => {
-                visit_block(&statement.body, closures);
-                visit_expr(&statement.condition, closures);
+                visit_block(&statement.body, visit);
+                visit_expr(&statement.condition, visit);
                 if let Some(finally) = &statement.finally {
-                    visit_block(&finally.block, closures);
+                    visit_block(&finally.block, visit);
                 }
             }
             hir::Stmt::For(statement) => {
                 if let Some(initializer) = &statement.initializer {
                     match initializer {
-                        hir::ForInitializer::VarDecl(decl) => {
-                            visit_expr(&decl.initializer, closures)
-                        }
+                        hir::ForInitializer::VarDecl(decl) => visit_expr(&decl.initializer, visit),
                         hir::ForInitializer::Assignment(assignment) => {
-                            visit_expr(&assignment.target, closures);
-                            visit_expr(&assignment.value, closures);
+                            visit_expr(&assignment.target, visit);
+                            visit_expr(&assignment.value, visit);
                         }
                     }
                 }
                 if let Some(condition) = &statement.condition {
-                    visit_expr(condition, closures);
+                    visit_expr(condition, visit);
                 }
                 if let Some(increment) = &statement.increment {
                     match increment {
                         hir::ForIncrement::Increment(increment) => {
-                            visit_expr(&increment.target, closures)
+                            visit_expr(&increment.target, visit)
                         }
                         hir::ForIncrement::Assignment(assignment) => {
-                            visit_expr(&assignment.target, closures);
-                            visit_expr(&assignment.value, closures);
+                            visit_expr(&assignment.target, visit);
+                            visit_expr(&assignment.value, visit);
                         }
                     }
                 }
-                visit_block(&statement.body, closures);
+                visit_block(&statement.body, visit);
             }
             hir::Stmt::Foreach(statement) => {
-                visit_expr(&statement.iterable, closures);
-                visit_block(&statement.body, closures);
+                visit_expr(&statement.iterable, visit);
+                visit_block(&statement.body, visit);
             }
-            hir::Stmt::Increment(increment) => visit_expr(&increment.target, closures),
+            hir::Stmt::Increment(increment) => visit_expr(&increment.target, visit),
             hir::Stmt::Break { .. } | hir::Stmt::Continue { .. } => {}
         }
     }
 
-    fn visit_else(branch: &hir::ElseBranch, closures: &mut Vec<hir::ClosureExpression>) {
+    fn visit_else(branch: &hir::ElseBranch, visit: &mut dyn FnMut(&hir::Expr)) {
         match branch {
             hir::ElseBranch::If(statement) => {
                 if let Some(given) = &statement.given {
-                    visit_block(&given.block, closures);
+                    visit_block(&given.block, visit);
                 }
-                visit_expr(&statement.condition, closures);
-                visit_block(&statement.then_block, closures);
+                visit_expr(&statement.condition, visit);
+                visit_block(&statement.then_block, visit);
                 if let Some(branch) = &statement.else_branch {
-                    visit_else(branch, closures);
+                    visit_else(branch, visit);
                 }
                 if let Some(finally) = &statement.finally {
-                    visit_block(&finally.block, closures);
+                    visit_block(&finally.block, visit);
                 }
             }
-            hir::ElseBranch::Block(block) => visit_block(block, closures),
+            hir::ElseBranch::Block(block) => visit_block(block, visit),
         }
     }
 
-    fn visit_expr(expr: &hir::Expr, closures: &mut Vec<hir::ClosureExpression>) {
+    fn visit_expr(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::Expr)) {
+        visit(expr);
         match expr {
-            hir::Expr::Closure(closure) => {
-                closures.push((**closure).clone());
-                match &closure.body {
-                    hir::ClosureBody::Expression(expr) => visit_expr(expr, closures),
-                    hir::ClosureBody::Block(block) => visit_block(block, closures),
-                }
-            }
+            hir::Expr::Closure(closure) => match &closure.body {
+                hir::ClosureBody::Expression(expr) => visit_expr(expr, visit),
+                hir::ClosureBody::Block(block) => visit_block(block, visit),
+            },
             hir::Expr::When(when) => {
                 if let Some(given) = &when.given {
-                    visit_block(&given.block, closures);
+                    visit_block(&given.block, visit);
                 }
                 for branch in &when.branches {
                     if let Some(condition) = &branch.condition {
-                        visit_expr(condition, closures);
+                        visit_expr(condition, visit);
                     }
-                    visit_block(&branch.block, closures);
+                    visit_block(&branch.block, visit);
                 }
                 if let Some(finally) = &when.finally {
-                    visit_block(&finally.block, closures);
+                    visit_block(&finally.block, visit);
                 }
             }
-            _ => for_each_operand(expr, &mut |operand| visit_expr(operand, closures)),
+            _ => for_each_operand(expr, &mut |operand| visit_expr(operand, visit)),
         }
     }
 
-    let mut closures = Vec::new();
     if let Some(block) = block {
-        visit_block(block, &mut closures);
+        visit_block(block, visit);
     }
-    for expression in expressions {
-        visit_expr(expression, &mut closures);
+    if let Some(expression) = expression {
+        visit_expr(expression, visit);
     }
-    closures.sort_by_key(|closure| closure.span);
-    closures
 }
 
 struct ClosurePlanBuildContext<'a> {
@@ -1227,11 +1225,12 @@ struct ClosurePlanBuildContext<'a> {
 }
 
 fn build_closure_plans(
-    expressions: Vec<hir::ClosureExpression>,
+    mut expressions: Vec<hir::ClosureExpression>,
     context: &mut ClosurePlanBuildContext<'_>,
 ) -> DiagnosticResult<HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>> {
     use crate::ownership::CaptureAcquisitionKind;
 
+    expressions.sort_by_key(|closure| closure.span);
     let mut plans = HashMap::default();
     for expression in expressions {
         let semantic = context
@@ -1939,7 +1938,7 @@ fn lower_program_impl(
                         .is_some_and(|field| field.declaration != property.span),
                     expression: value,
                     type_substitutions: substitutions.clone(),
-                    closure_plans: HashMap::default(),
+                    function_values: FunctionValuePlans::default(),
                 },
             );
         }
@@ -2196,7 +2195,7 @@ fn lower_program_impl(
         });
     let mut closure_descriptors = Vec::new();
     let mut closure_environment_layouts = Vec::new();
-    let mut instance_closure_plans = Vec::with_capacity(instances.len());
+    let mut instance_function_values = Vec::with_capacity(instances.len());
     for (index, (instance, substitutions)) in
         instances.iter().zip(&instance_substitutions).enumerate()
     {
@@ -2212,11 +2211,9 @@ fn lower_program_impl(
         let entry_body = main_indices
             .contains(&instance.declaration)
             .then(|| entry_process_body(declaration.function, &selected_entry_statements));
-        instance_closure_plans.push(build_closure_plans(
-            collect_closure_expressions(
-                Some(entry_body.as_ref().unwrap_or(&declaration.function.body)),
-                std::iter::empty(),
-            ),
+        instance_function_values.push(FunctionValuePlans::of(
+            Some(entry_body.as_ref().unwrap_or(&declaration.function.body)),
+            None,
             &mut ClosurePlanBuildContext {
                 containing_name: &containing_name,
                 source_instance: mir::ClosureOwner::Callable(mir::FunctionId(index)),
@@ -2248,8 +2245,9 @@ fn lower_program_impl(
             .map(|class| class.name.as_str())
             .unwrap_or("class");
         let containing_name = format!("{class_name}::property#{}", property_id.index);
-        initializer.closure_plans = build_closure_plans(
-            collect_closure_expressions(None, std::iter::once(&initializer.expression)),
+        initializer.function_values = FunctionValuePlans::of(
+            None,
+            Some(&initializer.expression),
             &mut ClosurePlanBuildContext {
                 containing_name: &containing_name,
                 source_instance: mir::ClosureOwner::PropertyInitializer(property_id),
@@ -2350,7 +2348,7 @@ fn lower_program_impl(
                 type_substitutions: substitutions,
                 error_descriptor_ids: &error_descriptor_ids,
                 error_origin_ids: &error_origin_ids,
-                closure_plans: &instance_closure_plans[index],
+                function_values: &instance_function_values[index],
                 closure_environment_layouts: &closure_environment_layouts,
                 executable_effects: program
                     .semantic_info
@@ -2399,11 +2397,13 @@ fn lower_program_impl(
     }
     functions.extend(direct_functions);
 
-    let mut closures = Vec::with_capacity(closure_descriptors.len());
-    for ((instance, substitutions), closure_plans) in instances
+    // Every function that lies outside the callables themselves, with the
+    // callable or property initializer whose function values it belongs to.
+    let mut owners = Vec::new();
+    for ((instance, substitutions), function_values) in instances
         .iter()
         .zip(&instance_substitutions)
-        .zip(&instance_closure_plans)
+        .zip(&instance_function_values)
     {
         let declaration = declarations[instance.declaration];
         let effects = program
@@ -2411,54 +2411,74 @@ fn lower_program_impl(
             .executable_effects
             .instance(declaration.function.span, substitutions)
             .map(|effects| effects.as_ref());
-        closures.extend(closure_plans.values().map(|plan| {
-            (
-                plan,
-                closure_plans,
-                substitutions,
-                effects,
-                declaration.class,
-            )
-        }));
+        owners.push((function_values, substitutions, effects, declaration.class));
     }
-    for initializer in property_initializers.values() {
-        let plans = &initializer.closure_plans;
-        closures.extend(plans.values().map(|plan| {
-            let substitutions = &initializer.type_substitutions;
-            (plan, plans, substitutions, None, Some(initializer.class))
-        }));
-    }
-    // A closure's function follows the callables at its descriptor's index.
-    closures.sort_by_key(|(plan, ..)| plan.descriptor.0);
-    let lower_closure = |_: &mut (), index: usize| {
-        let (plan, closure_plans, type_substitutions, executable_effects, class) = closures[index];
-        lower_closure_function(
-            plan,
-            FunctionLoweringInputs {
-                signatures: &signatures,
-                method_signatures: &method_signatures,
-                semantic_info: &program.semantic_info,
-                callable: program.semantic_info.declared_view(),
-                property_initializers: &property_initializers,
-                static_ids: &static_ids,
-                constant_ids: &constant_ids,
-                collection_registry: &collection_registry,
-                enum_types: &class_ids.enum_types,
-                enum_instances: &class_ids.enum_instances,
-                type_substitutions,
-                error_descriptor_ids: &error_descriptor_ids,
-                error_origin_ids: &error_origin_ids,
-                closure_plans,
-                closure_environment_layouts: &closure_environment_layouts,
-                executable_effects,
-            },
-            class,
+    owners.extend(property_initializers.values().map(|initializer| {
+        (
+            &initializer.function_values,
+            &initializer.type_substitutions,
+            None,
+            Some(initializer.class),
         )
+    }));
+    let inputs = |owner: usize| {
+        let (function_values, type_substitutions, executable_effects, _) = owners[owner];
+        FunctionLoweringInputs {
+            signatures: &signatures,
+            method_signatures: &method_signatures,
+            semantic_info: &program.semantic_info,
+            callable: program.semantic_info.declared_view(),
+            property_initializers: &property_initializers,
+            static_ids: &static_ids,
+            constant_ids: &constant_ids,
+            collection_registry: &collection_registry,
+            enum_types: &class_ids.enum_types,
+            enum_instances: &class_ids.enum_instances,
+            type_substitutions,
+            error_descriptor_ids: &error_descriptor_ids,
+            error_origin_ids: &error_origin_ids,
+            function_values,
+            closure_environment_layouts: &closure_environment_layouts,
+            executable_effects,
+        }
     };
+    let mut closures = Vec::new();
+    let mut conversions = Vec::new();
+    for (owner, (function_values, ..)) in owners.iter().enumerate() {
+        closures.extend(function_values.closures.values().map(|plan| (owner, plan)));
+        conversions
+            .extend((function_values.conversions.iter()).map(|(span, plan)| (owner, *span, plan)));
+    }
+    closures.sort_by_key(|(_, plan)| plan.descriptor.0);
+    conversions.sort_by_key(|(_, _, plan)| plan.descriptor.0);
+    let lower_closure = |_: &mut (), index: usize| {
+        let (owner, plan) = closures[index];
+        let class = owners[owner].3;
+        lower_closure_function(plan, inputs(owner), class)
+            .map(|function| (plan.descriptor, function))
+    };
+    let mut created = Vec::with_capacity(closure_descriptors.len());
     let mut workers = vec![(); crate::parallel::body_workers(closures.len())];
     for lowered in crate::parallel::map_with(&mut workers, closures.len(), lower_closure) {
-        functions.push(lowered?);
+        created.push(lowered?);
     }
+    // Every body is lowered now, so each conversion has met its value.
+    for (owner, span, plan) in &conversions {
+        created.push((
+            plan.descriptor,
+            function_conversion::lower_function(*span, plan, inputs(*owner))?,
+        ));
+    }
+    for (_, _, plan) in &conversions {
+        function_conversion::settle_storage(
+            plan,
+            &mut closure_descriptors,
+            &mut closure_environment_layouts,
+        );
+    }
+    // The functions follow the callables at their descriptors' indexes.
+    created.sort_by_key(|(descriptor, _)| descriptor.0);
+    functions.extend(created.into_iter().map(|(_, function)| function));
     let mut materialized_instances = HashMap::default();
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
@@ -4297,7 +4317,7 @@ struct FunctionLoweringInputs<'a> {
     type_substitutions: &'a HashMap<String, crate::types::ResolvedType>,
     error_descriptor_ids: &'a HashMap<ClassId, mir::ErrorDescriptorId>,
     error_origin_ids: &'a HashMap<Span, mir::ErrorOriginId>,
-    closure_plans: &'a HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>,
+    function_values: &'a FunctionValuePlans,
     closure_environment_layouts: &'a [mir::ClosureEnvironmentLayout],
     /// This specialization's catch routing, when it differs from the template.
     executable_effects: Option<&'a InstanceEffects>,
@@ -5219,23 +5239,59 @@ fn lower_closure_function(
         Vec::new(),
         &selector_captures,
     );
-    Ok(mir::Function {
-        id: plan.function,
-        name: format!("__doria_closure_{}", plan.descriptor.0),
-        source_span: plan.expression.span,
+    Ok(closure_function(
+        ClosureFunctionParts {
+            descriptor: plan.descriptor,
+            function: plan.function,
+            environment_layout: plan.environment_layout,
+            source_span: plan.expression.span,
+            hidden_environment,
+            capture_locals,
+            params,
+        },
+        definition,
+        LoweredBody {
+            locals,
+            blocks,
+            unsafe_regions,
+            structure,
+        },
+    ))
+}
+
+/// What identifies the function of a function value and its environment.
+struct ClosureFunctionParts {
+    descriptor: mir::ClosureDescriptorId,
+    function: mir::FunctionId,
+    environment_layout: Option<mir::ClosureEnvironmentLayoutId>,
+    source_span: Span,
+    hidden_environment: mir::LocalId,
+    capture_locals: Vec<(mir::ClosureEnvironmentFieldId, mir::LocalId)>,
+    params: Vec<mir::LocalId>,
+}
+
+fn closure_function(
+    parts: ClosureFunctionParts,
+    definition: mir::FunctionType,
+    body: LoweredBody,
+) -> mir::Function {
+    mir::Function {
+        id: parts.function,
+        name: format!("__doria_closure_{}", parts.descriptor.0),
+        source_span: parts.source_span,
         diagnostic_frame: mir::DiagnosticFrame::Authored,
         method: None,
         type_arguments: Vec::new(),
         virtual_slot: None,
         receiver_mode: None,
         closure: Some(mir::ClosureFunction {
-            descriptor: plan.descriptor,
-            function_type: plan.function_type,
-            environment_layout: plan.environment_layout,
-            hidden_environment,
-            capture_locals,
+            descriptor: parts.descriptor,
+            function_type: definition.id,
+            environment_layout: parts.environment_layout,
+            hidden_environment: parts.hidden_environment,
+            capture_locals: parts.capture_locals,
         }),
-        params,
+        params: parts.params,
         parameter_modes: std::iter::once(match definition.invocation_mode {
             mir::FunctionInvocationMode::Readonly => mir::FunctionParameterMode::Readonly,
             mir::FunctionInvocationMode::Writable => mir::FunctionParameterMode::Writable,
@@ -5249,12 +5305,12 @@ fn lower_closure_function(
         ambient_checked_effects: definition.ambient_checked_effects.clone(),
         test_assertion_checked_effects: definition.test_assertion_checked_effects.clone(),
         checked_effects: definition.complete_checked_effects(),
-        locals,
-        blocks,
+        locals: body.locals,
+        blocks: body.blocks,
         entry_block: mir::BlockId(0),
-        unsafe_regions,
-        structure,
-    })
+        unsafe_regions: body.unsafe_regions,
+        structure: body.structure,
+    }
 }
 
 fn inputs_method_name(
@@ -5890,8 +5946,8 @@ fn lower_constructor_phase_initializers(
                     &mut context.type_substitutions,
                     &initializer.type_substitutions,
                 );
-                let caller_closure_plans =
-                    std::mem::replace(&mut context.closure_plans, &initializer.closure_plans);
+                let caller_function_values =
+                    std::mem::replace(&mut context.function_values, &initializer.function_values);
                 let value =
                     lower_rvalue_as_expected(&initializer.expression, property_type, context)
                         .and_then(|value| {
@@ -5911,7 +5967,7 @@ fn lower_constructor_phase_initializers(
                             }
                             Ok(value)
                         });
-                context.closure_plans = caller_closure_plans;
+                context.function_values = caller_function_values;
                 context.type_substitutions = caller_substitutions;
                 value?
             };
@@ -10521,7 +10577,7 @@ struct LoweringContext<'semantic> {
     type_substitutions: &'semantic HashMap<String, crate::types::ResolvedType>,
     error_descriptor_ids: &'semantic HashMap<ClassId, mir::ErrorDescriptorId>,
     error_origin_ids: &'semantic HashMap<Span, mir::ErrorOriginId>,
-    closure_plans: &'semantic HashMap<crate::symbols::ClosureId, ClosureLoweringPlan>,
+    function_values: &'semantic FunctionValuePlans,
     current_class: Option<ClassId>,
     construction_root: Option<mir::LocalId>,
     locals: Vec<mir::Local>,
@@ -10706,7 +10762,7 @@ impl<'semantic> LoweringContext<'semantic> {
             type_substitutions: inputs.type_substitutions,
             error_descriptor_ids: inputs.error_descriptor_ids,
             error_origin_ids: inputs.error_origin_ids,
-            closure_plans: inputs.closure_plans,
+            function_values: inputs.function_values,
             current_class: None,
             construction_root: None,
             locals: Vec::new(),
@@ -21166,6 +21222,11 @@ fn lower_function_expression(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::FunctionExpression> {
     if let Some(mir::Rvalue::Function(value)) =
+        function_conversion::converted(expr, mir::Type::Function(function_type), transfer, context)?
+    {
+        return Ok(value);
+    }
+    if let Some(mir::Rvalue::Function(value)) =
         materialize_checked_rvalue(expr, mir::Type::Function(function_type), transfer, context)?
     {
         return Ok(value);
@@ -21181,7 +21242,8 @@ fn lower_function_expression(
     match expr {
         hir::Expr::Closure(closure) => {
             let plan = context
-                .closure_plans
+                .function_values
+                .closures
                 .get(&closure.closure_id)
                 .cloned()
                 .expect("checked closure has a concrete lowering plan");
@@ -21416,6 +21478,14 @@ fn lower_nullable_function_expression(
     transfer: bool,
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::NullableFunctionExpression> {
+    if let Some(mir::Rvalue::NullableFunction(value)) = function_conversion::converted(
+        expr,
+        mir::Type::NullableFunction(function_type),
+        transfer,
+        context,
+    )? {
+        return Ok(value);
+    }
     if matches!(unparenthesized_place(expr, context), hir::Expr::Null { .. }) {
         return Ok(mir::NullableFunctionExpression::Null { function_type });
     }
@@ -21824,6 +21894,9 @@ fn lower_rvalue_as_expected(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Rvalue> {
     if let Some(value) = changed_place::computed(expr, expected, true, context) {
+        return Ok(value);
+    }
+    if let Some(value) = function_conversion::converted(expr, expected, true, context)? {
         return Ok(value);
     }
     // An operator of a constant property default initializes the property
@@ -23510,6 +23583,9 @@ fn lower_rvalue_as_borrowed(
     context: &mut LoweringContext,
 ) -> DiagnosticResult<mir::Rvalue> {
     if let Some(value) = changed_place::computed(expr, expected, false, context) {
+        return Ok(value);
+    }
+    if let Some(value) = function_conversion::converted(expr, expected, false, context)? {
         return Ok(value);
     }
     if let hir::Expr::CallableCall(call) = expr {

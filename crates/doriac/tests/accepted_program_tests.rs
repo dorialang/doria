@@ -340,3 +340,113 @@ fn a_collection_in_an_object_is_changed_with_what_it_holds() {
         &expected,
     );
 }
+
+/// A function value also serves as a function type that asks less of it: one
+/// that may be called repeatedly as `writable` or `once`, and one that raises
+/// fewer errors as a type that names more.
+#[test]
+fn a_function_value_serves_every_function_type_it_satisfies() {
+    let source = r#"
+class Note { function __construct(string $text) {} }
+class Refused implements Error { function __construct(string $message) {} }
+class Job
+{
+    writable function writable(int): int $step = Job::make();
+    static function make(): function(int): int { return fn(int $x) => $x + 1; }
+    writable function go(): int { return ($this->step)(2); }
+}
+class Box
+{
+    function __construct(take function once(): string $read) {}
+    consuming function open(): string { let $read = take $this->read; return $read(); }
+}
+interface Runner { function run(take function once(): int $work): int; }
+class Direct implements Runner
+{
+    function run(take function once(): int $work): int { return $work(); }
+}
+
+function refuse(string $text): string throws Refused
+{
+    if ($text == "b") { throw new Refused($text); }
+    return $text;
+}
+function reader(string $text): function(): string
+{
+    let $note = new Note($text);
+    return function(): string with (take $note) { return $note->text; };
+}
+function pick(bool $present): ?function(): string { return $present ? reader("p") : null; }
+function giveOnce(): function once(): string { function(): string $f = reader("g"); return $f; }
+function repeat(writable function writable(): string $f): string { return $f() . $f(); }
+function lend(?function writable(): string $f): int { return $f == null ? 0 : 1; }
+function finish<T>(take function(): T $f): T { function once(): T $g = $f; return $g(); }
+
+function main(): void
+{
+    { function(): string $f = reader("a"); function once(): string $g = $f; echo $g(); }
+    { function(): string $f = reader("unused"); function once(): string $g = $f; }
+    { function once(): string $g = reader("c"); echo $g(); }
+    { echo giveOnce()(); }
+    { writable function(): string $f = reader("r"); echo repeat($f); echo $f(); }
+    { ?function(): string $f = reader("l"); echo lend($f); echo lend(null); if ($f != null) { echo $f(); } }
+    {
+        ?function once(): string $g = pick(true);
+        ?function once(): string $h = pick(false);
+        ?function once(): string $unused = pick(true);
+        if ($g != null) { echo $g(); }
+        echo $h == null;
+    }
+    {
+        let writable $n = 0;
+        {
+            writable function writable(): int $f = function(): int with (writable $n) { $n++; return $n; };
+            function once(): int $g = $f;
+            echo $g();
+        }
+        echo $n;
+    }
+    {
+        function(writable int): void $f = function(writable int $n): void { $n += 2; };
+        writable function writable(writable int): void $g = $f;
+        let writable $x = 1;
+        $g($x);
+        $g($x);
+        echo $x;
+    }
+    {
+        function(take Note): Note $f = fn(take Note $n) => $n;
+        function once(take Note): Note $g = $f;
+        echo $g(new Note("t"))->text;
+    }
+    {
+        let $note = new Note("b");
+        function(): string throws Refused $f = function(): string with (take $note) { return refuse($note->text); };
+        function once(): string throws Error $g = $f;
+        try { echo $g(); } catch (Error $e) { echo "!{$e->message}"; }
+    }
+    {
+        writable List<function once(): string> $list = [];
+        function(): string $f = reader("i");
+        $list->add($f);
+        let $first = $list->removeAt(0);
+        echo $first();
+    }
+    {
+        let $two = "xy"->length;
+        function(): int $f = fn() => 1;
+        function(): int $other = fn() => 2;
+        function once(): int $g = $two == 2 ? $f : $other;
+        echo $g();
+        function(): int $h = fn() => 3;
+        function once(): int $k = match ($two) { 2 => $h, default => fn() => 5 };
+        echo $k();
+    }
+    { let writable $job = new Job(); echo $job->go(); echo $job->go(); }
+    { let $box = new Box(reader("o")); echo $box->open(); }
+    { Runner $runner = new Direct(); function(): int $f = fn() => 4; echo $runner->run($f); }
+    { echo finish<int>(fn() => 6); echo finish<string>(reader("s")); }
+}
+"#;
+    assert_runs(source, "acgrrr10lptrue115t!bi1333o46s");
+}

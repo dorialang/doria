@@ -1056,6 +1056,47 @@ function main(): void {
         }
     }
 
+    /// The function a taken property held is followed to its call. It is
+    /// unknown when nothing stored one, and the property holds none after the
+    /// take.
+    #[test]
+    fn a_taken_property_gives_its_function_away_once() {
+        let taken = program(
+            "class Box {
+                 function __construct(take function(): int $read) {}
+                 consuming function open(): int { let $read = take $this->read; return $read(); }
+             }
+             function main(): void { let $box = new Box(fn() => 6); echo $box->open(); }",
+        );
+        validate_calls(&taken).unwrap();
+        let edited = |edit: &dyn Fn(&mut Vec<mir::Statement>)| {
+            let mut program = taken.clone();
+            for function in &mut program.functions {
+                for block in &mut function.blocks {
+                    edit(&mut block.statements);
+                }
+            }
+            validate_calls(&program)
+        };
+        let message = "callback has no independently established executable origin";
+        rejects(
+            edited(&|statements| {
+                statements.retain(|it| !matches!(it, mir::Statement::AssignProperty { .. }));
+            }),
+            message,
+        );
+        rejects(
+            edited(&|statements| {
+                let take = |it: &mir::Statement| matches!(it, mir::Statement::TakeProperty { .. });
+                if let Some(at) = statements.iter().position(take) {
+                    let again = statements[at].clone();
+                    statements.insert(at, again);
+                }
+            }),
+            message,
+        );
+    }
+
     #[test]
     fn an_operand_and_a_receiver_need_an_evaluation_position() {
         rejects(
@@ -3429,6 +3470,27 @@ impl Proof<'_> {
                     flow.fields.insert(selected, value.clone().into());
                 }
             }
+            mir::Statement::TakeProperty {
+                target,
+                object,
+                property,
+            } => {
+                let ty = property_in(self.program, property.class, *property)?.ty;
+                let mut value = self.property_value(flow, *object, *property, ty)?;
+                self.store_local(context, flow, *target, &mut value)?;
+                flow.values[target.0] = value;
+                // The slot holds nothing now. Where the object may be one of
+                // several, the others still hold theirs.
+                let vacated = match flow.values[object.0].owners.iter().next() {
+                    Some(owner) if flow.values[object.0].owners.len() == 1 => {
+                        Some(owner.project(*property))
+                    }
+                    _ => None,
+                };
+                if let Some(slot) = vacated {
+                    flow.fields.insert(slot, Value::default().into());
+                }
+            }
             mir::Statement::DropClass { local, .. }
             | mir::Statement::DropCollection { local, .. }
             | mir::Statement::DropFunction { local, .. }
@@ -3527,6 +3589,51 @@ impl Proof<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// What reading `property` of `object`, whose value has type `ty`, gives.
+    fn property_value(
+        &self,
+        flow: &Flow,
+        object: mir::LocalId,
+        property: PropertyId,
+        ty: mir::Type,
+    ) -> Result<Value, BackendError> {
+        let mut result = Value::default();
+        // Contents that were never recorded can be anything the
+        // declaration allows.
+        let mut recorded = !flow.values[object.0].unknown_contents;
+        for owner in &flow.values[object.0].owners {
+            if let Some(value) = flow.field(&owner.project(property)) {
+                result.join(&value);
+            } else if property_in(self.program, property.class, property)?
+                .borrowed_source
+                .is_some()
+            {
+                recorded = false;
+                let mut unknown = Value::owner(Root::Unknown);
+                unknown.mark_unknown_callable(ty);
+                result.join(&unknown);
+            } else {
+                recorded = false;
+                result.owners.insert(owner.project(property));
+                if self.purpose == Purpose::Pending || flow.values[object.0].unknown_contents {
+                    result.mark_unknown_callable(ty);
+                }
+            }
+        }
+        if self.purpose == Purpose::Writeback {
+            let definition = property_in(self.program, property.class, property)?;
+            if definition.borrowed_source.is_none() {
+                result.homes = HashSet::from_iter([Some(definition.ty)]);
+            } else if result.homes.is_empty() {
+                result.homes.insert(None);
+            }
+            if result.types.is_empty() || !recorded {
+                result.types.insert(Some(ty));
+            }
+        }
+        Ok(result)
     }
 
     fn store_local(
@@ -4985,41 +5092,7 @@ impl Proof<'_> {
             }),
         };
         if let Some((object, property)) = projected {
-            let mut result = Value::default();
-            // Contents that were never recorded can be anything the
-            // declaration allows.
-            let mut recorded = !flow.values[object.0].unknown_contents;
-            for owner in &flow.values[object.0].owners {
-                if let Some(value) = flow.field(&owner.project(property)) {
-                    result.join(&value);
-                } else if property_in(self.program, property.class, property)?
-                    .borrowed_source
-                    .is_some()
-                {
-                    recorded = false;
-                    let mut unknown = Value::owner(Root::Unknown);
-                    unknown.mark_unknown_callable(value.ty());
-                    result.join(&unknown);
-                } else {
-                    recorded = false;
-                    result.owners.insert(owner.project(property));
-                    if self.purpose == Purpose::Pending || flow.values[object.0].unknown_contents {
-                        result.mark_unknown_callable(value.ty());
-                    }
-                }
-            }
-            if self.purpose == Purpose::Writeback {
-                let definition = property_in(self.program, property.class, property)?;
-                if definition.borrowed_source.is_none() {
-                    result.homes = HashSet::from_iter([Some(definition.ty)]);
-                } else if result.homes.is_empty() {
-                    result.homes.insert(None);
-                }
-                if result.types.is_empty() || !recorded {
-                    result.types.insert(Some(value.ty()));
-                }
-            }
-            return Ok(result);
+            return self.property_value(flow, object, property, value.ty());
         }
         if let Some(expression) = crate::native_shared::Expression::from_rvalue(value) {
             return self.shared_value(context, site, flow, expression);

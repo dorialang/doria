@@ -158,7 +158,7 @@ macro_rules! fields {
                 closure_dependencies, open_function_value_calls,
                 callable_effective_checked_effects, throw_error_types, try_uncovered_effects,
                 catch_error_types, function_types_by_span, binding_ids, closures, closure_types,
-                callable_value_calls, assertion_callable_invocations, list_algorithm_calls,
+                callable_value_calls, function_conversions, assertion_callable_invocations, list_algorithm_calls,
                 property_writes, property_accessor_calls, member_receiver_access;
             united: callable_coherence_obligations, nominal_instantiation_templates,
                 callable_nominal_instantiation_templates;

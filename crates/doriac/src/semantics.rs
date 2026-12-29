@@ -497,6 +497,9 @@ pub struct SemanticInfo {
     pub closures: HashMap<ClosureId, ClosureSemanticInfo>,
     /// Semantically checked indirect-call plans, still blocked from execution.
     pub callable_value_calls: HashMap<Span, CallableValueCallInfo>,
+    /// The function type each function value is used as where its own type is
+    /// another one that satisfies it.
+    pub function_conversions: HashMap<Span, ResolvedType>,
     /// Fully specialized compiler-known `List<T>` algorithm calls.
     ///
     /// HIR and MIR consume this plan directly. Backends must not recover the
@@ -1710,6 +1713,7 @@ fn finish_checked_analysis(
             binding_resolution: checker.binding_resolution,
             closures: checker.closures.into_owned(),
             callable_value_calls: checker.callable_value_calls.into_owned(),
+            function_conversions: checker.function_conversions.into_owned(),
             list_algorithm_calls: checker.list_algorithm_calls.into_owned(),
             closure_ownership,
             property_writes: checker.property_writes.into_owned(),
@@ -3146,6 +3150,7 @@ struct Checker<'program> {
     closures: Table<ClosureId, ClosureSemanticInfo>,
     closure_types: Table<Span, TypeId>,
     callable_value_calls: Table<Span, CallableValueCallInfo>,
+    function_conversions: Table<Span, ResolvedType>,
     assertion_callable_invocations: Table<Span, FunctionInvocationMode>,
     list_algorithm_calls: Table<Span, ListAlgorithmCallInfo>,
     property_writes: Table<Span, PropertyWriteSemanticInfo>,
@@ -4172,6 +4177,7 @@ impl<'program> Checker<'program> {
             closures: Default::default(),
             closure_types: Default::default(),
             callable_value_calls: Default::default(),
+            function_conversions: Default::default(),
             assertion_callable_invocations: Default::default(),
             list_algorithm_calls: Default::default(),
             property_writes: Default::default(),
@@ -24496,7 +24502,29 @@ impl<'program> Checker<'program> {
             return true;
         }
         let value = self.infer_expr_type(value_expr, scopes, method_context);
-        self.is_assignable(target, value)
+        let assignable = self.is_assignable(target, value);
+        if assignable {
+            self.record_function_conversion(target, value_expr, value);
+        }
+        assignable
+    }
+
+    /// Notes that `value_expr` is used as a function type other than its own.
+    /// A closure takes the expected type itself.
+    fn record_function_conversion(&mut self, target: TypeId, value_expr: &Expr, value: TypeId) {
+        if matches!(value_expr, Expr::Closure(_)) {
+            return;
+        }
+        let (Some(expected), Some(actual)) = (
+            self.non_null_function_type(target),
+            self.non_null_function_type(value),
+        ) else {
+            return;
+        };
+        if expected != actual {
+            let target = self.types.resolved(target);
+            self.function_conversions.insert(value_expr.span(), target);
+        }
     }
 
     fn is_contextual_shared_construction_assignable(
