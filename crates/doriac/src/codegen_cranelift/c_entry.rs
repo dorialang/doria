@@ -84,9 +84,9 @@ fn clif_part(ty: PartType) -> ClifType {
 
 /// The Cranelift signature of a C function the classification placed as
 /// `physical`. Outbound foreign calls and C entries share it.
-pub(super) fn c_signature(module: &ObjectModule, physical: &PhysicalSignature) -> Signature {
-    let pointer = module.target_config().pointer_type();
-    let mut signature = module.make_signature();
+pub(super) fn c_signature(isa: &dyn TargetIsa, physical: &PhysicalSignature) -> Signature {
+    let pointer = isa.frontend_config().pointer_type();
+    let mut signature = Signature::new(isa.default_call_conv());
     for parameter in &physical.parameters {
         signature.params.push(match parameter {
             PhysicalParameter::ResultAddress => {
@@ -153,7 +153,7 @@ pub(super) fn declare(
         .map(|id| {
             let function = function_in(program, id)?;
             let (_, physical) = physical(program, function)?;
-            let signature = c_signature(module, &physical);
+            let signature = c_signature(module.isa(), &physical);
             let (name, linkage) = match companion.and_then(|library| library.export(id)) {
                 Some(name) => (name, Linkage::Export),
                 None => (symbol(program, id), Linkage::Local),
@@ -188,17 +188,13 @@ pub(super) fn address(
 /// symbol itself, or the address its import slot holds.
 pub(super) fn foreign_call_record(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     access: crate::native_abi::RuntimeDataAccess,
 ) -> Result<Value, BackendError> {
-    let id = module
-        .declare_data(
-            &access.symbol(crate::native_abi::FOREIGN_CALL_FRAME),
-            Linkage::Import,
-            access == crate::native_abi::RuntimeDataAccess::Direct,
-            false,
-        )
-        .map_err(|error| backend_failure(error.to_string()))?;
+    let id = module.import_data(
+        &access.symbol(crate::native_abi::FOREIGN_CALL_FRAME),
+        access == crate::native_abi::RuntimeDataAccess::Direct,
+    )?;
     let global = module.declare_data_in_func(id, builder.func);
     let pointer = module.target_config().pointer_type();
     let symbol = builder.ins().symbol_value(pointer, global);
@@ -247,37 +243,51 @@ fn define_entry_frame(
     Ok(id)
 }
 
-/// Defines every declared C entry, after the functions they call.
-pub(super) fn define(
+/// A declared C entry and the frame that describes it.
+pub(super) struct Entry<'a> {
+    function: &'a mir::Function,
+    id: FuncId,
+    frame: DataId,
+}
+
+pub(super) fn define_frames<'a>(
     module: &mut ObjectModule,
-    program: &mir::Program,
+    program: &'a mir::Program,
     entries: &[(mir::FunctionId, FuncId)],
+) -> Result<Vec<NativeBody<'a>>, BackendError> {
+    entries
+        .iter()
+        .map(|&(function, id)| {
+            let function = function_in(program, function)?;
+            let frame = define_entry_frame(module, program, function)?;
+            Ok(NativeBody::CEntry(Entry {
+                function,
+                id,
+                frame,
+            }))
+        })
+        .collect()
+}
+
+pub(super) fn lower(
+    module: &FunctionModule<'_>,
+    program: &mir::Program,
+    entry: &Entry<'_>,
     function_ids: &[Option<FuncId>],
-) -> Result<(), BackendError> {
-    for (id, entry) in entries {
-        let function = function_in(program, *id)?;
-        let entry_frame = define_entry_frame(module, program, function)?;
-        let callee = function_ids
-            .get(id.0)
-            .and_then(|id| *id)
-            .ok_or_else(|| malformed_mir("a C entry's function was not declared"))?;
-        let mut context = module.make_context();
-        context.func.signature = module
-            .declarations()
-            .get_function_decl(*entry)
-            .signature
-            .clone();
-        let mut builder_context = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-            emit(&mut builder, module, program, function, entry_frame, callee)?;
-            builder.seal_all_blocks();
-            builder.finalize(module.target_config());
-        }
-        define_verified(module, *entry, &mut context)?;
-        module.clear_context(&mut context);
-    }
-    Ok(())
+) -> Result<(FuncId, Context), BackendError> {
+    let function = entry.function;
+    let callee = function_ids
+        .get(function.id.0)
+        .and_then(|id| *id)
+        .ok_or_else(|| malformed_mir("a C entry's function was not declared"))?;
+    let mut context = module.make_context();
+    context.func.signature = module.signature_of(entry.id);
+    let mut builder_context = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+    emit(&mut builder, module, program, function, entry.frame, callee)?;
+    builder.seal_all_blocks();
+    builder.finalize(module.target_config());
+    Ok((entry.id, context))
 }
 
 fn slot(builder: &mut FunctionBuilder, size: u32, align: u32, pointer: ClifType) -> Value {
@@ -291,7 +301,7 @@ fn slot(builder: &mut FunctionBuilder, size: u32, align: u32, pointer: ClifType)
 
 fn emit(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     function: &mir::Function,
     entry_frame: DataId,
@@ -329,9 +339,7 @@ fn emit(
     let mut enter = module.make_signature();
     enter.params = vec![AbiParam::new(pointer), AbiParam::new(pointer)];
     enter.returns = vec![AbiParam::new(pointer)];
-    let enter = module
-        .declare_function(symbol, Linkage::Import, &enter)
-        .map_err(|error| backend_failure(error.to_string()))?;
+    let enter = module.declare_function(symbol, Linkage::Import, &enter)?;
     let enter = module.declare_func_in_func(enter, builder.func);
     let call = builder.ins().call(enter, &arguments);
     let parent = builder.inst_results(call)[0];

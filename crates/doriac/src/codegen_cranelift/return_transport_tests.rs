@@ -81,9 +81,9 @@ fn slots(params: &[AbiParam]) -> DirectValueSlots {
 fn every_callable_signature_returns_within_the_direct_budget() {
     let program = crate::lower_source_to_mir("return-transport.doria", SOURCE)
         .unwrap_or_else(|errors| panic!("{errors:#?}"));
-    let mut module = module();
+    let module = module();
     for function in &program.functions {
-        let signature = function_signature(&mut module, &program, function).unwrap();
+        let signature = function_signature(module.isa(), &program, function).unwrap();
         assert!(
             slots(&signature.returns).fits(DIRECT_RETURN_SLOTS),
             "{} returns {:?}",
@@ -94,7 +94,7 @@ fn every_callable_signature_returns_within_the_direct_budget() {
     for function_type in &program.function_types {
         for environment in [false, true] {
             let signature =
-                indirect_function_signature(&mut module, &program, function_type, environment);
+                indirect_function_signature(module.isa(), &program, function_type, environment);
             assert!(
                 slots(&signature.returns).fits(DIRECT_RETURN_SLOTS),
                 "function type#{} returns {:?}",

@@ -505,8 +505,12 @@ fn call_getter(
     let call = match target {
         stream_callbacks::CallTarget::Static(function) => builder.ins().call(function, &args),
         stream_callbacks::CallTarget::Dynamic(entry) => {
-            let signature =
-                indirect_function_signature(resources.module, resources.program, contract, false);
+            let signature = indirect_function_signature(
+                resources.module.isa(),
+                resources.program,
+                contract,
+                false,
+            );
             let signature = builder.import_signature(signature);
             builder.ins().call_indirect(signature, entry, &args)
         }

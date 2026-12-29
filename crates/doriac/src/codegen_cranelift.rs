@@ -14,6 +14,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+use self::parallel::FunctionModule;
 use crate::backend::BackendError;
 use crate::format_string::{FormatConversion, FormatPiece};
 use crate::inline_value::InlineValueType;
@@ -99,6 +100,57 @@ pub(crate) mod runtime_data_tests;
 mod stream_callbacks;
 mod terminal;
 
+/// A function of the object, which lowers on its own.
+enum NativeBody<'a> {
+    Function(&'a mir::Function),
+    ClassDrop(crate::class_layout::ClassId),
+    CollectionDrop(mir::CollectionTypeId),
+    ClosureDrop(&'a mir::ClosureDescriptor),
+    BorrowReader(mir::Type, FuncId),
+    CEntry(c_entry::Entry<'a>),
+    StreamCallback(&'a stream_callbacks::Callback),
+    ProcessMain(FuncId, &'a Signature),
+}
+
+fn lower_body(
+    module: &FunctionModule<'_>,
+    program: &mir::Program,
+    declarations: &DeclaredNativeItems<'_>,
+    optimization: &mir_validation::OptimizationFacts,
+    body: &NativeBody<'_>,
+) -> Result<(FuncId, Context), BackendError> {
+    match body {
+        NativeBody::Function(function) => lower_function(
+            module,
+            program,
+            function,
+            declarations,
+            &optimization.functions[function.id.0],
+        ),
+        NativeBody::ClassDrop(class) => {
+            lower_class_drop_function(module, program, *class, declarations)
+        }
+        NativeBody::CollectionDrop(collection) => {
+            lower_collection_drop_function(module, program, *collection, declarations)
+        }
+        NativeBody::ClosureDrop(descriptor) => {
+            lower_closure_drop_function(module, program, descriptor, declarations)
+        }
+        NativeBody::BorrowReader(target, id) => {
+            borrowed_places::lower_reader(module, program, *target, *id, declarations)
+        }
+        NativeBody::CEntry(entry) => {
+            c_entry::lower(module, program, entry, declarations.function_ids)
+        }
+        NativeBody::StreamCallback(callback) => {
+            stream_callbacks::lower(module, program, callback, declarations)
+        }
+        NativeBody::ProcessMain(id, signature) => {
+            lower_process_main(module, program, *id, signature, declarations)
+        }
+    }
+}
+
 struct DeclaredNativeItems<'a> {
     function_ids: &'a [Option<FuncId>],
     class_drop_function_ids: &'a [FuncId],
@@ -179,18 +231,6 @@ fn verify(context: &Context, isa: &dyn TargetIsa) -> Result<(), BackendError> {
         .map_err(|errors| backend_failure(format!("Cranelift verification failed: {errors}")))
 }
 
-/// Compiles one function in place, for the few that serve the whole program.
-fn define_verified(
-    module: &mut ObjectModule,
-    id: FuncId,
-    context: &mut Context,
-) -> Result<(), BackendError> {
-    verify(context, module.isa())?;
-    module
-        .define_function(id, context)
-        .map_err(|error| backend_failure(format!("{error:?}")))
-}
-
 /// Lowers for the target `isa_builder` describes. Executables use the host's;
 /// tests also lower for every tier-1 target, because a host whose ABI accepts
 /// a shape (AArch64 returns eight registers) cannot show that another target
@@ -225,15 +265,19 @@ fn lower_validated_mir_to_object_for_isa(
             function_ids.push(None);
             continue;
         }
-        let signature = function_signature(&mut module, program, function)?;
+        let signature = function_signature(&*compiler_isa, program, function)?;
         let function_id = module
             .declare_function(&function_symbol(function), Linkage::Local, &signature)
             .map_err(|error| backend_failure(error.to_string()))?;
         function_ids.push(Some(function_id));
     }
     let c_entries = c_entry::declare(&mut module, program, companion)?;
+    let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
+    let mut bodies = (program.functions.iter())
+        .filter(|function| emits(function))
+        .map(NativeBody::Function)
+        .collect::<Vec<_>>();
     if companion.is_some() {
-        let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
         let declarations = DeclaredNativeItems {
             function_ids: &function_ids,
             class_drop_function_ids: &[],
@@ -245,20 +289,13 @@ fn lower_validated_mir_to_object_for_isa(
             runtime_data,
             borrow_homes: &borrow_homes,
         };
-        parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
-            for function in program.functions.iter().filter(|function| emits(function)) {
-                define_function(
-                    module,
-                    compiler,
-                    program,
-                    function,
-                    &declarations,
-                    &optimization.functions[function.id.0],
-                )?;
-            }
-            borrowed_places::define_readers(module, compiler, program, &declarations)
-        })?;
-        c_entry::define(&mut module, program, &c_entries, &function_ids)?;
+        let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
+            lower_body(module, program, &declarations, &optimization, body)
+        };
+        parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+        let mut bodies = borrowed_places::readers(&module, program);
+        bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
+        parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
         let mut product = module.finish();
         // The entries are declared `Linkage::Export`; a COFF object also
         // names them in its linker directives, or the DLL exports nothing.
@@ -326,52 +363,32 @@ fn lower_validated_mir_to_object_for_isa(
         .declare_function("main", Linkage::Export, &process_signature)
         .map_err(|error| backend_failure(error.to_string()))?;
 
-    let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
-    parallel::compile_functions(&mut module, &*compiler_isa, |module, compiler| {
-        for function in &program.functions {
-            define_function(
-                module,
-                compiler,
-                program,
-                function,
-                &declarations,
-                &optimization.functions[function.id.0],
-            )?;
-        }
-        for class in &program.classes {
-            define_class_drop_function(module, compiler, program, class.id, &declarations)?;
-        }
-        for collection in &program.collection_types {
-            define_collection_drop_function(
-                module,
-                compiler,
-                program,
-                collection.id,
-                &declarations,
-            )?;
-        }
-        for descriptor in &program.closure_descriptors {
-            define_closure_drop_function(module, compiler, program, descriptor, &declarations)?;
-        }
-        borrowed_places::define_readers(module, compiler, program, &declarations)?;
-        Ok(())
-    })?;
-    c_entry::define(&mut module, program, &c_entries, &function_ids)?;
-    stream_callbacks::define(
-        &mut module,
-        program,
-        &stream_callbacks,
-        &function_ids,
-        &static_ids,
-    )?;
-    define_process_main(
-        &mut module,
-        program,
-        process_main_id,
-        &process_signature,
-        &function_ids,
-        &static_ids,
-    )?;
+    bodies.extend(
+        program
+            .classes
+            .iter()
+            .map(|class| NativeBody::ClassDrop(class.id)),
+    );
+    bodies.extend(
+        (program.collection_types.iter())
+            .map(|collection| NativeBody::CollectionDrop(collection.id)),
+    );
+    bodies.extend(
+        program
+            .closure_descriptors
+            .iter()
+            .map(NativeBody::ClosureDrop),
+    );
+    let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
+        lower_body(module, program, &declarations, &optimization, body)
+    };
+    parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+    // What the functions above asked for, and what calls them from outside.
+    let mut bodies = borrowed_places::readers(&module, program);
+    bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
+    bodies.extend(stream_callbacks.iter().map(NativeBody::StreamCallback));
+    bodies.push(NativeBody::ProcessMain(process_main_id, &process_signature));
+    parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
 
     module
         .finish()
@@ -762,61 +779,43 @@ fn class_value_for_static_type(
 }
 
 fn function_signature(
-    module: &mut ObjectModule,
+    isa: &dyn TargetIsa,
     program: &mir::Program,
     function: &mir::Function,
 ) -> Result<Signature, BackendError> {
-    function_signature_with_return(module, program, function, function.return_type)
+    function_signature_with_return(isa, program, function, function.return_type)
 }
 
 fn function_signature_with_return(
-    module: &mut ObjectModule,
+    isa: &dyn TargetIsa,
     program: &mir::Program,
     function: &mir::Function,
     return_type: mir::ReturnType,
 ) -> Result<Signature, BackendError> {
-    let mut signature = module.make_signature();
+    let mut signature = Signature::new(isa.default_call_conv());
+    let pointer_type = isa.frontend_config().pointer_type();
     let plan =
         native_closure_abi::NativeCallableSignaturePlan::direct_for_return(function, return_type);
     for _ in &plan.hidden_inputs {
-        signature
-            .params
-            .push(AbiParam::new(module.target_config().pointer_type()));
+        signature.params.push(AbiParam::new(pointer_type));
     }
     for (index, parameter) in function.params.iter().enumerate() {
         let ty = local_in(function, *parameter)?.ty;
         if index == 0 && function.uses_virtual_receiver_abi() {
-            signature
-                .params
-                .push(AbiParam::new(module.target_config().pointer_type()));
-            signature
-                .params
-                .push(AbiParam::new(module.target_config().pointer_type()));
+            signature.params.push(AbiParam::new(pointer_type));
+            signature.params.push(AbiParam::new(pointer_type));
             continue;
         }
         if function.closure.is_some()
             && !matches!(ty, mir::Type::ClosureEnvironment(_))
             && function.parameter_modes[index] == mir::FunctionParameterMode::Writable
         {
-            signature
-                .params
-                .push(AbiParam::new(module.target_config().pointer_type()));
+            signature.params.push(AbiParam::new(pointer_type));
         } else {
-            append_type_abi_params(
-                &mut signature.params,
-                program,
-                ty,
-                module.target_config().pointer_type(),
-            );
+            append_type_abi_params(&mut signature.params, program, ty, pointer_type);
         }
     }
-    append_return_abi_params(
-        &mut signature,
-        &plan,
-        program,
-        return_type,
-        module.target_config().pointer_type(),
-    );
+    append_return_abi_params(&mut signature, &plan, program, return_type, pointer_type);
     Ok(signature)
 }
 
@@ -1691,14 +1690,13 @@ fn append_target_word(bytes: &mut Vec<u8>, value: u64, width: usize) {
     }
 }
 
-fn define_function(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
+fn lower_function(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     function: &mir::Function,
     declarations: &DeclaredNativeItems<'_>,
     optimization: &mir_validation::FunctionOptimizationFacts,
-) -> Result<(), BackendError> {
+) -> Result<(FuncId, Context), BackendError> {
     let DeclaredNativeItems {
         function_ids,
         class_drop_function_ids,
@@ -1714,7 +1712,7 @@ fn define_function(
         .get(function.id.0)
         .and_then(|id| *id)
         .ok_or_else(|| malformed_mir(format!("function{} was not declared", function.id.0)))?;
-    let signature = function_signature(module, program, function)?;
+    let signature = function_signature(module.isa(), program, function)?;
     let mut context = module.make_context();
     context.func.signature = signature;
     let mut builder_context = FunctionBuilderContext::new();
@@ -1946,7 +1944,7 @@ fn define_function(
             builder
                 .ins()
                 .stack_store(pointer_type, parent_frame, frame_slot, 0);
-            let callable = callable_record(module, program, function)?;
+            let callable = module.callable_record(function)?;
             let callable = module.declare_data_in_func(callable, builder.func);
             let callable = builder.ins().symbol_value(pointer_type, callable);
             builder
@@ -2043,7 +2041,7 @@ fn define_function(
         builder.finalize(module.target_config());
     }
 
-    compiler.submit(function_id, context)
+    Ok((function_id, context))
 }
 
 /// The data symbols of the function name, source path and source text that
@@ -2056,13 +2054,17 @@ struct FrameDataSymbols {
 
 use crate::native_abi::active_span_word;
 
+fn callable_symbol(function: mir::FunctionId) -> String {
+    format!("__doria_callable_{}", function.0)
+}
+
 /// `DrCallableV1`: the static record every frame of `function` refers to.
 fn callable_record(
     module: &mut ObjectModule,
     program: &mir::Program,
     function: &mir::Function,
 ) -> Result<DataId, BackendError> {
-    let symbol = format!("__doria_callable_{}", function.id.0);
+    let symbol = callable_symbol(function.id);
     if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(&symbol) {
         return Ok(id);
     }
@@ -2135,13 +2137,12 @@ impl SourceDataSymbols {
     }
 }
 
-fn define_class_drop_function(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
+fn lower_class_drop_function(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     class: crate::class_layout::ClassId,
     declarations: &DeclaredNativeItems<'_>,
-) -> Result<(), BackendError> {
+) -> Result<(FuncId, Context), BackendError> {
     let function_id = *declarations
         .class_drop_function_ids
         .get(class.0)
@@ -2176,16 +2177,15 @@ fn define_class_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    compiler.submit(function_id, context)
+    Ok((function_id, context))
 }
 
-fn define_collection_drop_function(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
+fn lower_collection_drop_function(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     collection: mir::CollectionTypeId,
     declarations: &DeclaredNativeItems<'_>,
-) -> Result<(), BackendError> {
+) -> Result<(FuncId, Context), BackendError> {
     let function_id = *declarations
         .collection_drop_function_ids
         .get(collection.0)
@@ -2209,16 +2209,15 @@ fn define_collection_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    compiler.submit(function_id, context)
+    Ok((function_id, context))
 }
 
-fn define_closure_drop_function(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
+fn lower_closure_drop_function(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     descriptor: &mir::ClosureDescriptor,
     declarations: &DeclaredNativeItems<'_>,
-) -> Result<(), BackendError> {
+) -> Result<(FuncId, Context), BackendError> {
     let function_id = *declarations
         .closure_drop_function_ids
         .get(descriptor.id.0)
@@ -2302,7 +2301,7 @@ fn define_closure_drop_function(
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
     }
-    compiler.submit(function_id, context)
+    Ok((function_id, context))
 }
 
 fn initialize_locals(
@@ -2902,14 +2901,18 @@ fn defer_or_drop_writable_shared_temporary(
     Ok(())
 }
 
-fn define_process_main(
-    module: &mut ObjectModule,
+fn lower_process_main(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     process_main_id: FuncId,
     process_signature: &Signature,
-    function_ids: &[Option<FuncId>],
-    static_ids: &[DataId],
-) -> Result<(), BackendError> {
+    declarations: &DeclaredNativeItems<'_>,
+) -> Result<(FuncId, Context), BackendError> {
+    let DeclaredNativeItems {
+        function_ids,
+        static_ids,
+        ..
+    } = declarations;
     let entry = program
         .functions
         .get(program.entry.0)
@@ -2935,13 +2938,11 @@ fn define_process_main(
         // C may call back only on the thread running Doria code (Decision
         // 0148 section 13).
         if !program.c_entries.is_empty() {
-            let record = module
-                .declare_function(
-                    crate::native_abi::RECORD_DORIA_THREAD,
-                    Linkage::Import,
-                    &module.make_signature(),
-                )
-                .map_err(|error| backend_failure(error.to_string()))?;
+            let record = module.declare_function(
+                crate::native_abi::RECORD_DORIA_THREAD,
+                Linkage::Import,
+                &module.make_signature(),
+            )?;
             let record = module.declare_func_in_func(record, builder.func);
             builder.ins().call(record, &[]);
         }
@@ -2958,13 +2959,11 @@ fn define_process_main(
             validation_signature
                 .params
                 .push(AbiParam::new(pointer_type));
-            let validation_id = module
-                .declare_function(
-                    "dr_v1_validate_entry_args",
-                    Linkage::Import,
-                    &validation_signature,
-                )
-                .map_err(|error| backend_failure(error.to_string()))?;
+            let validation_id = module.declare_function(
+                "dr_v1_validate_entry_args",
+                Linkage::Import,
+                &validation_signature,
+            )?;
             let validation = module.declare_func_in_func(validation_id, builder.func);
             builder.ins().call(validation, &[argc, argv]);
         }
@@ -3027,9 +3026,8 @@ fn define_process_main(
                 )));
             }
         };
-        let runtime_id = module
-            .declare_function(runtime_symbol, Linkage::Import, &runtime_signature)
-            .map_err(|error| backend_failure(error.to_string()))?;
+        let runtime_id =
+            module.declare_function(runtime_symbol, Linkage::Import, &runtime_signature)?;
         let runtime = module.declare_func_in_func(runtime_id, builder.func);
         let mut runtime_args = vec![entry_pointer];
         if takes_arguments {
@@ -3084,9 +3082,8 @@ fn define_process_main(
         if cfg!(windows) && !program.links_foreign_code() {
             let mut exit_signature = module.make_signature();
             exit_signature.params.push(AbiParam::new(types::I32));
-            let exit_id = module
-                .declare_function(PROCESS_EXIT, Linkage::Import, &exit_signature)
-                .map_err(|error| backend_failure(error.to_string()))?;
+            let exit_id =
+                module.declare_function(PROCESS_EXIT, Linkage::Import, &exit_signature)?;
             let exit = module.declare_func_in_func(exit_id, builder.func);
             builder.ins().call(exit, &[status]);
             builder
@@ -3098,14 +3095,12 @@ fn define_process_main(
         builder.finalize(module.target_config());
     }
 
-    define_verified(module, process_main_id, &mut context)?;
-    module.clear_context(&mut context);
-    Ok(())
+    Ok((process_main_id, context))
 }
 
 fn initialize_payload_statics(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     static_ids: &[DataId],
 ) -> Result<(), BackendError> {
@@ -3141,7 +3136,7 @@ fn initialize_payload_statics(
 
 fn initialize_payload_static_value(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     value: &mir::StaticValue,
     ty: mir::Type,
@@ -3291,7 +3286,7 @@ fn clif_tag_type(width: u32) -> Result<ClifType, BackendError> {
 }
 
 struct LoweringResources<'module, 'program> {
-    module: &'module mut ObjectModule,
+    module: &'module FunctionModule<'module>,
     program: &'program mir::Program,
     borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
     function_ids: &'program [Option<FuncId>],
@@ -3360,7 +3355,7 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
     /// For a generated function that lowers no Doria function: it has no
     /// locals, and its parameters are its own.
     fn between_functions(
-        module: &'module mut ObjectModule,
+        module: &'module FunctionModule<'module>,
         program: &'program mir::Program,
         declarations: &DeclaredNativeItems<'program>,
         current_frame: Value,
@@ -3420,8 +3415,7 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
         signature.params.push(AbiParam::new(pointer_type));
         let id = self
             .module
-            .declare_function("dr_v2_write_stdout", Linkage::Import, &signature)
-            .map_err(|error| backend_failure(error.to_string()))?;
+            .declare_function("dr_v2_write_stdout", Linkage::Import, &signature)?;
         self.write_stdout_func_id = Some(id);
         Ok(id)
     }
@@ -3437,8 +3431,7 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
         signature.params.push(AbiParam::new(pointer_type));
         let id = self
             .module
-            .declare_function("dr_v2_panic", Linkage::Import, &signature)
-            .map_err(|error| backend_failure(error.to_string()))?;
+            .declare_function("dr_v2_panic", Linkage::Import, &signature)?;
         self.panic_func_id = Some(id);
         Ok(id)
     }
@@ -3475,8 +3468,7 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
         }
         let id = self
             .module
-            .declare_function(name, Linkage::Import, &signature)
-            .map_err(|error| backend_failure(error.to_string()))?;
+            .declare_function(name, Linkage::Import, &signature)?;
         self.runtime_functions.insert(name, id);
         Ok(id)
     }
@@ -6469,7 +6461,7 @@ fn lower_terminator(
                             .ins()
                             .load(pointer, flags, vtable, (pointer.bytes() * slot) as i32);
                     let signature = function_signature_with_return(
-                        resources.module,
+                        resources.module.isa(),
                         resources.program,
                         callee_definition,
                         physical_return,
@@ -8195,7 +8187,7 @@ fn lower_indirect_call(
     }
     values.extend(lowered.abi_values.iter().copied());
     let signature = indirect_function_signature(
-        resources.module,
+        resources.module.isa(),
         resources.program,
         &function_type,
         environment.is_some(),
@@ -8290,7 +8282,7 @@ fn lower_checked_indirect_call(
     }
     values.extend(lowered.abi_values.iter().copied());
     let signature = indirect_function_signature(
-        resources.module,
+        resources.module.isa(),
         resources.program,
         &function_type,
         environment.is_some(),
@@ -8389,13 +8381,13 @@ fn load_closure_entry(
 }
 
 fn indirect_function_signature(
-    module: &mut ObjectModule,
+    isa: &dyn TargetIsa,
     program: &mir::Program,
     function_type: &mir::FunctionType,
     environment: bool,
 ) -> Signature {
-    let pointer = module.target_config().pointer_type();
-    let mut signature = module.make_signature();
+    let pointer = isa.frontend_config().pointer_type();
+    let mut signature = Signature::new(isa.default_call_conv());
     let plan = if environment {
         native_closure_abi::NativeCallableSignaturePlan::indirect(function_type)
     } else {
@@ -13212,7 +13204,7 @@ fn lower_drop_function_carrier(
         descriptor,
         layout.drop_environment_offset as i32,
     );
-    let signature = closure_drop_signature(resources.module);
+    let signature = closure_drop_signature(resources.module.isa());
     let signature = builder.import_signature(signature);
     builder.ins().call_indirect(
         signature,
@@ -13224,9 +13216,9 @@ fn lower_drop_function_carrier(
     Ok(())
 }
 
-fn closure_drop_signature(module: &mut ObjectModule) -> Signature {
-    let pointer = module.target_config().pointer_type();
-    let mut signature = module.make_signature();
+fn closure_drop_signature(isa: &dyn TargetIsa) -> Signature {
+    let pointer = isa.frontend_config().pointer_type();
+    let mut signature = Signature::new(isa.default_call_conv());
     signature.params.push(AbiParam::new(pointer));
     signature.params.push(AbiParam::new(pointer));
     signature
@@ -21129,7 +21121,7 @@ fn lower_foreign_call(
         }
         None => None,
     };
-    let signature = c_entry::c_signature(resources.module, &physical);
+    let signature = c_entry::c_signature(resources.module.isa(), &physical);
     let mut images = HashMap::default();
     let mut values = Vec::with_capacity(physical.parameters.len());
     for parameter in &physical.parameters {
@@ -21250,12 +21242,7 @@ fn lower_foreign_call(
     }
     let call = match resources.module.get_name(symbol) {
         Some(cranelift_module::FuncOrDataId::Func(id))
-            if resources
-                .module
-                .declarations()
-                .get_function_decl(id)
-                .signature
-                != signature =>
+            if resources.module.signature_of(id) != signature =>
         {
             let address = resources.module.declare_func_in_func(id, builder.func);
             let address = builder.ins().func_addr(pointer, address);
@@ -21272,10 +21259,7 @@ fn lower_foreign_call(
             )))
         }
         None => {
-            let id = resources
-                .module
-                .declare_function(symbol, Linkage::Import, &signature)
-                .map_err(|error| backend_failure(error.to_string()))?;
+            let id = resources.module.declare_foreign(symbol, &signature)?;
             let reference = resources.module.declare_func_in_func(id, builder.func);
             builder.ins().call(reference, &values)
         }
@@ -21428,10 +21412,7 @@ fn lower_variadic_call(
                 "the foreign symbol {symbol} names data of this object"
             )))
         }
-        None => resources
-            .module
-            .declare_function(symbol, Linkage::Import, signature)
-            .map_err(|error| backend_failure(error.to_string()))?,
+        None => resources.module.declare_foreign(symbol, signature)?,
     };
     let function = resources
         .module
@@ -23345,7 +23326,7 @@ fn lower_function_call_at(
                 .ins()
                 .load(pointer, flags, vtable, (pointer.bytes() * slot) as i32);
             let signature = function_signature_with_return(
-                resources.module,
+                resources.module.isa(),
                 resources.program,
                 callee_definition,
                 physical_return,
@@ -25041,7 +25022,7 @@ fn lower_runtime_panic_code(
 fn define_immortal_string(
     builder: &mut FunctionBuilder,
     word: u64,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     value: &str,
     symbol: &str,
 ) -> Result<Value, BackendError> {
@@ -25052,17 +25033,18 @@ fn define_immortal_string(
     define_named_data(builder, &bytes, word, module, &format!("{symbol}_string"))
 }
 
+/// The address of the data `name`, defined on first use.
 fn define_named_data(
     builder: &mut FunctionBuilder,
     bytes: &[u8],
     alignment: u64,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     name: &str,
 ) -> Result<Value, BackendError> {
-    let data_id = shared_named_data(module, bytes, alignment, name)?;
-    let pointer_type = module.target_config().pointer_type();
-    let global = module.declare_data_in_func(data_id, builder.func);
-    Ok(builder.ins().symbol_value(pointer_type, global))
+    let data = module.named_data(name, bytes, Some(alignment))?;
+    let global = module.declare_data_in_func(data, builder.func);
+    let pointer = module.target_config().pointer_type();
+    Ok(builder.ins().symbol_value(pointer, global))
 }
 
 /// The data named `name`, defined on first use. A name identifies its
@@ -25076,16 +25058,28 @@ fn shared_named_data(
     if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(name) {
         return Ok(id);
     }
-    let data_id = module
-        .declare_data(name, Linkage::Local, false, false)
-        .map_err(|error| backend_failure(error.to_string()))?;
     let mut description = DataDescription::new();
     description.set_align(alignment);
-    description.define(bytes.to_vec().into_boxed_slice());
-    module
-        .define_data(data_id, &description)
+    description.define(bytes.into());
+    shared_data(module, name, &description)
+}
+
+/// The data named `name`, which `description` defines on first use.
+fn shared_data(
+    module: &mut ObjectModule,
+    name: &str,
+    description: &DataDescription,
+) -> Result<DataId, BackendError> {
+    if let Some(cranelift_module::FuncOrDataId::Data(id)) = module.get_name(name) {
+        return Ok(id);
+    }
+    let id = module
+        .declare_data(name, Linkage::Local, false, false)
         .map_err(|error| backend_failure(error.to_string()))?;
-    Ok(data_id)
+    module
+        .define_data(id, description)
+        .map_err(|error| backend_failure(error.to_string()))?;
+    Ok(id)
 }
 
 fn define_data(
@@ -25098,19 +25092,11 @@ fn define_data(
         resources.function_id.0, resources.next_data_id
     );
     resources.next_data_id += 1;
-    let data_id = resources
-        .module
-        .declare_data(&name, Linkage::Local, false, false)
-        .map_err(|error| backend_failure(error.to_string()))?;
-    let mut description = DataDescription::new();
-    description.define(bytes.to_vec().into_boxed_slice());
-    resources
-        .module
-        .define_data(data_id, &description)
-        .map_err(|error| backend_failure(error.to_string()))?;
-    let pointer_type = resources.module.target_config().pointer_type();
-    let global = resources.module.declare_data_in_func(data_id, builder.func);
-    Ok(builder.ins().symbol_value(pointer_type, global))
+    let module = resources.module;
+    let data = module.named_data(&name, bytes, None)?;
+    let global = module.declare_data_in_func(data, builder.func);
+    let pointer = module.target_config().pointer_type();
+    Ok(builder.ins().symbol_value(pointer, global))
 }
 
 fn function_in(

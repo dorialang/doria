@@ -56,9 +56,9 @@ fn argument_count(operation: Op) -> usize {
     }
 }
 
-fn signature(module: &ObjectModule, operation: Op) -> Signature {
-    let pointer = module.target_config().pointer_type();
-    let mut signature = module.make_signature();
+fn signature(isa: &dyn TargetIsa, operation: Op) -> Signature {
+    let pointer = isa.frontend_config().pointer_type();
+    let mut signature = Signature::new(isa.default_call_conv());
     // Resolver: frame, retained receiver home, source, context, original error.
     // Transfer: frame, context, [request], data, length, outcome, original error.
     signature.params = vec![AbiParam::new(pointer); argument_count(operation)];
@@ -97,7 +97,7 @@ pub(super) fn declare(
                     .declare_function(
                         &symbol(receiver, operation)?,
                         Linkage::Local,
-                        &signature(module, operation),
+                        &signature(module.isa(), operation),
                     )
                     .map_err(|error| backend_failure(error.to_string()))?;
                 callbacks.push(Callback { plan, function });
@@ -109,7 +109,7 @@ pub(super) fn declare(
 
 pub(super) fn address(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     receiver: mir::Type,
     operation: Op,
@@ -117,13 +117,11 @@ pub(super) fn address(
     if !OPERATIONS.contains(&operation) || program.stream_callback(receiver, operation).is_none() {
         return Ok(None);
     }
-    let function = module
-        .declare_function(
-            &symbol(receiver, operation)?,
-            Linkage::Local,
-            &signature(module, operation),
-        )
-        .map_err(|error| backend_failure(error.to_string()))?;
+    let function = module.declare_function(
+        &symbol(receiver, operation)?,
+        Linkage::Local,
+        &signature(module.isa(), operation),
+    )?;
     let function = module.declare_func_in_func(function, builder.func);
     Ok(Some(builder.ins().func_addr(
         module.target_config().pointer_type(),
@@ -136,7 +134,7 @@ pub(super) fn address(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_target(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     functions: &[Option<FuncId>],
     statics: &[DataId],
@@ -195,34 +193,27 @@ fn word_offset(pointer: ClifType, word: usize) -> Result<i32, BackendError> {
         .ok_or_else(|| malformed_mir("stream callback offset exceeds native address range"))
 }
 
-pub(super) fn define(
-    module: &mut ObjectModule,
+pub(super) fn lower(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
-    callbacks: &[Callback],
-    functions: &[Option<FuncId>],
-    statics: &[DataId],
-) -> Result<(), BackendError> {
-    for callback in callbacks {
-        let mut context = module.make_context();
-        context.func.signature = signature(module, callback.plan.operation);
-        let mut builder_context = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-            emit(
-                &mut builder,
-                module,
-                program,
-                callback.plan,
-                functions,
-                statics,
-            )?;
-            builder.seal_all_blocks();
-            builder.finalize(module.target_config());
-        }
-        define_verified(module, callback.function, &mut context)?;
-        module.clear_context(&mut context);
-    }
-    Ok(())
+    callback: &Callback,
+    declarations: &DeclaredNativeItems<'_>,
+) -> Result<(FuncId, Context), BackendError> {
+    let mut context = module.make_context();
+    context.func.signature = signature(module.isa(), callback.plan.operation);
+    let mut builder_context = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+    emit(
+        &mut builder,
+        module,
+        program,
+        callback.plan,
+        declarations.function_ids,
+        declarations.static_ids,
+    )?;
+    builder.seal_all_blocks();
+    builder.finalize(module.target_config());
+    Ok((callback.function, context))
 }
 
 fn scratch(builder: &mut FunctionBuilder, pointer: ClifType, size: u32, align: u32) -> Value {
@@ -237,7 +228,7 @@ fn scratch(builder: &mut FunctionBuilder, pointer: ClifType, size: u32, align: u
 #[allow(clippy::too_many_arguments)]
 fn emit(
     builder: &mut FunctionBuilder,
-    module: &mut ObjectModule,
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     plan: mir::StreamCallbackPlan,
     functions: &[Option<FuncId>],
@@ -386,7 +377,7 @@ fn emit(
     let call = match target {
         CallTarget::Static(function) => builder.ins().call(function, &values),
         CallTarget::Dynamic(function) => {
-            let signature = indirect_function_signature(module, program, contract, false);
+            let signature = indirect_function_signature(module.isa(), program, contract, false);
             let signature = builder.import_signature(signature);
             builder.ins().call_indirect(signature, function, &values)
         }
@@ -672,7 +663,7 @@ mod tests {
             .functions
             .iter()
             .map(|function| {
-                let signature = function_signature(&mut module, &program, function).unwrap();
+                let signature = function_signature(module.isa(), &program, function).unwrap();
                 Some(
                     module
                         .declare_function(&function_symbol(function), Linkage::Local, &signature)
@@ -730,31 +721,30 @@ mod tests {
                 method.name = format!("renamedMethod{slot}");
             }
         }
+        let borrow_homes = native_closure_abi::BorrowHomeIndex::new(&program);
+        let declarations = DeclaredNativeItems {
+            function_ids: &functions,
+            class_drop_function_ids: &[],
+            collection_drop_function_ids: &[],
+            closure_drop_function_ids: &[],
+            closure_descriptor_ids: &[],
+            class_descriptor_ids: &[],
+            static_ids: &statics,
+            runtime_data: crate::native_abi::RuntimeDataAccess::Direct,
+            borrow_homes: &borrow_homes,
+        };
         for receiver in [closed, open, erased] {
             for operation in OPERATIONS {
                 let plan = program.stream_callback(receiver, operation).unwrap();
-                let sig = signature(&module, operation);
+                let sig = signature(module.isa(), operation);
                 assert_eq!(sig.params.len(), argument_count(operation));
                 let function = module
                     .declare_function(&symbol(receiver, operation).unwrap(), Linkage::Local, &sig)
                     .unwrap();
-                let mut context = module.make_context();
-                context.func.signature = sig;
-                let mut builder_context = FunctionBuilderContext::new();
-                {
-                    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-                    emit(
-                        &mut builder,
-                        &mut module,
-                        &program,
-                        plan,
-                        &functions,
-                        &statics,
-                    )
-                    .unwrap();
-                    builder.seal_all_blocks();
-                    builder.finalize(module.target_config());
-                }
+                let callback = Callback { plan, function };
+                let callbacks = FunctionModule::new(module.isa(), &module);
+                let (_, mut context) =
+                    lower(&callbacks, &program, &callback, &declarations).unwrap();
                 let ir = context.func.to_string();
                 assert_eq!(
                     ir.contains("call_indirect"),

@@ -127,51 +127,40 @@ fn reader_name(target: mir::Type) -> String {
 
 /// The function that reads a `target` view: the place's address, its key and
 /// where the view goes. A nullable view has its type's layout, and its reader.
-fn declare_reader(module: &mut ObjectModule, target: mir::Type) -> Result<FuncId, BackendError> {
+fn declare_reader(module: &FunctionModule<'_>, target: mir::Type) -> Result<FuncId, BackendError> {
     let pointer = module.target_config().pointer_type();
     let mut signature = module.make_signature();
     signature.params.extend([AbiParam::new(pointer); 3]);
-    module
-        .declare_function(&reader_name(target), Linkage::Local, &signature)
-        .map_err(|error| backend_failure(error.to_string()))
+    module.declare_function(&reader_name(target), Linkage::Local, &signature)
 }
 
-/// Defines the reading functions that the functions lowered so far call.
-pub(super) fn define_readers(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
-    program: &mir::Program,
-    declarations: &DeclaredNativeItems<'_>,
-) -> Result<(), BackendError> {
+/// The reading functions that the functions compiled so far call.
+pub(super) fn readers(module: &ObjectModule, program: &mir::Program) -> Vec<NativeBody<'static>> {
     let classes = program
         .classes
         .iter()
         .map(|class| mir::Type::Class(class.id));
     let interfaces = (0..program.interface_types.len())
         .map(|interface| mir::Type::Interface(mir::InterfaceTypeId(interface)));
-    for target in classes.chain(interfaces) {
-        if let Some(FuncOrDataId::Func(id)) = module.get_name(&reader_name(target)) {
-            define_reader(module, compiler, program, target, id, declarations)?;
-        }
-    }
-    Ok(())
+    classes
+        .chain(interfaces)
+        .filter_map(|target| match module.get_name(&reader_name(target)) {
+            Some(FuncOrDataId::Func(id)) => Some(NativeBody::BorrowReader(target, id)),
+            _ => None,
+        })
+        .collect()
 }
 
-fn define_reader(
-    module: &mut ObjectModule,
-    compiler: &mut parallel::FunctionCompiler,
+pub(super) fn lower_reader(
+    module: &FunctionModule<'_>,
     program: &mir::Program,
     target: mir::Type,
     id: FuncId,
     declarations: &DeclaredNativeItems<'_>,
-) -> Result<(), BackendError> {
+) -> Result<(FuncId, Context), BackendError> {
     let pointer = module.target_config().pointer_type();
     let mut context = module.make_context();
-    context.func.signature = module
-        .declarations()
-        .get_function_decl(id)
-        .signature
-        .clone();
+    context.func.signature = module.signature_of(id);
     let mut builder_context = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
     let entry = builder.create_block();
@@ -201,7 +190,7 @@ fn define_reader(
     builder.ins().return_(&[]);
     builder.seal_all_blocks();
     builder.finalize(module.target_config());
-    compiler.submit(id, context)
+    Ok((id, context))
 }
 
 #[cfg(test)]
