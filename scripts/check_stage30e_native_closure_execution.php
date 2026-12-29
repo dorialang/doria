@@ -84,10 +84,15 @@ function check_stage30e_native_closure_execution(string $root): array
         'infer_function_expression_return_borrow',
     ]);
 
-    foreach (['cranelift', 'llvm'] as $key) {
+    // Cranelift lowers each drop function on its own; LLVM defines them together.
+    $dropFunctions = [
+        'cranelift' => 'fn lower_closure_drop_function(',
+        'llvm' => 'fn define_closure_drop_functions<',
+    ];
+    foreach ($dropFunctions as $key => $dropFunction) {
         $require($paths[$key], $files[$key], [
             'declare_closure_drop_functions',
-            'define_closure_drop_function',
+            $dropFunction,
             'lower_indirect_call',
             'lower_checked_indirect_call',
             'BindClosureEnvironment',
