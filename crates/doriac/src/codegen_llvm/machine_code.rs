@@ -152,8 +152,8 @@ impl Parts {
     }
 
     fn emit(&self, part: usize, bitcode: &[u8]) -> Result<Vec<u8>, BackendError> {
-        let context = Context::create();
         let machine = host_target_machine()?;
+        let context = Context::create();
         let failed = |error: inkwell::support::LLVMString| {
             backend_failure(format!("LLVM could not divide the program: {error}"))
         };

@@ -88,6 +88,21 @@ fn main() {
     println!("cargo:rustc-env=DORIA_RT_EXPECTED_TARGET={target}");
     println!("cargo:rustc-env=DORIA_RT_EXPECTED_REVISION={build_commit}");
 
+    println!("cargo:rustc-check-cfg=cfg(llvm_opened_on_first_use)");
+    if env::var_os("CARGO_FEATURE_LLVM_BACKEND").is_some()
+        && env::var_os("CARGO_CFG_UNIX").is_some()
+    {
+        if let Some(folder) = shared_llvm_dir() {
+            println!("cargo:rustc-cfg=llvm_opened_on_first_use");
+            println!("cargo:rustc-env=DORIA_LLVM_LIBRARY_DIR={folder}");
+            if target.contains("apple") {
+                // llvm-sys still names the library to the linker. Linux
+                // linkers leave out a library nothing refers to by default.
+                println!("cargo:rustc-link-arg=-Wl,-dead_strip_dylibs");
+            }
+        }
+    }
+
     if env::var_os("CARGO_FEATURE_BUNDLED_RUNTIME").is_none() {
         return;
     }
@@ -202,6 +217,30 @@ fn main() {
         "cargo:rustc-env=DORIA_RT_BUILT_SHARED_PATH={}",
         shared_output.display()
     );
+}
+
+/// The folder of the shared LLVM 18.1 library, which the compiler opens when an
+/// optimized build needs it. An LLVM without a shared library has none, and
+/// llvm-sys then links its static libraries into the compiler.
+fn shared_llvm_dir() -> Option<String> {
+    const PREFIX: &str = "LLVM_SYS_181_PREFIX";
+    println!("cargo:rerun-if-env-changed={PREFIX}");
+    let programs = match env::var_os(PREFIX) {
+        Some(prefix) => vec![PathBuf::from(prefix).join("bin/llvm-config")],
+        None => ["llvm-config-18", "llvm-config"]
+            .map(PathBuf::from)
+            .to_vec(),
+    };
+    programs.iter().find_map(|program| {
+        let ask = |questions: &[&str]| {
+            let answer = Command::new(program).args(questions).output().ok()?;
+            let text = String::from_utf8(answer.stdout).ok()?;
+            answer.status.success().then(|| text.trim().to_string())
+        };
+        ask(&["--version"]).filter(|version| version.starts_with("18.1"))?;
+        ask(&["--libnames", "--link-shared"])?;
+        ask(&["--libdir"])
+    })
 }
 
 /// Keep the nested Cargo target separate from the outer build's lock while

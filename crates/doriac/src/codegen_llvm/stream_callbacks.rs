@@ -812,9 +812,9 @@ mod tests {
 
     #[test]
     fn unregistered_types_and_empty_readiness_construction_emit_no_callbacks() {
+        let target = host_target_machine().unwrap().get_target_data();
         let context = Context::create();
         let module = context.create_module("empty-callbacks");
-        let target = host_target_machine().unwrap().get_target_data();
         assert!(declare(&context, &module, &target, &fixture())
             .unwrap()
             .is_empty());
@@ -843,8 +843,8 @@ mod tests {
         } else {
             fixture()
         };
-        let context = Context::create();
         let machine = host_target_machine().unwrap();
+        let context = Context::create();
         let target = machine.get_target_data();
         let module = build_module(&context, &machine, &program, None, None).unwrap();
         let declarations = DeclaredProgram {
