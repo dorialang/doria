@@ -393,8 +393,17 @@ impl Work {
     }
 }
 
-/// Every block, each after the blocks it leads to, except around a loop.
+/// Every block, each after the blocks it leads to, except around a loop. The
+/// blocks of a loop stand together, after what follows the loop, so a loop is
+/// settled before anything that comes from it goes on.
 fn finishing_order(function: &Function) -> Vec<BlockId> {
+    let depths = loop_depths(function);
+    let targets = |block: BlockId| {
+        let mut targets = function.blocks[block.0].terminator.targets();
+        // The way out of a loop first, and into an inner loop last.
+        targets.sort_by_key(|target| depths[target.0]);
+        targets.into_iter()
+    };
     let mut order = Vec::with_capacity(function.blocks.len());
     let mut seen = vec![false; function.blocks.len()];
     let starts = function.blocks.iter().map(|block| block.id);
@@ -402,7 +411,6 @@ fn finishing_order(function: &Function) -> Vec<BlockId> {
         if std::mem::replace(&mut seen[start.0], true) {
             continue;
         }
-        let targets = |block: BlockId| function.blocks[block.0].terminator.targets().into_iter();
         let mut path = vec![(start, targets(start))];
         while let Some((block, next)) = path.last_mut() {
             match next.next() {
@@ -418,6 +426,78 @@ fn finishing_order(function: &Function) -> Vec<BlockId> {
         }
     }
     order
+}
+
+/// By `BlockId`, how many loops the block is in. One walk along the paths of
+/// the function finds the first block of the innermost loop around each block.
+fn loop_depths(function: &Function) -> Vec<usize> {
+    let count = function.blocks.len();
+    // By `BlockId`: the first block of the innermost loop around the block,
+    // whether the block starts a loop itself, and the block's place on the
+    // current path, from 1.
+    let mut around: Vec<Option<usize>> = vec![None; count];
+    let mut starts_loop = vec![false; count];
+    let mut place = vec![0; count];
+    let mut seen = vec![false; count];
+    let mut finished = Vec::with_capacity(count);
+    let targets = |block: usize| function.blocks[block].terminator.targets().into_iter();
+    // Puts `block` into the loop that `header` starts.
+    let enclose = |around: &mut [Option<usize>], place: &[usize], block: usize, header: usize| {
+        let (mut block, mut header) = (block, header);
+        while block != header {
+            match around[block] {
+                Some(known) if known == header => return,
+                Some(known) if place[known] >= place[header] => block = known,
+                known => {
+                    around[block] = Some(header);
+                    let Some(known) = known else { return };
+                    (block, header) = (header, known);
+                }
+            }
+        }
+    };
+    for start in std::iter::once(function.entry_block.0).chain(0..count) {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        place[start] = 1;
+        let mut path = vec![(start, targets(start))];
+        while let Some((block, next)) = path.last_mut() {
+            let block = *block;
+            let Some(target) = next.next().map(|target| target.0) else {
+                place[block] = 0;
+                finished.push(block);
+                path.pop();
+                if let (Some((before, _)), Some(header)) = (path.last(), around[block]) {
+                    enclose(&mut around, &place, *before, header);
+                }
+                continue;
+            };
+            if !std::mem::replace(&mut seen[target], true) {
+                place[target] = path.len() + 1;
+                path.push((target, targets(target)));
+            } else if place[target] > 0 {
+                starts_loop[target] = true;
+                enclose(&mut around, &place, block, target);
+            } else {
+                // The innermost loop around the target that is still open.
+                let mut header = around[target];
+                while let Some(first) = header.filter(|first| place[*first] == 0) {
+                    header = around[first];
+                }
+                if let Some(header) = header {
+                    enclose(&mut around, &place, block, header);
+                }
+            }
+        }
+    }
+    // A loop's first block finishes after the blocks of the loop.
+    let mut depths = vec![0; count];
+    for block in finished.into_iter().rev() {
+        depths[block] =
+            around[block].map_or(0, |header| depths[header]) + usize::from(starts_loop[block]);
+    }
+    depths
 }
 
 /// The string locals that can give up their value once nothing reads it again.
@@ -974,5 +1054,57 @@ mod tests {
         );
         assert!(has(backward.at(function.entry_block), marked));
         assert_eq!(visits.get(), function.blocks.len());
+    }
+
+    /// What a loop adds goes on once the loop is settled. Following the way
+    /// out of each loop before its body took it through the rest of the
+    /// function once for every loop.
+    #[test]
+    fn loops_one_after_another_are_settled_one_at_a_time() {
+        let loops: String = (0..40)
+            .map(|index| {
+                format!(
+                    "foreach ([{index}, 2] as int $x{index}) {{
+                         for (let writable $i = 0; $i < $x{index}; $i++) {{ $total += $i; }}
+                     }}
+                     while ($total > 9) {{ $total -= 7; if ($total == 5) {{ break; }} }}\n"
+                )
+            })
+            .collect();
+        let source = format!(
+            "function main(): void {{
+                 writable int $total = 0;
+                 {loops}
+                 echo $total;
+             }}"
+        );
+        let program = crate::lower_source_to_mir("loops.doria", source).unwrap();
+        let function = (program.functions.iter())
+            .find(|function| function.blocks.len() > 40)
+            .expect("`main` has the loops");
+        // Every block adds something of its own.
+        let own = |block: &BasicBlock| LocalId(block.id.0 % function.locals.len());
+        let visits = Cell::new(0);
+        BlockSets::forward(
+            function,
+            |_| false,
+            |now, block, _| {
+                visits.set(visits.get() + 1);
+                set(now, own(block), true);
+            },
+        );
+        let forward = visits.replace(0);
+        BlockSets::backward(
+            function,
+            |now, block| {
+                visits.set(visits.get() + 1);
+                set(now, own(block), true);
+            },
+            |_, _, _| {},
+        );
+        // A block in two loops is visited at most once more for each.
+        let most = 4 * function.blocks.len();
+        assert!(forward <= most, "{forward} of {most}");
+        assert!(visits.get() <= most, "{} of {most}", visits.get());
     }
 }
