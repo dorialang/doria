@@ -58,7 +58,7 @@ pub fn generate_linked_executable(
     linking: &NativeLinking,
 ) -> Result<LinkedExecutable, BackendError> {
     crate::mir_validation::validate_program(program)?;
-    generate_validated_executable(program, profile, linking)
+    generate_validated_executable(program, profile, linking, None)
 }
 
 /// The executable of a program that has passed MIR validation.
@@ -66,10 +66,14 @@ pub(crate) fn generate_validated_executable(
     program: &mir::Program,
     profile: NativeProfile,
     linking: &NativeLinking,
+    saved_results: Option<&Path>,
 ) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
     let objects = match profile {
-        NativeProfile::Fast => vec![codegen_cranelift::lower_validated_mir_to_object(program)?],
+        NativeProfile::Fast => vec![codegen_cranelift::lower_validated_mir_to_object(
+            program,
+            saved_results,
+        )?],
         NativeProfile::Release => lower_release_objects(program, None)?,
     };
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
@@ -94,6 +98,7 @@ pub(crate) fn generate_executable_with_performance(
     program: &mir::Program,
     profile: NativeProfile,
     linking: &NativeLinking,
+    saved_results: Option<&Path>,
 ) -> Result<(LinkedExecutable, NativePerformance), BackendError> {
     let started = Instant::now();
     crate::mir_validation::validate_program(program)?;
@@ -107,6 +112,7 @@ pub(crate) fn generate_executable_with_performance(
             codegen_cranelift::lower_validated_mir_to_object_with_metrics(
                 program,
                 Some(&mut optimization),
+                saved_results,
             )?,
         ],
         NativeProfile::Release => lower_release_objects(program, Some(&mut optimization))?,

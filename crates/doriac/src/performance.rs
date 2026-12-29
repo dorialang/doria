@@ -38,9 +38,13 @@ pub fn compile_native_graph(
     plan_path: &str,
     graph_load: Duration,
     command: Vec<String>,
+    saved_results: Option<std::path::PathBuf>,
 ) -> Result<PerformanceCompilation, Vec<Diagnostic>> {
     let started = Instant::now();
-    let options = crate::compilation_graph_options(graph)?;
+    let options = CompileOptions {
+        saved_results,
+        ..crate::compilation_graph_options(graph)?
+    };
     if options.target != crate::backend::BackendTarget::Native {
         return Err(backend_diagnostics(BackendError::new(
             "performance reports require a native target",
@@ -152,6 +156,7 @@ fn emit_native(
         &mir,
         options.native_profile,
         &options.linking,
+        options.saved_results.as_deref(),
     )
     .map_err(backend_diagnostics)?;
     let crate::codegen_native::LinkedExecutable {

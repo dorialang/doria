@@ -86,6 +86,7 @@ pub mod return_analysis;
 pub mod runtime_artifact;
 #[path = "runtime_digest.rs"]
 mod runtime_digest;
+mod saved_results;
 pub mod semantics;
 mod shared_map;
 pub mod source;
@@ -110,7 +111,7 @@ use backend::{BackendTarget, CompileOptions};
 use diagnostics::{Diagnostic, DiagnosticFormat, DiagnosticResult, RenderOptions};
 use names::{CompilationContext, GlobalSymbolFacts};
 use source::{SourceFile, Span};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 struct PreparedSource {
     authored: Program,
@@ -746,15 +747,20 @@ pub fn lower_build_plan_file_to_mir(path: impl AsRef<Path>) -> DiagnosticResult<
 pub fn compile_compilation_graph(
     graph: &compilation_graph::CompilationGraph,
 ) -> Result<backend::BackendOutput, Vec<Diagnostic>> {
-    compile_compilation_graph_with_warnings(graph).map(|(output, _)| output)
+    compile_compilation_graph_with_warnings(graph, None).map(|(output, _)| output)
 }
 
 /// Compiles a graph. A graph with warnings and no errors compiles; its
-/// warnings come back beside the output for the caller to report.
+/// warnings come back beside the output for the caller to report. Results that
+/// the next build can use are saved in `saved_results`.
 pub fn compile_compilation_graph_with_warnings(
     graph: &compilation_graph::CompilationGraph,
+    saved_results: Option<PathBuf>,
 ) -> Result<(backend::BackendOutput, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let options = compilation_graph_options(graph)?;
+    let options = CompileOptions {
+        saved_results,
+        ..compilation_graph_options(graph)?
+    };
     let hir = lower_compilation_graph(graph)?;
     let warnings = hir.semantic_info.warnings.clone();
     let output = backend::emit_with_options(&hir, options).map_err(|error| {

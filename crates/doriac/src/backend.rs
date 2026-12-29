@@ -275,6 +275,9 @@ pub struct CompileOptions {
     /// The link inputs of the native libraries the program names
     /// (Decision 0148 section 18).
     pub linking: crate::native_link::NativeLinking,
+    /// Where results that the next build of the same program can use are
+    /// saved. Without a directory every build does all of its work.
+    pub saved_results: Option<std::path::PathBuf>,
 }
 
 impl CompileOptions {
@@ -283,6 +286,7 @@ impl CompileOptions {
             target,
             native_profile: NativeProfile::Fast,
             linking: crate::native_link::NativeLinking::default(),
+            saved_results: None,
         }
     }
 
@@ -369,6 +373,7 @@ impl Backend for NativeBackend {
             program,
             NativeProfile::Fast,
             &crate::native_link::NativeLinking::default(),
+            None,
         )
     }
 }
@@ -377,6 +382,7 @@ fn emit_native(
     program: &hir::Program,
     native_profile: NativeProfile,
     linking: &crate::native_link::NativeLinking,
+    saved_results: Option<&std::path::Path>,
 ) -> Result<BackendOutput, BackendError> {
     let mir = mir_lowering::lower_program(program).map_err(BackendError::from_diagnostics)?;
     crate::mir_validation::validate_structure(&mir)?;
@@ -384,8 +390,12 @@ fn emit_native(
     // Nothing is returned unless the proofs hold.
     let executable = std::thread::scope(|scope| {
         let proofs = crate::parallel::spawn(scope, || crate::mir_validation::validate_proofs(&mir));
-        let executable =
-            codegen_native::generate_validated_executable(&mir, native_profile, linking);
+        let executable = codegen_native::generate_validated_executable(
+            &mir,
+            native_profile,
+            linking,
+            saved_results,
+        );
         proofs
             .join()
             .expect("MIR validation worker panicked")
@@ -463,7 +473,12 @@ pub fn emit_with_options(
     }
 
     match options.target {
-        BackendTarget::Native => emit_native(program, options.native_profile, &options.linking),
+        BackendTarget::Native => emit_native(
+            program,
+            options.native_profile,
+            &options.linking,
+            options.saved_results.as_deref(),
+        ),
         BackendTarget::Php => emit_php(program, &options.linking),
         BackendTarget::Debug => emit_debug(program, &options.linking),
         BackendTarget::Wasm => Err(format!(

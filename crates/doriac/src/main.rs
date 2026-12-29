@@ -480,7 +480,12 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
     let (args, diagnostic_options) = parse_diagnostic_options(args)?;
     let with_value: Vec<&str> = doriac::native_link::LINK_FLAGS
         .into_iter()
-        .chain(["--target", "--out", "--performance-report"])
+        .chain([
+            "--target",
+            "--out",
+            "--performance-report",
+            "--saved-results",
+        ])
         .collect();
     let (input, options) = input_and_options("compile", &args, &with_value)?;
     let plan_path = match input {
@@ -492,6 +497,7 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
     let mut release = false;
     let mut out = None::<String>;
     let mut performance_report = None::<String>;
+    let mut saved_results = None::<PathBuf>;
     let mut linking = doriac::native_link::NativeLinking::default();
     let mut link_flags = false;
     let working_directory = env::current_dir()
@@ -511,6 +517,7 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
             "--out" => out = Some(value()?.to_string()),
             "--release" => release = true,
             "--performance-report" => performance_report = Some(value()?.to_string()),
+            "--saved-results" => saved_results = Some(PathBuf::from(value()?)),
             flag if doriac::native_link::LINK_FLAGS.contains(&flag) => {
                 linking.apply_flag(flag, value()?, &working_directory)?;
                 link_flags = true;
@@ -579,6 +586,7 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
                     plan_path,
                     graph_load,
                     utf8_cli_arguments(&invocation)?,
+                    saved_results,
                 )
                 .map_err(|diagnostics| {
                     CliError::graph_diagnostics(
@@ -593,14 +601,15 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
                     compilation.warnings,
                 )
             } else {
-                let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph)
-                    .map_err(|diagnostics| {
-                        CliError::graph_diagnostics(
-                            graph.source_map.clone(),
-                            diagnostics,
-                            diagnostic_options,
-                        )
-                    })?;
+                let (output, warnings) =
+                    doriac::compile_compilation_graph_with_warnings(&graph, saved_results)
+                        .map_err(|diagnostics| {
+                            CliError::graph_diagnostics(
+                                graph.source_map.clone(),
+                                diagnostics,
+                                diagnostic_options,
+                            )
+                        })?;
                 (output, None, warnings)
             };
             report_warnings(
@@ -650,6 +659,7 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
             NativeProfile::Fast
         },
         linking,
+        saved_results,
     };
     let (output, mut report, warnings) = if performance_report.is_some() {
         let command = utf8_cli_arguments(&invocation)?;
@@ -1389,7 +1399,7 @@ fn run_command(args: &[OsString]) -> Result<ExitCode, CliError> {
             if graph.build_plan.compiler.target != doriac::build_plan::CompilerTarget::Native {
                 return Err("running a build plan requires compiler.target `native`".into());
             }
-            let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph)
+            let (output, warnings) = doriac::compile_compilation_graph_with_warnings(&graph, None)
                 .map_err(|diagnostics| {
                     CliError::graph_diagnostics(
                         graph.source_map.clone(),

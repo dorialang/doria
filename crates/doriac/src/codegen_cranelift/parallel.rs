@@ -26,8 +26,8 @@ use crate::collections::HashMap;
 use crate::mir;
 
 /// The namespaces Cranelift gives a module's functions and data in relocations.
-const FUNCTIONS: u32 = 0;
-const DATA: u32 = 1;
+pub(super) const FUNCTIONS: u32 = 0;
+pub(super) const DATA: u32 = 1;
 
 /// The module as one function sees it: what the object module declared before
 /// any function was lowered, and what this function adds. Added items take the
@@ -38,11 +38,11 @@ pub(super) struct FunctionModule<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Shared<'a> {
+pub(super) struct Shared<'a> {
     isa: &'a dyn TargetIsa,
-    declarations: &'a ModuleDeclarations,
-    functions: usize,
-    data: usize,
+    pub(super) declarations: &'a ModuleDeclarations,
+    pub(super) functions: usize,
+    pub(super) data: usize,
 }
 
 impl<'a> Shared<'a> {
@@ -58,13 +58,26 @@ impl<'a> Shared<'a> {
 }
 
 #[derive(Default)]
-struct Added {
+#[cfg_attr(test, derive(Debug))]
+pub(super) struct Added {
     names: HashMap<String, FuncOrDataId>,
-    functions: Vec<AddedFunction>,
-    data: Vec<AddedData>,
+    pub(super) functions: Vec<AddedFunction>,
+    pub(super) data: Vec<AddedData>,
 }
 
-struct AddedFunction {
+impl Added {
+    pub(super) fn new(functions: Vec<AddedFunction>, data: Vec<AddedData>) -> Self {
+        Self {
+            names: HashMap::default(),
+            functions,
+            data,
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub(super) struct AddedFunction {
     name: String,
     linkage: Linkage,
     signature: Signature,
@@ -72,18 +85,22 @@ struct AddedFunction {
     foreign: bool,
 }
 
-struct AddedData {
-    name: String,
-    linkage: Linkage,
-    contents: Contents,
+#[cfg_attr(test, derive(Debug))]
+pub(super) struct AddedData {
+    /// Data that only this function refers to has no name of its own.
+    pub(super) name: Option<String>,
+    pub(super) linkage: Linkage,
+    pub(super) contents: Contents,
 }
 
-enum Contents {
+#[cfg_attr(test, derive(Debug))]
+pub(super) enum Contents {
     /// Another object defines it.
-    Imported {
-        writable: bool,
+    Imported { writable: bool },
+    Bytes {
+        bytes: Box<[u8]>,
+        alignment: Option<u64>,
     },
-    Bytes(DataDescription),
     /// The record that diagnostic frames of the function refer to.
     Callable(mir::FunctionId),
 }
@@ -92,6 +109,13 @@ impl<'a> FunctionModule<'a> {
     #[cfg(test)]
     pub(super) fn new(isa: &'a dyn TargetIsa, module: &'a ObjectModule) -> Self {
         Self::over(Shared::new(isa, module))
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_added(self) -> Added {
+        let mut added = self.added.into_inner();
+        added.names.clear();
+        added
     }
 
     fn over(shared: Shared<'a>) -> Self {
@@ -200,16 +224,33 @@ impl<'a> FunctionModule<'a> {
             Some(FuncOrDataId::Func(_)) => Err(names_both(name)),
             None => {
                 let mut added = self.added.borrow_mut();
-                let id = DataId::from_u32((self.shared.data + added.data.len()) as u32);
-                added.data.push(AddedData {
-                    name: name.to_owned(),
-                    linkage,
-                    contents: contents(),
-                });
+                let id = self.push_data(&mut added, Some(name.to_owned()), linkage, contents());
                 (added.names).insert(name.to_owned(), FuncOrDataId::Data(id));
                 Ok(id)
             }
         }
+    }
+
+    fn push_data(
+        &self,
+        added: &mut Added,
+        name: Option<String>,
+        linkage: Linkage,
+        contents: Contents,
+    ) -> DataId {
+        added.data.push(AddedData {
+            name,
+            linkage,
+            contents,
+        });
+        DataId::from_u32((self.shared.data + added.data.len() - 1) as u32)
+    }
+
+    /// Data that only this function refers to.
+    pub(super) fn own_data(&self, bytes: &[u8], alignment: Option<u64>) -> DataId {
+        let bytes = bytes.into();
+        let contents = Contents::Bytes { bytes, alignment };
+        self.push_data(&mut self.added.borrow_mut(), None, Linkage::Local, contents)
     }
 
     pub(super) fn import_data(&self, name: &str, writable: bool) -> Result<DataId, BackendError> {
@@ -222,11 +263,9 @@ impl<'a> FunctionModule<'a> {
         bytes: &[u8],
         alignment: Option<u64>,
     ) -> Result<DataId, BackendError> {
-        self.add_data(name, Linkage::Local, || {
-            let mut description = DataDescription::new();
-            description.align = alignment;
-            description.define(bytes.into());
-            Contents::Bytes(description)
+        self.add_data(name, Linkage::Local, || Contents::Bytes {
+            bytes: bytes.into(),
+            alignment,
         })
     }
 
@@ -275,35 +314,82 @@ fn names_both(name: &str) -> BackendError {
 }
 
 /// Machine code and what it added to the module it was compiled against.
-struct CompiledFunction {
-    id: FuncId,
-    alignment: u64,
-    bytes: Vec<u8>,
-    relocations: Vec<ModuleReloc>,
-    added: Added,
+pub(super) struct CompiledFunction {
+    pub(super) id: FuncId,
+    pub(super) alignment: u64,
+    pub(super) bytes: Vec<u8>,
+    pub(super) relocations: Vec<ModuleReloc>,
+    pub(super) added: Added,
 }
 
 /// Lowers and compiles each of `bodies`, and defines them in `module` in
-/// their order.
+/// their order. A body whose code `saved` holds is only defined.
 pub(super) fn compile_functions<B: Sync>(
     module: &mut ObjectModule,
     isa: &dyn TargetIsa,
     program: &mir::Program,
     bodies: &[B],
+    saved: Option<&impl SavedBodies<B>>,
     lower: impl Fn(&FunctionModule<'_>, &B) -> Result<(FuncId, Context), BackendError> + Sync,
 ) -> Result<(), BackendError> {
     let shared = Shared::new(isa, module);
     let mut workers = vec![(); crate::parallel::worker_count(bodies.len())];
-    let compiled = crate::parallel::map_with(&mut workers, bodies.len(), |(), index| {
+    let compile_body = |index: usize| -> Result<CompiledFunction, BackendError> {
+        let body = &bodies[index];
+        let saved = saved.and_then(|saved| Some((saved, saved.key(body)?)));
+        if let Some((saved, key)) = &saved {
+            if let Some(function) = saved.find(key, shared) {
+                return Ok(function);
+            }
+        }
         let functions = FunctionModule::over(shared);
-        let (id, context) = lower(&functions, &bodies[index])?;
-        compile(id, context, functions.added.into_inner(), isa)
-    });
+        let (id, context) = lower(&functions, body)?;
+        let function = compile(id, context, functions.added.into_inner(), isa)?;
+        if let Some((saved, key)) = &saved {
+            saved.save(key, &function, shared);
+        }
+        Ok(function)
+    };
+    let compiled =
+        crate::parallel::map_with(&mut workers, bodies.len(), |(), index| compile_body(index));
     let (functions, data) = (shared.functions, shared.data);
     for function in compiled {
         define(module, program, function?, functions, data)?;
     }
     Ok(())
+}
+
+/// The code of earlier builds.
+pub(super) trait SavedBodies<B>: Sync {
+    type Key;
+
+    /// What `body` is saved under, unless it is always compiled.
+    fn key(&self, body: &B) -> Option<Self::Key>;
+
+    fn find(&self, key: &Self::Key, shared: Shared<'_>) -> Option<CompiledFunction>;
+
+    fn save(&self, key: &Self::Key, function: &CompiledFunction, shared: Shared<'_>);
+}
+
+/// For bodies that every build compiles.
+pub(super) const NOT_SAVED: Option<&NotSaved> = None;
+
+pub(super) enum NotSaved {}
+
+impl<B> SavedBodies<B> for NotSaved {
+    type Key = std::convert::Infallible;
+
+    fn key(&self, _: &B) -> Option<Self::Key> {
+        match *self {}
+    }
+
+    fn find(&self, _: &Self::Key, _: Shared<'_>) -> Option<CompiledFunction> {
+        match *self {}
+    }
+
+    fn save(&self, _: &Self::Key, _: &CompiledFunction, _: Shared<'_>) {
+        match *self {}
+    }
 }
 
 fn compile(
@@ -345,8 +431,13 @@ fn define(
     let functions = (function.added.functions.iter())
         .map(|added| declare_function(module, added))
         .collect::<Result<Vec<_>, _>>()?;
-    let data = (function.added.data.iter())
-        .map(|added| define_data(module, program, added))
+    let owner = function.id.as_u32();
+    let data = (function.added.data.iter().enumerate())
+        .map(|(index, added)| {
+            define_data(module, program, added, || {
+                format!("__doria_data_{owner}_{index}")
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for relocation in &mut function.relocations {
         let ModuleRelocTarget::User { namespace, index } = &mut relocation.name else {
@@ -389,15 +480,22 @@ fn define_data(
     module: &mut ObjectModule,
     program: &mir::Program,
     added: &AddedData,
+    own_name: impl FnOnce() -> String,
 ) -> Result<u32, BackendError> {
+    let name = added.name.clone().unwrap_or_else(own_name);
     let id = match &added.contents {
         Contents::Callable(function) => {
             callable_record(module, program, function_in(program, *function)?)?
         }
         Contents::Imported { writable } => module
-            .declare_data(&added.name, added.linkage, *writable, false)
+            .declare_data(&name, added.linkage, *writable, false)
             .map_err(|error| backend_failure(error.to_string()))?,
-        Contents::Bytes(description) => shared_data(module, &added.name, description)?,
+        Contents::Bytes { bytes, alignment } => {
+            let mut description = DataDescription::new();
+            description.align = *alignment;
+            description.define(bytes.clone());
+            shared_data(module, &name, &description)?
+        }
     };
     Ok(id.as_u32())
 }
@@ -476,6 +574,7 @@ mod tests {
             &*isa,
             &program.unwrap(),
             &bodies,
+            NOT_SAVED,
             |module, (id, signature)| {
                 let mut context = module.make_context();
                 context.func.signature = signature.clone();

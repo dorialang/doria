@@ -17,6 +17,18 @@ where
     serializer.collect_seq(entries)
 }
 
+/// A set serialized as its elements in order.
+pub fn serialize_set<'set, C, T, S>(set: &'set C, serializer: S) -> Result<S::Ok, S::Error>
+where
+    &'set C: IntoIterator<Item = &'set T>,
+    T: Serialize + Ord + 'set,
+    S: Serializer,
+{
+    let mut elements = set.into_iter().collect::<Vec<_>>();
+    elements.sort();
+    serializer.collect_seq(elements)
+}
+
 pub fn deserialize<'de, M, K, V, D>(deserializer: D) -> Result<M, D::Error>
 where
     M: FromIterator<(K, V)>,

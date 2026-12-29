@@ -14,7 +14,10 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+use std::path::Path;
+
 use self::parallel::FunctionModule;
+use self::saved_code::SavedCode;
 use crate::backend::BackendError;
 use crate::format_string::{FormatConversion, FormatPiece};
 use crate::inline_value::InlineValueType;
@@ -84,12 +87,15 @@ use crate::native_abi::{
 };
 use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
+use crate::saved_results::SavedResults;
 
 const RUNTIME_RETURNED_TRAP: u8 = 1;
 
 mod borrowed_places;
 mod c_entry;
 mod companion;
+#[cfg(test)]
+mod header_tests;
 mod parallel;
 mod process;
 mod readiness_set;
@@ -97,6 +103,7 @@ mod readiness_set;
 mod return_transport_tests;
 #[cfg(test)]
 pub(crate) mod runtime_data_tests;
+mod saved_code;
 mod stream_callbacks;
 mod terminal;
 
@@ -165,22 +172,24 @@ struct DeclaredNativeItems<'a> {
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
     mir_validation::validate_program(program)?;
-    lower_validated_mir_to_object(program)
+    lower_validated_mir_to_object(program, None)
 }
 
 pub(crate) fn lower_validated_mir_to_object(
     program: &mir::Program,
+    saved_results: Option<&Path>,
 ) -> Result<Vec<u8>, BackendError> {
-    lower_validated_mir_to_object_with_metrics(program, None)
+    lower_validated_mir_to_object_with_metrics(program, None, saved_results)
 }
 
 pub(crate) fn lower_validated_mir_to_object_with_metrics(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
+    saved_results: Option<&Path>,
 ) -> Result<Vec<u8>, BackendError> {
     let isa_builder =
         cranelift_native::builder().map_err(|error| backend_failure(error.to_string()))?;
-    lower_validated_mir_to_object_for_isa(program, isa_builder, metrics, None)
+    lower_validated_mir_to_object_for_isa(program, isa_builder, metrics, None, saved_results)
 }
 
 /// The object of the native companion library `library` (Decision 0148
@@ -191,7 +200,7 @@ pub(crate) fn lower_companion_object(
 ) -> Result<Vec<u8>, BackendError> {
     let isa_builder =
         cranelift_native::builder().map_err(|error| backend_failure(error.to_string()))?;
-    lower_validated_mir_to_object_for_isa(&library.program, isa_builder, None, Some(library))
+    lower_validated_mir_to_object_for_isa(&library.program, isa_builder, None, Some(library), None)
 }
 
 /// The shared Cranelift settings for every Doria object.
@@ -240,6 +249,7 @@ fn lower_validated_mir_to_object_for_isa(
     isa_builder: cranelift_codegen::isa::Builder,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
     companion: Option<&mir::companion::CompanionLibrary>,
+    saved_results: Option<&Path>,
 ) -> Result<Vec<u8>, BackendError> {
     let isa = isa_builder
         .finish(native_flags()?)
@@ -292,10 +302,25 @@ fn lower_validated_mir_to_object_for_isa(
         let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
             lower_body(module, program, &declarations, &optimization, body)
         };
-        parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+        let isa = &*compiler_isa;
+        parallel::compile_functions(
+            &mut module,
+            isa,
+            program,
+            &bodies,
+            parallel::NOT_SAVED,
+            lower,
+        )?;
         let mut bodies = borrowed_places::readers(&module, program);
         bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
-        parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+        parallel::compile_functions(
+            &mut module,
+            isa,
+            program,
+            &bodies,
+            parallel::NOT_SAVED,
+            lower,
+        )?;
         let mut product = module.finish();
         // The entries are declared `Linkage::Export`; a COFF object also
         // names them in its linker directives, or the DLL exports nothing.
@@ -382,13 +407,57 @@ fn lower_validated_mir_to_object_for_isa(
     let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
         lower_body(module, program, &declarations, &optimization, body)
     };
-    parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+    #[cfg(test)]
+    header_tests::assert_lowers_from_headers(
+        &module,
+        program,
+        &declarations,
+        &optimization,
+        &bodies,
+    );
+    let isa = &*compiler_isa;
+    let context = saved_results.and_then(|directory| {
+        let mut context = crate::saved_results::compiler_identity()?;
+        let target = format!("{} {}", isa.triple(), isa.flags());
+        context.extend_from_slice(target.as_bytes());
+        for setting in isa.isa_flags() {
+            context.extend_from_slice(format!(" {setting}").as_bytes());
+        }
+        Some((directory, context))
+    });
+    let saved = (context.as_ref())
+        .map(|(directory, context)| SavedResults::open(directory, "functions", context));
+    let code = saved
+        .as_ref()
+        .zip(context.as_ref())
+        .map(|(saved, (_, context))| {
+            SavedCode::new(
+                saved,
+                program,
+                context,
+                &optimization,
+                &declarations,
+                &c_entries,
+            )
+        });
+    parallel::compile_functions(&mut module, isa, program, &bodies, code.as_ref(), lower)?;
+    drop(code);
+    if let Some(saved) = saved {
+        saved.finish();
+    }
     // What the functions above asked for, and what calls them from outside.
     let mut bodies = borrowed_places::readers(&module, program);
     bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
     bodies.extend(stream_callbacks.iter().map(NativeBody::StreamCallback));
     bodies.push(NativeBody::ProcessMain(process_main_id, &process_signature));
-    parallel::compile_functions(&mut module, &*compiler_isa, program, &bodies, lower)?;
+    parallel::compile_functions(
+        &mut module,
+        isa,
+        program,
+        &bodies,
+        parallel::NOT_SAVED,
+        lower,
+    )?;
 
     module
         .finish()
@@ -1985,7 +2054,6 @@ fn lower_function(
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
-            next_data_id: 0,
             function_id: function.id,
             current_frame,
             return_address,
@@ -3316,7 +3384,6 @@ struct LoweringResources<'module, 'program> {
     write_stdout_func_id: Option<FuncId>,
     panic_func_id: Option<FuncId>,
     runtime_functions: HashMap<&'static str, FuncId>,
-    next_data_id: usize,
     function_id: mir::FunctionId,
     current_frame: Value,
     return_address: Option<Value>,
@@ -3385,7 +3452,6 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
             write_stdout_func_id: None,
             panic_func_id: None,
             runtime_functions: HashMap::default(),
-            next_data_id: 0,
             function_id: program.entry,
             current_frame,
             return_address: None,
@@ -19683,18 +19749,9 @@ fn lower_string_expression(
             lower_string_intrinsic_call(builder, call, resources)?.single()
         }
         mir::StringExpression::Literal(value) | mir::StringExpression::Constant { value, .. } => {
-            let symbol = format!(
-                "__doria_string_{}_{}",
-                resources.function_id.0, resources.next_data_id
-            );
-            resources.next_data_id += 1;
-            define_immortal_string(
-                builder,
-                u64::from(pointer.bytes()),
-                resources.module,
-                value,
-                &symbol,
-            )
+            let word = u64::from(pointer.bytes());
+            let bytes = immortal_string_bytes(word, value);
+            define_own_data(builder, &bytes, Some(word), resources.module)
         }
         mir::StringExpression::Local(_)
         | mir::StringExpression::NullableLocalAssumeNonNull(_)
@@ -25026,11 +25083,16 @@ fn define_immortal_string(
     value: &str,
     symbol: &str,
 ) -> Result<Value, BackendError> {
+    let bytes = immortal_string_bytes(word, value);
+    define_named_data(builder, &bytes, word, module, &format!("{symbol}_string"))
+}
+
+fn immortal_string_bytes(word: u64, value: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(word as usize * 2 + value.len());
     append_target_word(&mut bytes, u64::MAX, word as usize);
     append_target_word(&mut bytes, value.len() as u64, word as usize);
     bytes.extend_from_slice(value.as_bytes());
-    define_named_data(builder, &bytes, word, module, &format!("{symbol}_string"))
+    bytes
 }
 
 /// The address of the data `name`, defined on first use.
@@ -25087,13 +25149,17 @@ fn define_data(
     bytes: &[u8],
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
-    let name = format!(
-        "__doria_data_{}_{}",
-        resources.function_id.0, resources.next_data_id
-    );
-    resources.next_data_id += 1;
-    let module = resources.module;
-    let data = module.named_data(&name, bytes, None)?;
+    define_own_data(builder, bytes, None, resources.module)
+}
+
+/// The address of data that only the function being lowered refers to.
+fn define_own_data(
+    builder: &mut FunctionBuilder,
+    bytes: &[u8],
+    alignment: Option<u64>,
+    module: &FunctionModule<'_>,
+) -> Result<Value, BackendError> {
+    let data = module.own_data(bytes, alignment);
     let global = module.declare_data_in_func(data, builder.func);
     let pointer = module.target_config().pointer_type();
     Ok(builder.ins().symbol_value(pointer, global))

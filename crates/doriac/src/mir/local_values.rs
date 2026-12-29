@@ -22,7 +22,7 @@ use super::*;
 use crate::collections::HashSet;
 
 /// The facts of one function, and the point a backend has reached in it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct LocalValues {
     /// By `LocalId`, whether assignments and results are the only things that
     /// give the local a value. A parameter arrives with one, and a local that
@@ -246,7 +246,7 @@ impl LocalValues {
 
 /// A set of locals for each block of a function: what may be true of them where
 /// the block starts, by any path that leads there.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 struct BlockSets {
     words: usize,
     bits: Vec<u64>,

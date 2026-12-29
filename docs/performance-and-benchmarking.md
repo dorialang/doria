@@ -30,6 +30,19 @@ collection, heap allocation, dynamic dispatch, or async-runtime interaction.
 The canonical MIR node records ordered initialization for validation and is
 eligible for ordinary optimization; no group value survives in generated code.
 
+## Saved results
+
+`doriac compile --saved-results <directory>` keeps the machine code of each
+function in `<directory>` and uses it again when the next build compiles the
+same function. The executable is the same as without the option. A function is
+compiled again when its source, a declaration it uses, the compiler, the target
+or an option that affects its code changes. The directory holds one file, which
+every build replaces and limits to the results that build used. It is safe to
+delete at any time. A damaged or unwritable file only means that functions are
+compiled as in a first build. Every build still checks the whole program.
+
+Saved results apply to builds without `--release`.
+
 ## Stage 26b performance baseline foundation
 
 Stage 26b is complete. Decision 0112 accepts the repository-owned measurement,

@@ -69,7 +69,8 @@ fn windows_objects_reach_the_call_path_record_as_they_link_the_runtime() {
     let isa = || cranelift_codegen::isa::lookup_by_name("x86_64-pc-windows-msvc").unwrap();
     let import_slot = format!("__imp_{FOREIGN_CALL_FRAME}");
 
-    let executable = lower_validated_mir_to_object_for_isa(&program, isa(), None, None).unwrap();
+    let executable =
+        lower_validated_mir_to_object_for_isa(&program, isa(), None, None, None).unwrap();
     let imports = undefined_external_symbols(&executable);
     assert!(
         imports.iter().any(|name| name == FOREIGN_CALL_FRAME),
@@ -78,7 +79,7 @@ fn windows_objects_reach_the_call_path_record_as_they_link_the_runtime() {
     assert!(!imports.contains(&import_slot), "{imports:?}");
 
     let companion =
-        lower_validated_mir_to_object_for_isa(&library.program, isa(), None, Some(&library))
+        lower_validated_mir_to_object_for_isa(&library.program, isa(), None, Some(&library), None)
             .unwrap();
     let imports = undefined_external_symbols(&companion);
     assert!(imports.contains(&import_slot), "{imports:?}");
@@ -96,7 +97,8 @@ fn the_windows_runtime_import_library_exports_runtime_data_as_data() {
     let library = crate::mir::companion::library(&program);
     let isa = cranelift_codegen::isa::lookup_by_name("x86_64-pc-windows-msvc").unwrap();
     let companion =
-        lower_validated_mir_to_object_for_isa(&library.program, isa, None, Some(&library)).unwrap();
+        lower_validated_mir_to_object_for_isa(&library.program, isa, None, Some(&library), None)
+            .unwrap();
     let definition =
         crate::codegen_native::runtime_import_definition(&companion, "doria_rt.dll").unwrap();
     assert!(

@@ -3,7 +3,7 @@
 use super::*;
 use std::cell::OnceCell;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ParameterFacts {
     pub readonly: bool,
     pub nocapture: bool,
@@ -13,12 +13,15 @@ pub struct ParameterFacts {
     pub alignment: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct FunctionOptimizationFacts {
     pub parameters: Vec<ParameterFacts>,
+    #[serde(serialize_with = "crate::map_entries::serialize")]
     pub stack_classes: HashMap<mir::LocalId, ClassId>,
     /// Locals that hold no reference to the string they name.
+    #[serde(serialize_with = "crate::map_entries::serialize_set")]
     pub borrowed_strings: HashSet<mir::LocalId>,
+    #[serde(serialize_with = "crate::map_entries::serialize_set")]
     pub constructed_closures: HashSet<mir::ClosureDescriptorId>,
     /// Where each local can hold a value, and which start out empty.
     pub local_values: mir::local_values::LocalValues,
@@ -26,7 +29,7 @@ pub struct FunctionOptimizationFacts {
 }
 
 /// What a backend needs to decide how a function's calls of itself are lowered.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Recursion {
     /// How many places in the function call it directly.
     pub calls: usize,

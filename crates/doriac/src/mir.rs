@@ -111,7 +111,9 @@ pub struct PointerType {
     pub name: String,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct ClosureDescriptorId(pub usize);
 
 #[derive(
