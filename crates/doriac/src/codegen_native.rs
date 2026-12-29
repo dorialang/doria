@@ -13,7 +13,9 @@ use std::os::windows::process::CommandExt;
 use std::process::Output;
 
 use crate::backend::{BackendError, NativeProfile};
+use crate::diagnostics::Diagnostic;
 use crate::native_link::{LinkPlan, NativeLinking, WindowsSubsystem};
+use crate::source::Span;
 use crate::{codegen_cranelift, mir, runtime_artifact};
 
 #[derive(Debug, Clone)]
@@ -327,28 +329,24 @@ fn run_linker(
                 match invoke_with_discovered_msvc(&linker, &arguments) {
                     Ok(Some(output)) => output,
                     Ok(None) => {
-                        return Err(BackendError::new(format!(
-                            "linker/toolchain failure: failed to run `{linker}`: {error}\n\
-                             help: install the Visual Studio C++ build tools or run from a Visual Studio developer shell"
-                        )));
+                        return Err(linker_did_not_start(&linker, &error.to_string(), cc_is_set));
                     }
                     Err(discovery_error) => {
-                        return Err(BackendError::new(format!(
-                            "linker/toolchain failure: failed to run `{linker}`: {error}\n\
-                             Visual Studio toolchain discovery also failed: {discovery_error}"
-                        )));
+                        return Err(linker_did_not_start(
+                            &linker,
+                            &format!(
+                                "{error}\nVisual Studio toolchain discovery also failed: {discovery_error}"
+                            ),
+                            cc_is_set,
+                        ));
                     }
                 }
             } else {
-                return Err(BackendError::new(format!(
-                    "linker/toolchain failure: failed to run `{linker}`: {error}"
-                )));
+                return Err(linker_did_not_start(&linker, &error.to_string(), cc_is_set));
             }
 
             #[cfg(not(windows))]
-            return Err(BackendError::new(format!(
-                "linker/toolchain failure: failed to run `{linker}`: {error}"
-            )));
+            return Err(linker_did_not_start(&linker, &error.to_string(), cc_is_set));
         }
     };
 
@@ -370,17 +368,67 @@ fn run_linker(
         .collect::<Vec<_>>()
         .join("\n");
 
-    if details.is_empty() {
-        Err(BackendError::new(format!(
-            "linker/toolchain failure: `{linker}` exited with status {}",
-            output.status
-        )))
-    } else {
-        Err(BackendError::new(format!(
-            "linker/toolchain failure: `{linker}` exited with status {}\n{}",
-            output.status, details
-        )))
+    // macOS has a `cc` that only reports that the developer tools are missing.
+    if cfg!(target_os = "macos") && details.starts_with("xcode-select:") {
+        return Err(linker_did_not_start(&linker, &details, cc_is_set));
     }
+    let failure = format!(
+        "linker/toolchain failure: `{linker}` exited with status {}",
+        output.status
+    );
+    // The reason may stand below the lines that say where the linker looked.
+    const SHOWN_LINES: usize = 8;
+    let (message, summary) = if details.is_empty() {
+        (failure.clone(), failure)
+    } else {
+        let shown = details.lines().take(SHOWN_LINES).collect::<Vec<_>>();
+        (format!("{failure}\n{details}"), shown.join("\n"))
+    };
+    Err(linker_error(
+        message,
+        "Linking Failed",
+        "The program passed language checking, but the system linker could not join its parts into an executable.",
+        summary,
+        "run the command again with `DORIA_DIAGNOSTIC_DEBUG=1` to see everything the linker reported",
+    ))
+}
+
+/// The linker is a separate program from the operating system's vendor, so a
+/// machine without it is told how to install it.
+fn linker_did_not_start(linker: &str, reason: &str, cc_is_set: bool) -> BackendError {
+    let help = if cc_is_set {
+        "set the `CC` environment variable to a linker that is installed, or remove it to use the system's own"
+    } else if cfg!(windows) {
+        "install the Visual Studio C++ Build Tools: `winget install Microsoft.VisualStudio.2022.BuildTools --override \"--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"`"
+    } else if cfg!(target_os = "macos") {
+        "install the Xcode Command Line Tools: `xcode-select --install`"
+    } else {
+        "install GCC: `sudo apt-get install gcc libc6-dev` on Debian and Ubuntu, `sudo dnf install gcc` on Fedora, `sudo pacman -S gcc` on Arch, `sudo zypper install gcc` on openSUSE"
+    };
+    linker_error(
+        format!("linker/toolchain failure: failed to run `{linker}`: {reason}"),
+        "Linker Could Not Be Started",
+        "The program passed language checking. Doria uses the operating system's linker to finish an executable, and that linker could not be started.",
+        format!(
+            "`{linker}`: {}",
+            reason.lines().next().unwrap_or("no reason was given")
+        ),
+        help,
+    )
+}
+
+fn linker_error(
+    message: String,
+    title: &str,
+    explanation: &str,
+    note: String,
+    help: &str,
+) -> BackendError {
+    BackendError::from_diagnostics(vec![Diagnostic::new("B0001", message, Span::default())
+        .with_title(title)
+        .with_explanation(explanation)
+        .with_note(note)
+        .with_help(help)])
 }
 
 #[cfg(windows)]

@@ -1426,6 +1426,53 @@ fn write_build_plan_fixture(temp_dir: &PathBuf, main_source: &str) {
     .expect("plan should be writable");
 }
 
+#[test]
+fn a_machine_without_a_linker_is_told_how_to_install_one() {
+    let directory = temp_dir_path("no-linker");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("main.doria");
+    fs::write(&source, "function main(): void { echo 1; }\n").unwrap();
+    let nowhere = directory.join("nowhere");
+    let compile = |format: &str, linker: Option<&PathBuf>| {
+        let mut command = Command::new(doriac_bin());
+        command
+            .args(["compile", "--diagnostic-format", format])
+            .arg(&source)
+            .arg("--out")
+            .arg(directory.join("main"))
+            .env_remove("CC");
+        match linker {
+            Some(linker) => command.env("CC", linker),
+            // Windows also finds the Build Tools without the path.
+            None => command.env("PATH", &nowhere),
+        };
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap() + &String::from_utf8(output.stdout).unwrap()
+    };
+
+    let chosen = compile("human", Some(&nowhere));
+    assert!(
+        chosen.contains("Error[B0001]: Linker Could Not Be Started"),
+        "{chosen}"
+    );
+    assert!(chosen.contains("`CC`"), "{chosen}");
+
+    if cfg!(target_os = "linux") {
+        let missing = compile("human", None);
+        assert!(
+            missing.contains("Error[B0001]: Linker Could Not Be Started"),
+            "{missing}"
+        );
+        assert!(
+            missing.contains("sudo apt-get install gcc libc6-dev"),
+            "{missing}"
+        );
+        assert!(compile("json", None).contains("failed to run `cc`"));
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn doriac_bin() -> &'static str {
     env!("CARGO_BIN_EXE_doriac")
 }
