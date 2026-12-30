@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{self, ClassMember, Expr, FunctionDecl, Item, Program, TraitAdaptationKind};
-use crate::collections::HashMap;
+use crate::collections::{HashMap, HashSet};
 use crate::source::Span;
 use crate::types::{ClassType, ResolvedType, SharedHandleKind};
 
@@ -63,8 +63,8 @@ pub fn composition_rename_facts(
         info,
         surfaces,
         targets: BTreeMap::new(),
-        declarations: BTreeMap::new(),
-        observations: BTreeMap::new(),
+        declarations: HashMap::default(),
+        observations: Vec::new(),
         unresolved_names: BTreeSet::new(),
     };
     for item in &authored.items {
@@ -122,9 +122,13 @@ pub fn composition_rename_facts(
     visit_program(expanded, false, &mut |expression| {
         proof.observe_expression(expression)
     });
+    let mut observed = HashSet::default();
+    if (authored.items.iter()).any(|item| matches!(item, Item::Trait(_))) {
+        observed.extend(proof.observations.iter().map(|(token, _)| *token));
+    }
     visit_program(authored, true, &mut |expression| {
         if let Some((name, token)) = member_token(expression) {
-            if !proof.observations.contains_key(&token.authored()) {
+            if !observed.contains(&token.authored()) {
                 proof.observe(name, token, None);
             }
         }
@@ -132,11 +136,8 @@ pub fn composition_rename_facts(
     for subject in &info.composition.adaptation_subjects {
         let key = subject.selected.authored();
         let selected = proof.targets.contains_key(&key).then_some(key);
-        proof
-            .observations
-            .entry(subject.span.authored())
-            .or_default()
-            .insert(selected);
+        proof.observations.push((subject.span.authored(), selected));
+        observed.insert(subject.span.authored());
         if !subject.excluded.is_empty() {
             // Renaming only one side can change which method an exclusion selects.
             proof.refuse(key, MemberRenameRefusal::RelatedContract);
@@ -156,10 +157,7 @@ pub fn composition_rename_facts(
                 continue;
             };
             for adaptation in &uses.adaptations {
-                if !proof
-                    .observations
-                    .contains_key(&adaptation.method.span.authored())
-                {
+                if !observed.contains(&adaptation.method.span.authored()) {
                     proof.observe(&adaptation.method.text, adaptation.method.span, None);
                 }
             }
@@ -240,8 +238,11 @@ pub fn composition_rename_facts(
             proof.refuse_declaration(declaration, MemberRenameRefusal::RelatedContract);
         }
     }
-    for (token, keys) in &proof.observations {
-        for key in keys.iter().flatten() {
+    proof.observations.sort_unstable();
+    proof.observations.dedup();
+    for keys in proof.observations.chunk_by(|left, right| left.0 == right.0) {
+        for (token, key) in keys {
+            let Some(key) = key else { continue };
             let target = proof.targets.get_mut(key).unwrap();
             if keys.len() != 1 {
                 target.refusal = Some(MemberRenameRefusal::AmbiguousSourceToken);
@@ -274,8 +275,9 @@ struct Proof<'a> {
     /// The members each receiver type has.
     surfaces: HashMap<&'a ClassType<ResolvedType>, &'a ClassMemberSurface>,
     targets: BTreeMap<Span, MemberRenameTarget>,
-    declarations: BTreeMap<Span, Span>,
-    observations: BTreeMap<Span, BTreeSet<Option<Span>>>,
+    declarations: HashMap<Span, Span>,
+    /// What each token names, in any order until every token was seen.
+    observations: Vec<(Span, Option<Span>)>,
     unresolved_names: BTreeSet<String>,
 }
 
@@ -313,11 +315,8 @@ impl Proof<'_> {
         let key = declaration
             .and_then(|declaration| self.declarations.get(&declaration))
             .copied();
-        self.observations
-            .entry(token.authored())
-            .or_default()
-            .insert(key);
-        if declaration.is_none() {
+        self.observations.push((token.authored(), key));
+        if declaration.is_none() && !self.unresolved_names.contains(name) {
             self.unresolved_names.insert(name.to_owned());
         }
     }

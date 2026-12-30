@@ -308,7 +308,11 @@ pub(super) struct Seeds {
 }
 
 impl Seeds {
-    pub(super) fn collect(checker: &mut Checker<'_>, discovery: bool) -> Self {
+    /// Also returns how calls of `checker` pass callable values on.
+    pub(super) fn collect(
+        checker: &mut Checker<'_>,
+        discovery: bool,
+    ) -> (Self, nonblocking::CallProvenance) {
         let borrows = checker.inferred_return_borrows();
         let specialized_borrows = checker.infer_specialized_return_borrows();
         let sources = checker.discover_retained_source_types();
@@ -329,14 +333,15 @@ impl Seeds {
                 checker.escaping_ambient_reach(),
             )
         };
-        Self {
+        let seeds = Self {
             effects,
             reach,
             callbacks,
             borrows,
             specialized_borrows,
             sources,
-        }
+        };
+        (seeds, provenance)
     }
 
     pub(super) fn apply(&self, checker: &mut Checker<'_>) {
@@ -364,11 +369,11 @@ impl Seeds {
 pub(super) fn refined_checker<'source>(
     mut fresh: impl FnMut() -> Checker<'source>,
     check: impl Fn(&mut Checker<'source>),
-) -> Checker<'source> {
+) -> (Checker<'source>, nonblocking::CallProvenance) {
     let mut discovery = fresh();
     discovery.discovers_contracts = true;
     check(&mut discovery);
-    let mut seeds = Seeds::collect(&mut discovery, true);
+    let (mut seeds, _) = Seeds::collect(&mut discovery, true);
     let generated_effects = discovery
         .callable_effective_checked_effects
         .iter()
@@ -384,9 +389,9 @@ pub(super) fn refined_checker<'source>(
         seeds.apply(&mut checker);
         checker.generated_test_effect_seed = generated_effects.clone().into();
         check(&mut checker);
-        let refined = Seeds::collect(&mut checker, false);
+        let (refined, provenance) = Seeds::collect(&mut checker, false);
         if seeds.equivalent(&refined) {
-            return checker;
+            return (checker, provenance);
         }
         seeds = refined;
     }

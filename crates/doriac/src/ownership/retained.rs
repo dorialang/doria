@@ -872,8 +872,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn infer_retained_callables(&mut self, program: &ast::Program) {
-        self.index_pending_expressions(program);
         let callables = program_callables(program);
+        self.index_pending_expressions(&callables);
         for (function, _) in &callables {
             self.seed_pending_file_selection(function);
             if matches!(function.body, ast::FunctionBody::Requirement { .. }) {
@@ -990,7 +990,7 @@ impl Checker<'_> {
             }
         }
         self.retained.facts_mut().receiver_properties = known;
-        self.index_recursive_retained_calls(program);
+        self.index_recursive_retained_calls(&callables);
         self.retained.facts_mut().body_declarations = body_declarations;
         let requirements = self
             .retained
@@ -1093,6 +1093,13 @@ impl Checker<'_> {
         }
     }
 
+    /// One checker for each worker. They read what is settled here.
+    fn checkers(&mut self, workers: usize) -> Vec<Self> {
+        self.retained.callables.settle();
+        self.retained.live_bindings.settled();
+        (0..workers).map(|_| self.share()).collect()
+    }
+
     /// Settles each group from what is settled here, in the order given.
     fn settle_groups(
         &mut self,
@@ -1100,11 +1107,9 @@ impl Checker<'_> {
         work: &[(Span, Work)],
         callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
     ) -> Vec<Settled> {
-        self.retained.callables.settle();
-        self.retained.live_bindings.settled();
         let bodies = groups.iter().map(Vec::len).sum::<usize>();
         let workers = crate::parallel::body_workers(bodies).min(groups.len());
-        let mut checkers = (0..workers).map(|_| self.share()).collect::<Vec<_>>();
+        let mut checkers = self.checkers(workers);
         crate::parallel::map_with(&mut checkers, groups.len(), |checker, group| {
             checker.settle_group(&groups[group], work, callables)
         })
@@ -1283,16 +1288,22 @@ impl Checker<'_> {
         self.retained.callables.update(requirement).dispatch = Some(Box::new(summary));
     }
 
-    fn index_recursive_retained_calls(&mut self, program: &ast::Program) {
+    fn index_recursive_retained_calls(
+        &mut self,
+        callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
+    ) {
         let mut graph = HashMap::<Span, HashSet<Span>>::default();
-        for (function, _) in program_callables(program) {
-            if let Some(body) = function.body.as_block() {
-                graph
-                    .entry(function.span)
-                    .or_default()
-                    .extend(self.retained_callees(body));
-            }
+        let workers = crate::parallel::body_workers(callables.len());
+        let mut checkers = self.checkers(workers);
+        let called = crate::parallel::map_with(&mut checkers, callables.len(), |checker, index| {
+            let (function, _) = &callables[index];
+            let body = function.body.as_block()?;
+            Some((function.span, checker.retained_callees(body)))
+        });
+        for (caller, callees) in called.into_iter().flatten() {
+            graph.entry(caller).or_default().extend(callees);
         }
+        drop(checkers);
         for (effective, template) in &self.composition.callable_templates {
             graph
                 .entry(*effective)

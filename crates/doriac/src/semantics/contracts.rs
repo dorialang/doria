@@ -2332,7 +2332,9 @@ impl Checker<'_> {
         facts
     }
 
-    pub(super) fn specialize_conformance_facts(&mut self, classes: &[ClassSemanticInfo]) {
+    /// Whether `classes` add a conformance.
+    pub(super) fn specialize_conformance_facts(&mut self, classes: &[ClassSemanticInfo]) -> bool {
+        let known = self.contracts.conformances.len();
         for class in classes.iter().filter(|class| !class.arguments.is_empty()) {
             let Some(declaration) =
                 self.items_named(&class.declaration_name)
@@ -2359,6 +2361,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.contracts.conformances.len() > known
     }
 
     fn prove_exact_return(

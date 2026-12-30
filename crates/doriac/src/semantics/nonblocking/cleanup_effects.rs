@@ -5,7 +5,7 @@ use super::*;
 use crate::ownership::cleanup::{Analysis, Source, ValueId};
 use crate::source::SpanIndex;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Effects {
     pub targets: HashSet<(Span, ClassType<ResolvedType>)>,
     pub callbacks: HashSet<Value>,

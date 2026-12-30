@@ -81,7 +81,71 @@ pub(super) struct NominalDependency {
     pub(super) condition: Option<Span>,
 }
 
+/// How many instances there were when the callables of a program were found.
+/// Another one can bring a callable that was not found.
+#[derive(Clone, Copy)]
+pub(super) struct CallableSources {
+    /// The types used with arguments, whose members are callables of their own.
+    applied: usize,
+    /// The classes that could answer a generic call through an open method.
+    every_class: Option<usize>,
+}
+
+impl CallableSources {
+    pub(super) fn new(checker: &Checker<'_>) -> Self {
+        let classes = checker.class_instantiations.iter();
+        let enums = checker.enum_instantiations.iter();
+        Self {
+            applied: classes.filter(|class| !class.arguments.is_empty()).count()
+                + enums.filter(|item| !item.arguments.is_empty()).count(),
+            every_class: None,
+        }
+    }
+
+    pub(super) fn read_every_class(&mut self, checker: &Checker<'_>) {
+        let classes = checker.class_instantiations.len();
+        self.every_class.get_or_insert(classes);
+    }
+
+    /// Whether the callables that were found are still all there are.
+    pub(super) fn are_current(&self, checker: &Checker<'_>) -> bool {
+        Self::new(checker).applied == self.applied
+            && self
+                .every_class
+                .is_none_or(|classes| classes == checker.class_instantiations.len())
+    }
+}
+
 impl Checker<'_> {
+    /// Collects everything once more, which must find nothing new.
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn assert_concrete_instances_settled(&mut self, program: &Program) {
+        let found = |checker: &Self| {
+            (
+                (*checker.callable_instances).clone(),
+                (*checker.generic_call_graph).clone(),
+                checker.class_instantiations.len(),
+                checker.enum_instantiations.len(),
+                checker.enum_instances.len(),
+                checker.types.count(),
+                checker.contracts.conformances.len(),
+                checker.pending_class_conformance_checks.len(),
+            )
+        };
+        let before = found(self);
+        let reported = self.diagnostics.len();
+        collect_callable_nominal_instantiations(program, self);
+        expand_nominal_instantiations(self, &mut HashSet::default());
+        self.finalize_enum_metadata();
+        self.check_pending_class_conformances();
+        assert_eq!(before, found(self), "a concrete instance was left out");
+        // An instance that breaks a rule is reported each time it is collected.
+        let (first, again) = self.diagnostics.owned().split_at(reported);
+        let new = again.iter().find(|diagnostic| !first.contains(diagnostic));
+        assert_eq!(new, None, "a concrete instance was not checked");
+        self.diagnostics.truncate(reported);
+    }
+
     pub(super) fn record_class_instantiation(
         &mut self,
         class: ClassType<TypeId>,

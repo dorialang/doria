@@ -12,7 +12,7 @@
 //! borrow of the receiver.
 
 use crate::ast::{ClassMember, FunctionBody, Item, Program};
-use crate::lexer::{Lexer, TokenKind};
+use crate::lexer::{Token, TokenKind};
 use crate::source::{SourceFile, SourceId};
 
 pub const SOURCE_ID: SourceId = SourceId(0x7fff_fff8);
@@ -82,10 +82,7 @@ class GraphemeView implements Iterable<string> {
 /// Whether `source` may read `$text->graphemes`: some `->graphemes` or
 /// `?->graphemes` appears in it. The checker decides whether the receiver is a
 /// string; declarations that end up unused are never lowered.
-pub fn source_uses_graphemes(source: &SourceFile) -> bool {
-    let Ok(tokens) = Lexer::new(source).lex() else {
-        return false;
-    };
+pub(crate) fn tokens_use_graphemes(tokens: &[Token]) -> bool {
     tokens.windows(2).any(|pair| {
         matches!(pair[0].kind, TokenKind::Arrow | TokenKind::QuestionArrow)
             && matches!(&pair[1].kind, TokenKind::Identifier(name) if name == "graphemes")

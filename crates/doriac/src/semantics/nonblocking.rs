@@ -60,14 +60,14 @@ fn literal_collection_key(expression: &Expr) -> Option<crate::ownership::cleanup
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Body {
     parameters: Vec<(String, Option<BindingId>)>,
     calls: HashSet<Span>,
     blocking: Option<Span>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Call {
     owner: Span,
     site: Span,
@@ -78,7 +78,7 @@ struct Call {
 }
 
 /// What one declaration says, with the closures written in it.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Part {
     bodies: HashMap<Span, Body>,
     flows: Vec<(Value, Value)>,
@@ -93,7 +93,7 @@ struct Part {
     visited_when: HashSet<Span>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Graph {
     bodies: HashMap<Span, Body>,
     parts: Vec<Part>,
@@ -108,12 +108,13 @@ struct Graph {
     closure_cleanups: HashMap<Span, cleanup_effects::Effects>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct CallProvenance {
     graph: Graph,
     requirements: HashMap<Span, NonblockingRequirement>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonblockingRequirement {
     PropertyHook,
     PendingTransfer,
@@ -500,6 +501,20 @@ impl Checker<'_> {
             graph,
             requirements,
         }
+    }
+
+    /// Reads the program again, which must find the same.
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn assert_call_provenance(
+        &mut self,
+        provenance: &CallProvenance,
+        backing_fields: &HashMap<Span, crate::property_hooks::PropertyBackingField>,
+    ) {
+        let now = self.prepare_call_provenance(backing_fields);
+        assert!(
+            *provenance == now,
+            "a call passes another callable value on"
+        );
     }
 
     pub(super) fn known_callback_targets(

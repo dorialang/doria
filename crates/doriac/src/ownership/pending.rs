@@ -65,7 +65,10 @@ pub(super) fn append_loans(destination: &mut Vec<Loan>, incoming: &[Loan]) {
 }
 
 impl Checker<'_> {
-    pub(super) fn index_pending_expressions(&mut self, program: &ast::Program) {
+    pub(super) fn index_pending_expressions(
+        &mut self,
+        callables: &[(std::borrow::Cow<'_, ast::FunctionDecl>, Option<&str>)],
+    ) {
         let wanted = self
             .callback_capture_targets
             .values()
@@ -77,19 +80,23 @@ impl Checker<'_> {
                 CallbackCaptureSource::Binding(_) => None,
             })
             .collect::<HashSet<_>>();
-        let mut visit = |expr: &Expr| {
-            if wanted.contains(&expr.span()) {
-                self.retained
-                    .facts_mut()
-                    .pending_expressions
-                    .insert(expr.span(), expr.clone());
-            }
-        };
-        for (function, _) in program_callables(program) {
-            if let Some(body) = function.body.as_block() {
-                ast::visit::block(body, &mut visit);
-            }
+        if wanted.is_empty() {
+            return;
         }
+        let mut workers = vec![(); crate::parallel::body_workers(callables.len())];
+        let found = crate::parallel::map_with(&mut workers, callables.len(), |(), index| {
+            let mut found = Vec::new();
+            if let Some(body) = callables[index].0.body.as_block() {
+                ast::visit::block(body, &mut |expr| {
+                    if wanted.contains(&expr.span()) {
+                        found.push((expr.span(), expr.clone()));
+                    }
+                });
+            }
+            found
+        });
+        let expressions = &mut self.retained.facts_mut().pending_expressions;
+        expressions.extend(found.into_iter().flatten());
     }
 
     pub(super) fn seed_pending_file_selection(&mut self, function: &ast::FunctionDecl) {

@@ -75,6 +75,7 @@ struct Instance {
 
 /// The graph's facts by the body they belong to, so a context takes its own
 /// body's facts without a look at every other one.
+#[derive(Default)]
 struct BodyFacts<'a> {
     by_body: HashMap<Span, Facts<'a>>,
     /// Flows between values no body owns.
@@ -96,51 +97,30 @@ struct Facts<'a> {
     calls: Vec<&'a Call>,
 }
 
+impl<'a> Facts<'a> {
+    fn extend(&mut self, other: Self) {
+        self.flows.extend(other.flows);
+        self.packed_fields.extend(other.packed_fields);
+        self.unpacked_fields.extend(other.unpacked_fields);
+        self.closures.extend(other.closures);
+        self.cleanups.extend(other.cleanups);
+        self.generic_cleanups.extend(other.generic_cleanups);
+        self.calls.extend(other.calls);
+    }
+}
+
 impl<'a> BodyFacts<'a> {
     /// Takes the facts of `bodies`.
     fn new(checker: &Checker<'_>, graph: &'a Graph, bodies: &Bodies) -> Self {
-        let mut facts = Self {
-            by_body: HashMap::default(),
-            shared_flows: Vec::new(),
-        };
-        let owned = |value: Value| (value, graph.owner(checker, value));
-        for part in &graph.parts {
-            // Whether a fact is kept, and in which body, if any.
-            let kept_in = |source: Owned, target: Owned| {
-                let body = source.1.or(target.1);
-                (!body.is_some_and(|body| !bodies.contain(body))).then_some(body)
-            };
-            for (source, target) in &part.flows {
-                let (source, target) = (owned(*source), owned(*target));
-                match kept_in(source, target) {
-                    Some(Some(body)) => facts.of(body).flows.push((source, target)),
-                    Some(None) => facts.shared_flows.push((source.0, target.0)),
-                    None => {}
-                }
-            }
-            for (source, target, field) in &part.packed_fields {
-                let (source, target) = (owned(*source), owned(*target));
-                if let Some(Some(body)) = kept_in(source, target) {
-                    facts.of(body).packed_fields.push((source, target, field));
-                }
-            }
-            for (source, target, field) in &part.unpacked_fields {
-                let (source, target) = (owned(*source), owned(*target));
-                if let Some(Some(body)) = kept_in(source, target) {
-                    facts.of(body).unpacked_fields.push((source, target, field));
-                }
-            }
-            for closure in &part.closures {
-                if let (_, Some(body)) = owned(Value::Expression(*closure)) {
-                    if bodies.contain(body) {
-                        facts.of(body).closures.push(*closure);
-                    }
-                }
-            }
-            for call in &part.calls {
-                if bodies.contain(call.owner) {
-                    facts.of(call.owner).calls.push(call);
-                }
+        let mut workers = vec![(); crate::parallel::body_workers(graph.parts.len())];
+        let parts = crate::parallel::map_with(&mut workers, graph.parts.len(), |(), index| {
+            Self::of_part(checker, graph, &graph.parts[index], bodies)
+        });
+        let mut facts = Self::default();
+        for part in parts {
+            facts.shared_flows.extend(part.shared_flows);
+            for (body, found) in part.by_body {
+                facts.of(body).extend(found);
             }
         }
         for (body, site, value) in &graph.cleanups {
@@ -148,6 +128,49 @@ impl<'a> BodyFacts<'a> {
         }
         for (body, site, ty, value) in &graph.generic_cleanups {
             facts.of(*body).generic_cleanups.push((*site, ty, *value));
+        }
+        facts
+    }
+
+    fn of_part(checker: &Checker<'_>, graph: &Graph, part: &'a Part, bodies: &Bodies) -> Self {
+        let mut facts = Self::default();
+        let owned = |value: Value| (value, graph.owner(checker, value));
+        // Whether a fact is kept, and in which body, if any.
+        let kept_in = |source: Owned, target: Owned| {
+            let body = source.1.or(target.1);
+            (!body.is_some_and(|body| !bodies.contain(body))).then_some(body)
+        };
+        for (source, target) in &part.flows {
+            let (source, target) = (owned(*source), owned(*target));
+            match kept_in(source, target) {
+                Some(Some(body)) => facts.of(body).flows.push((source, target)),
+                Some(None) => facts.shared_flows.push((source.0, target.0)),
+                None => {}
+            }
+        }
+        for (source, target, field) in &part.packed_fields {
+            let (source, target) = (owned(*source), owned(*target));
+            if let Some(Some(body)) = kept_in(source, target) {
+                facts.of(body).packed_fields.push((source, target, field));
+            }
+        }
+        for (source, target, field) in &part.unpacked_fields {
+            let (source, target) = (owned(*source), owned(*target));
+            if let Some(Some(body)) = kept_in(source, target) {
+                facts.of(body).unpacked_fields.push((source, target, field));
+            }
+        }
+        for closure in &part.closures {
+            if let (_, Some(body)) = owned(Value::Expression(*closure)) {
+                if bodies.contain(body) {
+                    facts.of(body).closures.push(*closure);
+                }
+            }
+        }
+        for call in &part.calls {
+            if bodies.contain(call.owner) {
+                facts.of(call.owner).calls.push(call);
+            }
         }
         facts
     }

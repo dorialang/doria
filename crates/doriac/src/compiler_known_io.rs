@@ -3,9 +3,9 @@ use crate::ast::{
     EnumPayloadField, Expr, FunctionDecl, Item, MemberAccess, Param, Program,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticResult};
-use crate::lexer::{Lexer, TokenKind};
+use crate::lexer::{Token, TokenKind};
 use crate::names::{CompilerSymbolIdentity, GlobalSymbolFacts, GlobalSymbolOwner};
-use crate::source::{SourceFile, Span};
+use crate::source::Span;
 use crate::types::TypeRef;
 
 pub const IO_OPERATION: &str = "Doria\\Std\\Io\\IoOperation";
@@ -202,20 +202,19 @@ pub fn validate_reserved_identities(program: &Program) -> DiagnosticResult<()> {
 /// pass covers I/O operations and structural callable syntax. Structural
 /// callables use one ambient-capable indirect ABI even when a particular value
 /// is ambient-free, so their MIR profiles also need the canonical descriptors.
-pub fn source_uses_io_intrinsics(source: &SourceFile) -> DiagnosticResult<bool> {
-    let tokens = Lexer::new(source).lex()?;
-    Ok(tokens.iter().enumerate().any(|(index, token)| {
+pub(crate) fn tokens_use_io_intrinsics(tokens: &[Token]) -> bool {
+    tokens.iter().enumerate().any(|(index, token)| {
         matches!(token.kind, TokenKind::Echo | TokenKind::Fn)
-            || starts_structural_function_type(&tokens, index)
+            || starts_structural_function_type(tokens, index)
             || match &token.kind {
                 TokenKind::Identifier(name) => crate::builtins::Builtin::from_name(name)
                     .is_some_and(|builtin| !builtin.checked_error_types().is_empty()),
                 _ => false,
             }
-    }))
+    })
 }
 
-fn starts_structural_function_type(tokens: &[crate::lexer::Token], index: usize) -> bool {
+fn starts_structural_function_type(tokens: &[Token], index: usize) -> bool {
     if !tokens
         .get(index)
         .is_some_and(|token| matches!(token.kind, TokenKind::Function))
@@ -487,8 +486,16 @@ fn error_class(name: &str, properties: &[(&str, &str, bool)], span: Span) -> Ite
 
 #[cfg(test)]
 mod tests {
-    use super::source_uses_io_intrinsics;
+    use super::tokens_use_io_intrinsics;
+    use crate::lexer::Lexer;
     use crate::source::SourceFile;
+
+    fn uses(source: &str) -> bool {
+        let tokens = Lexer::new(&SourceFile::new("callable.doria", source))
+            .lex()
+            .expect("callable source should lex");
+        tokens_use_io_intrinsics(&tokens)
+    }
 
     #[test]
     fn structural_callable_syntax_requests_canonical_io_transport_symbols() {
@@ -499,17 +506,9 @@ mod tests {
             "function main(): void { let $callback = function (): void {}; }",
             "function main(): void { let $callback = fn() => 1; }",
         ] {
-            assert!(
-                source_uses_io_intrinsics(&SourceFile::new("callable.doria", source))
-                    .expect("callable source should lex"),
-                "{source}"
-            );
+            assert!(uses(source), "{source}");
         }
 
-        assert!(!source_uses_io_intrinsics(&SourceFile::new(
-            "plain.doria",
-            "function helper(): void {}"
-        ))
-        .expect("plain function source should lex"));
+        assert!(!uses("function helper(): void {}"));
     }
 }

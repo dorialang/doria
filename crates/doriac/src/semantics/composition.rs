@@ -116,10 +116,10 @@ impl SemanticInfo {
 
 impl Checker<'_> {
     pub(super) fn collect_trait_adaptation_surfaces(&mut self) -> Vec<TraitAdaptationSurface> {
-        self.composition
+        let composition = self.composition.share();
+        composition
             .candidates
-            .clone()
-            .into_iter()
+            .iter()
             .map(|candidate| {
                 let parameters = self
                     .class_declaration(&candidate.class)
@@ -135,18 +135,18 @@ impl Checker<'_> {
                     .map(|effect| self.types.resolved(*effect))
                     .partition(crate::checked_effects::is_automatic_effect);
                 let surface = TraitAdaptationSurface {
-                    composing_class: candidate.class,
+                    composing_class: candidate.class.clone(),
                     uses: candidate.uses,
-                    trait_type: candidate.edge,
-                    applicable_origins: candidate.applicable_origins,
+                    trait_type: candidate.edge.clone(),
+                    applicable_origins: candidate.applicable_origins.clone(),
                     writable: candidate.method.writable_this,
                     receiver_mode: (!candidate.method.is_static)
                         .then_some(ReceiverMode::from_declaration(&candidate.method)),
-                    generic_parameters: candidate.method.type_params,
+                    generic_parameters: candidate.method.type_params.clone(),
                     checked_effects,
                     automatic_effects,
                     return_borrow: signature.return_borrow,
-                    name: candidate.method.name,
+                    name: candidate.method.name.clone(),
                     declaration: candidate.authored_declaration,
                     is_static: candidate.method.is_static,
                     access: candidate.method.access,

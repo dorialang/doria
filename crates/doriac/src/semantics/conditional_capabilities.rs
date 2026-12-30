@@ -59,8 +59,9 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         let composition = checker.composition.clone();
         let conditions = checker.contracts.conditions.clone();
         let callable_conditions = checker.contracts.callable_conditions.clone();
-        let contracts = super::callable_contracts::Seeds::collect(&mut checker, false);
-        let source = super::finish_checked_analysis(checker, authored, diagnostics);
+        let (contracts, provenance) =
+            super::callable_contracts::Seeds::collect(&mut checker, false);
+        let source = super::finish_checked_analysis(checker, provenance, authored, diagnostics);
         if source
             .diagnostics
             .iter()
@@ -72,7 +73,7 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         // Declarations and refined contracts remain complete. Only admitted
         // bodies acquire executable facts under their effective identities.
         let bodies = checked_body_program(program, &source.info);
-        let executable = super::callable_contracts::refined_checker(
+        let (executable, provenance) = super::callable_contracts::refined_checker(
             || {
                 let mut executable = Checker::new(
                     program,
@@ -98,7 +99,8 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                 super::collect_concrete_instances(program, checker);
             },
         );
-        let mut result = super::finish_checked_analysis(executable, authored, source.diagnostics);
+        let mut result =
+            super::finish_checked_analysis(executable, provenance, authored, source.diagnostics);
         // Editor occurrences belong to authored caller scopes, including bodies
         // that acquire no executable specialization in this compilation.
         result.info.class_member_availability = source.info.class_member_availability;
@@ -211,7 +213,7 @@ fn with_source_checked_program<R>(
         checker
     };
 
-    let mut checker = super::callable_contracts::refined_checker(
+    let (mut checker, _) = super::callable_contracts::refined_checker(
         make_checker,
         Checker::check_conditional_program,
     );

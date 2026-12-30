@@ -1419,7 +1419,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     let (const_evaluation, const_diagnostics) =
         crate::const_eval::evaluate_program_with_diagnostics(program);
     let flow_facts = std::sync::Arc::new(crate::narrowing::analyze_program(program));
-    let checker = callable_contracts::refined_checker(
+    let (checker, provenance) = callable_contracts::refined_checker(
         || {
             let mut checker = Checker::new(
                 program,
@@ -1438,11 +1438,17 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         },
         Checker::check,
     );
-    finish_checked_analysis(checker, authored_program, composition_diagnostics)
+    finish_checked_analysis(
+        checker,
+        provenance,
+        authored_program,
+        composition_diagnostics,
+    )
 }
 
 fn finish_checked_analysis(
     mut checker: Checker<'_>,
+    mut call_provenance: nonblocking::CallProvenance,
     authored_program: &Program,
     composition_diagnostics: Vec<Diagnostic>,
 ) -> SemanticAnalysis {
@@ -1459,7 +1465,8 @@ fn finish_checked_analysis(
             &checker.global_symbols,
         ));
     let property_backing_fields = checker.check_property_backing_fields();
-    let mut call_provenance = checker.prepare_call_provenance(&property_backing_fields);
+    #[cfg(any(test, debug_assertions))]
+    checker.assert_call_provenance(&call_provenance, &property_backing_fields);
     let constructor_partial_cleanups =
         checker.check_constructor_initialization(&property_backing_fields);
     let classes = collect_ordered_class_semantics(program, &mut checker, &property_backing_fields);
@@ -1999,20 +2006,26 @@ fn scalar_companion_operations(companion: &str) -> Option<&'static [&'static str
     }
 }
 
-fn collect_concrete_instances(program: &Program, checker: &mut Checker<'_>) {
+/// Finds every callable and nominal type that the program uses with concrete
+/// type arguments.
+fn collect_concrete_instances(
+    program: &Program,
+    checker: &mut Checker<'_>,
+) -> instantiation::CallableSources {
     checker.check_generic_pointee_arguments();
     let mut expanded_nominals = HashSet::default();
-    loop {
-        let previous_count = checker.class_instantiations.len() + checker.enum_instantiations.len();
-        collect_callable_nominal_instantiations(program, checker);
+    let sources = loop {
+        let sources = collect_callable_nominal_instantiations(program, checker);
         instantiation::expand_nominal_instantiations(checker, &mut expanded_nominals);
-        if checker.class_instantiations.len() + checker.enum_instantiations.len() == previous_count
-        {
-            break;
+        if sources.are_current(checker) {
+            break sources;
         }
-    }
+    };
     checker.finalize_enum_metadata();
     checker.check_pending_class_conformances();
+    #[cfg(any(test, debug_assertions))]
+    checker.assert_concrete_instances_settled(program);
+    sources
 }
 
 fn collect_ordered_class_semantics(
@@ -2020,6 +2033,7 @@ fn collect_ordered_class_semantics(
     checker: &mut Checker<'_>,
     backing_fields: &HashMap<Span, crate::property_hooks::PropertyBackingField>,
 ) -> Vec<ClassSemanticInfo> {
+    let mut sources = collect_concrete_instances(program, checker);
     loop {
         let classes = collect_ordered_class_semantics_once(
             program,
@@ -2027,11 +2041,18 @@ fn collect_ordered_class_semantics(
             backing_fields,
             ClassFactsPurpose::Execution,
         );
-        let count = checker.class_instantiations.len();
-        checker.specialize_conformance_facts(&classes);
-        collect_concrete_instances(program, checker);
-        if checker.class_instantiations.len() == count {
+        // Another conformance can make a conditional member available.
+        let learned = checker.specialize_conformance_facts(&classes);
+        if !learned && sources.are_current(checker) {
+            checker.finalize_enum_metadata();
             checker.check_pending_class_conformances();
+            #[cfg(any(test, debug_assertions))]
+            checker.assert_concrete_instances_settled(program);
+            return classes;
+        }
+        let count = checker.class_instantiations.len();
+        sources = collect_concrete_instances(program, checker);
+        if checker.class_instantiations.len() == count {
             return classes;
         }
     }
@@ -2050,10 +2071,6 @@ fn collect_ordered_class_semantics_once(
     backing_fields: &HashMap<Span, crate::property_hooks::PropertyBackingField>,
     purpose: ClassFactsPurpose,
 ) -> Vec<ClassSemanticInfo> {
-    if purpose == ClassFactsPurpose::Execution {
-        collect_concrete_instances(program, checker);
-    }
-
     let mut instances = checker
         .class_instantiations
         .iter()
@@ -2424,6 +2441,7 @@ fn virtual_callable_instances(
     parameters: &[TypeParamInfo],
     bindings: &HashMap<String, TypeId>,
     body: &callable_contracts::BodyInstance,
+    sources: &mut instantiation::CallableSources,
     checker: &mut Checker<'_>,
 ) -> Option<Vec<SemanticCallableInstance>> {
     if checker
@@ -2468,6 +2486,7 @@ fn virtual_callable_instances(
         .iter()
         .map(|parameter| bindings.get(&parameter.name).copied())
         .collect::<Option<Vec<_>>>()?;
+    sources.read_every_class(checker);
     let mut candidates = std::iter::once(receiver.clone())
         .chain(checker.class_instantiations.iter().cloned())
         .filter(|class| {
@@ -2519,6 +2538,7 @@ fn resolve_generic_callable_instances(
     span: Span,
     pending: &PendingGenericCall,
     body: &callable_contracts::BodyInstance,
+    sources: &mut instantiation::CallableSources,
     checker: &mut Checker<'_>,
 ) -> (Vec<SemanticCallableInstance>, Option<InterfaceGenericCall>) {
     let declaration = pending.declaration;
@@ -2539,9 +2559,14 @@ fn resolve_generic_callable_instances(
     {
         return (targets, Some(interface));
     }
-    if let Some(targets) =
-        virtual_callable_instances(span, &pending.type_params, &bindings, body, checker)
-    {
+    if let Some(targets) = virtual_callable_instances(
+        span,
+        &pending.type_params,
+        &bindings,
+        body,
+        sources,
+        checker,
+    ) {
         return (targets, None);
     }
     let declaration = if matches!(
@@ -2598,7 +2623,12 @@ fn record_generic_call(
     );
 }
 
-fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Checker<'_>) {
+/// Returns the instances that the callables were found from.
+fn collect_callable_nominal_instantiations(
+    program: &Program,
+    checker: &mut Checker<'_>,
+) -> instantiation::CallableSources {
+    let mut sources = instantiation::CallableSources::new(checker);
     checker.generic_call_graph = GenericCallGraph::begin().into();
     checker.generic_call_graph.scope(None);
     let mut declarations = std::collections::BTreeMap::new();
@@ -2731,7 +2761,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
             &checker.composition,
         );
         let (targets, interface) =
-            resolve_generic_callable_instances(*span, pending, &body, checker);
+            resolve_generic_callable_instances(*span, pending, &body, &mut sources, checker);
         record_generic_call(None, *span, &targets, interface, checker);
         for target in targets {
             enqueue_callable_instance(
@@ -2794,8 +2824,13 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
                     continue;
                 };
                 for (span, pending) in calls.within(initializer.span()) {
-                    let (targets, interface) =
-                        resolve_generic_callable_instances(*span, pending, &body, checker);
+                    let (targets, interface) = resolve_generic_callable_instances(
+                        *span,
+                        pending,
+                        &body,
+                        &mut sources,
+                        checker,
+                    );
                     record_generic_call(Some(key.clone()), *span, &targets, interface, checker);
                     for target in targets {
                         enqueue_callable_instance(
@@ -2870,7 +2905,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
 
         for (span, pending) in calls.within(body.declaration) {
             let (targets, interface) =
-                resolve_generic_callable_instances(*span, pending, &body, checker);
+                resolve_generic_callable_instances(*span, pending, &body, &mut sources, checker);
             let site = if body.declaration.expansion != instance.declaration.expansion {
                 span.in_expansion(instance.declaration.expansion)
             } else {
@@ -2918,6 +2953,7 @@ fn collect_callable_nominal_instantiations(program: &Program, checker: &mut Chec
         }
     }
     checker.callable_instances = instances.into();
+    sources
 }
 
 fn callable_specialization_expands_recursively(
@@ -7881,80 +7917,60 @@ impl<'program> Checker<'program> {
         inferred.map(|borrow| crate::ownership::region_return_borrow(region, borrow))
     }
 
+    /// Only a result that can hold a borrow has one to infer.
+    fn result_can_hold_borrow(&self, function: &FunctionDecl) -> bool {
+        self.function_signatures
+            .get(&function.span)
+            .is_some_and(|signature| {
+                self.type_is_move_type(signature.return_ty)
+                    || crate::types::ByteRegionKind::from_resolved(
+                        &self.types.resolved(signature.return_ty),
+                    )
+                    .is_some()
+            })
+    }
+
     fn infer_return_borrow_signatures(&mut self, checked_bodies: bool) {
         let constructor_parameters = self.retained_constructor_parameters();
-        let callables = self
-            .callable_body_program()
-            .items
-            .iter()
-            .flat_map(|item| match item {
+        let mut callables = Vec::new();
+        for item in &self.callable_body_program().items {
+            let (owner, members, context) = match item {
                 Item::Function(function) => {
-                    vec![(
-                        std::borrow::Cow::Borrowed(function),
-                        None,
-                        HashMap::default(),
-                    )]
+                    if self.result_can_hold_borrow(function) {
+                        callables.push((std::borrow::Cow::Borrowed(function), None));
+                    }
+                    continue;
                 }
-                Item::Class(class) => class
-                    .members
-                    .iter()
-                    .flat_map(|member| {
-                        crate::property_hooks::member_callables(
-                            member,
-                            crate::property_hooks::PropertyHookContext::Class,
-                        )
-                        .map(|callable| {
-                            (
-                                callable,
-                                Some(class.name.clone()),
-                                type_parameter_scope(&class.type_params),
-                            )
-                        })
-                    })
-                    .collect(),
-                Item::Trait(declaration) => declaration
-                    .members
-                    .iter()
-                    .flat_map(|member| {
-                        crate::property_hooks::member_callables(
-                            member,
-                            crate::property_hooks::PropertyHookContext::Trait,
-                        )
-                        .map(|callable| {
-                            (
-                                callable,
-                                Some(declaration.name.clone()),
-                                type_parameter_scope(&declaration.type_params),
-                            )
-                        })
-                    })
-                    .collect(),
+                Item::Class(class) => (
+                    (&class.name, &class.type_params),
+                    &class.members,
+                    crate::property_hooks::PropertyHookContext::Class,
+                ),
+                Item::Trait(declaration) => (
+                    (&declaration.name, &declaration.type_params),
+                    &declaration.members,
+                    crate::property_hooks::PropertyHookContext::Trait,
+                ),
                 Item::Enum(_)
                 | Item::Interface(_)
                 | Item::Constant(_)
                 | Item::ExternBlock(_)
                 | Item::ForeignAggregate(_)
-                | Item::Statement(_) => Vec::new(),
-            })
-            .collect::<Vec<_>>();
-        let mut callables = callables;
-        // Only a result that can hold a borrow has one to infer.
-        callables.retain(|(function, _, _)| {
-            self.function_signatures
-                .get(&function.span)
-                .is_some_and(|signature| {
-                    self.type_is_move_type(signature.return_ty)
-                        || crate::types::ByteRegionKind::from_resolved(
-                            &self.types.resolved(signature.return_ty),
-                        )
-                        .is_some()
-                })
-        });
+                | Item::Statement(_) => continue,
+            };
+            callables.extend(
+                members
+                    .iter()
+                    .flat_map(|member| crate::property_hooks::member_callables(member, context))
+                    .filter(|callable| self.result_can_hold_borrow(callable))
+                    .map(|callable| (callable, Some(owner))),
+            );
+        }
         let terminal_assertions = self.terminal_assertion_spans();
         let graphs = if checked_bodies {
             callables
                 .iter()
-                .filter_map(|(function, _, _)| {
+                .filter_map(|(function, _)| {
                     let signature = self.function_signatures.get(&function.span)?;
                     let borrowed = self.return_borrow_parameters(signature);
                     let graph = crate::ownership::can_return_borrow(function, &borrowed)
@@ -7970,7 +7986,7 @@ impl<'program> Checker<'program> {
         let source_lifetimes = self.returned_closure_source_lifetimes();
         for _ in 0..(callables.len() + self.composition.callable_templates.len()).max(1) {
             let mut changed = false;
-            for (function, declaring_class, owner_type_parameters) in &callables {
+            for (function, owner) in &callables {
                 let Some(signature) = self.function_signatures.get(&function.span).cloned() else {
                     continue;
                 };
@@ -7987,7 +8003,7 @@ impl<'program> Checker<'program> {
                         Binding::unresolved(param.writable, param.ty, param.ty, None, None),
                     );
                 }
-                let method_context = declaring_class.as_ref().map(|class_name| MethodContext {
+                let method_context = owner.map(|(class_name, _)| MethodContext {
                     class_name: class_name.clone(),
                     receiver_access: if function.is_static {
                         ReceiverAccess::Unavailable
@@ -8008,8 +8024,11 @@ impl<'program> Checker<'program> {
                     LexicalOwner::Callable(function.span),
                 );
                 let type_scope_depth = self.type_parameter_scopes.len();
-                self.type_parameter_scopes
-                    .push(owner_type_parameters.clone());
+                self.type_parameter_scopes.push(
+                    owner.map_or_else(HashMap::default, |(_, parameters)| {
+                        type_parameter_scope(parameters)
+                    }),
+                );
                 self.type_parameter_scopes
                     .push(type_parameter_scope(&function.type_params));
                 let condition_scope_depth = self.nominal_condition_scopes.len();
@@ -8047,24 +8066,25 @@ impl<'program> Checker<'program> {
                 // and returned callbacks retain an inferred result-borrow contract.
                 let retains_result =
                     region.is_some() || self.non_null_function_type(signature.return_ty).is_some();
-                let inferred = match crate::ownership::returned_retained_provenance(
-                    function,
-                    self.closures.found(),
-                    &self.binding_resolution,
-                    &mut |call| {
-                        calls
-                            .get(&call.span())
-                            .copied()
-                            .unwrap_or(crate::ownership::ReturnBorrowLookup::Unresolved)
-                    },
-                    &|ty| source_lifetimes.get(ty).copied(),
-                    &|expr| {
-                        self.returned_closure_constructor_sources(expr, &constructor_parameters)
-                    },
-                ) {
-                    Some(crate::ownership::ReturnedClosureProvenance::Retained(borrow))
-                        if retains_result =>
-                    {
+                let retained = retains_result.then(|| {
+                    crate::ownership::returned_retained_provenance(
+                        function,
+                        self.closures.found(),
+                        &self.binding_resolution,
+                        &mut |call| {
+                            calls
+                                .get(&call.span())
+                                .copied()
+                                .unwrap_or(crate::ownership::ReturnBorrowLookup::Unresolved)
+                        },
+                        &|ty| source_lifetimes.get(ty).copied(),
+                        &|expr| {
+                            self.returned_closure_constructor_sources(expr, &constructor_parameters)
+                        },
+                    )
+                });
+                let inferred = match retained.flatten() {
+                    Some(crate::ownership::ReturnedClosureProvenance::Retained(borrow)) => {
                         Some(borrow)
                     }
                     _ => inferred,
@@ -8076,7 +8096,11 @@ impl<'program> Checker<'program> {
                 self.current_lexical_owner = previous_owner;
                 self.current_callable = previous_callable;
                 if inferred != signature.return_borrow {
-                    self.set_return_borrow(function, declaring_class.as_deref(), inferred);
+                    self.set_return_borrow(
+                        function,
+                        owner.map(|(name, _)| name.as_str()),
+                        inferred,
+                    );
                     changed = true;
                 }
             }

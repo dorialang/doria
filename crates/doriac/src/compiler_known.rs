@@ -11,6 +11,7 @@
 use crate::ast::Program;
 use crate::collections::HashMap;
 use crate::diagnostics::{Diagnostic, DiagnosticResult};
+use crate::lexer::{Lexer, Token};
 use crate::names::{
     CompilationContext, CompilerKnownProvenance, CompilerSymbolIdentity, Edition,
     GlobalSymbolFacts, PackageIdentity, SourceIdentity,
@@ -28,7 +29,7 @@ pub(crate) struct CompilerKnownModule {
     pub(crate) canonical_types: Option<CanonicalTypes>,
     /// Reads authored text, before name resolution, for uses no resolved
     /// name shows, such as I/O intrinsics or `->graphemes`.
-    pub(crate) reads_authored: Option<fn(&SourceFile) -> DiagnosticResult<bool>>,
+    pub(crate) reads_authored: Option<fn(&[Token]) -> bool>,
     /// Adds the module's declarations to a resolved program. Contracts have
     /// none: checking and lowering read their declarations directly.
     pub(crate) augmentation: Option<Augmentation>,
@@ -94,7 +95,7 @@ pub(crate) static MODULES: [CompilerKnownModule; MODULE_COUNT] = [
             identity: CompilerSymbolIdentity::StandardIo,
             provenance: CompilerKnownProvenance::StandardIo,
         }),
-        reads_authored: Some(crate::compiler_known_io::source_uses_io_intrinsics),
+        reads_authored: Some(crate::compiler_known_io::tokens_use_io_intrinsics),
         augmentation: Some(Augmentation {
             needed: |query| {
                 query.authored
@@ -225,9 +226,7 @@ pub(crate) static MODULES: [CompilerKnownModule; MODULE_COUNT] = [
         // Compiler-private: only lowering of `->graphemes` reaches it
         // (Decision 0147).
         canonical_types: None,
-        reads_authored: Some(|source| {
-            Ok(crate::compiler_known_text::source_uses_graphemes(source))
-        }),
+        reads_authored: Some(crate::compiler_known_text::tokens_use_graphemes),
         augmentation: Some(Augmentation {
             needed: |query| query.authored,
             needed_by_other_modules: None,
@@ -353,36 +352,25 @@ pub(crate) fn append_hir_sources(program: &mut crate::hir::Program) {
 pub(crate) struct AuthoredUses(u32);
 
 impl AuthoredUses {
-    /// Reads one authored source, stopping at the first reader that fails.
+    /// Reads one authored source.
     pub(crate) fn read(source: &SourceFile) -> DiagnosticResult<Self> {
+        let tokens = Lexer::new(source).lex()?;
         let mut uses = Self::default();
-        for (index, reader) in Self::readers() {
-            if reader(source)? {
+        for (index, module) in MODULES.iter().enumerate() {
+            if module.reads_authored.is_some_and(|reader| reader(&tokens)) {
                 uses.insert(index);
             }
         }
         Ok(uses)
     }
 
-    /// Reads one source of a compilation graph. A reader that fails adds its
-    /// diagnostics and leaves its module unmarked; the other readers still run.
+    /// Reads one source of a compilation graph. A source that has no tokens
+    /// adds its diagnostics and leaves every module unmarked.
     pub(crate) fn read_reporting(source: &SourceFile, diagnostics: &mut Vec<Diagnostic>) -> Self {
-        let mut uses = Self::default();
-        for (index, reader) in Self::readers() {
-            match reader(source) {
-                Ok(true) => uses.insert(index),
-                Ok(false) => {}
-                Err(found) => diagnostics.extend(found),
-            }
-        }
-        uses
-    }
-
-    fn readers() -> impl Iterator<Item = (usize, fn(&SourceFile) -> DiagnosticResult<bool>)> {
-        MODULES
-            .iter()
-            .enumerate()
-            .filter_map(|(index, module)| module.reads_authored.map(|reader| (index, reader)))
+        Self::read(source).unwrap_or_else(|found| {
+            diagnostics.extend(found);
+            Self::default()
+        })
     }
 
     fn insert(&mut self, index: usize) {
