@@ -136,6 +136,20 @@ fn open() -> Result<(), String> {
     Err(failures.join("; "))
 }
 
+/// Tells the opened library from any other, also from one that replaced its
+/// file under the same version.
+pub(super) fn identity() -> Option<Vec<u8>> {
+    let function = FUNCTIONS.iter().find(|it| it.name == "LLVMGetVersion")?;
+    let path = native_loader::file_of(function.address.load(Ordering::Acquire))?;
+    let file = path.metadata().ok()?;
+    let modified = (file.modified().ok()?).duration_since(std::time::UNIX_EPOCH);
+    let mut identity = path.into_os_string().into_encoded_bytes();
+    identity.push(0);
+    identity.extend(file.len().to_le_bytes());
+    identity.extend(modified.ok()?.as_nanos().to_le_bytes());
+    Some(identity)
+}
+
 /// Sends every function to its definition in `library`.
 fn connect(library: *mut c_void) -> Result<(), String> {
     let version = native_loader::symbol(library, "LLVMGetVersion")?;
@@ -169,6 +183,13 @@ mod tests {
         assert_eq!(diagnostics[0].code, "B0001");
         assert!(diagnostics[0].message.ends_with("libLLVM: not found"));
         assert_eq!(diagnostics[0].helps.len(), 2);
+    }
+
+    #[test]
+    fn the_opened_library_is_identified_by_its_file() {
+        load().unwrap();
+        let identity = String::from_utf8_lossy(&identity().unwrap()).into_owned();
+        assert!(identity.contains("LLVM"), "{identity}");
     }
 
     /// The library this compiler is built with has every function of the

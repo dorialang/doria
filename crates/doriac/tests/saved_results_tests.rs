@@ -4,26 +4,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-struct Project(PathBuf);
+struct Project {
+    directory: PathBuf,
+    options: &'static [&'static str],
+}
 
 impl Project {
-    fn new(name: &str) -> Self {
+    fn new(name: &str, options: &'static [&'static str]) -> Self {
         let directory =
             std::env::temp_dir().join(format!("doriac-saved-{name}-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
-        Self(directory)
+        Self { directory, options }
     }
 
     fn saved(&self) -> PathBuf {
-        self.0.join("saved")
+        self.directory.join("saved")
     }
 
     fn compile(&self, source: &str, saved: Option<&Path>) -> Vec<u8> {
-        let input = self.0.join("main.doria");
-        let output = self.0.join("main");
+        let input = self.directory.join("main.doria");
+        let output = self.directory.join("main");
         fs::write(&input, source).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_doriac"));
         command.arg("compile").arg(&input).arg("--out").arg(&output);
+        command.args(self.options);
         if let Some(saved) = saved {
             command.arg("--saved-results").arg(saved);
         }
@@ -55,7 +59,7 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -128,15 +132,51 @@ function main(): void
 }
 "#;
 
+/// The program with enough code to be optimized in parts.
+#[cfg(feature = "llvm-backend")]
+fn large_program() -> String {
+    let mut functions = String::new();
+    let mut calls = String::new();
+    for index in 0..20 {
+        functions.push_str(&format!(
+            "\nfunction count{index}(string $text, int $limit): int\n{{\n    \
+             let writable $total = 0;\n    \
+             for (let writable $step = 0; $step < $limit; $step++) {{\n        \
+             if ($total > {index}) {{ $total += $text->byteLength; }} else {{ $total += $step; }}\n    \
+             }}\n    \
+             return $total;\n}}\n"
+        ));
+        calls.push_str(&format!(
+            "    echo \"{{count{index}(\"fig\", 9) + count{index}(\"kiwi\", 5)}}\\n\";\n"
+        ));
+    }
+    let main = PROGRAM.rfind("    let writable $cellar").unwrap();
+    format!("{}{calls}{}{functions}", &PROGRAM[..main], &PROGRAM[main..])
+}
+
 #[test]
 fn a_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
-    let project = Project::new("edits");
-    project.check("the first build", PROGRAM);
+    check_edits(&Project::new("edits", &[]), PROGRAM);
+}
+
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn an_optimized_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
+    check_edits(
+        &Project::new("optimized-edits", &["--release"]),
+        &large_program(),
+    );
+}
+
+fn check_edits(project: &Project, program: &str) {
+    project.check("the first build", program);
+    project.file();
     let edits = [
         ("a statement", "$longest = $name;", "$longest = $name; echo \"!\";"),
         ("a literal", "\"no room for {$name}\"", "\"no space for {$name}\""),
         ("lines above every function", "class Full", "// a comment\n\n\nclass Full"),
         ("a function added first", "class Full", "function first(): int { return 1; }\n\nclass Full"),
+        ("a class added first", "class Full", "class First\n{\n    function __construct(string $name) {}\n}\n\nclass Full"),
         ("a function of the same name in a class", "open function label", "function longest(): int { return 0; }\n\n    open function label"),
         ("a property that moves the others", "open class Shelf\n{", "open class Shelf\n{\n    int $height = 7;"),
         ("a closure", "int $value) => $value * 2", "int64 $value) => $value * 3"),
@@ -147,18 +187,30 @@ fn a_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
         ("a new collection type", "echo \"{describe", "let $sizes = [1.5, 2.5]; echo \"{$sizes->count}\\n\"; echo \"{describe"),
     ];
     for (edit, from, to) in edits {
-        let edited = PROGRAM.replacen(from, to, 1);
-        assert_ne!(edited, PROGRAM, "{edit}");
+        let edited = program.replacen(from, to, 1);
+        assert_ne!(edited, program, "{edit}");
         project.check(edit, &edited);
     }
-    project.check("going back", PROGRAM);
+    project.check("going back", program);
 }
 
 #[test]
 fn damaged_results_only_cost_the_work_they_would_have_saved() {
-    let project = Project::new("damage");
-    let fresh = project.compile(PROGRAM, None);
-    project.compile(PROGRAM, Some(&project.saved()));
+    check_damage(&Project::new("damage", &[]), PROGRAM);
+}
+
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn damaged_optimized_results_only_cost_the_work_they_would_have_saved() {
+    check_damage(
+        &Project::new("optimized-damage", &["--release"]),
+        &large_program(),
+    );
+}
+
+fn check_damage(project: &Project, program: &str) {
+    let fresh = project.compile(program, None);
+    project.compile(program, Some(&project.saved()));
     let file = project.file();
     let whole = fs::read(&file).unwrap();
     let mut damaged = vec![Vec::new(), b"something else".to_vec()];
@@ -170,15 +222,15 @@ fn damaged_results_only_cost_the_work_they_would_have_saved() {
     }));
     for bytes in damaged {
         fs::write(&file, bytes).unwrap();
-        assert!(project.compile(PROGRAM, Some(&project.saved())) == fresh);
+        assert!(project.compile(program, Some(&project.saved())) == fresh);
         assert!(fs::read(project.file()).unwrap().len() == whole.len());
     }
 }
 
 #[test]
 fn a_directory_that_cannot_be_written_does_not_stop_a_build() {
-    let project = Project::new("refused");
-    let occupied = project.0.join("occupied");
+    let project = Project::new("refused", &[]);
+    let occupied = project.directory.join("occupied");
     fs::write(&occupied, "a file").unwrap();
     let fresh = project.compile(PROGRAM, None);
     assert!(project.compile(PROGRAM, Some(&occupied.join("saved"))) == fresh);

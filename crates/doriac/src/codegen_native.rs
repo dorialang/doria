@@ -74,7 +74,7 @@ pub(crate) fn generate_validated_executable(
             program,
             saved_results,
         )?],
-        NativeProfile::Release => lower_release_objects(program, None)?,
+        NativeProfile::Release => lower_release_objects(program, None, saved_results)?,
     };
     let hosting = runtime_artifact::RuntimeHosting::for_program(program);
     let runtime = runtime_artifact::locate(profile, hosting)?;
@@ -115,7 +115,9 @@ pub(crate) fn generate_executable_with_performance(
                 saved_results,
             )?,
         ],
-        NativeProfile::Release => lower_release_objects(program, Some(&mut optimization))?,
+        NativeProfile::Release => {
+            lower_release_objects(program, Some(&mut optimization), saved_results)?
+        }
     };
     let code_generation = started.elapsed();
     // Reuse Cranelift's cross-platform object parser; never guess file offsets
@@ -168,14 +170,16 @@ pub(crate) fn generate_executable_with_performance(
 fn lower_release_objects(
     program: &mir::Program,
     metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
+    saved_results: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
-    crate::codegen_llvm::lower_validated_mir_to_objects(program, metrics)
+    crate::codegen_llvm::lower_validated_mir_to_objects(program, metrics, saved_results)
 }
 
 #[cfg(not(feature = "llvm-backend"))]
 fn lower_release_objects(
     _program: &mir::Program,
     _metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
+    _saved_results: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     Err(BackendError::new(
         "LLVM release support is not available in this doriac build\nhelp: rebuild doriac with the llvm-backend feature",

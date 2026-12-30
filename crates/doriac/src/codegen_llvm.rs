@@ -172,6 +172,7 @@ const UNDIVIDED_BLOCKS: usize = 128;
 pub(crate) fn lower_validated_mir_to_objects(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
+    saved_results: Option<&std::path::Path>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     // A small program gains nothing from being divided.
     let size = (program.functions.iter()).map(|function| function.blocks.len());
@@ -183,12 +184,13 @@ pub(crate) fn lower_validated_mir_to_objects(
     }
     let facts = mir_validation::optimization_facts_with_metrics(program, metrics);
     let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
-    units::compile(Source {
+    let source = Source {
         program,
         facts: &facts,
         borrow_homes: &borrow_homes,
         companion: None,
-    })
+    };
+    units::compile(source, saved_results)
 }
 
 fn optimized_module<'ctx>(

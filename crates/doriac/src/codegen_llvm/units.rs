@@ -14,10 +14,18 @@
 //!
 //! The linker joins the units, and leaves out functions that every caller
 //! took in.
+//!
+//! LLVM's work on a unit depends on the module it starts from and on nothing
+//! else. Where results are saved, a unit whose module an earlier build of the
+//! program optimized as well is taken from there. Every module is still made
+//! from the validated program, and checked, in every build.
 
+mod names;
 mod plan;
 mod survey;
 
+use std::hash::Hasher as _;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use inkwell::comdat::ComdatSelectionKind;
@@ -28,12 +36,16 @@ use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::TargetMachine;
 use inkwell::values::{AsValueRef, GlobalValue};
 use inkwell::GlobalVisibility;
+use siphasher::sip128::{Hasher128, SipHasher13};
 
 use super::declarations::{Data, Declarations, Item, Source};
 use super::machine_code::{self, for_each_user, instruction_count, User};
 use super::{backend_failure, empty_module, host_target_machine, inlining};
 use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
+use crate::saved_results::key::Key;
+use crate::saved_results::{self, SavedResults};
+use names::Names;
 use plan::{Plan, Unit};
 use survey::Surveyed;
 
@@ -42,21 +54,33 @@ use survey::Surveyed;
 const IMPORTED_INSTRUCTIONS: usize = 100;
 
 /// What one unit leaves behind.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Finished {
     object: Vec<u8>,
     exported: Option<Exported>,
 }
 
 /// What other units receive of a unit.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Exported {
     bitcode: Vec<u8>,
-    /// The earlier units whose functions the bodies in it use.
-    uses: Vec<usize>,
+    digest: Key,
+    /// The functions of other units that the bodies in it use.
+    uses: Vec<String>,
 }
 
 /// The objects of a program, which the linker joins into one executable.
-pub(super) fn compile(source: Source<'_>) -> Result<Vec<Vec<u8>>, BackendError> {
-    let surveyed = survey::survey(source)?;
+pub(super) fn compile(
+    source: Source<'_>,
+    saved: Option<&Path>,
+) -> Result<Vec<Vec<u8>>, BackendError> {
+    let machine = host_target_machine()?;
+    let saved = saved.and_then(|directory| {
+        let context = saved_context(&machine)?;
+        Some(SavedResults::open(directory, "optimized", &context))
+    });
+    let names = Names::new(source.program);
+    let surveyed = survey::survey(source, &names)?;
     let plan = plan::plan(&surveyed);
     let dependencies = (plan.units.iter())
         .map(|unit| unit.dependencies.clone())
@@ -64,47 +88,66 @@ pub(super) fn compile(source: Source<'_>) -> Result<Vec<Vec<u8>>, BackendError> 
         .chain([Vec::new()])
         .collect::<Vec<_>>();
     let used = (dependencies.iter().flatten()).collect::<HashSet<_>>();
-    let finished =
-        crate::parallel::ordered::map_after(&dependencies, |index, finished| {
-            match plan.units.get(index) {
-                Some(unit) => Compilation {
-                    source,
-                    plan: &plan,
-                    finished,
-                }
-                .unit(index, unit, used.contains(&index)),
-                None => shared_data(source, &plan, &surveyed).map(|object| Finished {
-                    object,
-                    exported: None,
-                }),
-            }
-        })?;
+    let work = |index: usize, finished: &[OnceLock<Finished>]| match plan.units.get(index) {
+        Some(unit) => Compilation {
+            source,
+            names: &names,
+            plan: &plan,
+            finished,
+            saved: saved.as_ref(),
+        }
+        .unit(unit, used.contains(&index)),
+        None => {
+            shared_data(source, &names, &plan, &surveyed, saved.as_ref()).map(|object| Finished {
+                object,
+                exported: None,
+            })
+        }
+    };
+    let finished = crate::parallel::ordered::map_after(&dependencies, work)?;
+    if let Some(saved) = saved {
+        saved.finish();
+    }
     Ok(finished.into_iter().map(|unit| unit.object).collect())
 }
 
 struct Compilation<'a> {
     source: Source<'a>,
+    names: &'a Names,
     plan: &'a Plan,
     finished: &'a [OnceLock<Finished>],
+    saved: Option<&'a SavedResults>,
 }
 
 impl Compilation<'_> {
-    fn unit(&self, index: usize, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
+    fn unit(&self, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
         let machine = host_target_machine()?;
         let context = Context::create();
         let module = empty_module(&context, &machine, None);
         self.lower(unit, &context, &module, &machine)?;
-        let module = self.import(unit, &context, module)?;
+        let received = self.received(unit)?;
+        let key = (self.saved).map(|saved| {
+            let received = (received.iter()).map(|(_, exported)| exported.digest);
+            (saved, key_of(&module, used, received))
+        });
+        if let Some(finished) = key.and_then(|(saved, key)| saved.find(key)) {
+            return Ok(finished);
+        }
+        let module = import(&context, module, &received)?;
         super::simplify_module(&module, &machine)?;
         let exported = match used {
-            true => Some(self.export(index, &module, &machine)?),
+            true => Some(self.export(&module, &machine)?),
             false => None,
         };
         super::finish_module(&module, &machine)?;
-        Ok(Finished {
+        let finished = Finished {
             object: machine_code::object(&module, &machine)?,
             exported,
-        })
+        };
+        if let Some((saved, key)) = key {
+            saved.save(key, &finished);
+        }
+        Ok(finished)
     }
 
     /// Lowers the functions of `unit`, and gives everything the module names
@@ -124,6 +167,7 @@ impl Compilation<'_> {
                 inlining::keep_separate(declarations.item(member.item)?);
             }
         }
+        self.names.apply(&declarations, module);
         let shared = (unit.members.iter())
             .map(|member| (member.item, member.shared))
             .collect::<HashMap<_, _>>();
@@ -152,52 +196,27 @@ impl Compilation<'_> {
         })
     }
 
-    /// Adds what earlier units export of the functions `module` uses.
-    fn import<'ctx>(
-        &self,
-        unit: &Unit,
-        context: &'ctx Context,
-        module: Module<'ctx>,
-    ) -> Result<Module<'ctx>, BackendError> {
-        let failed = |error: inkwell::support::LLVMString| {
-            backend_failure(format!("LLVM could not join the units: {error}"))
-        };
+    /// What earlier units export of the functions that `unit` uses, and of
+    /// those that the exported bodies use.
+    fn received(&self, unit: &Unit) -> Result<Vec<(usize, &Exported)>, BackendError> {
         let mut waiting = unit.dependencies.clone();
-        let mut received = HashSet::default();
+        let mut received = HashMap::default();
         while let Some(earlier) = waiting.pop() {
-            if received.insert(earlier) {
-                waiting.extend(&self.exported(earlier)?.uses);
+            if received.contains_key(&earlier) {
+                continue;
             }
+            let exported = self.exported(earlier)?;
+            received.insert(earlier, exported);
+            // A unit uses a later one only where the uses form a cycle.
+            let uses = exported
+                .uses
+                .iter()
+                .filter_map(|name| self.plan.owners.get(name));
+            waiting.extend(uses.copied().filter(|owner| *owner < earlier));
         }
         let mut received = received.into_iter().collect::<Vec<_>>();
-        received.sort_unstable();
-        // LLVM keeps the declarations that come first, and those of the other
-        // units say what it found out about the functions.
-        let mut joined = None::<Module<'ctx>>;
-        for earlier in received {
-            let bitcode = &self.exported(earlier)?.bitcode;
-            let buffer = MemoryBuffer::create_from_memory_range_copy(bitcode, "unit");
-            let earlier = Module::parse_bitcode_from_buffer(&buffer, context).map_err(failed)?;
-            match &joined {
-                Some(joined) => joined.link_in_module(earlier).map_err(failed)?,
-                None => joined = Some(earlier),
-            }
-        }
-        match joined {
-            Some(joined) => {
-                // They stay the definitions of the units they come from. This
-                // is said only now, because LLVM joins no such body before
-                // something uses it.
-                for function in joined.get_functions() {
-                    if function.count_basic_blocks() > 0 {
-                        function.set_linkage(Linkage::AvailableExternally);
-                    }
-                }
-                joined.link_in_module(module).map_err(failed)?;
-                Ok(joined)
-            }
-            None => Ok(module),
-        }
+        received.sort_unstable_by_key(|(unit, _)| *unit);
+        Ok(received)
     }
 
     fn exported(&self, unit: usize) -> Result<&Exported, BackendError> {
@@ -210,7 +229,6 @@ impl Compilation<'_> {
     /// and the declarations of the others with what LLVM found out about them.
     fn export(
         &self,
-        index: usize,
         module: &Module<'_>,
         machine: &TargetMachine,
     ) -> Result<Exported, BackendError> {
@@ -247,21 +265,86 @@ impl Compilation<'_> {
             global.set_linkage(Linkage::AvailableExternally);
         }
         run("globaldce")?;
-        let mut uses = (copy.get_functions())
+        let uses = (copy.get_functions())
             .filter(|function| function.count_basic_blocks() == 0)
-            .filter_map(|function| {
-                let name = function.get_name().to_str().ok()?;
-                self.plan.owners.get(name).copied()
-            })
-            .filter(|owner| *owner < index)
-            .collect::<Vec<_>>();
-        uses.sort_unstable();
-        uses.dedup();
+            .filter_map(|function| Some(function.get_name().to_str().ok()?.to_string()))
+            .filter(|name| self.plan.owners.contains_key(name))
+            .collect();
+        let bitcode = copy.write_bitcode_to_memory().as_slice().to_vec();
         Ok(Exported {
-            bitcode: copy.write_bitcode_to_memory().as_slice().to_vec(),
+            digest: digest([&bitcode[..]]),
+            bitcode,
             uses,
         })
     }
+}
+
+/// Adds `received` to `module`.
+fn import<'ctx>(
+    context: &'ctx Context,
+    module: Module<'ctx>,
+    received: &[(usize, &Exported)],
+) -> Result<Module<'ctx>, BackendError> {
+    let failed = |error: inkwell::support::LLVMString| {
+        backend_failure(format!("LLVM could not join the units: {error}"))
+    };
+    // LLVM keeps the declarations that come first, and those of the other
+    // units say what it found out about the functions.
+    let mut joined = None::<Module<'ctx>>;
+    for (_, exported) in received {
+        let buffer = MemoryBuffer::create_from_memory_range_copy(&exported.bitcode, "unit");
+        let earlier = Module::parse_bitcode_from_buffer(&buffer, context).map_err(failed)?;
+        match &joined {
+            Some(joined) => joined.link_in_module(earlier).map_err(failed)?,
+            None => joined = Some(earlier),
+        }
+    }
+    let Some(joined) = joined else {
+        return Ok(module);
+    };
+    // They stay the definitions of the units they come from. This is said
+    // only now, because LLVM joins no such body before something uses it.
+    for function in joined.get_functions() {
+        if function.count_basic_blocks() > 0 {
+            function.set_linkage(Linkage::AvailableExternally);
+        }
+    }
+    joined.link_in_module(module).map_err(failed)?;
+    Ok(joined)
+}
+
+/// Everything that LLVM's work on any module depends on besides the module:
+/// this compiler, which holds the passes and settings, the LLVM it uses, and
+/// the processor it compiles for. The module itself names its target.
+fn saved_context(machine: &TargetMachine) -> Option<Vec<u8>> {
+    let mut context = saved_results::compiler_identity()?;
+    // An LLVM linked into the compiler is part of its identity.
+    #[cfg(llvm_opened_on_first_use)]
+    context.extend(super::library::identity()?);
+    context.extend_from_slice(machine.get_cpu().to_bytes_with_nul());
+    context.extend_from_slice(machine.get_feature_string().to_bytes_with_nul());
+    Some(context)
+}
+
+/// The key of LLVM's work on `module`, which receives the exports with the
+/// digests `received`. `used` says whether it exports something itself.
+fn key_of(module: &Module<'_>, used: bool, received: impl Iterator<Item = Key>) -> Key {
+    let received = received
+        .flat_map(|digest| digest.0)
+        .flat_map(u64::to_le_bytes)
+        .collect::<Vec<_>>();
+    let module = module.write_bitcode_to_memory();
+    digest([&[u8::from(used)][..], &received, module.as_slice()])
+}
+
+/// Identifies `parts`.
+fn digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Key {
+    let mut hasher = SipHasher13::new();
+    for part in parts {
+        hasher.write_usize(part.len());
+        hasher.write(part);
+    }
+    hasher.finish128().into()
 }
 
 /// The functions whose bodies name something that has to stay the only one
@@ -295,8 +378,10 @@ fn names_private(module: &Module<'_>) -> HashSet<usize> {
 /// describes the source.
 fn shared_data(
     source: Source<'_>,
+    names: &Names,
     plan: &Plan,
     surveyed: &[Surveyed],
+    saved: Option<&SavedResults>,
 ) -> Result<Vec<u8>, BackendError> {
     let machine = host_target_machine()?;
     let context = Context::create();
@@ -311,6 +396,7 @@ fn shared_data(
     for data in &plan.shared_data {
         declarations.name_data(*data)?;
     }
+    names.apply(&declarations, &module);
     for (_, function) in declarations.items() {
         declare_only(function.as_global_value());
     }
@@ -327,7 +413,15 @@ fn shared_data(
     module.verify().map_err(|error| {
         backend_failure(format!("LLVM verification failed for shared data: {error}"))
     })?;
-    machine_code::object(&module, &machine)
+    let key = saved.map(|saved| (saved, key_of(&module, false, std::iter::empty())));
+    if let Some(object) = key.and_then(|(saved, key)| saved.find(key)) {
+        return Ok(object);
+    }
+    let object = machine_code::object(&module, &machine)?;
+    if let Some((saved, key)) = key {
+        saved.save(key, &object);
+    }
+    Ok(object)
 }
 
 /// Makes `value` the definition that other units use. It stays out of the
@@ -411,9 +505,9 @@ function work{index}(List<string> $names, int $size): int
     #[test]
     fn the_objects_do_not_depend_on_threads() {
         with_source(&program(source(40)), |source| {
-            let objects = compile(source).unwrap();
+            let objects = compile(source, None).unwrap();
             assert!(objects.len() > 20, "{}", objects.len());
-            assert!(objects == without_threads(|| compile(source)).unwrap());
+            assert!(objects == without_threads(|| compile(source, None)).unwrap());
         });
     }
 
@@ -423,11 +517,26 @@ function work{index}(List<string> $names, int $size): int
         let place = before.find("function work7(").unwrap();
         let (start, end) = before.split_at(place);
         let after = format!("{start}{}", end.replacen("1000003", "1000033", 1));
-        let compile = |text| with_source(&program(text), |source| compile(source).unwrap());
+        let compile = |text| with_source(&program(text), |source| compile(source, None).unwrap());
         let (before, after) = (compile(before), compile(after));
         assert_eq!(before.len(), after.len());
         let changed = (before.iter().zip(&after)).filter(|(before, after)| before != after);
         // The function's own unit, and the text of the source.
         assert_eq!(changed.count(), 2);
+    }
+
+    #[test]
+    fn a_function_before_the_others_leaves_their_units_alone() {
+        let before = source(40);
+        let after = format!(
+            "function added(int $size): int\n{{\n    return $size * 3;\n}}\n{}",
+            before.replacen("$sum % 7", "added($sum)", 1)
+        );
+        let compile = |text| with_source(&program(text), |source| compile(source, None).unwrap());
+        let (before, after) = (compile(before), compile(after));
+        let changed = after.iter().filter(|object| !before.contains(object));
+        // The unit of `main`, which takes in the function, the process entry,
+        // which passes the length of the source, and the source itself.
+        assert_eq!(changed.count(), 3);
     }
 }

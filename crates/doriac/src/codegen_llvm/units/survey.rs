@@ -7,6 +7,7 @@ use inkwell::values::AsValueRef;
 use super::super::declarations::{Data, Declarations, Item, Source};
 use super::super::machine_code::{for_each_user, instruction_count, User};
 use super::super::{backend_failure, c_entry, empty_module, host_target_machine, mir};
+use super::names::Names;
 use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
 
@@ -39,7 +40,7 @@ const BATCH: usize = 32;
 
 /// Surveys every function of the program, its entry points, and what they
 /// need besides. The order depends on the program alone.
-pub(super) fn survey(source: Source<'_>) -> Result<Vec<Surveyed>, BackendError> {
+pub(super) fn survey(source: Source<'_>, names: &Names) -> Result<Vec<Surveyed>, BackendError> {
     let program = source.program;
     let mut items = (program.functions.iter())
         .map(|function| Item::Function(function.id))
@@ -50,8 +51,9 @@ pub(super) fn survey(source: Source<'_>) -> Result<Vec<Surveyed>, BackendError> 
     let mut surveyed = Vec::<Surveyed>::with_capacity(items.len());
     while !items.is_empty() {
         let batches = items.chunks(BATCH).collect::<Vec<_>>();
-        let found =
-            crate::parallel::map_each(batches.len(), |batch| survey_batch(source, batches[batch]));
+        let found = crate::parallel::map_each(batches.len(), |batch| {
+            survey_batch(source, names, batches[batch])
+        });
         let first = surveyed.len();
         for batch in found {
             surveyed.extend(batch?);
@@ -65,7 +67,11 @@ pub(super) fn survey(source: Source<'_>) -> Result<Vec<Surveyed>, BackendError> 
     Ok(surveyed)
 }
 
-fn survey_batch(source: Source<'_>, items: &[Item]) -> Result<Vec<Surveyed>, BackendError> {
+fn survey_batch(
+    source: Source<'_>,
+    names: &Names,
+    items: &[Item],
+) -> Result<Vec<Surveyed>, BackendError> {
     let machine = host_target_machine()?;
     let context = Context::create();
     let module = empty_module(&context, &machine, None);
@@ -83,12 +89,17 @@ fn survey_batch(source: Source<'_>, items: &[Item]) -> Result<Vec<Surveyed>, Bac
         }
         surveyed.push(Surveyed {
             item: *item,
-            symbol: function.get_name().to_string_lossy().into_owned(),
+            symbol: String::new(),
             instructions: instruction_count(function),
             uses: Vec::new(),
             data: Vec::new(),
             active_sites: None,
         });
+    }
+    names.apply(&declarations, &module);
+    for (place, item) in items.iter().enumerate() {
+        let function = declarations.item(*item)?;
+        surveyed[place].symbol = function.get_name().to_string_lossy().into_owned();
     }
     for (_, function) in declarations.items() {
         if function.count_basic_blocks() == 0 {

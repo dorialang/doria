@@ -41,7 +41,11 @@ every build replaces and limits to the results that build used. It is safe to
 delete at any time. A damaged or unwritable file only means that functions are
 compiled as in a first build. Every build still checks the whole program.
 
-Saved results apply to builds without `--release`.
+With `--release`, a program that is large enough to be optimized in parts keeps
+the optimized code of each part. A part is optimized again when its functions, or
+the functions it takes in from other parts, change. A class added before the
+others changes the numbers of their types, so most parts are optimized again.
+Smaller programs are optimized whole and save nothing.
 
 ## Stage 26b performance baseline foundation
 

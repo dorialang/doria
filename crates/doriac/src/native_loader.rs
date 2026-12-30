@@ -35,6 +35,12 @@ pub fn symbol(library: *mut c_void, name: &str) -> Result<*mut c_void, String> {
     platform::symbol(library, name)
 }
 
+/// The file of the library that `address` belongs to.
+#[cfg(llvm_opened_on_first_use)]
+pub(crate) fn file_of(address: *const c_void) -> Option<std::path::PathBuf> {
+    platform::file_of(address)
+}
+
 #[cfg(unix)]
 mod platform {
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -46,6 +52,32 @@ mod platform {
         fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlerror() -> *mut c_char;
+        #[cfg(llvm_opened_on_first_use)]
+        fn dladdr(address: *const c_void, found: *mut Found) -> c_int;
+    }
+
+    /// What `dladdr` finds: `Dl_info` of every supported Unix.
+    #[cfg(llvm_opened_on_first_use)]
+    #[repr(C)]
+    struct Found {
+        file: *const c_char,
+        base: *mut c_void,
+        symbol: *const c_char,
+        address: *mut c_void,
+    }
+
+    #[cfg(llvm_opened_on_first_use)]
+    pub fn file_of(address: *const c_void) -> Option<std::path::PathBuf> {
+        let mut found = std::mem::MaybeUninit::<Found>::uninit();
+        // SAFETY: `dladdr` fills in `found` unless it returns zero, and the
+        // name lasts as long as the library, which is never closed.
+        let file = unsafe {
+            if dladdr(address, found.as_mut_ptr()) == 0 || (*found.as_ptr()).file.is_null() {
+                return None;
+            }
+            CStr::from_ptr((*found.as_ptr()).file)
+        };
+        Some(std::ffi::OsStr::from_bytes(file.to_bytes()).into())
     }
 
     const RTLD_NOW: c_int = 2;
