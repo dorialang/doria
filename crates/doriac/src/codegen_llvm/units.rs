@@ -20,6 +20,7 @@
 //! program optimized as well is taken from there. Every module is still made
 //! from the validated program, and checked, in every build.
 
+mod entries;
 mod names;
 mod plan;
 mod survey;
@@ -45,6 +46,7 @@ use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
 use crate::saved_results::key::Key;
 use crate::saved_results::{self, SavedResults};
+use entries::Entry;
 use names::Names;
 use plan::{Plan, Unit};
 use survey::Surveyed;
@@ -124,7 +126,7 @@ impl Compilation<'_> {
         let machine = host_target_machine()?;
         let context = Context::create();
         let module = empty_module(&context, &machine, None);
-        self.lower(unit, &context, &module, &machine)?;
+        let entries = self.lower(unit, &context, &module, &machine)?;
         let received = self.received(unit)?;
         let key = (self.saved).map(|saved| {
             let received = (received.iter()).map(|(_, exported)| exported.digest);
@@ -135,6 +137,9 @@ impl Compilation<'_> {
         }
         let module = import(&context, module, &received)?;
         super::simplify_module(&module, &machine)?;
+        for entry in entries {
+            entry.share(&context, &module);
+        }
         let exported = match used {
             true => Some(self.export(&module, &machine)?),
             false => None,
@@ -158,7 +163,7 @@ impl Compilation<'_> {
         context: &'ctx Context,
         module: &Module<'ctx>,
         machine: &TargetMachine,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<Entry>, BackendError> {
         let target_data = machine.get_target_data();
         let declarations = Declarations::new(context, module, &target_data, self.source, false);
         for member in &unit.members {
@@ -168,14 +173,18 @@ impl Compilation<'_> {
             }
         }
         self.names.apply(&declarations, module);
-        let shared = (unit.members.iter())
-            .map(|member| (member.item, member.shared))
+        let members = (unit.members.iter())
+            .map(|member| (member.item, member))
             .collect::<HashMap<_, _>>();
+        let mut entries = Vec::new();
         for (item, function) in declarations.items() {
-            match shared.get(&item) {
+            match members.get(&item) {
                 _ if item == Item::ProcessMain => {}
-                Some(false) => function.set_linkage(Linkage::Internal),
-                Some(true) => define_for_others(module, function.as_global_value(), ".text"),
+                Some(member) if !member.shared => function.set_linkage(Linkage::Internal),
+                Some(member) if member.called => {
+                    entries.push(entries::split(context, module, function)?);
+                }
+                Some(_) => define_for_others(module, function.as_global_value(), ".text"),
                 None => declare_only(function.as_global_value()),
             }
         }
@@ -193,7 +202,8 @@ impl Compilation<'_> {
         }
         module.verify().map_err(|error| {
             backend_failure(format!("LLVM verification failed for a unit: {error}"))
-        })
+        })?;
+        Ok(entries)
     }
 
     /// What earlier units export of the functions that `unit` uses, and of
@@ -211,7 +221,7 @@ impl Compilation<'_> {
             let uses = exported
                 .uses
                 .iter()
-                .filter_map(|name| self.plan.owners.get(name));
+                .filter_map(|name| self.plan.owners.get(entries::function_name(name)));
             waiting.extend(uses.copied().filter(|owner| *owner < earlier));
         }
         let mut received = received.into_iter().collect::<Vec<_>>();
@@ -268,7 +278,7 @@ impl Compilation<'_> {
         let uses = (copy.get_functions())
             .filter(|function| function.count_basic_blocks() == 0)
             .filter_map(|function| Some(function.get_name().to_str().ok()?.to_string()))
-            .filter(|name| self.plan.owners.contains_key(name))
+            .filter(|name| self.plan.owners.contains_key(entries::function_name(name)))
             .collect();
         let bitcode = copy.write_bitcode_to_memory().as_slice().to_vec();
         Ok(Exported {

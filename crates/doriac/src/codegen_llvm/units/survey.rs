@@ -16,8 +16,10 @@ use crate::collections::{HashMap, HashSet};
 pub(super) enum Use {
     /// One call and nothing else.
     Call,
-    /// Several calls, or its address.
-    Direct,
+    /// Several calls and nothing else.
+    Calls,
+    /// Its address, and maybe calls.
+    Address,
     /// Only through constant data that it names.
     ThroughData,
 }
@@ -146,11 +148,15 @@ fn users(
     for_each_user(value, &mut |user| match user {
         User::Caller(function) => {
             (found.entry(owners[&function]))
-                .and_modify(|usage| *usage = Use::Direct)
+                .and_modify(|usage| {
+                    if *usage == Use::Call {
+                        *usage = Use::Calls;
+                    }
+                })
                 .or_insert(Use::Call);
         }
         User::Function(function) => {
-            found.insert(owners[&function], Use::Direct);
+            found.insert(owners[&function], Use::Address);
         }
         User::Variable(variable) => waiting.push(variable),
     });
@@ -162,8 +168,8 @@ fn users(
             User::Caller(function) | User::Function(function) => {
                 (found.entry(owners[&function]))
                     .and_modify(|usage| {
-                        if *usage == Use::Call {
-                            *usage = Use::Direct;
+                        if *usage != Use::ThroughData {
+                            *usage = Use::Address;
                         }
                     })
                     .or_insert(Use::ThroughData);

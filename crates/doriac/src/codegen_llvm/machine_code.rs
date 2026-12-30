@@ -1,14 +1,14 @@
 //! Turns a module into object code, and measures and walks what is in it.
 
 use inkwell::llvm_sys::core::{
-    LLVMGetBasicBlockParent, LLVMGetFirstUse, LLVMGetInstructionParent, LLVMGetNextUse,
-    LLVMGetNumOperands, LLVMGetOperandUse, LLVMGetUser, LLVMIsACallInst, LLVMIsAFunction,
-    LLVMIsAGlobalVariable, LLVMIsAInstruction,
+    LLVMGetBasicBlockParent, LLVMGetCalledValue, LLVMGetFirstUse, LLVMGetInstructionParent,
+    LLVMGetNextUse, LLVMGetNumOperands, LLVMGetOperandUse, LLVMGetUser, LLVMIsACallInst,
+    LLVMIsAFunction, LLVMIsAGlobalVariable, LLVMIsAInstruction,
 };
 use inkwell::llvm_sys::prelude::LLVMValueRef;
 use inkwell::module::Module;
 use inkwell::targets::{FileType, TargetMachine};
-use inkwell::values::FunctionValue;
+use inkwell::values::{CallSiteValue, FunctionValue};
 
 use super::backend_failure;
 use crate::backend::BackendError;
@@ -37,6 +37,24 @@ pub(super) enum User {
     Caller(usize),
     Function(usize),
     Variable(usize),
+}
+
+/// Visits every call that enters `function`.
+pub(super) fn for_each_call<'ctx>(
+    function: LLVMValueRef,
+    visit: &mut impl FnMut(CallSiteValue<'ctx>),
+) {
+    // SAFETY: `function` belongs to a live module, and so do its users.
+    unsafe {
+        let mut each = LLVMGetFirstUse(function);
+        while !each.is_null() {
+            let user = LLVMGetUser(each);
+            if !LLVMIsACallInst(user).is_null() && LLVMGetCalledValue(user) == function {
+                visit(CallSiteValue::new(user));
+            }
+            each = LLVMGetNextUse(each);
+        }
+    }
 }
 
 /// Visits every function and variable whose definition refers to `value`,

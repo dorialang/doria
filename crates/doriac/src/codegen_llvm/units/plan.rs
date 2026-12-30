@@ -40,6 +40,8 @@ pub(super) struct Member {
     pub(super) item: Item,
     /// Whether another unit, or data that units share, names it.
     pub(super) shared: bool,
+    /// Whether every use of it is a call.
+    pub(super) called: bool,
     /// Whether it stays out of the function that calls it.
     pub(super) separate: bool,
 }
@@ -189,6 +191,8 @@ fn order(
                 .map(|item| Member {
                     item: surveyed[*item].item,
                     shared: (users[*item].iter()).any(|(user, _)| group_of[*user] != *group),
+                    called: (users[*item].iter())
+                        .all(|(_, usage)| matches!(usage, Use::Call | Use::Calls)),
                     separate: separate[*item],
                 })
                 .collect(),
@@ -254,7 +258,7 @@ mod tests {
     /// Function 0 is the program's `main`. Each function has a size and what
     /// it uses.
     fn program(functions: &[(usize, &[(usize, Use)])]) -> Vec<Surveyed> {
-        let entry = [(function(0), Use::Direct)];
+        let entry = [(function(0), Use::Calls)];
         let items = (functions.iter().enumerate()).map(|(id, (size, uses))| {
             let uses = uses.iter().map(|(id, usage)| (function(*id), *usage));
             (function(id), *size, uses.collect())
@@ -289,7 +293,7 @@ mod tests {
     fn a_function_stays_with_its_only_user() {
         let program = program(&[
             (10, &[(1, Use::Call), (3, Use::Call)]),
-            (10, &[(2, Use::Call), (3, Use::Direct)]),
+            (10, &[(2, Use::Call), (3, Use::Calls)]),
             (10, &[]),
             (10, &[]),
             (10, &[(3, Use::Call)]),
@@ -308,7 +312,7 @@ mod tests {
         let cycle = program(&[
             (10, &[(1, Use::Call), (2, Use::Call)]),
             (10, &[(2, Use::Call)]),
-            (10, &[(1, Use::Direct)]),
+            (10, &[(1, Use::Calls)]),
         ]);
         assert_eq!(units(&plan(&cycle)), [vec![1, 2], vec![0], vec![]]);
         let through_data = program(&[
@@ -326,7 +330,7 @@ mod tests {
     #[test]
     fn a_function_does_not_gather_everything_that_only_it_uses() {
         let mut functions = vec![(600, &[][..]); 21];
-        let uses = (1..21).map(|id| (id, Use::Direct)).collect::<Vec<_>>();
+        let uses = (1..21).map(|id| (id, Use::Calls)).collect::<Vec<_>>();
         functions[0] = (10, &uses);
         let plan = plan(&program(&functions));
         assert!(plan.units.len() > 14, "{}", plan.units.len());

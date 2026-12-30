@@ -1293,7 +1293,13 @@ fn define_immortal_string<'ctx>(
     symbol: &str,
 ) -> PointerValue<'ctx> {
     let usize_type = context.ptr_sized_int_type(target_data, None);
-    let bytes = context.const_string(value.as_bytes(), false);
+    // A linker joins equal constants of 32 bytes from several objects. With
+    // its two words before it, a short string fills up to that size.
+    let mut bytes = value.as_bytes().to_vec();
+    if bytes.len() < 16 {
+        bytes.resize(16, 0);
+    }
+    let bytes = context.const_string(&bytes, false);
     let object_type = context.struct_type(
         &[
             usize_type.into(),
