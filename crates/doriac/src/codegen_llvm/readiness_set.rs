@@ -305,8 +305,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     self.context,
                     &self.builder,
                     self.target_data,
-                    self.functions,
-                    self.interface_vtables,
+                    self.declarations,
                     plan,
                     descriptor,
                 )?;

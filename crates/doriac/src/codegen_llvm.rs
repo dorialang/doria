@@ -16,8 +16,8 @@ use inkwell::types::{
 };
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue as LlvmFloatValue,
-    FunctionValue, GlobalValue, InstructionValue, IntValue, MetadataValue, PointerValue,
-    StructValue, UnnamedAddress,
+    FunctionValue, InstructionValue, IntValue, MetadataValue, PointerValue, StructValue,
+    UnnamedAddress,
 };
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
@@ -88,11 +88,13 @@ use crate::native_abi::{
 };
 use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
+use declarations::Declarations;
 
 mod c_entry;
 mod checked_loops;
 mod collection_access;
 mod companion;
+mod declarations;
 mod inlining;
 #[cfg(llvm_opened_on_first_use)]
 mod library;
@@ -255,7 +257,15 @@ fn build_module<'ctx>(
     );
 
     let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
-    let functions = declare_functions(context, &module, &target_data, program)?;
+    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
+    let declarations = Declarations::new(
+        context,
+        &module,
+        &target_data,
+        program,
+        &optimization,
+        &borrow_homes,
+    );
     let c_entries = c_entry::declare(
         context,
         &module,
@@ -263,53 +273,9 @@ fn build_module<'ctx>(
         companion,
         crate::native_abi::SymbolExport::for_object(&triple_name),
     )?;
-    for function in &program.functions {
-        let offset = native_closure_abi::NativeCallableSignaturePlan::direct(function)
-            .source_parameter_offset() as u32;
-        for (index, facts) in optimization.functions[function.id.0]
-            .parameters
-            .iter()
-            .enumerate()
-        {
-            for (name, value) in [
-                ("readonly", u64::from(facts.readonly)),
-                ("nocapture", u64::from(facts.nocapture)),
-                ("noalias", u64::from(facts.noalias)),
-                ("nonnull", u64::from(facts.nonnull)),
-                ("dereferenceable", u64::from(facts.dereferenceable)),
-                ("align", u64::from(facts.alignment)),
-            ] {
-                if value == 0 {
-                    continue;
-                }
-                let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(name);
-                let value = if matches!(name, "dereferenceable" | "align") {
-                    value
-                } else {
-                    0
-                };
-                functions[function.id.0].add_attribute(
-                    AttributeLoc::Param(offset + index as u32),
-                    context.create_enum_attribute(kind, value),
-                );
-            }
-        }
-    }
     if let Some(library) = companion {
         // A companion emits only its own functions; every other function of
-        // the program stays on the host, and its unused declaration goes.
-        let declarations = DeclaredProgram {
-            functions,
-            class_drop_functions: Vec::new(),
-            collection_drop_functions: Vec::new(),
-            closure_drop_functions: Vec::new(),
-            closure_descriptors: Vec::new(),
-            class_descriptors: Vec::new(),
-            statics: Vec::new(),
-            interface_vtables: Vec::new(),
-            error_origins: Vec::new(),
-            borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
-        };
+        // the program stays on the host.
         for function in &program.functions {
             if library.emitted.contains(&function.id) {
                 define_function(
@@ -332,73 +298,29 @@ fn build_module<'ctx>(
             &declarations,
         )?;
         for function in &program.functions {
-            if library.emitted.contains(&function.id) {
-                continue;
-            }
-            let declaration = declarations.functions[function.id.0];
-            if declaration
-                .as_global_value()
-                .as_pointer_value()
-                .get_first_use()
-                .is_some()
+            if !library.emitted.contains(&function.id)
+                && declarations.named_function(function.id).is_some()
             {
                 return Err(malformed_mir(format!(
                     "the companion reaches `{}`, which runs on the host",
                     function.name
                 )));
             }
-            // SAFETY: the declaration has no body and no use.
-            unsafe { declaration.delete() };
+        }
+        if declarations.names_undefined_drop() {
+            return Err(malformed_mir(
+                "the companion destroys a value that belongs to the host",
+            ));
         }
         module
             .verify()
             .map_err(|error| backend_failure(format!("LLVM verification failed: {error}")))?;
         return Ok(module);
     }
-    let class_drop_functions = declare_class_drop_functions(context, &module, program);
-    let collection_drop_functions = declare_collection_drop_functions(context, &module, program);
-    let closure_drop_functions = declare_closure_drop_functions(context, &module, program);
-    let closure_descriptors = declare_closure_descriptors(
-        context,
-        &module,
-        program,
-        &functions,
-        &closure_drop_functions,
-    )?;
-    let interface_vtables = declare_interface_vtables(context, &module, &target_data, program);
-    let class_descriptors = declare_class_descriptors(
-        context,
-        &module,
-        &target_data,
-        program,
-        &functions,
-        &class_drop_functions,
-        &interface_vtables,
-    )?;
-    let statics = declare_statics(context, &module, &target_data, program)?;
-    let error_origins = define_interface_metadata(
-        context,
-        &module,
-        &target_data,
-        program,
-        &class_drop_functions,
-        &collection_drop_functions,
-        &class_descriptors,
-        &functions,
-        &interface_vtables,
-    )?;
-    let declarations = DeclaredProgram {
-        functions,
-        class_drop_functions,
-        collection_drop_functions,
-        closure_drop_functions,
-        closure_descriptors,
-        class_descriptors,
-        statics,
-        interface_vtables,
-        error_origins,
-        borrow_homes: native_closure_abi::BorrowHomeIndex::new(program),
-    };
+    // The functions keep the order of the program, whichever names them first.
+    for function in &program.functions {
+        declarations.function(function.id)?;
+    }
     let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
     for function in &program.functions {
         let optimization = &optimization.functions[function.id.0];
@@ -432,9 +354,6 @@ fn build_module<'ctx>(
         &c_entries,
         &declarations,
     )?;
-    define_class_drop_functions(context, &module, &target_data, program, &declarations)?;
-    define_collection_drop_functions(context, &module, &target_data, program, &declarations)?;
-    define_closure_drop_functions(context, &module, &target_data, program, &declarations)?;
     stream_callbacks::define(
         context,
         &target_data,
@@ -443,6 +362,7 @@ fn build_module<'ctx>(
         &declarations,
     )?;
     define_process_main(context, &module, &target_data, program, &declarations)?;
+    declarations.define_drops()?;
 
     module
         .verify()
@@ -459,701 +379,6 @@ fn initialize_native_target() -> Result<(), BackendError> {
         .as_ref()
         .map_err(|error| backend_failure(format!("failed to initialize host LLVM target: {error}")))
         .copied()
-}
-
-struct DeclaredProgram<'ctx> {
-    functions: Vec<FunctionValue<'ctx>>,
-    class_drop_functions: Vec<FunctionValue<'ctx>>,
-    collection_drop_functions: Vec<FunctionValue<'ctx>>,
-    closure_drop_functions: Vec<FunctionValue<'ctx>>,
-    closure_descriptors: Vec<GlobalValue<'ctx>>,
-    class_descriptors: Vec<GlobalValue<'ctx>>,
-    statics: Vec<GlobalValue<'ctx>>,
-    interface_vtables: Vec<GlobalValue<'ctx>>,
-    error_origins: Vec<GlobalValue<'ctx>>,
-    borrow_homes: native_closure_abi::BorrowHomeIndex,
-}
-
-fn declare_closure_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    program: &mir::Program,
-) -> Vec<FunctionValue<'ctx>> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let signature = context
-        .void_type()
-        .fn_type(&[pointer.into(), pointer.into()], false);
-    program
-        .closure_descriptors
-        .iter()
-        .map(|descriptor| {
-            module.add_function(
-                &format!("__doria_drop_closure_environment_{}", descriptor.id.0),
-                signature,
-                Some(Linkage::Internal),
-            )
-        })
-        .collect()
-}
-
-fn declare_closure_descriptors<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    program: &mir::Program,
-    functions: &[FunctionValue<'ctx>],
-    closure_drop_functions: &[FunctionValue<'ctx>],
-) -> Result<Vec<GlobalValue<'ctx>>, BackendError> {
-    let ty = closure_descriptor_type(context);
-    program
-        .closure_descriptors
-        .iter()
-        .map(|descriptor| {
-            let entry = functions
-                .get(descriptor.entry_function.0)
-                .ok_or_else(|| malformed_mir("closure entry function was not declared"))?
-                .as_global_value()
-                .as_pointer_value();
-            let drop_environment = closure_drop_functions
-                .get(descriptor.id.0)
-                .ok_or_else(|| malformed_mir("closure drop function was not declared"))?
-                .as_global_value()
-                .as_pointer_value();
-            let initializer = ty.const_named_struct(&[entry.into(), drop_environment.into()]);
-            let global = module.add_global(
-                ty,
-                None,
-                &format!("__doria_closure_descriptor_{}", descriptor.id.0),
-            );
-            global.set_initializer(&initializer);
-            global.set_constant(true);
-            global.set_linkage(Linkage::Internal);
-            Ok(global)
-        })
-        .collect()
-}
-
-fn declare_class_descriptors<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    functions: &[FunctionValue<'ctx>],
-    class_drop_functions: &[FunctionValue<'ctx>],
-    interface_vtables: &[GlobalValue<'ctx>],
-) -> Result<Vec<GlobalValue<'ctx>>, BackendError> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let word = context.ptr_sized_int_type(target_data, None);
-    let descriptor_type = class_descriptor_type(context, target_data);
-    let descriptors = program
-        .classes
-        .iter()
-        .map(|class| {
-            let global = module.add_global(
-                descriptor_type,
-                None,
-                &format!("__doria_class_descriptor_{}", class.id.0),
-            );
-            global.set_constant(true);
-            global.set_linkage(Linkage::Private);
-            global.set_unnamed_address(UnnamedAddress::Global);
-            global
-        })
-        .collect::<Vec<_>>();
-
-    for class in &program.classes {
-        let vtable = if class.virtual_methods.is_empty() {
-            pointer.const_null()
-        } else {
-            let entries = class
-                .virtual_methods
-                .iter()
-                .map(|entry| {
-                    let Some(function) = entry.implementation else {
-                        return Ok(pointer.const_null());
-                    };
-                    functions
-                        .get(function.0)
-                        .map(|function| function.as_global_value().as_pointer_value())
-                        .ok_or_else(|| {
-                            malformed_mir(format!(
-                                "virtual function{} was not declared",
-                                function.0
-                            ))
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let initializer = pointer.const_array(&entries);
-            let global = module.add_global(
-                initializer.get_type(),
-                None,
-                &format!("__doria_class_vtable_{}", class.id.0),
-            );
-            global.set_initializer(&initializer);
-            global.set_constant(true);
-            global.set_linkage(Linkage::Private);
-            global.set_unnamed_address(UnnamedAddress::Global);
-            global.as_pointer_value()
-        };
-
-        let mut ancestry = vec![0_u8; program.classes.len().div_ceil(8).max(1)];
-        for ancestor in std::iter::once(&class.id).chain(&class.ancestors) {
-            ancestry[ancestor.0 / 8] |= 1_u8 << (ancestor.0 % 8);
-        }
-        let ancestry = context.const_string(&ancestry, false);
-        let ancestry_global = module.add_global(
-            ancestry.get_type(),
-            None,
-            &format!("__doria_class_ancestry_{}", class.id.0),
-        );
-        ancestry_global.set_initializer(&ancestry);
-        ancestry_global.set_constant(true);
-        ancestry_global.set_linkage(Linkage::Private);
-        ancestry_global.set_unnamed_address(UnnamedAddress::Global);
-
-        let parent = class
-            .parent
-            .map(|parent| {
-                descriptors
-                    .get(parent.0)
-                    .map(|descriptor| descriptor.as_pointer_value())
-                    .ok_or_else(|| {
-                        malformed_mir(format!(
-                            "class{} parent descriptor was not declared",
-                            parent.0
-                        ))
-                    })
-            })
-            .transpose()?
-            .unwrap_or_else(|| pointer.const_null());
-        let drop = class_drop_functions
-            .get(class.id.0)
-            .ok_or_else(|| {
-                malformed_mir(format!(
-                    "class{} drop function was not declared",
-                    class.id.0
-                ))
-            })?
-            .as_global_value()
-            .as_pointer_value();
-        let mut views = vec![pointer.const_null(); program.interface_types.len()];
-        for table in program
-            .interface_vtables
-            .iter()
-            .filter(|table| table.implementing_type == mir::ImplementingType::Class(class.id))
-        {
-            views[table.interface.0] = interface_vtables[table.id.0].as_pointer_value();
-        }
-        let views = pointer.const_array(&views);
-        let views_global = module.add_global(
-            views.get_type(),
-            None,
-            &format!("__doria_class_interfaces_{}", class.id.0),
-        );
-        views_global.set_initializer(&views);
-        views_global.set_constant(true);
-        views_global.set_linkage(Linkage::Private);
-        let initializer = descriptor_type.const_named_struct(&[
-            parent.into(),
-            word.const_int(class.id.0 as u64, false).into(),
-            drop.into(),
-            vtable.into(),
-            ancestry_global.as_pointer_value().into(),
-            views_global.as_pointer_value().into(),
-        ]);
-        descriptors[class.id.0].set_initializer(&initializer);
-    }
-    Ok(descriptors)
-}
-
-fn declare_class_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    program: &mir::Program,
-) -> Vec<FunctionValue<'ctx>> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let signature = context
-        .void_type()
-        .fn_type(&[pointer.into(), pointer.into()], false);
-    program
-        .classes
-        .iter()
-        .map(|class| {
-            module.add_function(
-                &format!("__doria_drop_class_{}", class.id.0),
-                signature,
-                Some(Linkage::Internal),
-            )
-        })
-        .collect()
-}
-
-fn declare_collection_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    program: &mir::Program,
-) -> Vec<FunctionValue<'ctx>> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let signature = context
-        .void_type()
-        .fn_type(&[pointer.into(), pointer.into()], false);
-    program
-        .collection_types
-        .iter()
-        .map(|collection| {
-            module.add_function(
-                &format!("__doria_drop_collection_{}", collection.id.0),
-                signature,
-                Some(Linkage::Internal),
-            )
-        })
-        .collect()
-}
-
-fn declare_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-) -> Result<Vec<FunctionValue<'ctx>>, BackendError> {
-    let mut functions = Vec::with_capacity(program.functions.len());
-    for function in &program.functions {
-        let function_type = function_type(context, target_data, program, function)?;
-        let value = module.add_function(
-            &function_symbol(function),
-            function_type,
-            Some(Linkage::Internal),
-        );
-        apply_function_abi_attributes(context, value, function)?;
-        functions.push(value);
-    }
-    Ok(functions)
-}
-
-fn declare_statics<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-) -> Result<Vec<GlobalValue<'ctx>>, BackendError> {
-    let usize_type = context.ptr_sized_int_type(target_data, None);
-    let mut globals = Vec::with_capacity(program.statics.len());
-    for property in &program.statics {
-        let symbol = format!(
-            "__doria_static_{}_{}_{}",
-            property.class.0, property.id.0, property.name
-        );
-        let global = match &property.initializer {
-            mir::StaticValue::Scalar(value) => {
-                let initializer = scalar_constant(context, *value);
-                // A nullable pointer's initializer is its word.
-                let initializer = if matches!(property.ty, mir::Type::NullableScalar(scalar)
-                    if !native_closure_abi::nullable_scalar_is_zero_is_null(scalar))
-                {
-                    let ty =
-                        llvm_type(context, target_data, program, property.ty).into_struct_type();
-                    ty.const_named_struct(&[usize_type.const_int(1, false).into(), initializer])
-                        .into()
-                } else {
-                    initializer
-                };
-                let global = module.add_global(initializer.get_type(), None, &symbol);
-                global.set_initializer(&initializer);
-                global
-            }
-            mir::StaticValue::Null => {
-                let ty = llvm_type(context, target_data, program, property.ty);
-                let global = module.add_global(ty, None, &symbol);
-                global.set_initializer(&ty.const_zero());
-                // A value held in memory is read with its own alignment.
-                if let Some(layout) = native_closure_abi::memory_value_layout(property.ty) {
-                    global.set_alignment(layout.align);
-                }
-                global
-            }
-            mir::StaticValue::String(value) => {
-                let bytes = context.const_string(value.as_bytes(), false);
-                let object_type = context.struct_type(
-                    &[
-                        usize_type.into(),
-                        usize_type.into(),
-                        bytes.get_type().into(),
-                    ],
-                    false,
-                );
-                let object = object_type.const_named_struct(&[
-                    usize_type.const_all_ones().into(),
-                    usize_type.const_int(value.len() as u64, false).into(),
-                    bytes.into(),
-                ]);
-                let object_global =
-                    module.add_global(object_type, None, &format!("{symbol}_string"));
-                object_global.set_initializer(&object);
-                object_global.set_constant(true);
-                object_global.set_linkage(Linkage::Private);
-                object_global.set_unnamed_address(UnnamedAddress::Global);
-
-                let initializer: BasicValueEnum<'ctx> =
-                    if matches!(property.ty, mir::Type::NullableString) {
-                        let ty = llvm_type(context, target_data, program, property.ty)
-                            .into_struct_type();
-                        ty.const_named_struct(&[
-                            usize_type.const_int(1, false).into(),
-                            object_global.as_pointer_value().into(),
-                        ])
-                        .into()
-                    } else {
-                        object_global.as_pointer_value().into()
-                    };
-                let global = module.add_global(initializer.get_type(), None, &symbol);
-                global.set_initializer(&initializer);
-                global
-            }
-            mir::StaticValue::PayloadEnum(value) => {
-                let ty = llvm_type(context, target_data, program, property.ty);
-                let global = module.add_global(ty, None, &symbol);
-                global.set_initializer(&ty.const_zero());
-                global.set_alignment(value.ty.align);
-                global
-            }
-            // A foreign struct or union is plain bytes: its static data is
-            // the constant's bytes (Decision 0148 section 6).
-            mir::StaticValue::ForeignAggregate(value) => {
-                let bytes = if matches!(property.ty, mir::Type::NullableForeignAggregate(_)) {
-                    value.nullable_bytes()
-                } else {
-                    value.bytes()
-                };
-                let initializer = context.const_string(&bytes, false);
-                let global = module.add_global(initializer.get_type(), None, &symbol);
-                global.set_initializer(&initializer);
-                global.set_alignment(value.ty.align);
-                global
-            }
-        };
-        global.set_constant(
-            !property.writable && !matches!(property.initializer, mir::StaticValue::PayloadEnum(_)),
-        );
-        global.set_linkage(Linkage::Internal);
-        globals.push(global);
-    }
-    Ok(globals)
-}
-
-fn interface_vtable_type<'ctx>(
-    context: &'ctx Context,
-    target_data: &TargetData,
-    methods: usize,
-) -> StructType<'ctx> {
-    let mut fields = interface_vtable_header_type(context, target_data).get_field_types();
-    fields.push(
-        context
-            .ptr_type(AddressSpace::default())
-            .array_type(methods as u32)
-            .into(),
-    );
-    context.struct_type(&fields, false)
-}
-
-fn declare_interface_vtables<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-) -> Vec<GlobalValue<'ctx>> {
-    program
-        .interface_vtables
-        .iter()
-        .map(|table| {
-            let global = module.add_global(
-                interface_vtable_type(context, target_data, table.methods.len()),
-                None,
-                &format!("__doria_interface_vtable_{}", table.id.0),
-            );
-            global.set_constant(true);
-            global.set_linkage(Linkage::Internal);
-            global
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn define_interface_metadata<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    class_drop_functions: &[FunctionValue<'ctx>],
-    collection_drop_functions: &[FunctionValue<'ctx>],
-    class_descriptors: &[GlobalValue<'ctx>],
-    functions: &[FunctionValue<'ctx>],
-    interface_vtables: &[GlobalValue<'ctx>],
-) -> Result<Vec<GlobalValue<'ctx>>, BackendError> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let word = context.ptr_sized_int_type(target_data, None);
-    for table in &program.interface_vtables {
-        let mir::ImplementingType::Class(class_id) = table.implementing_type else {
-            let (collection, cursor) = match table.implementing_type {
-                mir::ImplementingType::Collection(collection) => (collection, false),
-                mir::ImplementingType::CollectionIterator(collection) => (collection, true),
-                _ => unreachable!(),
-            };
-            let drop = if cursor {
-                module
-                    .get_function(crate::native_abi::COLLECTION_ITERATOR_DROP)
-                    .unwrap_or_else(|| {
-                        module.add_function(
-                            crate::native_abi::COLLECTION_ITERATOR_DROP,
-                            context
-                                .void_type()
-                                .fn_type(&[pointer.into(), pointer.into()], false),
-                            None,
-                        )
-                    })
-            } else {
-                collection_drop_functions[collection.0]
-            }
-            .as_global_value()
-            .as_pointer_value();
-            let prefix = format!("__doria_interface_vtable_{}", table.id.0);
-            let name = format!(
-                "{}collection#{}",
-                if cursor { "iterator " } else { "" },
-                collection.0
-            );
-            let type_name = define_bytes(
-                context,
-                module,
-                name.as_bytes(),
-                &format!("{prefix}_type_name"),
-            );
-            let ancestry = define_bytes(
-                context,
-                module,
-                &vec![0; program.classes.len().div_ceil(8).max(1)],
-                &format!("{prefix}_ancestry"),
-            );
-            let mut views = vec![pointer.const_null(); program.interface_types.len()];
-            for view in program
-                .interface_vtables
-                .iter()
-                .filter(|view| view.implementing_type == table.implementing_type)
-            {
-                views[view.interface.0] = interface_vtables[view.id.0].as_pointer_value();
-            }
-            let views = pointer.const_array(&views);
-            let view_global = module.add_global(views.get_type(), None, &format!("{prefix}_views"));
-            view_global.set_initializer(&views);
-            view_global.set_constant(true);
-            view_global.set_linkage(Linkage::Internal);
-            let descriptor_type = class_descriptor_type(context, target_data);
-            let descriptor = module.add_global(descriptor_type, None, &format!("{prefix}_type"));
-            descriptor.set_initializer(
-                &descriptor_type.const_named_struct(&[
-                    pointer.const_null().into(),
-                    word.const_int(
-                        u64::MAX - (collection.0 as u64 * 2 + u64::from(cursor)),
-                        false,
-                    )
-                    .into(),
-                    drop.into(),
-                    pointer.const_null().into(),
-                    ancestry.into(),
-                    view_global.as_pointer_value().into(),
-                ]),
-            );
-            descriptor.set_constant(true);
-            descriptor.set_linkage(Linkage::Internal);
-            let methods = table
-                .methods
-                .iter()
-                .map(|id| functions[id.0].as_global_value().as_pointer_value())
-                .collect::<Vec<_>>();
-            let initializer = interface_vtable_type(context, target_data, methods.len())
-                .const_named_struct(&[
-                    type_name.into(),
-                    word.const_int(name.len() as u64, false).into(),
-                    word.const_zero().into(),
-                    drop.into(),
-                    word.const_zero().into(),
-                    word.const_zero().into(),
-                    word.const_zero().into(),
-                    word.const_zero().into(),
-                    descriptor.as_pointer_value().into(),
-                    word.const_int(table.interface.0 as u64, false).into(),
-                    word.const_zero().into(),
-                    word.const_zero().into(),
-                    pointer.const_array(&methods).into(),
-                ]);
-            let global = interface_vtables[table.id.0];
-            global.set_initializer(&initializer);
-            global.set_constant(true);
-            global.set_linkage(Linkage::Internal);
-            continue;
-        };
-        let class = class_definition(program, class_id)?;
-        let descriptor = table
-            .error_descriptor
-            .map(|id| &program.error_descriptors[id.0]);
-        let message_offset = descriptor
-            .map(|descriptor| {
-                class
-                    .layout
-                    .properties
-                    .iter()
-                    .find(|property| property.id == descriptor.message_property)
-                    .map(|property| property.offset)
-                    .ok_or_else(|| malformed_mir("Error message property has no class layout"))
-            })
-            .transpose()?
-            .unwrap_or(0);
-        let io_transferred_count_offset = descriptor
-            .and_then(|descriptor| descriptor.io_transferred_byte_count_property)
-            .map(|property| {
-                class
-                    .layout
-                    .properties
-                    .iter()
-                    .find(|layout| layout.id == property)
-                    .map(|layout| layout.offset)
-                    .ok_or_else(|| malformed_mir("IoError progress property has no class layout"))
-            })
-            .transpose()?;
-        let drop = class_drop_functions
-            .get(class_id.0)
-            .ok_or_else(|| malformed_mir("Error class drop glue was not declared"))?
-            .as_global_value()
-            .as_pointer_value();
-        let type_name = define_bytes(
-            context,
-            module,
-            class.name.as_bytes(),
-            &format!("__doria_interface_vtable_{}_type_name", table.id.0),
-        );
-        let assertion_offsets = descriptor
-            .and_then(|descriptor| descriptor.assertion.as_ref())
-            .map(|assertion| {
-                let values = assertion
-                    .fact_properties
-                    .iter()
-                    .map(|property| {
-                        class
-                            .layout
-                            .properties
-                            .iter()
-                            .find(|layout| layout.id == *property)
-                            .map(|layout| word.const_int(u64::from(layout.offset), false))
-                            .ok_or_else(|| {
-                                malformed_mir("AssertionError fact property has no class layout")
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let array = word.const_array(&values);
-                let global = module.add_global(
-                    array.get_type(),
-                    None,
-                    &format!("__doria_interface_vtable_{}_assertion_offsets", table.id.0),
-                );
-                global.set_initializer(&array);
-                global.set_constant(true);
-                global.set_linkage(Linkage::Internal);
-                Ok::<_, BackendError>(global.as_pointer_value().const_to_int(word))
-            })
-            .transpose()?
-            .unwrap_or_else(|| word.const_zero());
-        let methods = table
-            .methods
-            .iter()
-            .map(|function| {
-                functions
-                    .get(function.0)
-                    .map(|function| function.as_global_value().as_pointer_value())
-                    .ok_or_else(|| malformed_mir("interface method entry was not declared"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let initializer = interface_vtable_type(context, target_data, table.methods.len())
-            .const_named_struct(&[
-                type_name.into(),
-                word.const_int(class.name.len() as u64, false).into(),
-                word.const_int(u64::from(message_offset), false).into(),
-                drop.into(),
-                word.const_int(u64::from(class.layout.size), false).into(),
-                word.const_int(u64::from(class.error_origin_offset.unwrap_or(0)), false)
-                    .into(),
-                assertion_offsets.into(),
-                word.const_int(
-                    descriptor
-                        .and_then(|descriptor| descriptor.assertion.as_ref())
-                        .map_or(0, |_| crate::native_abi::ASSERTION_ERROR_DESCRIPTOR_MAGIC),
-                    false,
-                )
-                .into(),
-                class_descriptors
-                    .get(class_id.0)
-                    .ok_or_else(|| malformed_mir("Error class descriptor was not declared"))?
-                    .as_pointer_value()
-                    .into(),
-                word.const_int(table.interface.0 as u64, false).into(),
-                word.const_int(u64::from(io_transferred_count_offset.unwrap_or(0)), false)
-                    .into(),
-                word.const_int(
-                    io_transferred_count_offset
-                        .map_or(0, |_| crate::native_abi::IO_ERROR_PROGRESS_DESCRIPTOR_MAGIC),
-                    false,
-                )
-                .into(),
-                pointer.const_array(&methods).into(),
-            ]);
-        let global = interface_vtables[table.id.0];
-        global.set_initializer(&initializer);
-        global.set_constant(true);
-        global.set_linkage(Linkage::Internal);
-    }
-
-    let origin_type = context.struct_type(
-        &[
-            pointer.into(),
-            word.into(),
-            pointer.into(),
-            word.into(),
-            word.into(),
-            word.into(),
-            pointer.into(),
-            word.into(),
-        ],
-        false,
-    );
-    let mut origins = Vec::with_capacity(program.error_origins.len());
-    for origin in &program.error_origins {
-        let doria_source = program
-            .source_for_span(origin.span)
-            .unwrap_or(&program.source);
-        let prefix = format!("__doria_error_origin_{}", origin.id.0);
-        let symbols = SourceDataSymbols::new(doria_source);
-        let path = define_bytes(context, module, doria_source.path.as_bytes(), &symbols.path);
-        let source = define_bytes(context, module, doria_source.text.as_bytes(), &symbols.text);
-        let callable = define_bytes(
-            context,
-            module,
-            origin.callable.as_bytes(),
-            &format!("{prefix}_callable"),
-        );
-        let initializer = origin_type.const_named_struct(&[
-            path.into(),
-            word.const_int(doria_source.path.len() as u64, false).into(),
-            source.into(),
-            word.const_int(doria_source.text.len() as u64, false).into(),
-            word.const_int(origin.span.start as u64, false).into(),
-            word.const_int(origin.span.end as u64, false).into(),
-            callable.into(),
-            word.const_int(origin.callable.len() as u64, false).into(),
-        ]);
-        let global = module.add_global(origin_type, None, &prefix);
-        global.set_initializer(&initializer);
-        global.set_constant(true);
-        global.set_linkage(Linkage::Internal);
-        origins.push(global);
-    }
-    Ok(origins)
 }
 
 fn parameter_uses_pointer_abi(
@@ -1358,24 +583,13 @@ fn apply_integer_extension_attribute(
     function.add_attribute(location, context.create_enum_attribute(kind, 0));
 }
 
-fn declared_function<'ctx>(
-    declarations: &DeclaredProgram<'ctx>,
-    function: &mir::Function,
-) -> Result<FunctionValue<'ctx>, BackendError> {
-    declarations
-        .functions
-        .get(function.id.0)
-        .copied()
-        .ok_or_else(|| malformed_mir(format!("function{} was not declared", function.id.0)))
-}
-
 fn define_function<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     target_data: &TargetData,
     program: &mir::Program,
     function: &mir::Function,
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
     optimization: &mir_validation::FunctionOptimizationFacts,
 ) -> Result<(), BackendError> {
     define_body(
@@ -1386,7 +600,7 @@ fn define_function<'ctx>(
         function,
         declarations,
         optimization,
-        declared_function(declarations, function)?,
+        declarations.function(function.id)?,
         None,
     )
 }
@@ -1400,7 +614,7 @@ fn define_body<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     function: &mir::Function,
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
     optimization: &mir_validation::FunctionOptimizationFacts,
     llvm_function: FunctionValue<'ctx>,
     nested_calls: Option<nested_calls::NestedCalls<'ctx>>,
@@ -1619,15 +833,7 @@ fn define_body<'ctx>(
         entry_block: prologue,
         program,
         function,
-        functions: &declarations.functions,
-        class_drop_functions: &declarations.class_drop_functions,
-        collection_drop_functions: &declarations.collection_drop_functions,
-        closure_descriptors: &declarations.closure_descriptors,
-        class_descriptors: &declarations.class_descriptors,
-        statics: &declarations.statics,
-        interface_vtables: &declarations.interface_vtables,
-        error_origins: &declarations.error_origins,
-        borrow_homes: &declarations.borrow_homes,
+        declarations,
         local_slots,
         closure_environment_slots,
         closure_bound_fields: HashMap::default(),
@@ -1704,314 +910,15 @@ fn define_body<'ctx>(
     Ok(())
 }
 
-fn define_class_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    declarations: &DeclaredProgram<'ctx>,
-) -> Result<(), BackendError> {
-    let function = function_in(program, program.entry)?;
-    // Every class has a drop that frees its object. A class whose objects are
-    // stored in a shared control block also has one that leaves the storage.
-    let mut definitions = Vec::with_capacity(program.classes.len());
-    for class in &program.classes {
-        let owning = *declarations
-            .class_drop_functions
-            .get(class.id.0)
-            .ok_or_else(|| {
-                malformed_mir(format!(
-                    "class{} drop function was not declared",
-                    class.id.0
-                ))
-            })?;
-        definitions.push((class, owning, true));
-        let contents = shared_control::class_contents_drop_name(class.id);
-        if let Some(contents) = module.get_function(&contents) {
-            definitions.push((class, contents, false));
-        }
-    }
-    for (class, llvm_function, free_storage) in definitions {
-        let builder = context.create_builder();
-        let entry = context.append_basic_block(llvm_function, "entry");
-        builder.position_at_end(entry);
-        let current_frame = llvm_function
-            .get_nth_param(0)
-            .ok_or_else(|| malformed_mir("class drop function is missing its frame"))?
-            .into_pointer_value();
-        let object = llvm_function
-            .get_nth_param(1)
-            .ok_or_else(|| malformed_mir("class drop function is missing its object"))?
-            .into_pointer_value();
-        let mut lowerer = FunctionLowerer {
-            active_site: Default::default(),
-            nested_calls: None,
-            context,
-            module,
-            target_data,
-            builder,
-            entry_block: entry,
-            program,
-            function,
-            functions: &declarations.functions,
-            class_drop_functions: &declarations.class_drop_functions,
-            collection_drop_functions: &declarations.collection_drop_functions,
-            closure_descriptors: &declarations.closure_descriptors,
-            class_descriptors: &declarations.class_descriptors,
-            statics: &declarations.statics,
-            interface_vtables: &declarations.interface_vtables,
-            error_origins: &declarations.error_origins,
-            borrow_homes: &declarations.borrow_homes,
-            local_slots: Vec::new(),
-            region_views: HashMap::default(),
-            closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            blocks: Vec::new(),
-            current_frame,
-            return_address: None,
-            checked_error_address: None,
-            result_borrow_home_address: None,
-            next_data_id: 0,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-        };
-        if let Some(ty) = class.inline_copy_type() {
-            if ty.requires_owned_cleanup() {
-                let value = build(lowerer.builder.build_ptr_to_int(
-                    object,
-                    context.i64_type(),
-                    "inline.drop.payload",
-                ))?;
-                lowerer.release_inline_value(value, ty)?;
-            }
-        } else {
-            lowerer.drop_class_value_impl(object, class.id, true, free_storage)?;
-        }
-        build(lowerer.builder.build_return(None))?;
-    }
-    Ok(())
-}
-
-fn define_collection_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    declarations: &DeclaredProgram<'ctx>,
-) -> Result<(), BackendError> {
-    let function = function_in(program, program.entry)?;
-    for collection in &program.collection_types {
-        let llvm_function = *declarations
-            .collection_drop_functions
-            .get(collection.id.0)
-            .ok_or_else(|| malformed_mir("collection drop function was not declared"))?;
-        let builder = context.create_builder();
-        let entry = context.append_basic_block(llvm_function, "entry");
-        builder.position_at_end(entry);
-        let current_frame = llvm_function
-            .get_nth_param(0)
-            .ok_or_else(|| malformed_mir("collection drop function is missing its frame"))?
-            .into_pointer_value();
-        let value = llvm_function
-            .get_nth_param(1)
-            .ok_or_else(|| malformed_mir("collection drop function is missing its value"))?
-            .into_pointer_value();
-        let mut lowerer = FunctionLowerer {
-            active_site: Default::default(),
-            nested_calls: None,
-            context,
-            module,
-            target_data,
-            builder,
-            entry_block: entry,
-            program,
-            function,
-            functions: &declarations.functions,
-            class_drop_functions: &declarations.class_drop_functions,
-            collection_drop_functions: &declarations.collection_drop_functions,
-            closure_descriptors: &declarations.closure_descriptors,
-            class_descriptors: &declarations.class_descriptors,
-            statics: &declarations.statics,
-            interface_vtables: &declarations.interface_vtables,
-            error_origins: &declarations.error_origins,
-            borrow_homes: &declarations.borrow_homes,
-            local_slots: Vec::new(),
-            region_views: HashMap::default(),
-            closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            blocks: Vec::new(),
-            current_frame,
-            return_address: None,
-            checked_error_address: None,
-            result_borrow_home_address: None,
-            next_data_id: 0,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-        };
-        lowerer.drop_collection_value(value, collection.id)?;
-        build(lowerer.builder.build_return(None))?;
-    }
-    Ok(())
-}
-
-fn define_closure_drop_functions<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    declarations: &DeclaredProgram<'ctx>,
-) -> Result<(), BackendError> {
-    for descriptor in &program.closure_descriptors {
-        let llvm_function = *declarations
-            .closure_drop_functions
-            .get(descriptor.id.0)
-            .ok_or_else(|| malformed_mir("closure drop function was not declared"))?;
-        let builder = context.create_builder();
-        let entry = context.append_basic_block(llvm_function, "entry");
-        builder.position_at_end(entry);
-        let current_frame = llvm_function
-            .get_nth_param(0)
-            .ok_or_else(|| malformed_mir("closure drop function is missing its frame"))?
-            .into_pointer_value();
-        let environment = llvm_function
-            .get_nth_param(1)
-            .ok_or_else(|| malformed_mir("closure drop function is missing its environment"))?
-            .into_pointer_value();
-        let function = function_in(program, descriptor.entry_function)?;
-        let mut lowerer = FunctionLowerer {
-            active_site: Default::default(),
-            nested_calls: None,
-            context,
-            module,
-            target_data,
-            builder,
-            entry_block: entry,
-            program,
-            function,
-            functions: &declarations.functions,
-            class_drop_functions: &declarations.class_drop_functions,
-            collection_drop_functions: &declarations.collection_drop_functions,
-            closure_descriptors: &declarations.closure_descriptors,
-            class_descriptors: &declarations.class_descriptors,
-            statics: &declarations.statics,
-            interface_vtables: &declarations.interface_vtables,
-            error_origins: &declarations.error_origins,
-            borrow_homes: &declarations.borrow_homes,
-            local_slots: Vec::new(),
-            region_views: HashMap::default(),
-            closure_environment_slots: Vec::new(),
-            closure_bound_fields: HashMap::default(),
-            stack_collection_iterators: HashMap::default(),
-            stack_classes: HashMap::default(),
-            borrowed_strings: HashSet::default(),
-            handed_over: None,
-            local_values: Default::default(),
-            borrow_home_addresses: HashMap::default(),
-            evaluated_borrow_homes: HashMap::default(),
-            writable_parameter_addresses: HashMap::default(),
-            blocks: Vec::new(),
-            current_frame,
-            return_address: None,
-            checked_error_address: None,
-            result_borrow_home_address: None,
-            next_data_id: 0,
-            defer_class_temporary_drops: false,
-            deferred_class_temporary_drops: Vec::new(),
-        };
-        if let Some(logical_id) = descriptor.environment_layout {
-            let logical = closure_environment_layout_in(program, logical_id)?.clone();
-            let native = native_closure_abi::environment_layout(
-                program,
-                logical_id,
-                target_data.get_pointer_byte_size(None),
-            )?;
-            for logical_index in &logical.logical_release_order {
-                let field = logical
-                    .fields
-                    .get(*logical_index)
-                    .ok_or_else(|| malformed_mir("closure drop field does not exist"))?;
-                if field.storage != mir::ClosureEnvironmentStorage::Owned {
-                    continue;
-                }
-                let layout = native
-                    .fields
-                    .iter()
-                    .find(|layout| layout.field == field.id)
-                    .ok_or_else(|| malformed_mir("native closure drop field does not exist"))?;
-                let Some(bit) = layout.live_bit else {
-                    continue;
-                };
-                let byte = build(lowerer.builder.build_load(
-                    context.i8_type(),
-                    lowerer.byte_offset(environment, bit / 8, "closure.live.byte")?,
-                    "closure.live",
-                ))?
-                .into_int_value();
-                let mask = context.i8_type().const_int(1_u64 << (bit % 8), false);
-                let live = build(lowerer.builder.build_and(byte, mask, "closure.live.mask"))?;
-                let live = build(lowerer.builder.build_int_compare(
-                    IntPredicate::NE,
-                    live,
-                    context.i8_type().const_zero(),
-                    "closure.live.test",
-                ))?;
-                let drop_block = context.append_basic_block(llvm_function, "closure.field.drop");
-                let next = context.append_basic_block(llvm_function, "closure.field.next");
-                build(
-                    lowerer
-                        .builder
-                        .build_conditional_branch(live, drop_block, next),
-                )?;
-                lowerer.builder.position_at_end(drop_block);
-                let address = lowerer.byte_offset(environment, layout.offset, "closure.field")?;
-                lowerer.drop_value_at_address(address, field.ty)?;
-                lowerer.set_environment_live_bit(environment, bit, false)?;
-                build(lowerer.builder.build_unconditional_branch(next))?;
-                lowerer.builder.position_at_end(next);
-            }
-            if descriptor.environment_placement == mir::ClosureEnvironmentPlacement::Heap {
-                let pointer = context.ptr_type(AddressSpace::default());
-                let _ = lowerer.call_runtime(
-                    CLOSURE_ENVIRONMENT_FREE,
-                    &[pointer.into()],
-                    None,
-                    &[environment.into()],
-                )?;
-            }
-        }
-        build(lowerer.builder.build_return(None))?;
-    }
-    Ok(())
-}
-
 fn define_process_main<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     target_data: &TargetData,
     program: &mir::Program,
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
 ) -> Result<(), BackendError> {
     let entry = function_in(program, program.entry)?;
-    let entry_function = *declarations
-        .functions
-        .get(program.entry.0)
-        .ok_or_else(|| malformed_mir("entry function was not declared"))?;
+    let entry_function = declarations.function(program.entry)?;
     let pointer_type = context.ptr_type(AddressSpace::default());
     // The process entry point is C `main(int argc, char **argv)`. Both
     // parameters are always declared, even when the Doria entry ignores them,
@@ -2042,7 +949,7 @@ fn define_process_main<'ctx>(
         target_data,
         &builder,
         program,
-        &declarations.statics,
+        declarations,
     )?;
     let argc = main
         .get_nth_param(0)
@@ -2220,16 +1127,13 @@ fn initialize_payload_statics<'ctx>(
     target_data: &TargetData,
     builder: &Builder<'ctx>,
     program: &mir::Program,
-    statics: &[GlobalValue<'ctx>],
+    declarations: &Declarations<'_, 'ctx>,
 ) -> Result<(), BackendError> {
     for property in &program.statics {
         if !matches!(property.initializer, mir::StaticValue::PayloadEnum(_)) {
             continue;
         }
-        let address = statics
-            .get(property.id.0)
-            .ok_or_else(|| malformed_mir("payload enum static was not declared"))?
-            .as_pointer_value();
+        let address = declarations.static_value(property.id)?;
         initialize_payload_static_value_llvm(
             context,
             module,
@@ -2460,15 +1364,7 @@ struct FunctionLowerer<'ctx, 'program> {
     entry_block: BasicBlock<'ctx>,
     program: &'program mir::Program,
     function: &'program mir::Function,
-    functions: &'program [FunctionValue<'ctx>],
-    class_drop_functions: &'program [FunctionValue<'ctx>],
-    collection_drop_functions: &'program [FunctionValue<'ctx>],
-    closure_descriptors: &'program [GlobalValue<'ctx>],
-    class_descriptors: &'program [GlobalValue<'ctx>],
-    statics: &'program [GlobalValue<'ctx>],
-    interface_vtables: &'program [GlobalValue<'ctx>],
-    error_origins: &'program [GlobalValue<'ctx>],
-    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
+    declarations: &'program Declarations<'program, 'ctx>,
     local_slots: Vec<Option<PointerValue<'ctx>>>,
     /// The `T[]` header that views each typed array region local's elements.
     region_views: HashMap<mir::LocalId, PointerValue<'ctx>>,
@@ -2519,10 +1415,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &self,
         class: crate::class_layout::ClassId,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        self.class_descriptors
-            .get(class.0)
-            .map(|descriptor| descriptor.as_pointer_value())
-            .ok_or_else(|| malformed_mir(format!("class{} descriptor was not declared", class.0)))
+        self.declarations.class_descriptor(class)
     }
 
     fn open_class_value(
@@ -2868,10 +1761,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &self,
         id: mir::InterfaceVtableId,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        self.interface_vtables
-            .get(id.0)
-            .map(|global| (*global).as_pointer_value())
-            .ok_or_else(|| malformed_mir(format!("interface vtable{} was not declared", id.0)))
+        self.declarations.interface_vtable(id)
     }
 
     fn class_interface_vtable(
@@ -2928,16 +1818,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         &self,
         id: mir::ErrorOriginId,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        self.error_origins
-            .get(id.0)
-            .filter(|_| {
-                self.program
-                    .error_origins
-                    .get(id.0)
-                    .is_some_and(|o| o.id == id)
-            })
-            .map(|global| (*global).as_pointer_value())
-            .ok_or_else(|| malformed_mir(format!("Error origin{} was not declared", id.0)))
+        self.declarations.error_origin(id)
     }
 
     fn drop_error_value(&mut self, value: StructValue<'ctx>) -> Result<(), BackendError> {
@@ -4240,7 +3121,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         target: mir::Type,
         mut operation: impl FnMut(native_closure_abi::BorrowHomeStorage) -> Result<(), BackendError>,
     ) -> Result<(), BackendError> {
-        let sources = self.borrow_homes.projection_storage(self.program, target);
+        let sources = self
+            .declarations
+            .borrow_homes
+            .projection_storage(self.program, target);
         if sources.is_empty() {
             return operation(native_closure_abi::BorrowHomeStorage::Value(target));
         }
@@ -4731,7 +3615,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         };
         let plain = Storage::Value(ty);
         let nullable = Storage::Value(mir::Type::NullableScalar(scalar));
-        let sources = self.borrow_homes.projection_storage(self.program, ty);
+        let sources = self
+            .declarations
+            .borrow_homes
+            .projection_storage(self.program, ty);
         if native_closure_abi::nullable_scalar_is_zero_is_null(scalar)
             || sources.len() != 2
             || !sources.contains(&plain)
@@ -7674,9 +6561,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.defer_class_temporary_drops = true;
                 let (object, lowered) =
                     self.lower_class_allocation(*class, properties, args, ClassStorage::Heap)?;
-                let callee = *self.functions.get(constructor.0).ok_or_else(|| {
-                    malformed_mir(format!("function{} does not exist", constructor.0))
-                })?;
+                let callee = self.declarations.function(*constructor)?;
                 let callee_definition = function_in(self.program, *constructor)?;
                 let receiver_ty = local_in(callee_definition, callee_definition.params[0])?.ty;
                 let receiver = match receiver_ty {
@@ -11358,11 +10243,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 captures,
                 ..
             } => {
-                let descriptor_pointer = self
-                    .closure_descriptors
-                    .get(descriptor.0)
-                    .ok_or_else(|| malformed_mir("closure descriptor was not emitted"))?
-                    .as_pointer_value();
+                let descriptor_pointer = self.declarations.closure_descriptor(*descriptor)?;
                 let environment = self.create_closure_environment(*descriptor, captures)?;
                 self.closure_value(descriptor_pointer, environment)
             }
@@ -17822,9 +16703,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let (object, lowered) =
                     self.lower_class_allocation(*concrete_class, properties, args, storage)?;
                 if let Some(constructor) = constructor {
-                    let callee = *self.functions.get(constructor.0).ok_or_else(|| {
-                        malformed_mir(format!("function{} does not exist", constructor.0))
-                    })?;
+                    let callee = self.declarations.function(*constructor)?;
                     let mut constructor_args = Vec::<BasicMetadataValueEnum<'ctx>>::with_capacity(
                         lowered.values.len() + 2,
                     );
@@ -18061,23 +16940,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         let (object, descriptor, drop_fn) = match payload {
                             mir::SharedPayload::Class(class) => {
                                 let (object, descriptor) = self.class_parts(lowered, class)?;
-                                (
-                                    object,
-                                    descriptor,
-                                    *self.class_drop_functions.get(class.0).ok_or_else(|| {
-                                        malformed_mir("shared class drop glue does not exist")
-                                    })?,
-                                )
+                                (object, descriptor, self.declarations.class_drop(class)?)
                             }
                             mir::SharedPayload::Collection(collection) => (
                                 lowered.into_pointer_value(),
                                 None,
-                                *self
-                                    .collection_drop_functions
-                                    .get(collection.0)
-                                    .ok_or_else(|| {
-                                        malformed_mir("shared collection drop glue does not exist")
-                                    })?,
+                                self.declarations.collection_drop(collection)?,
                             ),
                             mir::SharedPayload::Interface(_) => unreachable!(),
                         };
@@ -18623,11 +17491,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     }
 
     fn static_address(&self, id: mir::StaticId) -> Result<PointerValue<'ctx>, BackendError> {
-        static_definition(self.program, id)?;
-        self.statics
-            .get(id.0)
-            .map(|global| global.as_pointer_value())
-            .ok_or_else(|| malformed_mir(format!("static{} was not declared", id.0)))
+        self.declarations.static_value(id)
     }
 
     fn lower_nullable_string_expression(
@@ -21826,9 +20690,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.builder.position_at_end(continue_block);
             return Ok(());
         }
-        let drop_function = *self.class_drop_functions.get(class.0).ok_or_else(|| {
-            malformed_mir(format!("class{} drop function does not exist", class.0))
-        })?;
+        let drop_function = self.declarations.class_drop(class)?;
         build(self.builder.build_call(
             drop_function,
             &[self.current_frame.into(), object.into()],
@@ -21866,9 +20728,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 }
             }
             if let Some(destructor) = phase_definition.destructor.filter(|_| run_destructor) {
-                let callee = *self.functions.get(destructor.0).ok_or_else(|| {
-                    malformed_mir(format!("function{} does not exist", destructor.0))
-                })?;
+                let callee = self.declarations.function(destructor)?;
                 let receiver = self.class_value_for_static_type(object, None, class, class)?;
                 let definition = function_in(self.program, destructor)?;
                 let mut values = vec![self.current_frame.into()];

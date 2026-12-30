@@ -293,15 +293,12 @@ pub(super) fn define<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     entries: &[(mir::FunctionId, FunctionValue<'ctx>)],
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
 ) -> Result<(), BackendError> {
     for (id, entry) in entries {
         let function = function_in(program, *id)?;
         let frame = entry_frame(context, module, target_data, program, function)?;
-        let callee = *declarations
-            .functions
-            .get(id.0)
-            .ok_or_else(|| malformed_mir("a C entry's function was not declared"))?;
+        let callee = declarations.function(*id)?;
         emit(context, module, program, function, *entry, frame, callee)?;
     }
     Ok(())

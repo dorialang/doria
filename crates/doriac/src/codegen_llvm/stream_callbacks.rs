@@ -136,8 +136,7 @@ pub(super) fn resolve_target<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
     target_data: &TargetData,
-    functions: &[FunctionValue<'ctx>],
-    vtables: &[GlobalValue<'ctx>],
+    declarations: &Declarations<'_, 'ctx>,
     plan: mir::StreamCallbackPlan,
     descriptor: PointerValue<'ctx>,
 ) -> Result<(CallTarget<'ctx>, PointerValue<'ctx>), BackendError> {
@@ -145,14 +144,8 @@ pub(super) fn resolve_target<'ctx>(
     let word = context.ptr_sized_int_type(target_data, None);
     let vtable = match plan.target {
         mir::StreamCallbackTarget::Static { vtable, entry } => {
-            let vtable = vtables
-                .get(vtable.0)
-                .ok_or_else(|| malformed_mir("stream callback vtable is not declared"))?
-                .as_pointer_value();
-            let function = *functions
-                .get(entry.0)
-                .ok_or_else(|| malformed_mir("stream callback entry is not declared"))?;
-            return Ok((CallTarget::Static(function), vtable));
+            let vtable = declarations.interface_vtable(vtable)?;
+            return Ok((CallTarget::Static(declarations.function(entry)?), vtable));
         }
         mir::StreamCallbackTarget::ClassDescriptor => {
             let views = build(unsafe {
@@ -202,7 +195,7 @@ pub(super) fn define<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     callbacks: &[Callback<'ctx>],
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
 ) -> Result<(), BackendError> {
     for callback in callbacks {
         let builder = context.create_builder();
@@ -287,7 +280,7 @@ impl<'ctx> Emitter<'_, 'ctx> {
     fn emit(
         &self,
         plan: mir::StreamCallbackPlan,
-        declarations: &DeclaredProgram<'ctx>,
+        declarations: &Declarations<'_, 'ctx>,
     ) -> Result<(), BackendError> {
         let params = self.function.get_params();
         let resolver = plan.operation == Op::ReadinessSource;
@@ -432,8 +425,7 @@ impl<'ctx> Emitter<'_, 'ctx> {
             self.context,
             self.builder,
             self.target_data,
-            &declarations.functions,
-            &declarations.interface_vtables,
+            declarations,
             plan,
             descriptor,
         )?;
@@ -846,31 +838,12 @@ mod tests {
         let machine = host_target_machine().unwrap();
         let context = Context::create();
         let target = machine.get_target_data();
-        let module = build_module(&context, &machine, &program, None, None).unwrap();
-        let declarations = DeclaredProgram {
-            functions: program
-                .functions
-                .iter()
-                .map(|function| module.get_function(&function_symbol(function)).unwrap())
-                .collect(),
-            interface_vtables: program
-                .interface_vtables
-                .iter()
-                .map(|table| {
-                    module
-                        .get_global(&format!("__doria_interface_vtable_{}", table.id.0))
-                        .unwrap()
-                })
-                .collect(),
-            class_drop_functions: Vec::new(),
-            collection_drop_functions: Vec::new(),
-            closure_drop_functions: Vec::new(),
-            closure_descriptors: Vec::new(),
-            class_descriptors: Vec::new(),
-            statics: Vec::new(),
-            error_origins: Vec::new(),
-            borrow_homes: native_closure_abi::BorrowHomeIndex::new(&program),
-        };
+        let module = context.create_module("callbacks");
+        let facts = mir_validation::optimization_facts_with_metrics(&program, None);
+        let borrow_homes = native_closure_abi::BorrowHomeIndex::new(&program);
+        let resolved = program.clone();
+        let declarations =
+            Declarations::new(&context, &module, &target, &resolved, &facts, &borrow_homes);
         let closed = mir::Type::Class(
             program
                 .classes
@@ -949,6 +922,12 @@ mod tests {
                         "nullable absence must survive: {ir}"
                     );
                 }
+            }
+        }
+        // The callbacks call functions that this module does not define.
+        for function in module.get_functions() {
+            if function.count_basic_blocks() == 0 {
+                function.set_linkage(Linkage::External);
             }
         }
         module.verify().unwrap();

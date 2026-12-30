@@ -80,11 +80,11 @@ pub(super) fn define<'ctx>(
     target_data: &TargetData,
     program: &mir::Program,
     function: &mir::Function,
-    declarations: &DeclaredProgram<'ctx>,
+    declarations: &Declarations<'_, 'ctx>,
     optimization: &mir_validation::FunctionOptimizationFacts,
     depth: usize,
 ) -> Result<(), BackendError> {
-    let entry = declared_function(declarations, function)?;
+    let entry = declarations.function(function.id)?;
     let attribute = |name| {
         let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(name);
         context.create_enum_attribute(kind, 0)
@@ -210,10 +210,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         span: crate::source::Span,
         name: &str,
     ) -> Result<inkwell::values::CallSiteValue<'ctx>, BackendError> {
-        let callee = *self
-            .functions
-            .get(function.0)
-            .ok_or_else(|| malformed_mir(format!("function{} does not exist", function.0)))?;
+        let callee = self.declarations.function(function)?;
         let nested = self
             .nested_calls
             .as_ref()

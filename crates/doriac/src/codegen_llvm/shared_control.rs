@@ -297,7 +297,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 function
             }
         };
-        let drop = class_contents_drop_function(self.context, self.module, class);
+        let drop = self.declarations.class_contents_drop(class);
         build(self.builder.build_call(
             function,
             &[
@@ -346,27 +346,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             builder.build_gep(self.context.i8_type(), address, &[offset], "shared.storage")
         })
     }
-}
-
-/// Destroys an object without freeing its storage. Its body is defined with
-/// the class drop functions, for the classes that asked for one.
-pub(super) fn class_contents_drop_function<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    class: crate::class_layout::ClassId,
-) -> FunctionValue<'ctx> {
-    let name = class_contents_drop_name(class);
-    module.get_function(&name).unwrap_or_else(|| {
-        let pointer = context.ptr_type(AddressSpace::default());
-        let ty = context
-            .void_type()
-            .fn_type(&[pointer.into(), pointer.into()], false);
-        module.add_function(&name, ty, Some(Linkage::Internal))
-    })
-}
-
-pub(super) fn class_contents_drop_name(class: crate::class_layout::ClassId) -> String {
-    format!("__doria_drop_contents_class_{}", class.0)
 }
 
 /// The construction a shared owner takes directly: the class expression that
