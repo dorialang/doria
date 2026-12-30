@@ -8,6 +8,7 @@ use crate::types::CollectionFamily;
 
 mod call_contexts;
 mod cleanup_effects;
+mod relevance;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Value {
@@ -61,7 +62,7 @@ fn literal_collection_key(expression: &Expr) -> Option<crate::ownership::cleanup
 
 #[derive(Default)]
 struct Body {
-    parameters: Vec<String>,
+    parameters: Vec<(String, Option<BindingId>)>,
     calls: HashSet<Span>,
     blocking: Option<Span>,
 }
@@ -76,23 +77,35 @@ struct Call {
     bindings: HashMap<String, ResolvedType>,
 }
 
+/// What one declaration says, with the closures written in it.
 #[derive(Default)]
-struct Graph {
+struct Part {
     bodies: HashMap<Span, Body>,
-    flows: HashSet<(Value, Value)>,
-    origins: HashMap<Value, HashSet<Span>>,
-    owners: HashMap<Value, Span>,
+    flows: Vec<(Value, Value)>,
     calls: Vec<Call>,
-    closures: HashMap<Span, ClosureExpression>,
+    closures: Vec<Span>,
+    /// The expressions whose value is a callable or nothing.
+    callables: HashSet<Span>,
+    packed_fields: Vec<(Value, Value, StoredField)>,
+    unpacked_fields: Vec<(Value, Value, StoredField)>,
     /// The regions of `closures`.
     closure_regions: SpanIndex<()>,
     visited_when: HashSet<Span>,
+}
+
+#[derive(Default)]
+struct Graph {
+    bodies: HashMap<Span, Body>,
+    parts: Vec<Part>,
+    /// Which part says what happens in a body.
+    part_of: HashMap<Span, usize>,
+    /// The regions of `bodies`.
+    regions: SpanIndex<()>,
+    closures: HashSet<Span>,
     nonblocking_contracts: HashSet<Span>,
     cleanups: Vec<(Span, Span, Value)>,
     generic_cleanups: Vec<(Span, Span, ResolvedType, Value)>,
     closure_cleanups: HashMap<Span, cleanup_effects::Effects>,
-    packed_fields: HashSet<(Value, Value, StoredField)>,
-    unpacked_fields: HashSet<(Value, Value, StoredField)>,
 }
 
 pub(super) struct CallProvenance {
@@ -106,14 +119,41 @@ enum NonblockingRequirement {
     PendingTransfer,
 }
 
-impl Graph {
+impl Part {
     fn flow(&mut self, source: Value, target: Value) {
-        self.flows.insert((source, target));
+        self.flows.push((source, target));
     }
 
     fn alias(&mut self, left: Value, right: Value) {
         self.flow(left, right);
         self.flow(right, left);
+    }
+
+    fn body(&mut self, declaration: Span) -> &mut Body {
+        self.bodies.entry(declaration).or_default()
+    }
+
+    /// Takes in the closures that `visit` shows.
+    fn find_closures<'a>(
+        &mut self,
+        parameters: &Parameters<'_>,
+        visit: impl FnOnce(&mut dyn FnMut(&'a Expr)),
+    ) -> Vec<&'a ClosureExpression> {
+        let mut closures = Vec::new();
+        visit(&mut |expression| {
+            if let Expr::Closure(closure) = expression {
+                closures.push(closure.as_ref());
+            }
+        });
+        for closure in &closures {
+            self.body(closure.span).parameters = parameters.of(
+                closure.span,
+                closure.parameters.iter().map(|item| &item.name),
+            );
+        }
+        self.closures = closures.iter().map(|closure| closure.span).collect();
+        self.closure_regions = SpanIndex::new(self.closures.iter().map(|span| (*span, ())));
+        closures
     }
 
     fn owner(&self, enclosing: Span, expression: Span) -> Span {
@@ -126,7 +166,6 @@ impl Graph {
 
     fn connect_call(
         &mut self,
-        _checker: &Checker<'_>,
         owner: Span,
         site: Span,
         targets: &[Span],
@@ -145,6 +184,143 @@ impl Graph {
     }
 }
 
+impl Call {
+    /// Which parameter of `body` each argument is for.
+    fn bound(&self, body: &Body) -> Vec<Option<usize>> {
+        let names = body.parameters.iter().map(|(name, _)| name.as_str());
+        let given = self.arguments.iter().map(|(name, _)| name.as_deref());
+        crate::arg_binding::bind_arguments(
+            &names.collect::<Vec<_>>(),
+            &vec![false; body.parameters.len()],
+            &given.collect::<Vec<_>>(),
+        )
+        .arg_to_param
+    }
+}
+
+impl Graph {
+    /// Joins the facts of declarations that were read side by side.
+    fn join(&mut self, parts: Vec<Part>) {
+        for mut part in parts {
+            for (declaration, found) in std::mem::take(&mut part.bodies) {
+                let body = self.bodies.entry(declaration).or_default();
+                body.parameters = found.parameters;
+                body.calls.extend(found.calls);
+                body.blocking = body.blocking.or(found.blocking);
+                self.part_of.insert(declaration, self.parts.len());
+            }
+            self.closures.extend(part.closures.iter().copied());
+            self.parts.push(part);
+        }
+        self.index_regions();
+    }
+
+    fn index_regions(&mut self) {
+        self.regions = SpanIndex::new(self.bodies.keys().map(|body| (*body, ())));
+    }
+
+    /// The body that `value` belongs to. A property belongs to none.
+    fn owner(&self, checker: &Checker<'_>, value: Value) -> Option<Span> {
+        match value {
+            Value::Property(_) => None,
+            Value::Returned(owner) => Some(owner),
+            Value::Binding(binding) => {
+                let binding = checker
+                    .binding_resolution
+                    .declarations_by_id
+                    .get(&binding)?;
+                match binding.owner {
+                    LexicalOwner::Callable(owner) => Some(owner),
+                    LexicalOwner::Closure(id) => {
+                        self.closures.contains(&id.span()).then_some(id.span())
+                    }
+                    LexicalOwner::TopLevel => None,
+                }
+            }
+            // A closure belongs to the body it is written in.
+            Value::Expression(span) | Value::CallbackReturned(span) => self
+                .regions
+                .around(span)
+                .map(|(body, ())| *body)
+                .find(|body| body.start < span.start),
+            Value::Projection(source) => {
+                use crate::ownership::cleanup::Source;
+                match source {
+                    Source::EnumPayload { scrutinee, .. } => {
+                        self.owner(checker, Value::Expression(scrutinee))
+                    }
+                    Source::CollectionElement { collection, .. } => {
+                        self.owner(checker, Value::Expression(collection))
+                    }
+                    _ => self.owner(checker, source.into()),
+                }
+            }
+        }
+    }
+
+    /// The part that says what happens in the body of `value`, else the one
+    /// for what holds outside every body.
+    fn part_with(&mut self, checker: &Checker<'_>, value: Value) -> &mut Part {
+        let owner = self.owner(checker, value);
+        let part = owner.and_then(|owner| self.part_of.get(&owner)).copied();
+        let part = part.unwrap_or(self.parts.len() - 1);
+        &mut self.parts[part]
+    }
+
+    fn has_callback_calls(&self) -> bool {
+        let mut calls = self.parts.iter().flat_map(|part| &part.calls);
+        calls.any(|call| call.callee.is_some())
+    }
+}
+
+/// The parameters of every callable, by its declaration and their names.
+struct Parameters<'a>(HashMap<(Span, &'a str), BindingId>);
+
+impl<'a> Parameters<'a> {
+    fn new(bindings: &'a crate::symbols::BindingResolution) -> Self {
+        let mut parameters = HashMap::default();
+        for binding in bindings.declarations_by_id.values() {
+            let owner = match binding.owner {
+                LexicalOwner::Callable(owner) => owner,
+                LexicalOwner::Closure(id) => id.span(),
+                LexicalOwner::TopLevel => continue,
+            };
+            if matches!(
+                binding.kind,
+                BindingKind::FunctionParameter
+                    | BindingKind::MethodParameter
+                    | BindingKind::ClosureParameter
+            ) {
+                let first = parameters
+                    .entry((owner, binding.name.as_str()))
+                    .or_insert(binding.id);
+                *first = (*first).min(binding.id);
+            }
+        }
+        Self(parameters)
+    }
+
+    fn of<'n>(
+        &self,
+        callable: Span,
+        names: impl Iterator<Item = &'n String>,
+    ) -> Vec<(String, Option<BindingId>)> {
+        names
+            .map(|name| {
+                let binding = self.0.get(&(callable, name.as_str())).copied();
+                (name.clone(), binding)
+            })
+            .collect()
+    }
+}
+
+/// What a part of the program is read from.
+enum PartSource<'a> {
+    Function(&'a FunctionDecl),
+    /// A property and what it starts with.
+    Initializer(Span, &'a Expr),
+}
+
 impl Checker<'_> {
     pub(super) fn prepare_call_provenance(
         &mut self,
@@ -153,9 +329,12 @@ impl Checker<'_> {
         let mut requirements = HashMap::default();
         let mut functions = Vec::new();
         let mut initializers = Vec::new();
+        let mut initialized = Vec::new();
         for item in &self.callable_body_program().items {
             match item {
-                Item::Function(function) => functions.push(std::borrow::Cow::Borrowed(function)),
+                Item::Function(function) => {
+                    functions.push(std::borrow::Cow::Borrowed(function));
+                }
                 Item::Class(class) => {
                     for member in &class.members {
                         if let ClassMember::Property(property) = member {
@@ -197,7 +376,8 @@ impl Checker<'_> {
                 for member in &class.members {
                     if let ClassMember::Property(property) = member {
                         if let Some(initializer) = &property.initializer {
-                            initializers.push((class.span, property.span, initializer));
+                            initialized.push((class.span, property.span));
+                            initializers.push(PartSource::Initializer(property.span, initializer));
                         }
                     }
                 }
@@ -249,38 +429,29 @@ impl Checker<'_> {
                 );
             }
         }
+        let parameters = Parameters::new(&self.binding_resolution);
+        // What holds outside every body.
+        let mut classes = Part::default();
         for (declaration, field) in backing_fields {
-            graph.alias(
+            classes.alias(
                 Value::Property(*declaration),
                 Value::Property(field.declaration),
             );
-        }
-        let mut parameters = HashMap::<(Span, &str), BindingId>::default();
-        for binding in self.binding_resolution.declarations_by_id.values() {
-            if let (LexicalOwner::Callable(owner), BindingKind::MethodParameter) =
-                (binding.owner, binding.kind)
-            {
-                parameters.insert((owner, &binding.name), binding.id);
-            }
         }
         for (name, class) in self.classes.iter() {
             if class.declaration.source == crate::compiler_known_stream::SOURCE_ID
                 && crate::compiler_known_stream::cleanup_may_block(name)
             {
-                graph.bodies.entry(class.declaration).or_default().blocking =
-                    Some(class.declaration);
+                let body = graph.bodies.entry(class.declaration).or_default();
+                body.blocking = Some(class.declaration);
             }
             if let Some(parent) = class
                 .parent
                 .as_ref()
                 .and_then(|parent| self.classes.get(&parent.name))
             {
-                graph
-                    .bodies
-                    .entry(class.declaration)
-                    .or_default()
-                    .calls
-                    .insert(parent.declaration);
+                let body = graph.bodies.entry(class.declaration).or_default();
+                body.calls.insert(parent.declaration);
             }
             if let Some(constructor) = class.methods.get("__construct") {
                 for parameter in &constructor.params {
@@ -291,9 +462,9 @@ impl Checker<'_> {
                         continue;
                     }
                     if let Some(binding) =
-                        parameters.get(&(constructor.declaration, parameter.name.as_str()))
+                        (parameters.0).get(&(constructor.declaration, parameter.name.as_str()))
                     {
-                        graph.flow(
+                        classes.flow(
                             Value::Binding(*binding),
                             Value::Property(property.declaration_span),
                         );
@@ -301,107 +472,28 @@ impl Checker<'_> {
                 }
             }
         }
-        for function in &functions {
-            if let crate::ast::FunctionBody::Intrinsic { implementation, .. } = function.body {
-                let body = graph.bodies.entry(function.span).or_default();
-                body.parameters = function
-                    .params
-                    .iter()
-                    .map(|parameter| parameter.name.clone())
-                    .collect();
-                body.blocking = implementation.may_block().then_some(function.span);
-                continue;
-            }
-            if function.body.as_block().is_none() {
-                continue;
-            }
-            graph.bodies.entry(function.span).or_default().parameters = function
-                .params
-                .iter()
-                .map(|parameter| parameter.name.clone())
-                .collect();
-            if let Some(body) = function.body.as_block() {
-                crate::ast::visit::block(body, &mut |expr| {
-                    if let Expr::Closure(closure) = expr {
-                        graph
-                            .closures
-                            .insert(closure.span, closure.as_ref().clone());
-                    }
-                });
-            }
+        for (class, property) in initialized {
+            let body = graph.bodies.entry(class).or_default();
+            body.calls.insert(property);
         }
-        for (_, _, initializer) in &initializers {
-            crate::ast::visit::expr(initializer, &mut |expr| {
-                if let Expr::Closure(closure) = expr {
-                    graph
-                        .closures
-                        .insert(closure.span, closure.as_ref().clone());
-                }
-            });
-        }
-        graph.closure_regions = SpanIndex::new(graph.closures.keys().map(|closure| (*closure, ())));
-        let closures = graph.closures.values().cloned().collect::<Vec<_>>();
-        for closure in &closures {
-            graph.bodies.entry(closure.span).or_default().parameters = closure
-                .parameters
-                .iter()
-                .map(|parameter| parameter.name.clone())
-                .collect();
-        }
-        for function in &functions {
-            if let Some(body) = function.body.as_block() {
-                self.blocking_body(&mut graph, function.span, body);
-            }
-        }
-        for closure in &closures {
-            match &closure.body {
-                ClosureBody::Block(body) => self.blocking_body(&mut graph, closure.span, body),
-                ClosureBody::Expression { expression, .. } => {
-                    graph.flow(
-                        Value::Expression(expression.span()),
-                        Value::Returned(closure.span),
-                    );
-                    crate::ast::visit::expr(expression, &mut |expr| {
-                        self.blocking_expression(&mut graph, closure.span, expr)
-                    });
-                }
-            }
-        }
-        for (class, property, initializer) in initializers {
-            graph.bodies.entry(property).or_default();
-            graph
-                .bodies
-                .entry(class)
-                .or_default()
-                .calls
-                .insert(property);
-            graph.flow(
-                Value::Expression(initializer.span()),
-                Value::Property(property),
-            );
-            crate::ast::visit::expr(initializer, &mut |expr| {
-                self.blocking_expression(&mut graph, property, expr)
-            });
-        }
+        let terminal_assertions = self.terminal_assertion_spans();
+        let sources = (functions.iter())
+            .map(|function| PartSource::Function(function))
+            .chain(initializers)
+            .collect::<Vec<_>>();
+        let (checker, sources) = (&*self, &sources);
+        let mut workers = vec![(); crate::parallel::body_workers(sources.len())];
+        graph.join(crate::parallel::map_with(
+            &mut workers,
+            sources.len(),
+            |(), index| checker.blocking_part(&sources[index], &parameters, &terminal_assertions),
+        ));
+        graph.parts.push(classes);
         for iteration in self.foreach_loops.values() {
+            let iterable = Value::Expression(iteration.iterable_span);
+            let part = graph.part_with(self, iterable);
             for binding in &iteration.binding_ids {
-                graph.flow(
-                    Value::Expression(iteration.iterable_span),
-                    Value::Binding(*binding),
-                );
-            }
-        }
-        for binding in self.binding_resolution.declarations_by_id.values() {
-            let owner = match binding.owner {
-                LexicalOwner::Callable(owner) => Some(owner),
-                LexicalOwner::Closure(id) => {
-                    let closure = id.span();
-                    graph.closures.contains_key(&closure).then_some(closure)
-                }
-                LexicalOwner::TopLevel => None,
-            };
-            if let Some(owner) = owner {
-                graph.owners.insert(Value::Binding(binding.id), owner);
+                part.flow(iterable, Value::Binding(*binding));
             }
         }
         CallProvenance {
@@ -414,15 +506,10 @@ impl Checker<'_> {
         &self,
         provenance: &CallProvenance,
     ) -> HashMap<Span, Vec<Span>> {
-        if !provenance
-            .graph
-            .calls
-            .iter()
-            .any(|call| call.callee.is_some())
-        {
+        if !provenance.graph.has_callback_calls() {
             return HashMap::default();
         }
-        call_contexts::resolve_contracts(self, &provenance.graph).known_callback_targets
+        call_contexts::contract_callbacks(self, &provenance.graph).known_callback_targets
     }
 
     pub(super) fn callback_capture_targets(
@@ -432,15 +519,10 @@ impl Checker<'_> {
         HashMap<Span, Vec<crate::ownership::CallbackCaptureTarget>>,
         HashMap<Span, Vec<crate::ownership::CallbackCaptureTarget>>,
     ) {
-        if !provenance
-            .graph
-            .calls
-            .iter()
-            .any(|call| call.callee.is_some())
-        {
+        if !provenance.graph.has_callback_calls() {
             return (HashMap::default(), HashMap::default());
         }
-        let resolution = call_contexts::resolve(self, &provenance.graph);
+        let resolution = call_contexts::callbacks(self, &provenance.graph);
         (resolution.callback_captures, resolution.callback_values)
     }
 
@@ -454,8 +536,11 @@ impl Checker<'_> {
             return;
         }
         self.blocking_cleanups(&mut provenance.graph, cleanup, partial_cleanups);
-        let mut blockers = call_contexts::resolve(self, &provenance.graph).blockers;
-        blockers.extend(call_contexts::resolve_contracts(self, &provenance.graph).blockers);
+        let blockers = call_contexts::blockers(
+            self,
+            &provenance.graph,
+            &provenance.requirements.keys().copied().collect(),
+        );
         let mut requirements = provenance.requirements.iter().collect::<Vec<_>>();
         requirements.sort_by_key(|(span, _)| (span.source, span.start, span.end));
         for (&declaration, requirement) in requirements {
@@ -501,6 +586,12 @@ impl Checker<'_> {
                     })
             })
             .collect()
+    }
+
+    /// Whether `parameter` is a place of the caller that the callee may write.
+    fn lends_place(&self, parameter: BindingId) -> bool {
+        self.binding_resolution.declarations_by_id[&parameter].ownership
+            == BindingOwnership::WritableBorrow
     }
 
     fn blocking_call_targets(&self, declaration: Span, direct: bool) -> Vec<Span> {
@@ -672,20 +763,31 @@ impl Checker<'_> {
         None
     }
 
-    fn blocking_expression(&self, graph: &mut Graph, enclosing: Span, expression: &Expr) {
+    fn blocking_expression(
+        &self,
+        part: &mut Part,
+        enclosing: Span,
+        expression: &Expr,
+        terminal_assertions: &HashSet<Span>,
+    ) {
         let span = expression.span();
-        let owner = graph.owner(enclosing, span);
+        let owner = part.owner(enclosing, span);
         let value = Value::Expression(span);
-        graph.owners.insert(value, owner);
+        if let Some(ty) = self.expression_types.get(&span) {
+            let ty = match ty {
+                ResolvedType::Nullable(inner) => inner,
+                ty => ty,
+            };
+            if matches!(ty, ResolvedType::Function(_)) {
+                part.callables.insert(span);
+            }
+        }
         if let Some(binding) = self.binding_resolution.uses_by_span.get(&span) {
-            graph.alias(Value::Binding(*binding), value);
+            part.alias(Value::Binding(*binding), value);
         }
         match expression {
-            Expr::Closure(closure) => {
-                graph.origins.entry(value).or_default().insert(closure.span);
-            }
             Expr::Grouped { expr, .. } | Expr::Unsafe { expr, .. } => {
-                graph.alias(Value::Expression(expr.span()), value)
+                part.alias(Value::Expression(expr.span()), value)
             }
             Expr::PropertyAccess {
                 object, property, ..
@@ -697,7 +799,7 @@ impl Checker<'_> {
                         .and_then(CollectionFamily::from_resolved)
                         == Some(CollectionFamily::Dictionary)
                 {
-                    graph.flow(Value::Expression(object.span()), value);
+                    part.flow(Value::Expression(object.span()), value);
                 }
                 if !self
                     .property_accessor_calls
@@ -705,14 +807,14 @@ impl Checker<'_> {
                     .is_some_and(|calls| calls.getter.is_some() || calls.setter.is_some())
                 {
                     if let Some(property) = self.blocking_property_identity(object, property) {
-                        graph.alias(Value::Property(property), value);
+                        part.alias(Value::Property(property), value);
                     }
                 }
             }
             Expr::Index {
                 collection, index, ..
             } => {
-                graph.unpacked_fields.insert((
+                part.unpacked_fields.push((
                     Value::Expression(collection.span()),
                     value,
                     StoredField::Element(literal_collection_key(index)),
@@ -729,21 +831,21 @@ impl Checker<'_> {
                                 position as i128,
                             ))
                         });
-                    graph.packed_fields.insert((
+                    part.packed_fields.push((
                         Value::Expression(element.value.span()),
                         value,
                         StoredField::Element(key),
                     ));
-                    graph.flow(Value::Expression(element.value.span()), value);
+                    part.flow(Value::Expression(element.value.span()), value);
                 }
             }
             Expr::ArrayRepeat { value: element, .. } => {
-                graph.packed_fields.insert((
+                part.packed_fields.push((
                     Value::Expression(element.span()),
                     value,
                     StoredField::Element(None),
                 ));
-                graph.flow(Value::Expression(element.span()), value)
+                part.flow(Value::Expression(element.span()), value)
             }
             Expr::MethodCall {
                 object,
@@ -758,12 +860,12 @@ impl Checker<'_> {
                 {
                     for index in family.ingested_arguments(method) {
                         if let Some(argument) = args.get(*index) {
-                            graph.packed_fields.insert((
+                            part.packed_fields.push((
                                 Value::Expression(argument.value.span()),
                                 Value::Expression(object.span()),
                                 StoredField::Element(None),
                             ));
-                            graph.flow(
+                            part.flow(
                                 Value::Expression(argument.value.span()),
                                 Value::Expression(object.span()),
                             );
@@ -777,14 +879,14 @@ impl Checker<'_> {
                 right,
                 ..
             } => {
-                graph.flow(Value::Expression(left.span()), value);
-                graph.flow(Value::Expression(right.span()), value);
+                part.flow(Value::Expression(left.span()), value);
+                part.flow(Value::Expression(right.span()), value);
             }
             Expr::Match {
                 scrutinee, arms, ..
             } => {
                 for (index, arm) in arms.iter().enumerate() {
-                    graph.flow(Value::Expression(arm.value.span()), value);
+                    part.flow(Value::Expression(arm.value.span()), value);
                     if let (
                         MatchPattern::EnumCase {
                             bindings: Some(bindings),
@@ -806,7 +908,7 @@ impl Checker<'_> {
                                 .declaration_by_span
                                 .get(&binding.span)
                             {
-                                graph.unpacked_fields.insert((
+                                part.unpacked_fields.push((
                                     Value::Expression(scrutinee.span()),
                                     Value::Binding(*id),
                                     StoredField::Payload {
@@ -827,31 +929,26 @@ impl Checker<'_> {
                             .declaration_by_span
                             .get(&binding.span)
                         {
-                            graph.flow(Value::Expression(scrutinee.span()), Value::Binding(*id));
+                            part.flow(Value::Expression(scrutinee.span()), Value::Binding(*id));
                         }
                     }
                 }
             }
-            Expr::When(when) if graph.visited_when.insert(span) => {
+            Expr::When(when) if part.visited_when.insert(span) => {
                 if let Some(given) = &when.given {
-                    self.blocking_block(graph, owner, &given.block, value);
+                    self.blocking_block(part, owner, &given.block, value, terminal_assertions);
                 }
                 for branch in &when.branches {
-                    self.blocking_block(graph, owner, &branch.block, value);
+                    self.blocking_block(part, owner, &branch.block, value, terminal_assertions);
                 }
                 if let Some(finalizer) = &when.finally {
-                    self.blocking_block(graph, owner, &finalizer.block, value);
+                    self.blocking_block(part, owner, &finalizer.block, value, terminal_assertions);
                 }
             }
             Expr::FunctionCall { name, .. }
                 if Builtin::from_name(name).is_some_and(Builtin::may_block) =>
             {
-                graph
-                    .bodies
-                    .entry(owner)
-                    .or_default()
-                    .blocking
-                    .get_or_insert(span);
+                part.body(owner).blocking.get_or_insert(span);
             }
             _ => {}
         }
@@ -871,8 +968,7 @@ impl Checker<'_> {
             )
         })
         .collect::<Vec<_>>();
-        graph.connect_call(
-            self,
+        part.connect_call(
             owner,
             span,
             &self.expression_call_targets(expression),
@@ -900,7 +996,7 @@ impl Checker<'_> {
                 );
                 for ((_, argument), field) in arguments.iter().zip(bound.arg_to_param) {
                     if let Some(field) = field {
-                        graph.packed_fields.insert((
+                        part.packed_fields.push((
                             *argument,
                             value,
                             StoredField::Payload {
@@ -914,18 +1010,13 @@ impl Checker<'_> {
         }
         if let Some(calls) = self.core_operation_calls.get(&span) {
             for call in calls {
-                graph.connect_call(self, owner, span, &self.blocking_target(&call.target), &[]);
+                part.connect_call(owner, span, &self.blocking_target(&call.target), &[]);
             }
         }
         if matches!(expression, Expr::New { .. }) {
             if let Some(ResolvedType::Class(class)) = self.expression_types.get(&span) {
                 if let Some(class) = self.classes.get(&class.name) {
-                    graph
-                        .bodies
-                        .entry(owner)
-                        .or_default()
-                        .calls
-                        .insert(class.declaration);
+                    part.body(owner).calls.insert(class.declaration);
                 }
             }
         }
@@ -937,8 +1028,7 @@ impl Checker<'_> {
                 _ => None,
             };
             if let Some(accessor) = &calls.getter {
-                graph.connect_call(
-                    self,
+                part.connect_call(
                     owner,
                     span,
                     &self.blocking_receiver_targets(
@@ -961,22 +1051,21 @@ impl Checker<'_> {
                         .get(&call.callee_span)
                         .and_then(|calls| calls.getter.as_ref())
                     {
-                        graph.connect_call(
-                            self,
+                        part.connect_call(
                             owner,
                             call.callee_span,
                             &self.blocking_call_targets(getter.declaration, false),
                             &[],
                         );
                     } else if let Some(property) = self.blocking_property_identity(object, method) {
-                        graph.alias(
+                        part.alias(
                             Value::Property(property),
                             Value::Expression(call.callee_span),
                         );
                     }
                 }
             }
-            graph.calls.push(Call {
+            part.calls.push(Call {
                 owner,
                 site: span,
                 targets: Vec::new(),
@@ -989,15 +1078,15 @@ impl Checker<'_> {
             let receiver = Value::Expression(call.receiver_span);
             let callback_arguments = if call.kind == ListAlgorithmKind::Reduce {
                 let accumulator = arguments.first().map(|(_, value)| *value).unwrap_or(value);
-                graph.flow(value, accumulator);
+                part.flow(value, accumulator);
                 vec![(None, accumulator), (None, receiver)]
             } else {
                 if call.kind == ListAlgorithmKind::Filter {
-                    graph.flow(receiver, value);
+                    part.flow(receiver, value);
                 }
                 vec![(None, receiver)]
             };
-            graph.calls.push(Call {
+            part.calls.push(Call {
                 owner,
                 site: span,
                 targets: Vec::new(),
@@ -1008,11 +1097,76 @@ impl Checker<'_> {
         }
     }
 
-    fn blocking_body(&self, graph: &mut Graph, owner: Span, block: &Block) {
-        self.blocking_block(graph, owner, block, Value::Returned(owner));
+    /// What `source` says, its closures included.
+    fn blocking_part(
+        &self,
+        source: &PartSource<'_>,
+        parameters: &Parameters<'_>,
+        terminal_assertions: &HashSet<Span>,
+    ) -> Part {
+        let mut part = Part::default();
+        let part = &mut part;
+        let closures = match source {
+            PartSource::Function(function) => {
+                let names = function.params.iter().map(|parameter| &parameter.name);
+                let names = parameters.of(function.span, names);
+                if let crate::ast::FunctionBody::Intrinsic { implementation, .. } = function.body {
+                    let body = part.body(function.span);
+                    body.parameters = names;
+                    body.blocking = implementation.may_block().then_some(function.span);
+                    return std::mem::take(part);
+                }
+                let Some(block) = function.body.as_block() else {
+                    return std::mem::take(part);
+                };
+                part.body(function.span).parameters = names;
+                let closures = part.find_closures(parameters, |visit| {
+                    crate::ast::visit::block(block, &mut |expr| visit(expr));
+                });
+                let returned = Value::Returned(function.span);
+                self.blocking_block(part, function.span, block, returned, terminal_assertions);
+                closures
+            }
+            PartSource::Initializer(property, initializer) => {
+                part.body(*property);
+                let closures = part.find_closures(parameters, |visit| {
+                    crate::ast::visit::expr(initializer, &mut |expr| visit(expr));
+                });
+                part.flow(
+                    Value::Expression(initializer.span()),
+                    Value::Property(*property),
+                );
+                crate::ast::visit::expr(initializer, &mut |expr| {
+                    self.blocking_expression(part, *property, expr, terminal_assertions)
+                });
+                closures
+            }
+        };
+        for closure in closures {
+            let returned = Value::Returned(closure.span);
+            match &closure.body {
+                ClosureBody::Block(block) => {
+                    self.blocking_block(part, closure.span, block, returned, terminal_assertions);
+                }
+                ClosureBody::Expression { expression, .. } => {
+                    part.flow(Value::Expression(expression.span()), returned);
+                    crate::ast::visit::expr(expression, &mut |expr| {
+                        self.blocking_expression(part, closure.span, expr, terminal_assertions)
+                    });
+                }
+            }
+        }
+        std::mem::take(part)
     }
 
-    fn blocking_block(&self, graph: &mut Graph, owner: Span, block: &Block, returned: Value) {
+    fn blocking_block(
+        &self,
+        part: &mut Part,
+        owner: Span,
+        block: &Block,
+        returned: Value,
+        terminal_assertions: &HashSet<Span>,
+    ) {
         let cfg = build_function_cfg_with_checked_effects(
             block,
             owner,
@@ -1020,15 +1174,15 @@ impl Checker<'_> {
             &self.checked_effect_sites,
             self.catch_error_types.found(),
             &self.catch_coverage,
-            &self.terminal_assertion_spans(),
+            terminal_assertions,
         );
         for node in cfg.nodes {
             let statement = match &node.action {
                 NodeAction::Statement(statement) => Some(statement),
                 NodeAction::ForInitializer(ForInitializer::VarDecl(declaration)) => {
-                    self.blocking_local(graph, declaration);
+                    self.blocking_local(part, declaration);
                     crate::ast::visit::expr(&declaration.initializer, &mut |expr| {
-                        self.blocking_expression(graph, owner, expr)
+                        self.blocking_expression(part, owner, expr, terminal_assertions)
                     });
                     None
                 }
@@ -1037,25 +1191,20 @@ impl Checker<'_> {
             if let Some(statement) = statement {
                 match statement {
                     Stmt::Echo { span, .. } => {
-                        graph
-                            .bodies
-                            .entry(owner)
-                            .or_default()
-                            .blocking
-                            .get_or_insert(*span);
+                        part.body(owner).blocking.get_or_insert(*span);
                     }
-                    Stmt::VarDecl(declaration) => self.blocking_local(graph, declaration),
+                    Stmt::VarDecl(declaration) => self.blocking_local(part, declaration),
                     Stmt::Assignment(assignment) => {
-                        self.blocking_assignment(graph, owner, assignment)
+                        self.blocking_assignment(part, owner, assignment)
                     }
-                    Stmt::Increment(increment) => self.blocking_increment(graph, owner, increment),
+                    Stmt::Increment(increment) => self.blocking_increment(part, owner, increment),
                     Stmt::Return {
                         expr: Some(expr), ..
-                    } => graph.flow(Value::Expression(expr.span()), returned),
+                    } => part.flow(Value::Expression(expr.span()), returned),
                     _ => {}
                 }
                 crate::ast::visit::stmt(statement, &mut |expr| {
-                    self.blocking_expression(graph, owner, expr)
+                    self.blocking_expression(part, owner, expr, terminal_assertions)
                 });
             }
             match &node.action {
@@ -1064,13 +1213,13 @@ impl Checker<'_> {
                     condition: expr, ..
                 } => {
                     crate::ast::visit::expr(expr, &mut |expr| {
-                        self.blocking_expression(graph, owner, expr)
+                        self.blocking_expression(part, owner, expr, terminal_assertions)
                     });
                 }
                 NodeAction::ForIncrement(ForIncrement::Increment(increment)) => {
-                    self.blocking_increment(graph, owner, increment);
+                    self.blocking_increment(part, owner, increment);
                     crate::ast::visit::expr(&increment.target, &mut |expr| {
-                        self.blocking_expression(graph, owner, expr)
+                        self.blocking_expression(part, owner, expr, terminal_assertions)
                     });
                 }
                 _ => {}
@@ -1085,20 +1234,20 @@ impl Checker<'_> {
                 _ => None,
             };
             if let Some(assignment) = assignment {
-                self.blocking_assignment(graph, owner, assignment);
+                self.blocking_assignment(part, owner, assignment);
                 crate::ast::visit::expr(&assignment.target, &mut |expr| {
-                    self.blocking_expression(graph, owner, expr)
+                    self.blocking_expression(part, owner, expr, terminal_assertions)
                 });
                 crate::ast::visit::expr(&assignment.value, &mut |expr| {
-                    self.blocking_expression(graph, owner, expr)
+                    self.blocking_expression(part, owner, expr, terminal_assertions)
                 });
             }
         }
     }
 
-    fn blocking_assignment(&self, graph: &mut Graph, owner: Span, assignment: &Assignment) {
+    fn blocking_assignment(&self, part: &mut Part, owner: Span, assignment: &Assignment) {
         let source = Value::Expression(assignment.value.span());
-        graph.flow(source, Value::Expression(assignment.target.span()));
+        part.flow(source, Value::Expression(assignment.target.span()));
         if let Expr::Index {
             collection: stored,
             index,
@@ -1106,12 +1255,12 @@ impl Checker<'_> {
         } = Self::ungroup_expr(&assignment.target)
         {
             let collection = Value::Expression(stored.span());
-            graph.packed_fields.insert((
+            part.packed_fields.push((
                 source,
                 collection,
                 StoredField::Element(literal_collection_key(index)),
             ));
-            graph.flow(source, collection);
+            part.flow(source, collection);
             let stores_key = assignment.op == crate::ast::AssignOp::Assign
                 && self
                     .expression_types
@@ -1120,10 +1269,9 @@ impl Checker<'_> {
                     == Some(CollectionFamily::Dictionary);
             if stores_key {
                 let key = Value::Expression(index.span());
-                graph
-                    .packed_fields
-                    .insert((key, collection, StoredField::Element(None)));
-                graph.flow(key, collection);
+                part.packed_fields
+                    .push((key, collection, StoredField::Element(None)));
+                part.flow(key, collection);
             }
         }
         if let Some(setter) = self
@@ -1131,8 +1279,7 @@ impl Checker<'_> {
             .get(&assignment.target.span())
             .and_then(|calls| calls.setter.as_ref())
         {
-            graph.connect_call(
-                self,
+            part.connect_call(
                 owner,
                 assignment.target.span(),
                 &self.blocking_call_targets(setter.declaration, false),
@@ -1141,14 +1288,13 @@ impl Checker<'_> {
         }
     }
 
-    fn blocking_increment(&self, graph: &mut Graph, owner: Span, increment: &IncrementStmt) {
+    fn blocking_increment(&self, part: &mut Part, owner: Span, increment: &IncrementStmt) {
         if let Some(setter) = self
             .property_accessor_calls
             .get(&increment.target.span())
             .and_then(|calls| calls.setter.as_ref())
         {
-            graph.connect_call(
-                self,
+            part.connect_call(
                 owner,
                 increment.target.span(),
                 &self.blocking_call_targets(setter.declaration, false),
@@ -1157,14 +1303,14 @@ impl Checker<'_> {
         }
     }
 
-    fn blocking_local(&self, graph: &mut Graph, declaration: &VarDecl) {
+    fn blocking_local(&self, part: &mut Part, declaration: &VarDecl) {
         for binding in &declaration.bindings {
             if let Some(id) = self
                 .binding_resolution
                 .declaration_by_span
                 .get(&binding.span)
             {
-                graph.flow(
+                part.flow(
                     Value::Expression(declaration.initializer.span()),
                     Value::Binding(*id),
                 );

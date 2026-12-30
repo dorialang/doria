@@ -2,14 +2,14 @@
 
 use super::*;
 
-pub fn property(property: &PropertyDecl, visitor: &mut dyn FnMut(&Expr)) {
+pub fn property<'a>(property: &'a PropertyDecl, visitor: &mut dyn FnMut(&'a Expr)) {
     optional(&property.initializer, visitor);
     for hook in &property.hooks {
         property_hook(hook, visitor);
     }
 }
 
-pub fn property_hook(hook: &PropertyHook, visitor: &mut dyn FnMut(&Expr)) {
+pub fn property_hook<'a>(hook: &'a PropertyHook, visitor: &mut dyn FnMut(&'a Expr)) {
     if let Some(parameter) = &hook.parameter {
         optional(&parameter.default, visitor);
     }
@@ -18,36 +18,36 @@ pub fn property_hook(hook: &PropertyHook, visitor: &mut dyn FnMut(&Expr)) {
     }
 }
 
-pub fn block(block: &Block, visitor: &mut dyn FnMut(&Expr)) {
+pub fn block<'a>(block: &'a Block, visitor: &mut dyn FnMut(&'a Expr)) {
     for statement in &block.statements {
         stmt(statement, visitor);
     }
 }
 
-fn optional(expression: &Option<Expr>, visitor: &mut dyn FnMut(&Expr)) {
+fn optional<'a>(expression: &'a Option<Expr>, visitor: &mut dyn FnMut(&'a Expr)) {
     if let Some(expression) = expression {
         expr(expression, visitor);
     }
 }
 
-fn given(prelude: &Option<GivenPrelude>, visitor: &mut dyn FnMut(&Expr)) {
+fn given<'a>(prelude: &'a Option<GivenPrelude>, visitor: &mut dyn FnMut(&'a Expr)) {
     if let Some(prelude) = prelude {
         block(&prelude.block, visitor);
     }
 }
 
-fn finally(finalizer: &Option<ControlFlowFinally>, visitor: &mut dyn FnMut(&Expr)) {
+fn finally<'a>(finalizer: &'a Option<ControlFlowFinally>, visitor: &mut dyn FnMut(&'a Expr)) {
     if let Some(finalizer) = finalizer {
         block(&finalizer.block, visitor);
     }
 }
 
-fn assignment(statement: &Assignment, visitor: &mut dyn FnMut(&Expr)) {
+fn assignment<'a>(statement: &'a Assignment, visitor: &mut dyn FnMut(&'a Expr)) {
     expr(&statement.target, visitor);
     expr(&statement.value, visitor);
 }
 
-fn conditional(statement: &IfStmt, visitor: &mut dyn FnMut(&Expr)) {
+fn conditional<'a>(statement: &'a IfStmt, visitor: &mut dyn FnMut(&'a Expr)) {
     given(&statement.given, visitor);
     expr(&statement.condition, visitor);
     block(&statement.then_block, visitor);
@@ -59,7 +59,7 @@ fn conditional(statement: &IfStmt, visitor: &mut dyn FnMut(&Expr)) {
     finally(&statement.finally, visitor);
 }
 
-pub fn stmt(statement: &Stmt, visitor: &mut dyn FnMut(&Expr)) {
+pub fn stmt<'a>(statement: &'a Stmt, visitor: &mut dyn FnMut(&'a Expr)) {
     match statement {
         Stmt::Block(body) => block(body, visitor),
         Stmt::VarDecl(declaration) => expr(&declaration.initializer, visitor),
@@ -114,13 +114,13 @@ pub fn stmt(statement: &Stmt, visitor: &mut dyn FnMut(&Expr)) {
     }
 }
 
-fn arguments(arguments: &[Argument], visitor: &mut dyn FnMut(&Expr)) {
+fn arguments<'a>(arguments: &'a [Argument], visitor: &mut dyn FnMut(&'a Expr)) {
     for argument in arguments {
         expr(&argument.value, visitor);
     }
 }
 
-pub fn expr(expression: &Expr, visitor: &mut dyn FnMut(&Expr)) {
+pub fn expr<'a>(expression: &'a Expr, visitor: &mut dyn FnMut(&'a Expr)) {
     visitor(expression);
     match expression {
         Expr::Variable { .. }

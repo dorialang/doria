@@ -113,41 +113,28 @@ impl Checker<'_> {
         partial_cleanups: &[crate::constructor_init::ConstructorPartialCleanup],
     ) {
         for (source, target) in &cleanup.value_flows {
-            graph.flow(Value::Expression(*source), Value::Expression(*target));
+            let target = Value::Expression(*target);
+            (graph.part_with(self, target)).flow(Value::Expression(*source), target);
         }
+        let mut selected = Vec::new();
         for (source, target) in &cleanup.source_flows {
-            for source in [source, target] {
-                if let Source::EnumPayload {
-                    scrutinee,
-                    case,
-                    field,
-                } = source
-                {
-                    graph.unpacked_fields.insert((
-                        Value::Expression(*scrutinee),
-                        (*source).into(),
-                        StoredField::Payload {
-                            case: *case,
-                            index: *field,
-                        },
-                    ));
-                }
-            }
-            graph.flow((*source).into(), (*target).into());
+            selected.extend([*source, *target]);
+            let target = Value::from(*target);
+            (graph.part_with(self, target)).flow((*source).into(), target);
         }
-        for value in cleanup.values.values() {
-            if let Source::EnumPayload {
+        selected.extend(cleanup.values.values().map(|value| value.source));
+        for source in selected {
+            let Source::EnumPayload {
                 scrutinee,
                 case,
                 field,
-            } = value.source
-            {
-                graph.unpacked_fields.insert((
-                    Value::Expression(scrutinee),
-                    value.source.into(),
-                    StoredField::Payload { case, index: field },
-                ));
-            }
+            } = source
+            else {
+                continue;
+            };
+            let field = StoredField::Payload { case, index: field };
+            let part = graph.part_with(self, source.into());
+            (part.unpacked_fields).push((Value::Expression(scrutinee), source.into(), field));
         }
         for release in &cleanup.releases {
             let mut effects = Effects::default();
@@ -157,13 +144,14 @@ impl Checker<'_> {
             }
             self.connect_cleanup(graph, release.owner, release.site, effects);
         }
+        let names = (self.classes.iter())
+            .map(|(name, class)| (class.declaration, name.clone()))
+            .collect::<HashMap<_, _>>();
         for release in partial_cleanups {
-            let Some(name) = self.classes.iter().find_map(|(name, class)| {
-                (class.declaration == release.class).then_some(name.clone())
-            }) else {
+            let Some(name) = names.get(&release.class) else {
                 continue;
             };
-            let ty = self.symbolic_class_type(&name);
+            let ty = self.symbolic_class_type(name);
             let Some(class) = self.class_type(ty) else {
                 continue;
             };
@@ -202,6 +190,7 @@ impl Checker<'_> {
                 effects,
             );
         }
+        graph.index_regions();
         for closure in self.closures.values() {
             let mut effects = Effects::default();
             for capture in &closure.captures {
@@ -214,26 +203,26 @@ impl Checker<'_> {
                     );
                 }
             }
-            if let Some(span) = graph
-                .closures
-                .keys()
-                .find(|span| ClosureId::from_span(**span) == closure.closure_id)
-            {
-                graph.closure_cleanups.insert(*span, effects);
+            let span = closure.closure_id.span();
+            if graph.closures.contains(&span) {
+                graph.closure_cleanups.insert(span, effects);
             }
         }
     }
 
     fn connect_cleanup(&self, graph: &mut Graph, owner: Span, site: Span, effects: Effects) {
         for (target, class) in effects.targets {
-            graph.calls.push(Call {
-                owner,
-                site,
-                targets: vec![target],
-                callee: None,
-                arguments: Vec::new(),
-                bindings: self.drop_target_bindings(&class),
-            });
+            graph
+                .part_with(self, Value::Returned(owner))
+                .calls
+                .push(Call {
+                    owner,
+                    site,
+                    targets: vec![target],
+                    callee: None,
+                    arguments: Vec::new(),
+                    bindings: self.drop_target_bindings(&class),
+                });
         }
         graph.cleanups.extend(
             effects

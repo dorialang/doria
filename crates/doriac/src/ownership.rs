@@ -129,14 +129,14 @@ pub enum CallbackCaptureSource {
     Expression(Span),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CallbackCapturePlace {
     pub source: CallbackCaptureSource,
     /// Innermost call first; consuming this path keeps unrelated callers separate.
     pub callers: Vec<Span>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CallbackCaptureTarget {
     pub declaration: Span,
     pub captures: Vec<(BindingId, Vec<CallbackCapturePlace>)>,
