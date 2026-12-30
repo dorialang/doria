@@ -6,8 +6,9 @@ use inkwell::values::AsValueRef;
 
 use super::super::declarations::{Data, Declarations, Item, Source};
 use super::super::machine_code::{for_each_user, instruction_count, User};
-use super::super::{backend_failure, c_entry, empty_module, host_target_machine, mir};
+use super::super::{backend_failure, c_entry, empty_module, mir};
 use super::names::Names;
+use super::Target;
 use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
 
@@ -42,7 +43,11 @@ const BATCH: usize = 32;
 
 /// Surveys every function of the program, its entry points, and what they
 /// need besides. The order depends on the program alone.
-pub(super) fn survey(source: Source<'_>, names: &Names) -> Result<Vec<Surveyed>, BackendError> {
+pub(super) fn survey(
+    source: Source<'_>,
+    target: Target<'_>,
+    names: &Names,
+) -> Result<Vec<Surveyed>, BackendError> {
     let program = source.program;
     let mut items = (program.functions.iter())
         .map(|function| Item::Function(function.id))
@@ -54,7 +59,7 @@ pub(super) fn survey(source: Source<'_>, names: &Names) -> Result<Vec<Surveyed>,
     while !items.is_empty() {
         let batches = items.chunks(BATCH).collect::<Vec<_>>();
         let found = crate::parallel::map_each(batches.len(), |batch| {
-            survey_batch(source, names, batches[batch])
+            survey_batch(source, target, names, batches[batch])
         });
         let first = surveyed.len();
         for batch in found {
@@ -71,10 +76,11 @@ pub(super) fn survey(source: Source<'_>, names: &Names) -> Result<Vec<Surveyed>,
 
 fn survey_batch(
     source: Source<'_>,
+    target: Target<'_>,
     names: &Names,
     items: &[Item],
 ) -> Result<Vec<Surveyed>, BackendError> {
-    let machine = host_target_machine()?;
+    let machine = target()?;
     let context = Context::create();
     let module = empty_module(&context, &machine, None);
     let target_data = machine.get_target_data();
