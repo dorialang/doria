@@ -53,6 +53,7 @@ pub mod foreign;
 pub mod foreign_handles;
 pub mod foreign_strings;
 pub mod format_string;
+mod graph;
 pub mod hir;
 pub mod incremental;
 pub mod inline_value;

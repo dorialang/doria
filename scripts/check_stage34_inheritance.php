@@ -48,6 +48,7 @@ function check_stage34_inheritance(string $root): array
         'interpreter' => 'crates/doriac/src/mir_interpreter.rs',
         'cranelift' => 'crates/doriac/src/codegen_cranelift.rs',
         'llvm' => 'crates/doriac/src/codegen_llvm.rs',
+        'llvmItems' => 'crates/doriac/src/codegen_llvm/declarations.rs',
         'php' => 'crates/doriac/src/codegen_php.rs',
         'phpMir' => 'crates/doriac/src/codegen_php/from_mir.rs',
         'phpValues' => 'crates/doriac/src/codegen_php/from_mir/values.rs',
@@ -197,8 +198,8 @@ function check_stage34_inheritance(string $root): array
         'callee_definition.virtual_slot',
         'lower_drop_function_carrier',
     ]);
+    $require($paths['llvmItems'], $files['llvmItems'], ['class.virtual_methods']);
     $require($paths['llvm'], $files['llvm'], [
-        'class.virtual_methods',
         'mir_class_is_subtype',
         'callee_definition.virtual_slot',
         'class.dynamic-drop.call',

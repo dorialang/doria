@@ -1,0 +1,433 @@
+//! Optimizes a program in units, on every available core.
+//!
+//! LLVM optimizes one module on one core, however many functions it has. A
+//! program is therefore divided into units that LLVM optimizes one by one.
+//! [`plan`] decides which functions form a unit, so that LLVM still sees what
+//! it would use of the rest of the program:
+//!
+//! - functions that only one other uses are in that one's unit;
+//! - a unit starts after the units whose functions it uses, and receives the
+//!   optimized bodies of the small ones and what LLVM found out about the
+//!   others;
+//! - data that several units name has one definition, and each unit knows
+//!   what it holds.
+//!
+//! The linker joins the units, and leaves out functions that every caller
+//! took in.
+
+mod plan;
+mod survey;
+
+use std::sync::OnceLock;
+
+use inkwell::comdat::ComdatSelectionKind;
+use inkwell::context::Context;
+use inkwell::memory_buffer::MemoryBuffer;
+use inkwell::module::{Linkage, Module};
+use inkwell::passes::PassBuilderOptions;
+use inkwell::targets::TargetMachine;
+use inkwell::values::{AsValueRef, GlobalValue};
+use inkwell::GlobalVisibility;
+
+use super::declarations::{Data, Declarations, Item, Source};
+use super::machine_code::{self, for_each_user, instruction_count, User};
+use super::{backend_failure, empty_module, host_target_machine, inlining};
+use crate::backend::BackendError;
+use crate::collections::{HashMap, HashSet};
+use plan::{Plan, Unit};
+use survey::Surveyed;
+
+/// The largest optimized body, in instructions, that other units receive.
+/// LLVM's own limit for taking a body into its callers is about half of it.
+const IMPORTED_INSTRUCTIONS: usize = 100;
+
+/// What one unit leaves behind.
+struct Finished {
+    object: Vec<u8>,
+    exported: Option<Exported>,
+}
+
+/// What other units receive of a unit.
+struct Exported {
+    bitcode: Vec<u8>,
+    /// The earlier units whose functions the bodies in it use.
+    uses: Vec<usize>,
+}
+
+/// The objects of a program, which the linker joins into one executable.
+pub(super) fn compile(source: Source<'_>) -> Result<Vec<Vec<u8>>, BackendError> {
+    let surveyed = survey::survey(source)?;
+    let plan = plan::plan(&surveyed);
+    let dependencies = (plan.units.iter())
+        .map(|unit| unit.dependencies.clone())
+        // The data all units share needs no other unit.
+        .chain([Vec::new()])
+        .collect::<Vec<_>>();
+    let used = (dependencies.iter().flatten()).collect::<HashSet<_>>();
+    let finished =
+        crate::parallel::ordered::map_after(&dependencies, |index, finished| {
+            match plan.units.get(index) {
+                Some(unit) => Compilation {
+                    source,
+                    plan: &plan,
+                    finished,
+                }
+                .unit(index, unit, used.contains(&index)),
+                None => shared_data(source, &plan, &surveyed).map(|object| Finished {
+                    object,
+                    exported: None,
+                }),
+            }
+        })?;
+    Ok(finished.into_iter().map(|unit| unit.object).collect())
+}
+
+struct Compilation<'a> {
+    source: Source<'a>,
+    plan: &'a Plan,
+    finished: &'a [OnceLock<Finished>],
+}
+
+impl Compilation<'_> {
+    fn unit(&self, index: usize, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
+        let machine = host_target_machine()?;
+        let context = Context::create();
+        let module = empty_module(&context, &machine, None);
+        self.lower(unit, &context, &module, &machine)?;
+        let module = self.import(unit, &context, module)?;
+        super::simplify_module(&module, &machine)?;
+        let exported = match used {
+            true => Some(self.export(index, &module, &machine)?),
+            false => None,
+        };
+        super::finish_module(&module, &machine)?;
+        Ok(Finished {
+            object: machine_code::object(&module, &machine)?,
+            exported,
+        })
+    }
+
+    /// Lowers the functions of `unit`, and gives everything the module names
+    /// the linkage that fits who defines it.
+    fn lower<'ctx>(
+        &self,
+        unit: &Unit,
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+        machine: &TargetMachine,
+    ) -> Result<(), BackendError> {
+        let target_data = machine.get_target_data();
+        let declarations = Declarations::new(context, module, &target_data, self.source, false);
+        for member in &unit.members {
+            declarations.define(member.item)?;
+            if member.separate {
+                inlining::keep_separate(declarations.item(member.item)?);
+            }
+        }
+        let shared = (unit.members.iter())
+            .map(|member| (member.item, member.shared))
+            .collect::<HashMap<_, _>>();
+        for (item, function) in declarations.items() {
+            match shared.get(&item) {
+                _ if item == Item::ProcessMain => {}
+                Some(false) => function.set_linkage(Linkage::Internal),
+                Some(true) => define_for_others(module, function.as_global_value(), ".text"),
+                None => declare_only(function.as_global_value()),
+            }
+        }
+        for (data, global) in declarations.data() {
+            if unit.own_data.contains(&data) {
+                // Its address can matter, so no other unit gets a copy.
+                global.set_linkage(Linkage::Internal);
+            } else if global.is_constant() && !data.describes_source() {
+                global.set_linkage(Linkage::AvailableExternally);
+                global.set_visibility(GlobalVisibility::Hidden);
+            } else {
+                leave_out_contents(global);
+                declare_only(global);
+            }
+        }
+        module.verify().map_err(|error| {
+            backend_failure(format!("LLVM verification failed for a unit: {error}"))
+        })
+    }
+
+    /// Adds what earlier units export of the functions `module` uses.
+    fn import<'ctx>(
+        &self,
+        unit: &Unit,
+        context: &'ctx Context,
+        module: Module<'ctx>,
+    ) -> Result<Module<'ctx>, BackendError> {
+        let failed = |error: inkwell::support::LLVMString| {
+            backend_failure(format!("LLVM could not join the units: {error}"))
+        };
+        let mut waiting = unit.dependencies.clone();
+        let mut received = HashSet::default();
+        while let Some(earlier) = waiting.pop() {
+            if received.insert(earlier) {
+                waiting.extend(&self.exported(earlier)?.uses);
+            }
+        }
+        let mut received = received.into_iter().collect::<Vec<_>>();
+        received.sort_unstable();
+        // LLVM keeps the declarations that come first, and those of the other
+        // units say what it found out about the functions.
+        let mut joined = None::<Module<'ctx>>;
+        for earlier in received {
+            let bitcode = &self.exported(earlier)?.bitcode;
+            let buffer = MemoryBuffer::create_from_memory_range_copy(bitcode, "unit");
+            let earlier = Module::parse_bitcode_from_buffer(&buffer, context).map_err(failed)?;
+            match &joined {
+                Some(joined) => joined.link_in_module(earlier).map_err(failed)?,
+                None => joined = Some(earlier),
+            }
+        }
+        match joined {
+            Some(joined) => {
+                // They stay the definitions of the units they come from. This
+                // is said only now, because LLVM joins no such body before
+                // something uses it.
+                for function in joined.get_functions() {
+                    if function.count_basic_blocks() > 0 {
+                        function.set_linkage(Linkage::AvailableExternally);
+                    }
+                }
+                joined.link_in_module(module).map_err(failed)?;
+                Ok(joined)
+            }
+            None => Ok(module),
+        }
+    }
+
+    fn exported(&self, unit: usize) -> Result<&Exported, BackendError> {
+        (self.finished[unit].get())
+            .and_then(|finished| finished.exported.as_ref())
+            .ok_or_else(|| backend_failure("a unit needs one that has not been optimized"))
+    }
+
+    /// What other units receive of `module`: the bodies of small functions,
+    /// and the declarations of the others with what LLVM found out about them.
+    fn export(
+        &self,
+        index: usize,
+        module: &Module<'_>,
+        machine: &TargetMachine,
+    ) -> Result<Exported, BackendError> {
+        let failed = |error: inkwell::support::LLVMString| {
+            backend_failure(format!("LLVM could not share a unit: {error}"))
+        };
+        let copy = module.clone();
+        let private = names_private(&copy);
+        let mut contents = Vec::new();
+        for function in copy.get_functions() {
+            if function.get_linkage() != Linkage::External || function.count_basic_blocks() == 0 {
+                continue;
+            }
+            // SAFETY: a function definition may have any section.
+            function.as_global_value().set_section(None);
+            if instruction_count(function) > IMPORTED_INSTRUCTIONS
+                || private.contains(&(function.as_value_ref() as usize))
+            {
+                function.set_linkage(Linkage::AvailableExternally);
+            }
+        }
+        // The pass below would also take the contents of constants.
+        for global in copy.get_globals() {
+            if global.get_linkage() == Linkage::AvailableExternally {
+                global.set_linkage(Linkage::External);
+                contents.push(global);
+            }
+        }
+        let run = |passes: &str| {
+            (copy.run_passes(passes, machine, PassBuilderOptions::create())).map_err(failed)
+        };
+        run("elim-avail-extern")?;
+        for global in contents {
+            global.set_linkage(Linkage::AvailableExternally);
+        }
+        run("globaldce")?;
+        let mut uses = (copy.get_functions())
+            .filter(|function| function.count_basic_blocks() == 0)
+            .filter_map(|function| {
+                let name = function.get_name().to_str().ok()?;
+                self.plan.owners.get(name).copied()
+            })
+            .filter(|owner| *owner < index)
+            .collect::<Vec<_>>();
+        uses.sort_unstable();
+        uses.dedup();
+        Ok(Exported {
+            bitcode: copy.write_bitcode_to_memory().as_slice().to_vec(),
+            uses,
+        })
+    }
+}
+
+/// The functions whose bodies name something that has to stay the only one
+/// of its kind: a function of the unit, or data that it keeps to itself.
+fn names_private(module: &Module<'_>) -> HashSet<usize> {
+    let functions = (module.get_functions()).map(|function| function.as_global_value());
+    let mut waiting = functions
+        .chain(module.get_globals())
+        .filter(|value| {
+            let linkage = value.get_linkage();
+            linkage == Linkage::Internal || linkage == Linkage::Private && !value.is_constant()
+        })
+        .map(|value| value.as_value_ref() as usize)
+        .collect::<Vec<_>>();
+    let (mut found, mut visited) = (HashSet::default(), HashSet::default());
+    while let Some(value) = waiting.pop() {
+        if !visited.insert(value) {
+            continue;
+        }
+        for_each_user(value as _, &mut |user| match user {
+            User::Caller(function) | User::Function(function) => {
+                found.insert(function);
+            }
+            User::Variable(variable) => waiting.push(variable),
+        });
+    }
+    found
+}
+
+/// The object with the data that more than one unit names, and with what
+/// describes the source.
+fn shared_data(
+    source: Source<'_>,
+    plan: &Plan,
+    surveyed: &[Surveyed],
+) -> Result<Vec<u8>, BackendError> {
+    let machine = host_target_machine()?;
+    let context = Context::create();
+    let module = empty_module(&context, &machine, None);
+    let target_data = machine.get_target_data();
+    let declarations = Declarations::new(&context, &module, &target_data, source, true);
+    for item in surveyed {
+        if let (Item::Function(id), Some(sites)) = (item.item, &item.active_sites) {
+            declarations.set_active_sites(super::function_in(source.program, id)?, sites.clone());
+        }
+    }
+    for data in &plan.shared_data {
+        declarations.name_data(*data)?;
+    }
+    for (_, function) in declarations.items() {
+        declare_only(function.as_global_value());
+    }
+    let shared = plan.shared_data.iter().copied().collect::<HashSet<Data>>();
+    for (data, global) in declarations.data() {
+        if shared.contains(&data) {
+            let section = match global.is_constant() {
+                true => ".data.rel.ro",
+                false => ".data",
+            };
+            define_for_others(&module, global, section);
+        }
+    }
+    module.verify().map_err(|error| {
+        backend_failure(format!("LLVM verification failed for shared data: {error}"))
+    })?;
+    machine_code::object(&module, &machine)
+}
+
+/// Makes `value` the definition that other units use. It stays out of the
+/// program's own exports, and in a section that the linker can leave out.
+fn define_for_others(module: &Module<'_>, value: GlobalValue<'_>, section: &str) {
+    value.set_linkage(Linkage::External);
+    value.set_visibility(GlobalVisibility::Hidden);
+    let name = value.get_name().to_string_lossy();
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    if triple.contains("windows") {
+        let comdat = module.get_or_insert_comdat(&name);
+        comdat.set_selection_kind(ComdatSelectionKind::NoDuplicates);
+        value.set_comdat(comdat);
+    } else if !triple.contains("apple") {
+        value.set_section(Some(&format!("{section}.{name}")));
+    }
+}
+
+/// Leaves the definition of `value` to another unit.
+fn declare_only(value: GlobalValue<'_>) {
+    value.set_linkage(Linkage::External);
+    value.set_visibility(GlobalVisibility::Hidden);
+}
+
+fn leave_out_contents(global: GlobalValue<'_>) {
+    // SAFETY: a variable without an initializer is a declaration.
+    unsafe {
+        inkwell::llvm_sys::core::LLVMSetInitializer(global.as_value_ref(), std::ptr::null_mut());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{mir_validation, native_closure_abi};
+    use super::*;
+    use crate::parallel::tests::without_threads;
+
+    /// Functions that each keep their own code and share two texts.
+    fn source(functions: usize) -> String {
+        let mut source = String::new();
+        for index in 0..functions {
+            source.push_str(&format!(
+                r#"
+function work{index}(List<string> $names, int $size): int
+{{
+    let writable $total = $size;
+    foreach ($names as string $name) {{
+        let $line = "{{$name}} {{$total + {index}}} shared";
+        if (String::contains($line, "other") && $total > 3) {{ return $line->byteLength; }}
+        $total = ($total * {index} + $line->byteLength) % 1000003;
+    }}
+    return $total;
+}}
+"#
+            ));
+        }
+        source.push_str("function main(): void\n{\n    writable List<string> $names = [\"a\"];\n    let writable $sum = 0;\n");
+        for index in 0..functions {
+            source.push_str(&format!(
+                "    $sum = $sum + work{index}($names, $sum % 7) + work{index}($names, 2);\n"
+            ));
+        }
+        source.push_str("    echo $sum;\n}\n");
+        source
+    }
+
+    fn program(source: String) -> crate::mir::Program {
+        crate::lower_source_to_mir("units.doria", source).unwrap()
+    }
+
+    fn with_source<T>(program: &crate::mir::Program, run: impl FnOnce(Source<'_>) -> T) -> T {
+        run(Source {
+            program,
+            facts: &mir_validation::optimization_facts_with_metrics(program, None),
+            borrow_homes: &native_closure_abi::BorrowHomeIndex::new(program),
+            companion: None,
+        })
+    }
+
+    #[test]
+    fn the_objects_do_not_depend_on_threads() {
+        with_source(&program(source(40)), |source| {
+            let objects = compile(source).unwrap();
+            assert!(objects.len() > 20, "{}", objects.len());
+            assert!(objects == without_threads(|| compile(source)).unwrap());
+        });
+    }
+
+    #[test]
+    fn a_change_in_one_function_leaves_the_other_units_alone() {
+        let before = source(40);
+        let place = before.find("function work7(").unwrap();
+        let (start, end) = before.split_at(place);
+        let after = format!("{start}{}", end.replacen("1000003", "1000033", 1));
+        let compile = |text| with_source(&program(text), |source| compile(source).unwrap());
+        let (before, after) = (compile(before), compile(after));
+        assert_eq!(before.len(), after.len());
+        let changed = (before.iter().zip(&after)).filter(|(before, after)| before != after);
+        // The function's own unit, and the text of the source.
+        assert_eq!(changed.count(), 2);
+    }
+}

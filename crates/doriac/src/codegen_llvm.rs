@@ -88,7 +88,7 @@ use crate::native_abi::{
 };
 use crate::native_closure_abi;
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
-use declarations::Declarations;
+use declarations::{Declarations, Item, Source};
 
 mod c_entry;
 mod checked_loops;
@@ -107,6 +107,7 @@ mod shared_control;
 mod stream_callbacks;
 mod sum_terms;
 mod terminal;
+mod units;
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
     mir_validation::validate_program(program)?;
@@ -162,16 +163,32 @@ fn target_machine(triple: &inkwell::targets::TargetTriple) -> Result<TargetMachi
         .ok_or_else(|| backend_failure("failed to create the LLVM target machine"))
 }
 
+/// The basic blocks from which dividing a program saves time. Preparing the
+/// units of a smaller one takes longer than they save.
+const UNDIVIDED_BLOCKS: usize = 128;
+
 /// The objects of a program that has passed MIR validation, which the linker
 /// joins into one executable.
 pub(crate) fn lower_validated_mir_to_objects(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
-    let machine = host_target_machine()?;
-    let context = Context::create();
-    let module = optimized_module(&context, &machine, program, metrics)?;
-    machine_code::emit(&module, &machine)
+    // A small program gains nothing from being divided.
+    let size = (program.functions.iter()).map(|function| function.blocks.len());
+    if size.sum::<usize>() < UNDIVIDED_BLOCKS {
+        let machine = host_target_machine()?;
+        let context = Context::create();
+        let module = optimized_module(&context, &machine, program, metrics)?;
+        return Ok(vec![machine_code::object(&module, &machine)?]);
+    }
+    let facts = mir_validation::optimization_facts_with_metrics(program, metrics);
+    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
+    units::compile(Source {
+        program,
+        facts: &facts,
+        borrow_homes: &borrow_homes,
+        companion: None,
+    })
 }
 
 fn optimized_module<'ctx>(
@@ -215,26 +232,62 @@ fn optimize_module(
     target_machine: &TargetMachine,
 ) -> Result<(), BackendError> {
     inlining::limit_merging(module);
-    let run = |passes: &str| {
-        let pass_options = PassBuilderOptions::create();
-        // `build_module` verified the module, and the result is verified below.
-        // Checking it after every pass as well finds which LLVM pass broke it.
-        // That walks the whole program each time, so only a compiler built with
-        // debug assertions does it.
-        pass_options.set_verify_each(cfg!(debug_assertions));
-        module
-            .run_passes(passes, target_machine, pass_options)
-            .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))
-    };
-    run(optimization_passes::SIMPLIFY)?;
+    simplify_module(module, target_machine)?;
+    finish_module(module, target_machine)
+}
+
+/// Inlines and simplifies, which is what callers in another module can use.
+fn simplify_module(
+    module: &Module<'_>,
+    target_machine: &TargetMachine,
+) -> Result<(), BackendError> {
+    run_passes(module, target_machine, optimization_passes::SIMPLIFY)
+}
+
+fn finish_module(module: &Module<'_>, target_machine: &TargetMachine) -> Result<(), BackendError> {
     checked_loops::leave_out_checks(module);
-    run(optimization_passes::FINISH)?;
+    run_passes(module, target_machine, optimization_passes::FINISH)?;
     sum_terms::limit_sum_terms(module);
     module
         .verify()
         .map_err(|error| backend_failure(format!("optimized LLVM verification failed: {error}")))?;
 
     Ok(())
+}
+
+fn run_passes(
+    module: &Module<'_>,
+    target_machine: &TargetMachine,
+    passes: &str,
+) -> Result<(), BackendError> {
+    let pass_options = PassBuilderOptions::create();
+    // The module was verified when it was built, and the result is verified
+    // at the end. Checking it after every pass as well finds which LLVM pass
+    // broke it. That walks the module each time, so only a compiler built with
+    // debug assertions does it.
+    pass_options.set_verify_each(cfg!(debug_assertions));
+    module
+        .run_passes(passes, target_machine, pass_options)
+        .map_err(|error| backend_failure(format!("LLVM optimization failed: {error}")))
+}
+
+/// A module for `target_machine` that declares only the runtime's data.
+fn empty_module<'ctx>(
+    context: &'ctx Context,
+    target_machine: &TargetMachine,
+    companion: Option<&mir::companion::CompanionLibrary>,
+) -> Module<'ctx> {
+    let triple = target_machine.get_triple();
+    let module = context.create_module("doria_stage_15");
+    module.set_triple(&triple);
+    module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+    let triple = triple.as_str().to_string_lossy();
+    c_entry::declare_runtime_data(
+        context,
+        &module,
+        crate::native_abi::RuntimeDataAccess::for_object(&triple, companion.is_some()),
+    );
+    module
 }
 
 fn build_module<'ctx>(
@@ -244,126 +297,49 @@ fn build_module<'ctx>(
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
     companion: Option<&mir::companion::CompanionLibrary>,
 ) -> Result<Module<'ctx>, BackendError> {
-    let triple = target_machine.get_triple();
-    let module = context.create_module("doria_stage_15");
-    module.set_triple(&triple);
+    let module = empty_module(context, target_machine, companion);
     let target_data = target_machine.get_target_data();
-    module.set_data_layout(&target_data.get_data_layout());
-    let triple_name = triple.as_str().to_string_lossy().into_owned();
-    c_entry::declare_runtime_data(
-        context,
-        &module,
-        crate::native_abi::RuntimeDataAccess::for_object(&triple_name, companion.is_some()),
-    );
-
-    let optimization = mir_validation::optimization_facts_with_metrics(program, metrics);
+    let facts = mir_validation::optimization_facts_with_metrics(program, metrics);
     let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
-    let declarations = Declarations::new(
-        context,
-        &module,
-        &target_data,
+    let source = Source {
         program,
-        &optimization,
-        &borrow_homes,
-    );
-    let c_entries = c_entry::declare(
-        context,
-        &module,
-        program,
+        facts: &facts,
+        borrow_homes: &borrow_homes,
         companion,
-        crate::native_abi::SymbolExport::for_object(&triple_name),
-    )?;
+    };
+    let declarations = Declarations::new(context, &module, &target_data, source, true);
+    for id in c_entry::functions(program, companion) {
+        declarations.item(Item::CEntry(id))?;
+    }
     if let Some(library) = companion {
         // A companion emits only its own functions; every other function of
         // the program stays on the host.
         for function in &program.functions {
             if library.emitted.contains(&function.id) {
-                define_function(
-                    context,
-                    &module,
-                    &target_data,
-                    program,
-                    function,
-                    &declarations,
-                    &optimization.functions[function.id.0],
-                )?;
+                declarations.function(function.id)?;
             }
         }
-        c_entry::define(
-            context,
-            &module,
-            &target_data,
-            program,
-            &c_entries,
-            &declarations,
-        )?;
-        for function in &program.functions {
-            if !library.emitted.contains(&function.id)
-                && declarations.named_function(function.id).is_some()
-            {
-                return Err(malformed_mir(format!(
-                    "the companion reaches `{}`, which runs on the host",
-                    function.name
-                )));
-            }
-        }
-        if declarations.names_undefined_drop() {
-            return Err(malformed_mir(
+        declarations.define_named(|item| match item {
+            Item::Function(id) if !library.emitted.contains(&id) => Err(malformed_mir(format!(
+                "the companion reaches `{}`, which runs on the host",
+                function_in(program, id)?.name
+            ))),
+            Item::ClassDrop(_)
+            | Item::ClassContentsDrop(_)
+            | Item::CollectionDrop(_)
+            | Item::ClosureDrop(_)
+            | Item::StreamCallback(..) => Err(malformed_mir(
                 "the companion destroys a value that belongs to the host",
-            ));
+            )),
+            _ => Ok(()),
+        })?;
+    } else {
+        for function in &program.functions {
+            declarations.function(function.id)?;
         }
-        module
-            .verify()
-            .map_err(|error| backend_failure(format!("LLVM verification failed: {error}")))?;
-        return Ok(module);
+        declarations.item(Item::ProcessMain)?;
+        declarations.define_named(|_| Ok(()))?;
     }
-    // The functions keep the order of the program, whichever names them first.
-    for function in &program.functions {
-        declarations.function(function.id)?;
-    }
-    let stream_callbacks = stream_callbacks::declare(context, &module, &target_data, program)?;
-    for function in &program.functions {
-        let optimization = &optimization.functions[function.id.0];
-        match nested_calls::depth(program, function, optimization.recursion) {
-            0 => define_function(
-                context,
-                &module,
-                &target_data,
-                program,
-                function,
-                &declarations,
-                optimization,
-            )?,
-            depth => nested_calls::define(
-                context,
-                &module,
-                &target_data,
-                program,
-                function,
-                &declarations,
-                optimization,
-                depth,
-            )?,
-        }
-    }
-    c_entry::define(
-        context,
-        &module,
-        &target_data,
-        program,
-        &c_entries,
-        &declarations,
-    )?;
-    stream_callbacks::define(
-        context,
-        &target_data,
-        program,
-        &stream_callbacks,
-        &declarations,
-    )?;
-    define_process_main(context, &module, &target_data, program, &declarations)?;
-    declarations.define_drops()?;
-
     module
         .verify()
         .map_err(|error| backend_failure(format!("LLVM verification failed: {error}")))?;
@@ -770,7 +746,7 @@ fn define_body<'ctx>(
     let current_frame = if function.owns_diagnostic_frame() && !nested {
         let frame_type = diagnostic_frame_type(context);
         let frame = build(builder.build_alloca(frame_type, "doria.frame"))?;
-        let callable = callable_record(context, module, target_data, program, function);
+        let callable = declarations.callable_record(function);
         let store = build(builder.build_store(frame, parent))?;
         MemoryRegion::DiagnosticFrame.mark(context, store)?;
         let field = build(builder.build_struct_gep(frame_type, frame, 1, "doria.frame.callable"))?;
@@ -910,26 +886,34 @@ fn define_body<'ctx>(
     Ok(())
 }
 
+/// The process entry point is C `main(int argc, char **argv)`. Both
+/// parameters are always declared, even when the Doria entry ignores them,
+/// so the platform start-up code always sees the signature it expects.
+fn declare_process_main<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+) -> FunctionValue<'ctx> {
+    let pointer_type = context.ptr_type(AddressSpace::default());
+    module.add_function(
+        "main",
+        context
+            .i32_type()
+            .fn_type(&[context.i32_type().into(), pointer_type.into()], false),
+        Some(Linkage::External),
+    )
+}
+
 fn define_process_main<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     target_data: &TargetData,
     program: &mir::Program,
     declarations: &Declarations<'_, 'ctx>,
+    main: FunctionValue<'ctx>,
 ) -> Result<(), BackendError> {
     let entry = function_in(program, program.entry)?;
     let entry_function = declarations.function(program.entry)?;
     let pointer_type = context.ptr_type(AddressSpace::default());
-    // The process entry point is C `main(int argc, char **argv)`. Both
-    // parameters are always declared, even when the Doria entry ignores them,
-    // so the platform start-up code always sees the signature it expects.
-    let main = module.add_function(
-        "main",
-        context
-            .i32_type()
-            .fn_type(&[context.i32_type().into(), pointer_type.into()], false),
-        Some(Linkage::External),
-    );
     let builder = context.create_builder();
     let block = context.append_basic_block(main, "entry");
     builder.position_at_end(block);
@@ -1052,18 +1036,7 @@ fn define_process_main<'ctx>(
         let doria_source = program
             .source_for_span(entry.source_span)
             .unwrap_or(&program.source);
-        let source_path = define_bytes(
-            context,
-            module,
-            doria_source.path.as_bytes(),
-            &SourceDataSymbols::new(doria_source).path,
-        );
-        let source_text = define_bytes(
-            context,
-            module,
-            doria_source.text.as_bytes(),
-            &SourceDataSymbols::new(doria_source).text,
-        );
+        let (source_path, source_text) = declarations.source_file(doria_source);
         runtime_args.push(source_path.into());
         runtime_args.push(
             usize_type
@@ -16940,12 +16913,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         let (object, descriptor, drop_fn) = match payload {
                             mir::SharedPayload::Class(class) => {
                                 let (object, descriptor) = self.class_parts(lowered, class)?;
-                                (object, descriptor, self.declarations.class_drop(class)?)
+                                (
+                                    object,
+                                    descriptor,
+                                    self.declarations.item(Item::ClassDrop(class))?,
+                                )
                             }
                             mir::SharedPayload::Collection(collection) => (
                                 lowered.into_pointer_value(),
                                 None,
-                                self.declarations.collection_drop(collection)?,
+                                self.declarations.item(Item::CollectionDrop(collection))?,
                             ),
                             mir::SharedPayload::Interface(_) => unreachable!(),
                         };
@@ -18051,7 +18028,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         result: Option<BasicTypeEnum<'ctx>>,
         values: &[BasicMetadataValueEnum<'ctx>],
     ) -> Result<Option<BasicValueEnum<'ctx>>, BackendError> {
-        let function = match self.shared_operation(name, params, result)? {
+        let function = match self.shared_operation(name)? {
             Some(function) => function,
             None => self.runtime_function(name, params, result),
         };
@@ -20690,7 +20667,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.builder.position_at_end(continue_block);
             return Ok(());
         }
-        let drop_function = self.declarations.class_drop(class)?;
+        let drop_function = self.declarations.item(Item::ClassDrop(class))?;
         build(self.builder.build_call(
             drop_function,
             &[self.current_frame.into(), object.into()],
@@ -21897,10 +21874,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )
             }
             mir::PointerOperation::CEntryAddress { function } => {
-                let entry = self
-                    .module
-                    .get_function(&c_entry::symbol(self.program, *function))
-                    .ok_or_else(|| malformed_mir("a C entry address names a declared C entry"))?;
+                let entry = self.declarations.item(Item::CEntry(*function))?;
                 Some(
                     build(self.builder.build_ptr_to_int(
                         entry.as_global_value().as_pointer_value(),
@@ -25945,14 +25919,6 @@ fn float_constant<'ctx>(context: &'ctx Context, value: FloatValue) -> LlvmFloatV
     }
 }
 
-/// The globals of the function name, source path and source text that the
-/// diagnostic frame of `function` refers to.
-struct FrameDataSymbols {
-    name: String,
-    path: String,
-    text: String,
-}
-
 /// `DrStackFrameV3`: the caller's frame, this function's record, and the
 /// active span as two 32-bit offsets.
 fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
@@ -25965,92 +25931,6 @@ fn diagnostic_frame_type(context: &Context) -> StructType<'_> {
 
 pub(crate) use crate::native_abi::active_span_word;
 
-/// `DrCallableV1`: the static record every frame of `function` refers to.
-fn callable_record<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    function: &mir::Function,
-) -> PointerValue<'ctx> {
-    let name = callable_symbol(function);
-    if let Some(global) = module.get_global(&name) {
-        return global.as_pointer_value();
-    }
-    // An active word is a span unless the record lists sites.
-    let no_sites = context.ptr_type(AddressSpace::default()).const_null();
-    let value = callable_value(context, module, target_data, program, function, no_sites);
-    let global = module.add_global(value.get_type(), None, &name);
-    global.set_initializer(&value);
-    global.set_constant(true);
-    global.set_linkage(Linkage::Private);
-    global.as_pointer_value()
-}
-
-fn callable_symbol(function: &mir::Function) -> String {
-    format!("__doria_callable_{}", function.id.0)
-}
-
-/// The fields of [`callable_record`], with `active_sites` as its last.
-fn callable_value<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    function: &mir::Function,
-    active_sites: PointerValue<'ctx>,
-) -> inkwell::values::StructValue<'ctx> {
-    let usize_type = context.ptr_sized_int_type(target_data, None);
-    let callable_name = program.diagnostic_callable_name(function);
-    let source = program
-        .source_for_span(function.source_span)
-        .unwrap_or(&program.source);
-    let symbols = frame_data_symbols(function.id, source);
-    let data = |name: &str, bytes: &[u8]| define_bytes(context, module, bytes, name);
-    let word = |value: usize| usize_type.const_int(value as u64, false).into();
-    context.const_struct(
-        &[
-            data(&symbols.name, callable_name.as_bytes()).into(),
-            word(callable_name.len()),
-            data(&symbols.path, source.path.as_bytes()).into(),
-            word(source.path.len()),
-            data(&symbols.text, source.text.as_bytes()).into(),
-            word(source.text.len()),
-            word(function.source_span.start),
-            active_sites.into(),
-        ],
-        false,
-    )
-}
-
-fn frame_data_symbols(
-    function: mir::FunctionId,
-    source: &crate::source::SourceFile,
-) -> FrameDataSymbols {
-    let source = SourceDataSymbols::new(source);
-    FrameDataSymbols {
-        name: format!("__doria_function_name_{}", function.0),
-        path: source.path,
-        text: source.text,
-    }
-}
-
-/// One path and one text per source file: every frame, error origin and the
-/// process entry refer to the same data.
-struct SourceDataSymbols {
-    path: String,
-    text: String,
-}
-
-impl SourceDataSymbols {
-    fn new(source: &crate::source::SourceFile) -> Self {
-        Self {
-            path: format!("__doria_source_path_{}", source.id.0),
-            text: format!("__doria_source_text_{}", source.id.0),
-        }
-    }
-}
-
 /// The bytes named `name`, defined on first use. A name identifies its
 /// contents, so every later use refers to the same global.
 fn define_bytes<'ctx>(
@@ -26062,7 +25942,8 @@ fn define_bytes<'ctx>(
     if let Some(global) = module.get_global(name) {
         return global.as_pointer_value();
     }
-    let value = context.const_string(bytes, false);
+    // The linker joins equal data of several objects only when a zero ends it.
+    let value = context.const_string(bytes, true);
     let global = module.add_global(value.get_type(), None, name);
     global.set_initializer(&value);
     global.set_constant(true);

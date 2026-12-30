@@ -216,9 +216,13 @@ fn llvm_error_progress_metadata_preserves_all_interface_headers() {
     let program = lower();
     let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
     let word = format!("i{}", usize::BITS);
+    let mut progress = 0;
     for table in &program.interface_vtables {
         let name = format!("@__doria_interface_vtable_{} =", table.id.0);
-        let line = ir.lines().find(|line| line.starts_with(&name)).unwrap();
+        // The module holds only the tables that its code names.
+        let Some(line) = ir.lines().find(|line| line.starts_with(&name)) else {
+            continue;
+        };
         let descriptor = table
             .error_descriptor
             .map(|id| &program.error_descriptors[id.0]);
@@ -233,6 +237,7 @@ fn llvm_error_progress_metadata_preserves_all_interface_headers() {
                     .unwrap()
                     .offset
             });
+        progress += usize::from(progress_offset.is_some());
         let expected = format!(
             "{word} {}, {word} {}, {word} {}, [{} x ptr]",
             table.interface.0,
@@ -248,6 +253,7 @@ fn llvm_error_progress_metadata_preserves_all_interface_headers() {
             );
         }
     }
+    assert!(progress > 0, "{ir}");
     let call = ir
         .lines()
         .find(|line| line.contains("call i8 @dr_v4_checked_io("))

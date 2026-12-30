@@ -1,0 +1,164 @@
+//! Finds what each part of a program names, by lowering it once.
+
+use inkwell::context::Context;
+use inkwell::module::Linkage;
+use inkwell::values::AsValueRef;
+
+use super::super::declarations::{Data, Declarations, Item, Source};
+use super::super::machine_code::{for_each_user, instruction_count, User};
+use super::super::{backend_failure, c_entry, empty_module, host_target_machine, mir};
+use crate::backend::BackendError;
+use crate::collections::{HashMap, HashSet};
+
+/// How an item uses another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Use {
+    /// One call and nothing else.
+    Call,
+    /// Several calls, or its address.
+    Direct,
+    /// Only through constant data that it names.
+    ThroughData,
+}
+
+pub(super) struct Surveyed {
+    pub(super) item: Item,
+    pub(super) symbol: String,
+    /// The size of its code before optimization.
+    pub(super) instructions: usize,
+    pub(super) uses: Vec<(Item, Use)>,
+    /// The data it names, directly or through other data.
+    pub(super) data: Vec<Data>,
+    /// The sites its callable record lists.
+    pub(super) active_sites: Option<Vec<u64>>,
+}
+
+/// The items lowered in one module. Smaller batches repeat more declarations,
+/// and larger ones leave cores waiting for the last batch.
+const BATCH: usize = 32;
+
+/// Surveys every function of the program, its entry points, and what they
+/// need besides. The order depends on the program alone.
+pub(super) fn survey(source: Source<'_>) -> Result<Vec<Surveyed>, BackendError> {
+    let program = source.program;
+    let mut items = (program.functions.iter())
+        .map(|function| Item::Function(function.id))
+        .chain((c_entry::functions(program, None).into_iter()).map(Item::CEntry))
+        .chain([Item::ProcessMain])
+        .collect::<Vec<_>>();
+    let mut known = items.iter().copied().collect::<HashSet<_>>();
+    let mut surveyed = Vec::<Surveyed>::with_capacity(items.len());
+    while !items.is_empty() {
+        let batches = items.chunks(BATCH).collect::<Vec<_>>();
+        let found =
+            crate::parallel::map_each(batches.len(), |batch| survey_batch(source, batches[batch]));
+        let first = surveyed.len();
+        for batch in found {
+            surveyed.extend(batch?);
+        }
+        items = (surveyed[first..].iter())
+            .flat_map(|item| &item.uses)
+            .map(|(item, _)| *item)
+            .filter(|item| known.insert(*item))
+            .collect();
+    }
+    Ok(surveyed)
+}
+
+fn survey_batch(source: Source<'_>, items: &[Item]) -> Result<Vec<Surveyed>, BackendError> {
+    let machine = host_target_machine()?;
+    let context = Context::create();
+    let module = empty_module(&context, &machine, None);
+    let target_data = machine.get_target_data();
+    let declarations = Declarations::new(&context, &module, &target_data, source, false);
+    let mut owners = HashMap::<usize, usize>::default();
+    let mut places = HashMap::<mir::FunctionId, usize>::default();
+    let mut surveyed = Vec::with_capacity(items.len());
+    for (place, item) in items.iter().enumerate() {
+        declarations.define(*item)?;
+        let function = declarations.item(*item)?;
+        owners.insert(function.as_value_ref() as usize, place);
+        if let Item::Function(id) = item {
+            places.insert(*id, place);
+        }
+        surveyed.push(Surveyed {
+            item: *item,
+            symbol: function.get_name().to_string_lossy().into_owned(),
+            instructions: instruction_count(function),
+            uses: Vec::new(),
+            data: Vec::new(),
+            active_sites: None,
+        });
+    }
+    for (_, function) in declarations.items() {
+        if function.count_basic_blocks() == 0 {
+            function.set_linkage(Linkage::External);
+        }
+    }
+    module
+        .verify()
+        .map_err(|error| backend_failure(format!("LLVM verification failed: {error}")))?;
+    for (function, body) in declarations.nested() {
+        owners.insert(body.as_value_ref() as usize, places[&function]);
+        surveyed[places[&function]].instructions += instruction_count(body);
+    }
+    for (function, sites) in declarations.active_sites() {
+        surveyed[places[&function]].active_sites = Some(sites);
+    }
+    // In the order of their symbols, which does not depend on the batch.
+    let mut named = declarations.items();
+    named.sort_by_cached_key(|(_, function)| function.get_name().to_owned());
+    for (item, function) in named {
+        for (user, usage) in users(function.as_value_ref(), &owners) {
+            surveyed[user].uses.push((item, usage));
+        }
+    }
+    let mut data = declarations.data();
+    data.sort_by_cached_key(|(_, global)| global.get_name().to_owned());
+    for (data, global) in data {
+        for (user, _) in users(global.as_value_ref(), &owners) {
+            surveyed[user].data.push(data);
+        }
+    }
+    Ok(surveyed)
+}
+
+/// The items whose code leads to `value`, and how. `owners` holds the item
+/// that each function belongs to.
+fn users(
+    value: inkwell::llvm_sys::prelude::LLVMValueRef,
+    owners: &HashMap<usize, usize>,
+) -> HashMap<usize, Use> {
+    let mut found = HashMap::<usize, Use>::default();
+    let mut visited = HashSet::<usize>::default();
+    let mut waiting = Vec::new();
+    for_each_user(value, &mut |user| match user {
+        User::Caller(function) => {
+            (found.entry(owners[&function]))
+                .and_modify(|usage| *usage = Use::Direct)
+                .or_insert(Use::Call);
+        }
+        User::Function(function) => {
+            found.insert(owners[&function], Use::Direct);
+        }
+        User::Variable(variable) => waiting.push(variable),
+    });
+    while let Some(variable) = waiting.pop() {
+        if !visited.insert(variable) {
+            continue;
+        }
+        for_each_user(variable as _, &mut |user| match user {
+            User::Caller(function) | User::Function(function) => {
+                (found.entry(owners[&function]))
+                    .and_modify(|usage| {
+                        if *usage == Use::Call {
+                            *usage = Use::Direct;
+                        }
+                    })
+                    .or_insert(Use::ThroughData);
+            }
+            User::Variable(next) => waiting.push(next),
+        });
+    }
+    found
+}

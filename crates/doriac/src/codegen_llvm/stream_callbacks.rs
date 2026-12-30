@@ -1,6 +1,7 @@
 //! C-ABI adapters around ordinary checked Doria interface entries. Context,
 //! requests, regions and result homes are borrowed only for the current call.
 
+use super::declarations::Item;
 use super::*;
 use crate::compiler_known_stream::StreamOperation as Op;
 
@@ -13,11 +14,6 @@ const OPERATIONS: [Op; 7] = [
     Op::CompleteRead,
     Op::CompleteWrite,
 ];
-
-pub(super) struct Callback<'ctx> {
-    plan: mir::StreamCallbackPlan,
-    function: FunctionValue<'ctx>,
-}
 
 pub(super) enum CallTarget<'ctx> {
     Static(FunctionValue<'ctx>),
@@ -74,59 +70,35 @@ pub(super) fn declare<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     target_data: &TargetData,
-    program: &mir::Program,
-) -> Result<Vec<Callback<'ctx>>, BackendError> {
-    let mut callbacks: Vec<Callback<'ctx>> = Vec::new();
-    for function in &program.functions {
-        for block in &function.blocks {
-            let mir::Terminator::CheckedIo {
-                operation: mir::CheckedIoOperation::RegisterReadinessStream { stream, .. },
-                ..
-            } = &block.terminator
-            else {
-                continue;
-            };
-            let receiver = local_in(function, *stream)?.ty;
-            for operation in OPERATIONS {
-                let Some(plan) = program.stream_callback(receiver, operation) else {
-                    continue;
-                };
-                if callbacks
-                    .iter()
-                    .any(|item| item.plan.receiver == receiver && item.plan.operation == operation)
-                {
-                    continue;
-                }
-                let function = module.add_function(
-                    &symbol(receiver, operation)?,
-                    signature(context, target_data, operation),
-                    Some(Linkage::Internal),
-                );
-                let zeroext = inkwell::attributes::Attribute::get_named_enum_kind_id("zeroext");
-                function.add_attribute(
-                    AttributeLoc::Return,
-                    context.create_enum_attribute(zeroext, 0),
-                );
-                callbacks.push(Callback { plan, function });
-            }
-        }
-    }
-    Ok(callbacks)
+    receiver: mir::Type,
+    operation: Op,
+) -> Result<FunctionValue<'ctx>, BackendError> {
+    let function = module.add_function(
+        &symbol(receiver, operation)?,
+        signature(context, target_data, operation),
+        Some(Linkage::Internal),
+    );
+    let zeroext = inkwell::attributes::Attribute::get_named_enum_kind_id("zeroext");
+    function.add_attribute(
+        AttributeLoc::Return,
+        context.create_enum_attribute(zeroext, 0),
+    );
+    Ok(function)
 }
 
+/// The adapter through which the runtime calls `operation` on `receiver`, if
+/// the type has that operation.
 pub(super) fn address<'ctx>(
-    module: &Module<'ctx>,
-    program: &mir::Program,
+    declarations: &Declarations<'_, 'ctx>,
     receiver: mir::Type,
     operation: Op,
 ) -> Result<Option<PointerValue<'ctx>>, BackendError> {
+    let program = declarations.program();
     if !OPERATIONS.contains(&operation) || program.stream_callback(receiver, operation).is_none() {
         return Ok(None);
     }
-    module
-        .get_function(&symbol(receiver, operation)?)
-        .map(|function| Some(function.as_global_value().as_pointer_value()))
-        .ok_or_else(|| malformed_mir("registered stream callback is not declared"))
+    let callback = declarations.item(Item::StreamCallback(receiver, operation))?;
+    Ok(Some(callback.as_global_value().as_pointer_value()))
 }
 
 /// Used by both transfer thunks and ordinary registration getter calls. Method
@@ -193,24 +165,21 @@ pub(super) fn resolve_target<'ctx>(
 pub(super) fn define<'ctx>(
     context: &'ctx Context,
     target_data: &TargetData,
-    program: &mir::Program,
-    callbacks: &[Callback<'ctx>],
+    plan: mir::StreamCallbackPlan,
+    function: FunctionValue<'ctx>,
     declarations: &Declarations<'_, 'ctx>,
 ) -> Result<(), BackendError> {
-    for callback in callbacks {
-        let builder = context.create_builder();
-        let entry = context.append_basic_block(callback.function, "entry");
-        builder.position_at_end(entry);
-        Emitter {
-            context,
-            builder: &builder,
-            target_data,
-            program,
-            function: callback.function,
-        }
-        .emit(callback.plan, declarations)?;
+    let builder = context.create_builder();
+    let entry = context.append_basic_block(function, "entry");
+    builder.position_at_end(entry);
+    Emitter {
+        context,
+        builder: &builder,
+        target_data,
+        program: declarations.program(),
+        function,
     }
-    Ok(())
+    .emit(plan, declarations)
 }
 
 struct Emitter<'a, 'ctx> {
@@ -804,17 +773,20 @@ mod tests {
 
     #[test]
     fn unregistered_types_and_empty_readiness_construction_emit_no_callbacks() {
-        let target = host_target_machine().unwrap().get_target_data();
-        let context = Context::create();
-        let module = context.create_module("empty-callbacks");
-        assert!(declare(&context, &module, &target, &fixture())
-            .unwrap()
-            .is_empty());
+        let machine = host_target_machine().unwrap();
         let empty = crate::lower_source_to_mir("empty-callbacks.doria",
             "function main(): void throws Doria\\Std\\Io\\IoError { let $set = new Doria\\Std\\Io\\ReadinessSet(); }").unwrap();
-        assert!(declare(&context, &module, &target, &empty)
-            .unwrap()
-            .is_empty());
+        for program in [fixture(), empty] {
+            let context = Context::create();
+            let module = build_module(&context, &machine, &program, None, None).unwrap();
+            let callbacks = (module.get_functions()).filter(|function| {
+                function
+                    .get_name()
+                    .to_bytes()
+                    .starts_with(b"__doria_stream_")
+            });
+            assert_eq!(callbacks.count(), 0);
+        }
     }
 
     #[test]
@@ -839,11 +811,6 @@ mod tests {
         let context = Context::create();
         let target = machine.get_target_data();
         let module = context.create_module("callbacks");
-        let facts = mir_validation::optimization_facts_with_metrics(&program, None);
-        let borrow_homes = native_closure_abi::BorrowHomeIndex::new(&program);
-        let resolved = program.clone();
-        let declarations =
-            Declarations::new(&context, &module, &target, &resolved, &facts, &borrow_homes);
         let closed = mir::Type::Class(
             program
                 .classes
@@ -874,6 +841,13 @@ mod tests {
                 method.name = format!("renamedMethod{slot}");
             }
         }
+        let source = declarations::Source {
+            program: &program,
+            facts: &mir_validation::optimization_facts_with_metrics(&program, None),
+            borrow_homes: &native_closure_abi::BorrowHomeIndex::new(&program),
+            companion: None,
+        };
+        let declarations = Declarations::new(&context, &module, &target, source, true);
         for receiver in [closed, open, erased] {
             for operation in OPERATIONS {
                 let plan = program.stream_callback(receiver, operation).unwrap();
@@ -884,19 +858,9 @@ mod tests {
                         sig.get_param_types()[3 + usize::from(pending(operation))].is_int_type()
                     );
                 }
-                let function = module.add_function(
-                    &symbol(receiver, operation).unwrap(),
-                    sig,
-                    Some(Linkage::Internal),
-                );
-                define(
-                    &context,
-                    &target,
-                    &program,
-                    &[Callback { plan, function }],
-                    &declarations,
-                )
-                .unwrap();
+                let item = Item::StreamCallback(receiver, operation);
+                declarations.define(item).unwrap();
+                let function = declarations.item(item).unwrap();
                 assert!(function.verify(true));
                 let ir = function.print_to_string().to_string();
                 let contract = function_type_in(&program, plan.signature).unwrap();

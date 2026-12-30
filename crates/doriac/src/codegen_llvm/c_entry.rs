@@ -170,59 +170,53 @@ fn aggregate_size(function: &mir::Function) -> u64 {
     }
 }
 
-/// Declares the C entry of every C-callable function of `program`.
+/// Declares the C entry of the C-callable function `id` of `program`.
 pub(super) fn declare<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     program: &mir::Program,
     companion: Option<&mir::companion::CompanionLibrary>,
     export: crate::native_abi::SymbolExport,
-) -> Result<Vec<(mir::FunctionId, FunctionValue<'ctx>)>, BackendError> {
-    // A companion's C entries are its exported region entries, its
-    // callbacks' forwarders and its binding entries (Decision 0148 section
-    // 23).
-    let entries = match companion {
-        Some(_) => program
-            .companion
-            .regions
-            .iter()
-            .map(|region| region.entry.id)
-            .chain(program.c_entries.iter().copied())
-            .chain(
-                program
-                    .companion
-                    .bindings
-                    .iter()
-                    .map(|binding| binding.entry.id),
-            )
-            .collect::<Vec<_>>(),
-        None => program.c_entries.clone(),
+    id: mir::FunctionId,
+) -> Result<FunctionValue<'ctx>, BackendError> {
+    let function = function_in(program, id)?;
+    let (_, physical) = physical(program, function)?;
+    let (ty, attributes) = c_function_type(context, &physical, aggregate_size(function));
+    let (name, linkage) = match companion.and_then(|library| library.export(id)) {
+        Some(name) => (name, Linkage::External),
+        None => (symbol(program, id), Linkage::Internal),
     };
-    entries
-        .into_iter()
-        .map(|id| {
-            let function = function_in(program, id)?;
-            let (_, physical) = physical(program, function)?;
-            let (ty, attributes) = c_function_type(context, &physical, aggregate_size(function));
-            let (name, linkage) = match companion.and_then(|library| library.export(id)) {
-                Some(name) => (name, Linkage::External),
-                None => (symbol(program, id), Linkage::Internal),
-            };
-            let entry = module.add_function(&name, ty, Some(linkage));
-            // A COFF DLL exports only what its objects mark dllexport.
-            if linkage == Linkage::External
-                && matches!(export, crate::native_abi::SymbolExport::Directive { .. })
-            {
-                entry
-                    .as_global_value()
-                    .set_dll_storage_class(inkwell::DLLStorageClass::Export);
-            }
-            for (index, attribute) in attributes {
-                entry.add_attribute(AttributeLoc::Param(index), attribute);
-            }
-            Ok((id, entry))
-        })
-        .collect()
+    let entry = module.add_function(&name, ty, Some(linkage));
+    // A COFF DLL exports only what its objects mark dllexport.
+    if linkage == Linkage::External
+        && matches!(export, crate::native_abi::SymbolExport::Directive { .. })
+    {
+        entry
+            .as_global_value()
+            .set_dll_storage_class(inkwell::DLLStorageClass::Export);
+    }
+    for (index, attribute) in attributes {
+        entry.add_attribute(AttributeLoc::Param(index), attribute);
+    }
+    Ok(entry)
+}
+
+/// The functions with a C entry. A companion's C entries are its exported
+/// region entries, its callbacks' forwarders and its binding entries
+/// (Decision 0148 section 23).
+pub(super) fn functions(
+    program: &mir::Program,
+    companion: Option<&mir::companion::CompanionLibrary>,
+) -> Vec<mir::FunctionId> {
+    let forwarders = program.c_entries.iter().copied();
+    match companion {
+        Some(_) => (program.companion.regions.iter())
+            .map(|region| region.entry.id)
+            .chain(forwarders)
+            .chain((program.companion.bindings.iter()).map(|binding| binding.entry.id))
+            .collect(),
+        None => forwarders.collect(),
+    }
 }
 
 /// Declares the runtime's record of the outbound foreign call in progress
@@ -261,14 +255,13 @@ pub(super) fn foreign_call_record<'ctx>(
 fn entry_frame<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
+    declarations: &Declarations<'_, 'ctx>,
     function: &mir::Function,
 ) -> Result<PointerValue<'ctx>, BackendError> {
     let pointer = context.ptr_type(AddressSpace::default());
     let fields: [BasicValueEnum<'ctx>; 3] = [
         pointer.const_null().into(),
-        callable_record(context, module, target_data, program, function).into(),
+        declarations.callable_record(function).into(),
         context
             .i64_type()
             .const_int(active_span_word(function, function.source_span), false)
@@ -286,22 +279,19 @@ fn entry_frame<'ctx>(
     Ok(global.as_pointer_value())
 }
 
-/// Defines every declared C entry, after the functions they call.
+/// Defines `entry`, the C entry of the function `id`.
 pub(super) fn define<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
-    target_data: &TargetData,
-    program: &mir::Program,
-    entries: &[(mir::FunctionId, FunctionValue<'ctx>)],
     declarations: &Declarations<'_, 'ctx>,
+    id: mir::FunctionId,
+    entry: FunctionValue<'ctx>,
 ) -> Result<(), BackendError> {
-    for (id, entry) in entries {
-        let function = function_in(program, *id)?;
-        let frame = entry_frame(context, module, target_data, program, function)?;
-        let callee = declarations.function(*id)?;
-        emit(context, module, program, function, *entry, frame, callee)?;
-    }
-    Ok(())
+    let program = declarations.program();
+    let function = function_in(program, id)?;
+    let frame = entry_frame(context, module, declarations, function)?;
+    let callee = declarations.function(id)?;
+    emit(context, module, program, function, entry, frame, callee)
 }
 
 fn emit<'ctx>(

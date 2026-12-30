@@ -108,6 +108,7 @@ pub(super) fn define<'ctx>(
             );
             apply_function_abi_attributes(context, body, function)?;
             body.add_attribute(AttributeLoc::Function, attribute("alwaysinline"));
+            declarations.add_nested(function.id, body);
             Ok(body)
         })
         .collect::<Result<Vec<_>, BackendError>>()?;
@@ -139,32 +140,7 @@ pub(super) fn define<'ctx>(
         )?;
     }
 
-    let word = context.i64_type();
-    let spans = sites
-        .borrow()
-        .iter()
-        .map(|span| word.const_int(*span, false))
-        .collect::<Vec<_>>();
-    let table = word.const_array(&spans);
-    let global = module.add_global(
-        table.get_type(),
-        None,
-        &format!("__doria_active_sites_{}", function.id.0),
-    );
-    global.set_initializer(&table);
-    global.set_constant(true);
-    global.set_linkage(Linkage::Private);
-    let record = module
-        .get_global(&callable_symbol(function))
-        .ok_or_else(|| malformed_mir("a function with a frame has no callable record"))?;
-    record.set_initializer(&callable_value(
-        context,
-        module,
-        target_data,
-        program,
-        function,
-        global.as_pointer_value(),
-    ));
+    declarations.set_active_sites(function, sites.take());
     Ok(())
 }
 

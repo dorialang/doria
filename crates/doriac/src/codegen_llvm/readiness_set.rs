@@ -317,7 +317,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 build(self.builder.build_store(carrier, owner))?;
                 let pending = self.readiness_pending_adapter(ty, object, descriptor)?;
                 let resolver =
-                    stream_callbacks::address(self.module, self.program, ty, Op::ReadinessSource)?
+                    stream_callbacks::address(self.declarations, ty, Op::ReadinessSource)?
                         .ok_or_else(|| malformed_mir("registered owner has no source resolver"))?;
                 // Keep the original home alive for the getter, then resolve take
                 // before runtime admission, which consumes on either status.
@@ -592,7 +592,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             Op::CompleteRead,
             Op::CompleteWrite,
         ]
-        .map(|operation| stream_callbacks::address(self.module, self.program, ty, operation))
+        .map(|operation| stream_callbacks::address(self.declarations, ty, operation))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
         if callbacks.iter().all(Option::is_none) {

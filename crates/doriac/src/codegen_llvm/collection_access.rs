@@ -10,6 +10,7 @@
 //! [`collection_header_type`] is the one description of the header, and a
 //! test holds it to the runtime's own.
 
+use super::declarations::Item;
 use super::*;
 use crate::native_abi::{
     COLLECTION_CAPACITY_FIELD, COLLECTION_HEAD_FIELD, COLLECTION_INDEX_KEYED_FIELD,
@@ -25,6 +26,44 @@ pub(super) struct WordElements {
     width: u8,
     nullable: bool,
     region: MemoryRegion,
+}
+
+/// The elements that one append function serves: every type of this form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct AppendForm {
+    deque: bool,
+    width: u8,
+    nullable: bool,
+    front: bool,
+}
+
+impl AppendForm {
+    pub(super) fn declare<'ctx>(
+        self,
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+    ) -> FunctionValue<'ctx> {
+        let name = format!(
+            "__doria_{}_append_{}{}{}",
+            if self.deque { "deque" } else { "list" },
+            self.width,
+            if self.nullable { "_nullable" } else { "" },
+            if self.front { "_front" } else { "" },
+        );
+        let pointer = context.ptr_type(AddressSpace::default());
+        let mut parameters = vec![pointer.into(), context.i64_type().into()];
+        if self.nullable {
+            parameters.push(context.i8_type().into());
+        }
+        let ty = context.void_type().fn_type(&parameters, false);
+        let append = module.add_function(&name, ty, Some(Linkage::Internal));
+        let noinline = inkwell::attributes::Attribute::get_named_enum_kind_id("noinline");
+        append.add_attribute(
+            AttributeLoc::Function,
+            context.create_enum_attribute(noinline, 0),
+        );
+        append
+    }
 }
 
 /// Which element of a collection an access names.
@@ -426,78 +465,50 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         // One function of the program does it for each form of element. The
         // code in every place that appends would make builds slower and run
         // no faster.
-        let kind = match elements.kind {
-            mir::CollectionKind::Deque => "deque",
-            _ => "list",
-        };
-        let name = format!(
-            "__doria_{kind}_append_{}{}{}",
-            elements.width,
-            if elements.nullable { "_nullable" } else { "" },
-            if front { "_front" } else { "" },
-        );
-        let append = match self.module.get_function(&name) {
-            Some(append) => append,
-            None => self.define_append(&name, elements, front)?,
-        };
+        let append = self.declarations.item(Item::Append(AppendForm {
+            deque: elements.kind == mir::CollectionKind::Deque,
+            width: elements.width,
+            nullable: elements.nullable,
+            front,
+        }))?;
         let mut arguments = vec![collection.into(), word.into()];
         arguments.extend(present.map(BasicMetadataValueEnum::from));
         build(self.builder.build_call(append, &arguments, ""))?;
         Ok(())
     }
 
-    fn define_append(
+    pub(super) fn define_append(
         &self,
-        name: &str,
-        elements: WordElements,
-        front: bool,
-    ) -> Result<FunctionValue<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let mut parameters = vec![pointer.into(), self.context.i64_type().into()];
-        if elements.nullable {
-            parameters.push(self.context.i8_type().into());
-        }
-        let append = self.module.add_function(
-            name,
-            self.context.void_type().fn_type(&parameters, false),
-            Some(Linkage::Internal),
-        );
-        let noinline = inkwell::attributes::Attribute::get_named_enum_kind_id("noinline");
-        append.add_attribute(
-            AttributeLoc::Function,
-            self.context.create_enum_attribute(noinline, 0),
-        );
-        let caller = self
-            .builder
-            .get_insert_block()
-            .ok_or_else(|| malformed_mir("collection append has no block"))?;
-        self.builder
-            .position_at_end(self.context.append_basic_block(append, "entry"));
+        append: FunctionValue<'ctx>,
+        form: AppendForm,
+    ) -> Result<(), BackendError> {
         let parameter = |index| {
             append
                 .get_nth_param(index)
                 .ok_or_else(|| backend_failure("collection append has another signature"))
         };
-        let present = if elements.nullable {
-            Some(parameter(2)?.into_int_value())
-        } else {
-            None
+        let present = match form.nullable {
+            true => Some(parameter(2)?.into_int_value()),
+            false => None,
         };
-        // The function serves every element type of this form.
         let elements = WordElements {
+            kind: match form.deque {
+                true => mir::CollectionKind::Deque,
+                false => mir::CollectionKind::List,
+            },
+            width: form.width,
+            nullable: form.nullable,
             region: MemoryRegion::CollectionValues,
-            ..elements
         };
         self.append_word_directly(
             parameter(0)?.into_pointer_value(),
             elements,
-            front,
+            form.front,
             present,
             parameter(1)?.into_int_value(),
         )?;
         build(self.builder.build_return(None))?;
-        self.builder.position_at_end(caller);
-        Ok(append)
+        Ok(())
     }
 
     fn append_word_directly(

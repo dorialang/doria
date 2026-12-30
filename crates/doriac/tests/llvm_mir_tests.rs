@@ -19,10 +19,10 @@ fn generated_owner_drop_functions_forward_the_callers_diagnostic_frame() {
     let program = doriac::lower_source_to_mir(
         "drop-frame.doria",
         r#"class Marker { function __destruct() { panic("cleanup"); } }
-class Holder { Marker $marker = new Marker(); }
+class Holder { Marker $marker = new Marker(); List<Marker> $markers = [new Marker()]; }
+class Owner { Holder $holder = new Holder(); }
 function main(): void {
-    let $holder = new Holder();
-    List<Marker> $markers = [new Marker()];
+    List<Owner> $owners = [new Owner()];
 }"#,
     )
     .unwrap();

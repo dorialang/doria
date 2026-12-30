@@ -1,5 +1,8 @@
 //! Independent compiler work on the machine's cores.
 
+#[cfg(feature = "llvm-backend")]
+pub(crate) mod ordered;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -186,7 +189,7 @@ pub(crate) fn map_with<S: Send, T: Send>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::symbols::BindingId;
 
@@ -196,7 +199,7 @@ mod tests {
             const { std::cell::Cell::new(false) };
     }
 
-    fn without_threads<T>(run: impl FnOnce() -> T) -> T {
+    pub(crate) fn without_threads<T>(run: impl FnOnce() -> T) -> T {
         REFUSE_THREADS.set(true);
         let result = run();
         REFUSE_THREADS.set(false);

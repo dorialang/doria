@@ -15,6 +15,7 @@
 //! [`shared_control_type`] is the one description of the block, and a test
 //! holds it to the runtime's own.
 
+use super::declarations::Item;
 use super::*;
 use crate::native_abi::{
     SHARED_ACQUIRE, SHARED_ALLOCATE, SHARED_CREATE, SHARED_CREATE_WEAK, SHARED_FREE, SHARED_RETAIN,
@@ -24,7 +25,7 @@ use crate::native_abi::{
 };
 
 /// The two disjoint families of shared ownership (Decision 0106).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Family {
     Readonly,
     Writable,
@@ -63,7 +64,7 @@ impl Family {
     /// The family whose control block `symbol` creates.
     pub(super) fn created_by(symbol: &str) -> Result<Self, BackendError> {
         match operation(symbol) {
-            Some((family, Operation::Create)) => Ok(family),
+            Some((_, family, Operation::Create)) => Ok(family),
             _ => Err(malformed_mir("shared construction names another operation")),
         }
     }
@@ -97,33 +98,143 @@ impl Family {
     }
 }
 
-fn operation(symbol: &str) -> Option<(Family, Operation)> {
-    use Family::{Readonly, Writable};
-    Some(match symbol {
-        SHARED_CREATE => (Readonly, Operation::Create),
-        SHARED_RETAIN => (Readonly, Operation::Retain),
-        SHARED_CREATE_WEAK => (Readonly, Operation::CreateWeak),
-        SHARED_ACQUIRE => (Readonly, Operation::Acquire),
-        SHARED_RELEASE => (Readonly, Operation::Release),
-        SHARED_RELEASE_WEAK => (Readonly, Operation::ReleaseWeak),
-        SHARED_PAYLOAD => (Readonly, Operation::Payload),
-        SHARED_PAYLOAD_DESCRIPTOR => (Readonly, Operation::Descriptor),
-        WRITABLE_SHARED_CREATE => (Writable, Operation::Create),
-        WRITABLE_SHARED_RETAIN => (Writable, Operation::Retain),
-        WRITABLE_SHARED_CREATE_WEAK => (Writable, Operation::CreateWeak),
-        WRITABLE_SHARED_ACQUIRE => (Writable, Operation::Acquire),
-        WRITABLE_SHARED_ACQUIRE_READONLY_ACCESS => (Writable, Operation::AcquireReadonlyAccess),
-        WRITABLE_SHARED_ACQUIRE_WRITABLE_ACCESS => (Writable, Operation::AcquireWritableAccess),
-        WRITABLE_SHARED_RELEASE => (Writable, Operation::Release),
-        WRITABLE_SHARED_RELEASE_WEAK => (Writable, Operation::ReleaseWeak),
-        WRITABLE_SHARED_RELEASE_READONLY_ACCESS => (Writable, Operation::ReleaseReadonlyAccess),
-        WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS => (Writable, Operation::ReleaseWritableAccess),
-        WRITABLE_SHARED_READONLY_PAYLOAD | WRITABLE_SHARED_WRITABLE_PAYLOAD => {
-            (Writable, Operation::Payload)
+/// Every operation, by the symbol of the runtime's own version.
+const OPERATIONS: [(&str, Family, Operation); 21] = [
+    (SHARED_CREATE, Family::Readonly, Operation::Create),
+    (SHARED_RETAIN, Family::Readonly, Operation::Retain),
+    (SHARED_CREATE_WEAK, Family::Readonly, Operation::CreateWeak),
+    (SHARED_ACQUIRE, Family::Readonly, Operation::Acquire),
+    (SHARED_RELEASE, Family::Readonly, Operation::Release),
+    (
+        SHARED_RELEASE_WEAK,
+        Family::Readonly,
+        Operation::ReleaseWeak,
+    ),
+    (SHARED_PAYLOAD, Family::Readonly, Operation::Payload),
+    (
+        SHARED_PAYLOAD_DESCRIPTOR,
+        Family::Readonly,
+        Operation::Descriptor,
+    ),
+    (WRITABLE_SHARED_CREATE, Family::Writable, Operation::Create),
+    (WRITABLE_SHARED_RETAIN, Family::Writable, Operation::Retain),
+    (
+        WRITABLE_SHARED_CREATE_WEAK,
+        Family::Writable,
+        Operation::CreateWeak,
+    ),
+    (
+        WRITABLE_SHARED_ACQUIRE,
+        Family::Writable,
+        Operation::Acquire,
+    ),
+    (
+        WRITABLE_SHARED_ACQUIRE_READONLY_ACCESS,
+        Family::Writable,
+        Operation::AcquireReadonlyAccess,
+    ),
+    (
+        WRITABLE_SHARED_ACQUIRE_WRITABLE_ACCESS,
+        Family::Writable,
+        Operation::AcquireWritableAccess,
+    ),
+    (
+        WRITABLE_SHARED_RELEASE,
+        Family::Writable,
+        Operation::Release,
+    ),
+    (
+        WRITABLE_SHARED_RELEASE_WEAK,
+        Family::Writable,
+        Operation::ReleaseWeak,
+    ),
+    (
+        WRITABLE_SHARED_RELEASE_READONLY_ACCESS,
+        Family::Writable,
+        Operation::ReleaseReadonlyAccess,
+    ),
+    (
+        WRITABLE_SHARED_RELEASE_WRITABLE_ACCESS,
+        Family::Writable,
+        Operation::ReleaseWritableAccess,
+    ),
+    (
+        WRITABLE_SHARED_PAYLOAD_DESCRIPTOR,
+        Family::Writable,
+        Operation::Descriptor,
+    ),
+    (
+        WRITABLE_SHARED_READONLY_PAYLOAD,
+        Family::Writable,
+        Operation::Payload,
+    ),
+    (
+        WRITABLE_SHARED_WRITABLE_PAYLOAD,
+        Family::Writable,
+        Operation::Payload,
+    ),
+];
+
+fn operation(symbol: &str) -> Option<(&'static str, Family, Operation)> {
+    (OPERATIONS.iter().copied()).find(|(operation, ..)| *operation == symbol)
+}
+
+impl Operation {
+    /// How many pointers it takes: the frame of its caller when it can panic
+    /// or run code of the program, and the control block, or what a new one
+    /// holds.
+    fn parameters(self) -> usize {
+        match self {
+            Self::Create => 4,
+            Self::Payload | Self::Descriptor | Self::ReleaseWeak => 1,
+            _ => 2,
         }
-        WRITABLE_SHARED_PAYLOAD_DESCRIPTOR => (Writable, Operation::Descriptor),
-        _ => return None,
-    })
+    }
+
+    /// Whether it gives a pointer back.
+    fn returns(self) -> bool {
+        !matches!(
+            self,
+            Self::Release
+                | Self::ReleaseWeak
+                | Self::ReleaseReadonlyAccess
+                | Self::ReleaseWritableAccess
+        )
+    }
+}
+
+pub(super) fn declare_operation<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    symbol: &str,
+) -> Result<FunctionValue<'ctx>, BackendError> {
+    let (.., operation) = operation(symbol)
+        .ok_or_else(|| malformed_mir("an unknown shared operation has no function"))?;
+    let (_, name) = symbol
+        .trim_start_matches("dr_")
+        .split_once('_')
+        .ok_or_else(|| backend_failure("shared operation has no version"))?;
+    let pointer = context.ptr_type(AddressSpace::default());
+    let params = vec![pointer.into(); operation.parameters()];
+    let ty = match operation.returns() {
+        true => pointer.fn_type(&params, false),
+        false => context.void_type().fn_type(&params, false),
+    };
+    Ok(module.add_function(&format!("__doria_{name}"), ty, Some(Linkage::Internal)))
+}
+
+pub(super) fn declare_initialize<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    family: Family,
+) -> FunctionValue<'ctx> {
+    let name = match family {
+        Family::Readonly => "__doria_shared_initialize",
+        Family::Writable => "__doria_writable_shared_initialize",
+    };
+    let pointer = context.ptr_type(AddressSpace::default());
+    let ty = (context.void_type()).fn_type(&[pointer.into(); 3], false);
+    module.add_function(name, ty, Some(Linkage::Internal))
 }
 
 /// Mirrors `#[repr(C)] DrSharedControlV1` and `DrWritableSharedControlV1`.
@@ -208,36 +319,52 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     pub(super) fn shared_operation(
         &self,
         symbol: &str,
-        params: &[BasicMetadataTypeEnum<'ctx>],
-        result: Option<BasicTypeEnum<'ctx>>,
     ) -> Result<Option<FunctionValue<'ctx>>, BackendError> {
-        let Some((family, operation)) = operation(symbol) else {
-            return Ok(None);
-        };
-        let (_, name) = symbol
-            .trim_start_matches("dr_")
-            .split_once('_')
-            .ok_or_else(|| backend_failure("shared operation has no version"))?;
-        let name = format!("__doria_{name}");
-        if let Some(function) = self.module.get_function(&name) {
-            return Ok(Some(function));
-        }
-        let ty = match result {
-            Some(result) => result.fn_type(params, false),
-            None => self.context.void_type().fn_type(params, false),
-        };
-        let function = self.module.add_function(&name, ty, Some(Linkage::Internal));
+        operation(symbol)
+            .map(|(symbol, ..)| self.declarations.item(Item::SharedOperation(symbol)))
+            .transpose()
+    }
+
+    pub(super) fn define_shared_operation(
+        &self,
+        function: FunctionValue<'ctx>,
+        symbol: &str,
+    ) -> Result<(), BackendError> {
+        let (_, family, operation) = operation(symbol)
+            .ok_or_else(|| malformed_mir("an unknown shared operation has no function"))?;
+        self.definition(function, family)?.define(symbol, operation)
+    }
+
+    pub(super) fn define_shared_initialize(
+        &self,
+        function: FunctionValue<'ctx>,
+        family: Family,
+    ) -> Result<(), BackendError> {
+        let definition = self.definition(function, family)?;
+        definition.initialize(
+            definition.parameter(0)?,
+            definition.pointer_type().const_null(),
+            definition.parameter(1)?,
+            definition.parameter(2)?,
+        )?;
+        build(definition.builder.build_return(None))?;
+        Ok(())
+    }
+
+    fn definition(
+        &self,
+        function: FunctionValue<'ctx>,
+        family: Family,
+    ) -> Result<Definition<'_, 'ctx, '_>, BackendError> {
         let builder = self.context.create_builder();
-        builder.position_at_end(self.context.append_basic_block(function, "entry"));
-        Definition {
+        builder.position_at_end(self.entry_block);
+        Ok(Definition {
             lowerer: self,
             builder,
             function,
             layout: shared_control_type(self.context, self.target_data, family),
             family,
-        }
-        .define(symbol, operation)?;
-        Ok(Some(function))
+        })
     }
 
     /// Allocates a control block, and the object after it, for an object that
@@ -263,41 +390,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         descriptor: PointerValue<'ctx>,
         class: crate::class_layout::ClassId,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
         let offset = family.payload_offset(self.target_data);
         let control = self.storage_offset(&self.builder, object, -(offset as i64))?;
-        let name = match family {
-            Family::Readonly => "__doria_shared_initialize",
-            Family::Writable => "__doria_writable_shared_initialize",
-        };
-        let function = match self.module.get_function(name) {
-            Some(function) => function,
-            None => {
-                let ty = self
-                    .context
-                    .void_type()
-                    .fn_type(&[pointer.into(); 3], false);
-                let function = self.module.add_function(name, ty, Some(Linkage::Internal));
-                let builder = self.context.create_builder();
-                builder.position_at_end(self.context.append_basic_block(function, "entry"));
-                let definition = Definition {
-                    lowerer: self,
-                    builder,
-                    function,
-                    layout: shared_control_type(self.context, self.target_data, family),
-                    family,
-                };
-                definition.initialize(
-                    definition.parameter(0)?,
-                    pointer.const_null(),
-                    definition.parameter(1)?,
-                    definition.parameter(2)?,
-                )?;
-                build(definition.builder.build_return(None))?;
-                function
-            }
-        };
-        let drop = self.declarations.class_contents_drop(class);
+        let function = self.declarations.item(Item::SharedInitialize(family))?;
+        let drop = self.declarations.item(Item::ClassContentsDrop(class))?;
         build(self.builder.build_call(
             function,
             &[

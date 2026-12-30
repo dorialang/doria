@@ -198,8 +198,14 @@ fn link_objects_with_metadata(
             .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
         object_paths.push(path);
     }
-    let (linker, arguments) =
-        invoke_linker(&object_paths, runtime_path, &executable_path, hosting, plan)?;
+    let (linker, arguments) = invoke_linker(
+        &folder,
+        &object_paths,
+        runtime_path,
+        &executable_path,
+        hosting,
+        plan,
+    )?;
     let executable_bytes = fs::read(&executable_path)
         .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
     let mut command = Vec::with_capacity(arguments.len() + 1);
@@ -208,7 +214,52 @@ fn link_objects_with_metadata(
     Ok((executable_bytes, linker, command))
 }
 
+/// More objects than this are named in a file. Windows allows 32,767
+/// characters on a command line, which a few hundred paths can exceed.
+const OBJECTS_ON_COMMAND_LINE: usize = 64;
+
+/// The linker arguments that name `objects`. `msvc` is how the linker reads
+/// a file of arguments.
+fn object_arguments(
+    folder: &LinkFolder,
+    objects: &[PathBuf],
+    msvc: bool,
+) -> Result<Vec<OsString>, BackendError> {
+    if objects.len() <= OBJECTS_ON_COMMAND_LINE {
+        return Ok(objects.iter().map(OsString::from).collect());
+    }
+    let mut list = String::new();
+    for object in objects {
+        let path = object.to_str().ok_or_else(|| {
+            BackendError::new("backend emission failure: a temporary path is not Unicode")
+        })?;
+        list.push('"');
+        for character in path.chars() {
+            if !msvc && matches!(character, '"' | '\\') {
+                list.push('\\');
+            }
+            list.push(character);
+        }
+        list.push_str("\"\n");
+    }
+    // MSVC reads other files in the system's own encoding.
+    let list = match msvc {
+        true => (list.encode_utf16()).fold(vec![0xff, 0xfe], |mut bytes, unit| {
+            bytes.extend(unit.to_le_bytes());
+            bytes
+        }),
+        false => list.into_bytes(),
+    };
+    let path = folder.file("objects", "txt");
+    fs::write(&path, list)
+        .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+    let mut argument = OsString::from("@");
+    argument.push(path);
+    Ok(vec![argument])
+}
+
 fn invoke_linker(
+    folder: &LinkFolder,
     objects: &[PathBuf],
     runtime_path: &Path,
     executable_path: &Path,
@@ -221,18 +272,21 @@ fn invoke_linker(
     let msvc_host = cfg!(all(windows, target_env = "msvc"));
     if !cc_is_set && plan.items.is_empty() {
         if let Some(toolchain) = ElfToolchain::find() {
-            let arguments = toolchain.arguments(objects, runtime_path, executable_path);
+            let objects = object_arguments(folder, objects, false)?;
+            let arguments = toolchain.arguments(&objects, runtime_path, executable_path);
             return run_linker(toolchain.linker, arguments, cc_is_set, msvc_host);
         }
     }
     let linker = env::var("CC").unwrap_or_else(|_| default_linker(msvc_host).to_string());
+    let msvc =
+        cfg!(windows) && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(&linker));
     let arguments = linker_arguments(
         &linker,
         cc_is_set,
         cfg!(windows),
         msvc_host,
         LinkInputs {
-            objects,
+            objects: &object_arguments(folder, objects, msvc)?,
             runtime: runtime_path,
             executable: executable_path,
             hosting,
@@ -283,12 +337,11 @@ impl ElfToolchain {
         Some(Self { linker, libraries })
     }
 
-    fn arguments(&self, objects: &[PathBuf], runtime: &Path, executable: &Path) -> Vec<OsString> {
+    fn arguments(&self, objects: &[OsString], runtime: &Path, executable: &Path) -> Vec<OsString> {
         let [entry, before, after] = ELF_STARTUP.map(|file| self.libraries.join(file));
         let mut search = OsString::from("-L");
         search.push(&self.libraries);
-        // One program and one runtime object link faster without LLD's thread
-        // pool, which also aborts when the system refuses it a thread.
+        // The objects of a program link faster without LLD's thread pool, which also aborts when the system refuses it a thread.
         let mut arguments = [
             "--threads=1",
             "-pie",
@@ -304,7 +357,7 @@ impl ElfToolchain {
         .map(OsString::from)
         .to_vec();
         arguments.extend([executable.into(), entry.into(), before.into()]);
-        arguments.extend(objects.iter().map(OsString::from));
+        arguments.extend_from_slice(objects);
         arguments.extend([runtime.into(), search]);
         arguments.extend(["-lc".into(), "-lm".into(), after.into()]);
         arguments
@@ -674,7 +727,7 @@ fn default_linker(msvc_host: bool) -> &'static str {
 /// inputs, and the output.
 #[derive(Debug, Clone, Copy)]
 struct LinkInputs<'a> {
-    objects: &'a [PathBuf],
+    objects: &'a [OsString],
     runtime: &'a Path,
     executable: &'a Path,
     hosting: runtime_artifact::RuntimeHosting,
@@ -713,11 +766,7 @@ fn linker_arguments(
         WindowsSubsystem::Console => "/SUBSYSTEM:CONSOLE",
         WindowsSubsystem::Gui => "/SUBSYSTEM:WINDOWS",
     };
-    let program = objects
-        .iter()
-        .map(PathBuf::as_path)
-        .chain([runtime_path])
-        .map(OsString::from);
+    let program = (objects.iter().cloned()).chain([runtime_path.into()]);
     let msvc_driver =
         windows && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(linker));
     if msvc_driver && hosting == runtime_artifact::RuntimeHosting::CrtHosted {
@@ -792,6 +841,8 @@ fn linker_arguments(
         arguments.push(driver_reproducible(msvc_host));
     } else if cfg!(target_os = "linux") {
         arguments.push(OsString::from("-Wl,--gc-sections"));
+    } else if cfg!(target_os = "macos") {
+        arguments.push(OsString::from("-Wl,-dead_strip"));
     }
     arguments
 }
@@ -994,7 +1045,7 @@ mod tests {
             libraries: PathBuf::from("/usr/lib64"),
         };
         let arguments = toolchain.arguments(
-            &[PathBuf::from("main.o")],
+            &[OsString::from("main.o")],
             Path::new("libdoria_rt.a"),
             Path::new("main"),
         );
@@ -1021,8 +1072,41 @@ mod tests {
     }
 
     #[test]
+    fn many_objects_are_named_in_a_file() {
+        let folder = LinkFolder::create().unwrap();
+        let few = [PathBuf::from("a.o"), PathBuf::from("b.o")];
+        assert_eq!(
+            object_arguments(&folder, &few, false).unwrap(),
+            ["a.o", "b.o"]
+        );
+        let many = vec![PathBuf::from("C:\\a b\\c.o"); 65];
+        for msvc in [false, true] {
+            let arguments = object_arguments(&folder, &many, msvc).unwrap();
+            let [argument] = &arguments[..] else {
+                panic!("{arguments:?}");
+            };
+            let path = argument.to_str().unwrap().strip_prefix('@').unwrap();
+            let bytes = fs::read(path).unwrap();
+            let (text, object) = if msvc {
+                let units = (bytes.chunks(2)).map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+                (
+                    String::from_utf16(&units.collect::<Vec<_>>()).unwrap(),
+                    r#""C:\a b\c.o""#,
+                )
+            } else {
+                (String::from_utf8(bytes).unwrap(), r#""C:\\a b\\c.o""#)
+            };
+            let lines = text
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .collect::<Vec<_>>();
+            assert_eq!(lines, vec![object; 65]);
+        }
+    }
+
+    #[test]
     fn every_object_of_a_program_is_linked_before_the_runtime() {
-        let objects = [PathBuf::from("program0.o"), PathBuf::from("program1.o")];
+        let objects = ["program0.o", "program1.o"].map(OsString::from);
         let (runtime, executable) = (Path::new("doria_rt.lib"), Path::new("main"));
         let direct = ElfToolchain {
             linker: "/usr/bin/ld.lld".to_string(),
@@ -1071,7 +1155,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1105,7 +1189,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::CrtHosted,
@@ -1153,7 +1237,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::CrtHosted,
@@ -1194,7 +1278,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1228,7 +1312,7 @@ mod tests {
             true,
             true,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("doria_rt.lib"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,
@@ -1258,7 +1342,7 @@ mod tests {
             true,
             false,
             LinkInputs {
-                objects: &[PathBuf::from("main.obj")],
+                objects: &["main.obj".into()],
                 runtime: Path::new("libdoria_rt.a"),
                 executable: Path::new("main.exe"),
                 hosting: runtime_artifact::RuntimeHosting::Freestanding,

@@ -24,7 +24,7 @@ use crate::collections::HashMap;
 
 /// The instructions, before optimization, that a function may reach by taking
 /// in the functions only it calls.
-const MERGED_INSTRUCTIONS: usize = 2_000;
+pub(super) const MERGED_INSTRUCTIONS: usize = 2_000;
 
 pub(super) fn limit_merging(module: &Module<'_>) {
     let functions: Vec<FunctionValue<'_>> = module.get_functions().collect();
@@ -33,23 +33,51 @@ pub(super) fn limit_merging(module: &Module<'_>) {
         .enumerate()
         .map(|(number, function)| (function.as_value_ref() as usize, number))
         .collect();
-    let mut sizes: Vec<usize> = functions.iter().copied().map(instruction_count).collect();
-    let mut callees = vec![Vec::new(); functions.len()];
+    let sizes: Vec<usize> = functions.iter().copied().map(instruction_count).collect();
     let mut only_caller = vec![None; functions.len()];
     for (number, function) in functions.iter().enumerate() {
         if sizes[number] > 0 && function.get_linkage() == Linkage::Internal {
             if let Some(caller) = caller_of(*function).map(|caller| numbers[&caller]) {
                 only_caller[number] = Some(caller);
-                callees[caller].push(number);
             }
         }
     }
-    let separate = module
-        .get_context()
-        .create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+    for (number, separate) in separate(sizes, &only_caller, MERGED_INSTRUCTIONS)
+        .into_iter()
+        .enumerate()
+    {
+        if separate {
+            keep_separate(functions[number]);
+        }
+    }
+}
+
+/// Keeps `function` out of the functions that call it.
+pub(super) fn keep_separate(function: FunctionValue<'_>) {
+    let context = function.get_type().get_context();
+    let noinline = Attribute::get_named_enum_kind_id("noinline");
+    let noinline = context.create_enum_attribute(noinline, 0);
+    function.add_attribute(AttributeLoc::Function, noinline);
+}
+
+/// Which functions stay out of the function that alone calls them, so that
+/// none grows beyond `limit` instructions by taking others in. `sizes` counts
+/// each function's instructions.
+pub(super) fn separate(
+    mut sizes: Vec<usize>,
+    only_caller: &[Option<usize>],
+    limit: usize,
+) -> Vec<bool> {
+    let mut separate = vec![false; sizes.len()];
+    let mut callees = vec![Vec::new(); sizes.len()];
+    for (number, caller) in only_caller.iter().enumerate() {
+        if let Some(caller) = caller {
+            callees[*caller].push(number);
+        }
+    }
     // Callees first, so that a function's size includes what it has taken in.
     let mut waiting: Vec<usize> = callees.iter().map(Vec::len).collect();
-    let mut ready: Vec<usize> = (0..functions.len())
+    let mut ready: Vec<usize> = (0..sizes.len())
         .filter(|number| waiting[*number] == 0)
         .collect();
     while let Some(number) = ready.pop() {
@@ -57,8 +85,8 @@ pub(super) fn limit_merging(module: &Module<'_>) {
         inner.sort_by_key(|callee| (sizes[*callee], *callee));
         for callee in inner {
             let merged = sizes[number] + sizes[callee];
-            if merged > MERGED_INSTRUCTIONS {
-                functions[callee].add_attribute(AttributeLoc::Function, separate);
+            if merged > limit {
+                separate[callee] = true;
             } else {
                 sizes[number] = merged;
             }
@@ -70,6 +98,7 @@ pub(super) fn limit_merging(module: &Module<'_>) {
             }
         }
     }
+    separate
 }
 
 /// The function that holds the only use of `function`, when that is a call.

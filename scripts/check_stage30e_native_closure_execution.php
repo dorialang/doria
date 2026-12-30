@@ -39,6 +39,7 @@ function check_stage30e_native_closure_execution(string $root): array
         'backend' => 'crates/doriac/src/backend.rs',
         'cranelift' => 'crates/doriac/src/codegen_cranelift.rs',
         'llvm' => 'crates/doriac/src/codegen_llvm.rs',
+        'llvmItems' => 'crates/doriac/src/codegen_llvm/declarations.rs',
         'runtime' => 'crates/doria-rt/src/lib.rs',
         'parityTests' => 'crates/doriac/tests/native_mir_parity_tests.rs',
         'manifest' => 'crates/doriac/tests/fixtures/native_closures/manifest.txt',
@@ -84,15 +85,16 @@ function check_stage30e_native_closure_execution(string $root): array
         'infer_function_expression_return_borrow',
     ]);
 
-    // Cranelift lowers each drop function on its own; LLVM defines them together.
-    $dropFunctions = [
-        'cranelift' => 'fn lower_closure_drop_function(',
-        'llvm' => 'fn define_closure_drop_functions<',
-    ];
-    foreach ($dropFunctions as $key => $dropFunction) {
+    $require($paths['cranelift'], $files['cranelift'], [
+        'declare_closure_drop_functions',
+        'fn lower_closure_drop_function(',
+    ]);
+    $require($paths['llvmItems'], $files['llvmItems'], [
+        'Item::ClosureDrop',
+        'fn define_closure_drop(',
+    ]);
+    foreach (['cranelift', 'llvm'] as $key) {
         $require($paths[$key], $files[$key], [
-            'declare_closure_drop_functions',
-            $dropFunction,
             'lower_indirect_call',
             'lower_checked_indirect_call',
             'BindClosureEnvironment',
