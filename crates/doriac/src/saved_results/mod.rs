@@ -10,6 +10,7 @@
 //! that stops halfway leaves the previous file. A file that is damaged, or
 //! that another build is writing, only costs the work it would have saved.
 
+pub(crate) mod declarations;
 pub(crate) mod key;
 
 use std::hash::Hasher as _;
@@ -100,7 +101,7 @@ impl SavedResults {
     }
 }
 
-fn digest(bytes: &[u8]) -> Key {
+pub(crate) fn digest(bytes: &[u8]) -> Key {
     let mut hasher = SipHasher13::new();
     hasher.write(bytes);
     hasher.finish128().into()

@@ -408,7 +408,7 @@ fn lower_validated_mir_to_object_for_isa(
         lower_body(module, program, &declarations, &optimization, body)
     };
     #[cfg(test)]
-    header_tests::assert_lowers_from_headers(
+    header_tests::assert_lowers_from_what_keys_cover(
         &module,
         program,
         &declarations,

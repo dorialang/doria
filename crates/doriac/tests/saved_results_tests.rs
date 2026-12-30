@@ -132,9 +132,102 @@ function main(): void
 }
 "#;
 
-/// The program with enough code to be optimized in parts.
+/// Declarations that functions read without naming all of them: the types
+/// that a replaced view may be stored as, and the enums a `mixed` value holds.
+const DECLARATIONS: &str = r#"
+interface Shape
+{
+    function area(): int;
+}
+
+class Square implements Shape
+{
+    function __construct(int $side) {}
+
+    function area(): int
+    {
+        return $this->side * $this->side;
+    }
+}
+
+open class Animal
+{
+    function __construct(string $name) {}
+
+    open function legs(): int
+    {
+        return 0;
+    }
+}
+
+class Dog extends Animal
+{
+    function __construct(parameter string $name)
+    {
+        parent::__construct($name);
+    }
+
+    override function legs(): int
+    {
+        return 4;
+    }
+}
+
+enum Size
+{
+    case Small;
+    case Named(string $name);
+}
+
+class Counter
+{
+    static writable int $count = 1;
+}
+
+function replaceShape(writable Shape $shape): void
+{
+    $shape = new Square(2);
+}
+
+function replaceAnimal(writable Animal $animal): void
+{
+    $animal = new Animal("none");
+}
+
+function keep(take mixed $value): int
+{
+    List<mixed> $kept = [$value];
+    return $kept->count;
+}
+
+function sizeOf(Size $size): string
+{
+    return match ($size) {
+        Size::Named($name) => $name,
+        default => "small",
+    };
+}
+
+function half(int $value): int
+{
+    return $value / 2;
+}
+
+function main(): void
+{
+    writable Shape $shape = new Square(3);
+    replaceShape($shape);
+    writable Animal $animal = new Dog("rex");
+    replaceAnimal($animal);
+    Counter::count = Counter::count + keep("text");
+    echo "{$shape->area()} {$animal->legs()} {$animal->name} {Counter::count}\n";
+    echo "{sizeOf(Size::Named("wide"))} {keep(Size::Small)} {half(9)}\n";
+}
+"#;
+
+/// `program` with enough code to be optimized in parts.
 #[cfg(feature = "llvm-backend")]
-fn large_program() -> String {
+fn enlarged(program: &str) -> String {
     let mut functions = String::new();
     let mut calls = String::new();
     for index in 0..20 {
@@ -150,13 +243,20 @@ fn large_program() -> String {
             "    echo \"{{count{index}(\"fig\", 9) + count{index}(\"kiwi\", 5)}}\\n\";\n"
         ));
     }
-    let main = PROGRAM.rfind("    let writable $cellar").unwrap();
-    format!("{}{calls}{}{functions}", &PROGRAM[..main], &PROGRAM[main..])
+    let start = "function main(): void\n{\n";
+    let main = program.find(start).unwrap() + start.len();
+    format!("{}{calls}{}{functions}", &program[..main], &program[main..])
 }
 
 #[test]
 fn a_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
-    check_edits(&Project::new("edits", &[]), PROGRAM);
+    check_edits(&Project::new("edits", &[]), PROGRAM, EDITS);
+}
+
+#[test]
+fn a_rebuild_after_a_changed_declaration_gives_the_executable_of_a_fresh_build() {
+    let project = Project::new("declarations", &[]);
+    check_edits(&project, DECLARATIONS, DECLARATION_EDITS);
 }
 
 #[test]
@@ -164,34 +264,65 @@ fn a_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
 fn an_optimized_rebuild_after_an_edit_gives_the_executable_of_a_fresh_build() {
     check_edits(
         &Project::new("optimized-edits", &["--release"]),
-        &large_program(),
+        &enlarged(PROGRAM),
+        EDITS,
     );
 }
 
-fn check_edits(project: &Project, program: &str) {
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn an_optimized_rebuild_after_a_changed_declaration_gives_the_executable_of_a_fresh_build() {
+    check_edits(
+        &Project::new("optimized-declarations", &["--release"]),
+        &enlarged(DECLARATIONS),
+        DECLARATION_EDITS,
+    );
+}
+
+const EDITS: &[(&str, &str, &str)] = &[
+    ("a statement", "$longest = $name;", "$longest = $name; echo \"!\";"),
+    ("a literal", "\"no room for {$name}\"", "\"no space for {$name}\""),
+    ("lines above every function", "class Full", "// a comment\n\n\nclass Full"),
+    ("a function added first", "class Full", "function first(): int { return 1; }\n\nclass Full"),
+    ("a class added first", "class Full", "class First\n{\n    function __construct(string $name) {}\n}\n\nclass Full"),
+    ("a function of the same name in a class", "open function label", "function longest(): int { return 0; }\n\n    open function label"),
+    ("a property that moves the others", "open class Shelf\n{", "open class Shelf\n{\n    int $height = 7;"),
+    ("a closure", "int $value) => $value * 2", "int64 $value) => $value * 3"),
+    ("a class that loses its override", "override function label(): string\n    {\n        return \"cellar of {$this->names->count}\";\n    }", ""),
+    ("an Error thrown before the others", "open class Shelf", "function early(int $n): void throws Full { if ($n > 90) { throw new Full(\"early\"); } }\nopen class Shelf"),
+    ("a parameter", "int $times): string\n{", "int $times, bool $loud = false): string\n{"),
+    ("a closure before the others", "function longest(", "function other(): int { let $f = fn(int $n) => $n + 1; return $f(1); }\nfunction longest("),
+    ("a new collection type", "echo \"{describe", "let $sizes = [1.5, 2.5]; echo \"{$sizes->count}\\n\"; echo \"{describe"),
+];
+
+const DECLARATION_EDITS: &[(&str, &str, &str)] = &[
+    ("a class added before the others", "class Square implements Shape", "class First\n{\n    function __construct(string $name) {}\n}\n\nclass Square implements Shape"),
+    ("a class used after the others", "function main(): void\n{", "class Last\n{\n    function __construct(string $name) {}\n}\n\nfunction main(): void\n{\n    echo \"{new Last(\"last\")->name}\\n\";"),
+    ("a class that gains a property", "(int $side) {}", "(int $side, string $label = \"square\") {}"),
+    ("a property of another type", "(string $name) {}\n\n    open", "(string $name, int8 $age = 3) {}\n\n    open"),
+    ("a changed return type", "half(int $value): int\n{\n    return $value / 2;", "half(int $value): string\n{\n    return \"half of {$value}\";"),
+    ("a changed parameter", "function sizeOf(Size $size)", "function sizeOf(Size $size, int $unused = 5)"),
+    ("a new implementer", "open class Animal", "class Circle implements Shape\n{\n    function area(): int\n    {\n        return 7;\n    }\n}\n\nopen class Animal"),
+    ("a new subclass", "enum Size", "class Bird extends Animal\n{\n    function __construct()\n    {\n        parent::__construct(\"bird\");\n    }\n\n    override function legs(): int\n    {\n        return 2;\n    }\n}\n\nenum Size"),
+    ("a class that is open", "class Square implements Shape", "open class Square implements Shape"),
+    ("a new interface", "interface Shape", "interface Named\n{\n    function name(): string;\n}\n\ninterface Shape"),
+    ("a class with another method", "class Square implements Shape\n{", "class Square implements Shape\n{\n    function sides(): int\n    {\n        return 4;\n    }\n"),
+    ("a new enum with a payload", "enum Size", "enum Early\n{\n    case Held(List<string> $values);\n    case Empty;\n}\n\nenum Size"),
+    ("an enum with another case", "case Small;", "case Large(int $width, string $unit);\n    case Small;"),
+    ("a static of another value", "$count = 1;", "$count = 5;"),
+    ("a static before the others", "static writable int $count", "static writable string $name = \"n\";\n    static writable int $count"),
+];
+
+fn check_edits(project: &Project, program: &str, edits: &[(&str, &str, &str)]) {
     project.check("the first build", program);
     project.file();
-    let edits = [
-        ("a statement", "$longest = $name;", "$longest = $name; echo \"!\";"),
-        ("a literal", "\"no room for {$name}\"", "\"no space for {$name}\""),
-        ("lines above every function", "class Full", "// a comment\n\n\nclass Full"),
-        ("a function added first", "class Full", "function first(): int { return 1; }\n\nclass Full"),
-        ("a class added first", "class Full", "class First\n{\n    function __construct(string $name) {}\n}\n\nclass Full"),
-        ("a function of the same name in a class", "open function label", "function longest(): int { return 0; }\n\n    open function label"),
-        ("a property that moves the others", "open class Shelf\n{", "open class Shelf\n{\n    int $height = 7;"),
-        ("a closure", "int $value) => $value * 2", "int64 $value) => $value * 3"),
-        ("a class that loses its override", "override function label(): string\n    {\n        return \"cellar of {$this->names->count}\";\n    }", ""),
-        ("an Error thrown before the others", "open class Shelf", "function early(int $n): void throws Full { if ($n > 90) { throw new Full(\"early\"); } }\nopen class Shelf"),
-        ("a parameter", "int $times): string\n{", "int $times, bool $loud = false): string\n{"),
-        ("a closure before the others", "function longest(", "function other(): int { let $f = fn(int $n) => $n + 1; return $f(1); }\nfunction longest("),
-        ("a new collection type", "echo \"{describe", "let $sizes = [1.5, 2.5]; echo \"{$sizes->count}\\n\"; echo \"{describe"),
-    ];
     for (edit, from, to) in edits {
         let edited = program.replacen(from, to, 1);
         assert_ne!(edited, program, "{edit}");
         project.check(edit, &edited);
+        // The declarations that the edit added are removed again.
+        project.check(&format!("going back from {edit}"), program);
     }
-    project.check("going back", program);
 }
 
 #[test]
@@ -204,7 +335,7 @@ fn damaged_results_only_cost_the_work_they_would_have_saved() {
 fn damaged_optimized_results_only_cost_the_work_they_would_have_saved() {
     check_damage(
         &Project::new("optimized-damage", &["--release"]),
-        &large_program(),
+        &enlarged(PROGRAM),
     );
 }
 

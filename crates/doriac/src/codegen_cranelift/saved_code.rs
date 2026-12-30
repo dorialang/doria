@@ -2,7 +2,7 @@
 //!
 //! The numbers of a module change with every edit, so saved code names what
 //! it refers to: a function of the program by its place among the functions
-//! the key names, everything else that the module declares by its symbol.
+//! the key covers, everything else that the module declares by its symbol.
 
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::{KnownSymbol, LibCall};
@@ -16,12 +16,16 @@ use super::{DeclaredNativeItems, NativeBody};
 use crate::collections::HashMap;
 use crate::mir;
 use crate::mir_validation::OptimizationFacts;
-use crate::saved_results::key::{self, Key, Mentions};
+use crate::saved_results::declarations::{Program, Table};
+use crate::saved_results::key::{Key, Mentions};
 use crate::saved_results::SavedResults;
 
 pub(super) struct SavedCode<'a> {
     results: &'a SavedResults,
-    program: key::Program,
+    /// The digest of what every function depends on besides the program: the
+    /// compiler, the target and the options.
+    context: Key,
+    program: Program,
     facts: &'a OptimizationFacts,
     declarations: &'a DeclaredNativeItems<'a>,
     functions: HashMap<FuncId, mir::FunctionId>,
@@ -35,11 +39,14 @@ pub(super) struct CodeKey {
     mentions: Mentions,
 }
 
-/// A place in the list of what the function or the tables name.
+/// Which function of the program is meant.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Place {
-    Function(u32),
-    Tables(u32),
+    /// By its place in the list of what the compiled function names.
+    Named(u32),
+    /// By its identity, for a function that only a declaration names, as a
+    /// class names its destructor.
+    Reached(Key),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -78,6 +85,29 @@ struct Entry<F> {
     data: Vec<(Option<String>, Linkage, SavedContents)>,
 }
 
+/// The key of `body` in `program`, and what the key covers. Some code is
+/// never saved, because it reads declarations that nothing names.
+pub(super) fn key(
+    program: &Program,
+    facts: &OptimizationFacts,
+    body: &NativeBody<'_>,
+) -> Option<(Key, Mentions)> {
+    // A drop function is made from the declaration of what it drops.
+    let dropped = match body {
+        NativeBody::Function(function) => {
+            return Some(program.key(function, &facts.functions[function.id.0]))
+        }
+        NativeBody::ClassDrop(class) => Table::Classes.row(class.0),
+        NativeBody::CollectionDrop(collection) => Table::CollectionTypes.row(collection.0),
+        NativeBody::ClosureDrop(closure) => Table::ClosureDescriptors.row(closure.id.0),
+        NativeBody::BorrowReader(..)
+        | NativeBody::CEntry(_)
+        | NativeBody::StreamCallback(_)
+        | NativeBody::ProcessMain(..) => return None,
+    };
+    Some(program.key_of_declaration(dropped))
+}
+
 impl<'a> SavedCode<'a> {
     pub(super) fn new(
         results: &'a SavedResults,
@@ -89,7 +119,8 @@ impl<'a> SavedCode<'a> {
     ) -> Self {
         Self {
             results,
-            program: key::Program::new(program, context),
+            context: crate::saved_results::digest(context),
+            program: Program::new(program),
             facts,
             declarations,
             functions: (declarations.function_ids.iter().enumerate())
@@ -103,18 +134,19 @@ impl<'a> SavedCode<'a> {
         }
     }
 
+    /// Where to find `function` again, unless the key says nothing about it.
     fn place(&self, key: &CodeKey, function: mir::FunctionId) -> Option<Place> {
-        let tables = self.program.named_by_tables();
-        (key.mentions
-            .place_of_function(function)
-            .map(Place::Function))
-        .or_else(|| tables.place_of_function(function).map(Place::Tables))
+        let named = key.mentions.place_of_function(function);
+        named.map(Place::Named).or_else(|| {
+            (self.program.covers(&key.mentions, function))
+                .then(|| Place::Reached(self.program.identity(function)))
+        })
     }
 
     fn function_at(&self, key: &CodeKey, place: Place) -> Option<mir::FunctionId> {
         match place {
-            Place::Function(place) => key.mentions.function_at(place),
-            Place::Tables(place) => self.program.named_by_tables().function_at(place),
+            Place::Named(place) => key.mentions.function_at(place),
+            Place::Reached(identity) => self.program.function(identity),
         }
     }
 
@@ -217,39 +249,22 @@ impl SavedBodies<NativeBody<'_>> for SavedCode<'_> {
 
     fn key(&self, body: &NativeBody<'_>) -> Option<CodeKey> {
         let declarations = self.declarations;
-        // A drop function depends only on the tables.
-        let (id, kind, number) = match body {
-            NativeBody::Function(function) => {
-                let facts = &self.facts.functions[function.id.0];
-                let (key, mentions) = self.program.key(function, facts);
-                return Some(CodeKey {
-                    id: declarations.function_ids[function.id.0]?,
-                    key,
-                    mentions,
-                });
+        let id = match body {
+            NativeBody::Function(function) => declarations.function_ids[function.id.0]?,
+            NativeBody::ClassDrop(class) => declarations.class_drop_function_ids[class.0],
+            NativeBody::CollectionDrop(collection) => {
+                declarations.collection_drop_function_ids[collection.0]
             }
-            NativeBody::ClassDrop(class) => {
-                (declarations.class_drop_function_ids[class.0], 1, class.0)
+            NativeBody::ClosureDrop(closure) => {
+                declarations.closure_drop_function_ids[closure.id.0]
             }
-            NativeBody::CollectionDrop(collection) => (
-                declarations.collection_drop_function_ids[collection.0],
-                2,
-                collection.0,
-            ),
-            NativeBody::ClosureDrop(closure) => (
-                declarations.closure_drop_function_ids[closure.id.0],
-                3,
-                closure.id.0,
-            ),
-            NativeBody::BorrowReader(..)
-            | NativeBody::CEntry(_)
-            | NativeBody::StreamCallback(_)
-            | NativeBody::ProcessMain(..) => return None,
+            _ => return None,
         };
+        let (key, mentions) = key(&self.program, self.facts, body)?;
         Some(CodeKey {
             id,
-            key: self.program.key_of_table_item(kind, number),
-            mentions: Mentions::default(),
+            key: Key::of([self.context, key]),
+            mentions,
         })
     }
 
