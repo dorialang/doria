@@ -2034,6 +2034,8 @@ fn lower_program_impl(
         let _ = intern_resolved_collection_types(argument, &class_ids, &mut collection_registry);
     }
     let checked_types = CheckedTypes::of(&program.semantic_info);
+    // Most expressions have one of a few types, each of which is interned once.
+    let mut interned = HashSet::default();
     for (index, instance) in instances.iter().enumerate() {
         let declaration = declarations[instance.declaration];
         let function = declaration.function;
@@ -2048,6 +2050,9 @@ fn lower_program_impl(
             &substitutions,
         );
         for ty in checked_types.within(function.span) {
+            if substitutions.is_empty() && !interned.insert(ty) {
+                continue;
+            }
             let specialized = substitute_resolved_type(ty, &substitutions);
             let _ = intern_resolved_collection_types(
                 &specialized,
@@ -2175,7 +2180,9 @@ fn lower_program_impl(
         &mut callable_signatures,
     );
     for ty in checked_types.all() {
-        let _ = intern_resolved_collection_types(ty, &class_ids, &mut collection_registry);
+        if interned.insert(ty) {
+            let _ = intern_resolved_collection_types(ty, &class_ids, &mut collection_registry);
+        }
     }
     collection_registry.register_collection_interfaces(&class_ids, &program.semantic_info);
     interface::register_methods(

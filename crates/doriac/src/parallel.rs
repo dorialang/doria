@@ -42,6 +42,20 @@ pub(crate) fn start<'scope, T: Send + 'scope>(
         .ok()
 }
 
+/// Frees `value` on a thread of its own, so that the build does not wait for
+/// memory nothing reads any more. A program that exits meanwhile leaves the
+/// rest to the system. When the system refuses the thread, the value is freed
+/// here before returning.
+pub(crate) fn release<T: Send + 'static>(value: T) {
+    #[cfg(test)]
+    if tests::REFUSE_THREADS.get() {
+        return;
+    }
+    // Values nest as deep as the source, and freeing them recurses as deep.
+    let freeing = std::thread::Builder::new().stack_size(STACK_BYTES);
+    let _ = freeing.spawn(move || drop(value));
+}
+
 /// Runs `work` on a thread of its own, or here before returning when the
 /// system refuses one.
 pub(crate) fn spawn<'scope, T: Send + 'scope>(
@@ -288,6 +302,30 @@ pub(crate) mod tests {
         let alone = without_threads(|| lower(&refused)).unwrap_err();
         assert_eq!(alone.len(), 200);
         assert_eq!(alone, lower(&refused).unwrap_err());
+    }
+
+    /// Functions share the names they do not find. Each name is reported at its
+    /// first use only, whichever worker meets it first.
+    #[test]
+    fn names_resolve_the_same_on_any_number_of_workers() {
+        let mut source = String::from("use Acme\\Shared;\n");
+        for index in 0..200 {
+            let name = index % 7;
+            source.push_str(&format!(
+                "function make{index}(Shared $first, Acme\\Part{name} $second): void {{\n\
+                 let $made = new Acme\\Part{name}();\n}}\n"
+            ));
+        }
+        let program = crate::parse_source("names.doria", &source).unwrap();
+        let context = crate::names::CompilationContext::standalone("names.doria");
+        let resolve = || crate::names::resolve_program_for_ide(&program, &context);
+        let alone = without_threads(resolve);
+        let together = resolve();
+        assert_eq!(alone.diagnostics.len(), 1 + 7);
+        assert_eq!(alone.diagnostics, together.diagnostics);
+        assert!(alone.resolved.facts == together.resolved.facts);
+        assert!(alone.resolved.program == together.resolved.program);
+        assert!(alone.resolved.facts.unresolved.len() >= 200);
     }
 
     /// Every function meets types, enum instances and bindings that others also

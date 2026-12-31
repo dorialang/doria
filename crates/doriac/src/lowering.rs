@@ -1,4 +1,6 @@
+use crate::collections::HashMap;
 use crate::diagnostics::{Diagnostic, DiagnosticResult};
+use crate::source::Span;
 use crate::{ast, hir};
 
 #[derive(Clone, Copy)]
@@ -66,9 +68,9 @@ fn lower_checked_program_with_semantics(
             span,
         )]);
     }
-    let mut items = Vec::with_capacity(program.items.len());
-    let mut diagnostics = Vec::new();
-    for item in &program.items {
+    let declarations = declarations_by_span(&semantic_info);
+    let lower = |_: &mut (), index: usize| -> Option<Result<hir::Item, Diagnostic>> {
+        let item: &ast::Item = &program.items[index];
         // An extern block's declarations are items of their own. A foreign
         // struct or union is a layout, which checking records with its fields
         // (`SemanticInfo::foreign_aggregates`); it has no executable item.
@@ -79,7 +81,7 @@ fn lower_checked_program_with_semantics(
                 | ast::Item::ExternBlock(_)
                 | ast::Item::ForeignAggregate(_)
         ) {
-            continue;
+            return None;
         }
         let composed;
         let item = if let ast::Item::Class(class) = item {
@@ -92,9 +94,19 @@ fn lower_checked_program_with_semantics(
         } else {
             item
         };
-        match lower_item(item) {
-            Ok(item) => items.push(item),
-            Err(diagnostic) => diagnostics.push(diagnostic),
+        Some(lower_item(item).map(|mut item| {
+            apply_semantics(&mut item, &semantic_info, &declarations);
+            item
+        }))
+    };
+    let mut workers = vec![(); crate::parallel::body_workers(program.items.len())];
+    let mut items = Vec::with_capacity(program.items.len());
+    let mut diagnostics = Vec::new();
+    for lowered in crate::parallel::map_with(&mut workers, program.items.len(), lower) {
+        match lowered {
+            Some(Ok(item)) => items.push(item),
+            Some(Err(diagnostic)) => diagnostics.push(diagnostic),
+            None => {}
         }
     }
     for item in &crate::compiler_known_contracts::declarations().items {
@@ -110,51 +122,14 @@ fn lower_checked_program_with_semantics(
             declaration.source_identity = crate::names::SourceIdentity(
                 crate::compiler_known_contracts::SOURCE_NAME.to_string(),
             );
-            items.push(hir::Item::Enum(declaration));
+            let mut item = hir::Item::Enum(declaration);
+            apply_semantics(&mut item, &semantic_info, &declarations);
+            items.push(item);
         }
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    apply_checked_error_semantics(&mut items, &semantic_info);
-    apply_global_identities(&mut items, &semantic_info);
-    apply_constructor_parameter_semantics(&mut items, &semantic_info);
-    for item in &mut items {
-        let hir::Item::Class(class) = item else {
-            continue;
-        };
-        for member in &mut class.members {
-            if let hir::ClassMember::Property(property) = member {
-                if let Some(hooks) = &mut property.hooks {
-                    hooks.backing_field = semantic_info
-                        .property_backing_fields
-                        .get(&property.span)
-                        .cloned();
-                }
-            }
-        }
-    }
-    for item in &mut items {
-        let hir::Item::Class(class) = item else {
-            continue;
-        };
-        if let Some(checked) = semantic_info.classes.declared(&class.name).next() {
-            for (interface, name) in [
-                (crate::symbols::BuiltinInterface::Displayable, "Displayable"),
-                (crate::symbols::BuiltinInterface::Error, "Error"),
-            ] {
-                if checked.implements(interface)
-                    && !class
-                        .implements
-                        .iter()
-                        .any(|implemented| implemented == name)
-                {
-                    class.implements.push(name.to_string());
-                }
-            }
-        }
-    }
-
     let test_suites = semantic_info.test_semantics.suites.clone();
     let tests = semantic_info.test_semantics.tests.clone();
     Ok(hir::Program {
@@ -182,119 +157,158 @@ fn lower_checked_program_with_semantics(
     })
 }
 
-fn apply_constructor_parameter_semantics(
-    items: &mut [hir::Item],
+type DeclarationsBySpan<'a> = HashMap<Span, &'a crate::names::GlobalSymbolId>;
+
+/// The identity of each global declaration, by where it is declared.
+fn declarations_by_span(semantic_info: &crate::semantics::SemanticInfo) -> DeclarationsBySpan<'_> {
+    let mut declarations = HashMap::default();
+    for declaration in &semantic_info.global_symbols.declarations {
+        declarations
+            .entry(declaration.declaration_span)
+            .or_insert(&declaration.id);
+    }
+    declarations
+}
+
+/// Gives `item` what checking found about it.
+fn apply_semantics(
+    item: &mut hir::Item,
     semantic_info: &crate::semantics::SemanticInfo,
+    declarations: &DeclarationsBySpan<'_>,
 ) {
-    for item in items {
-        let hir::Item::Class(class) = item else {
-            continue;
-        };
-        for member in &mut class.members {
-            let hir::ClassMember::Method(method) = member else {
-                continue;
-            };
-            for parameter in &mut method.params {
-                let Some(info) = semantic_info.constructor_parameters.get(&parameter.span) else {
-                    continue;
-                };
-                if let crate::semantics::ConstructorParameterSemanticRole::InheritedPropertyOverride {
-                    declaring_class,
-                    property_name,
-                    declaration,
-                } = &info.role
-                {
-                    parameter.inherited_property = Some(hir::InheritedPropertyIdentity {
-                        declaring_class: declaring_class.clone(),
-                        property_name: property_name.clone(),
-                        declaration: *declaration,
-                    });
-                }
+    apply_checked_error_semantics(item, semantic_info);
+    apply_global_identity(item, semantic_info, declarations);
+    let hir::Item::Class(class) = item else {
+        return;
+    };
+    apply_constructor_parameter_semantics(class, semantic_info);
+    for member in &mut class.members {
+        if let hir::ClassMember::Property(property) = member {
+            if let Some(hooks) = &mut property.hooks {
+                hooks.backing_field = semantic_info
+                    .property_backing_fields
+                    .get(&property.span)
+                    .cloned();
+            }
+        }
+    }
+    if let Some(checked) = semantic_info.classes.declared(&class.name).next() {
+        for (interface, name) in [
+            (crate::symbols::BuiltinInterface::Displayable, "Displayable"),
+            (crate::symbols::BuiltinInterface::Error, "Error"),
+        ] {
+            if checked.implements(interface)
+                && !class
+                    .implements
+                    .iter()
+                    .any(|implemented| implemented == name)
+            {
+                class.implements.push(name.to_string());
             }
         }
     }
 }
 
-fn apply_global_identities(
-    items: &mut [hir::Item],
+fn apply_constructor_parameter_semantics(
+    class: &mut hir::ClassDecl,
     semantic_info: &crate::semantics::SemanticInfo,
 ) {
-    for item in items {
-        let (span, global_id, source_identity, package) = match item {
-            hir::Item::Class(value) => (
-                value.span,
-                &mut value.global_id,
-                &mut value.source_identity,
-                &mut value.package,
-            ),
-            hir::Item::Enum(value) => (
-                value.span,
-                &mut value.global_id,
-                &mut value.source_identity,
-                &mut value.package,
-            ),
-            hir::Item::Function(value) => (
-                value.span,
-                &mut value.global_id,
-                &mut value.source_identity,
-                &mut value.package,
-            ),
-            hir::Item::Constant(value) => (
-                value.span,
-                &mut value.global_id,
-                &mut value.source_identity,
-                &mut value.package,
-            ),
-            hir::Item::Statement(_) => continue,
+    for member in &mut class.members {
+        let hir::ClassMember::Method(method) = member else {
+            continue;
         };
-        if let Some(context) = semantic_info.compilation_contexts.get(&span.source) {
-            *source_identity = context.source.clone();
-            *package = context.package.clone();
-        }
-        if let Some(declaration) = semantic_info
-            .global_symbols
-            .declarations
-            .iter()
-            .find(|declaration| declaration.declaration_span == span)
-        {
-            *global_id = Some(declaration.id.clone());
-        }
-        if let hir::Item::Class(class) = item {
-            for method in class
-                .members
-                .iter_mut()
-                .flat_map(hir::ClassMember::callables_mut)
+        for parameter in &mut method.params {
+            let Some(info) = semantic_info.constructor_parameters.get(&parameter.span) else {
+                continue;
+            };
+            if let crate::semantics::ConstructorParameterSemanticRole::InheritedPropertyOverride {
+                declaring_class,
+                property_name,
+                declaration,
+            } = &info.role
             {
-                if let Some(context) = semantic_info.compilation_contexts.get(&method.span.source) {
-                    method.source_identity = context.source.clone();
-                    method.package = context.package.clone();
-                }
+                parameter.inherited_property = Some(hir::InheritedPropertyIdentity {
+                    declaring_class: declaring_class.clone(),
+                    property_name: property_name.clone(),
+                    declaration: *declaration,
+                });
+            }
+        }
+    }
+}
+
+fn apply_global_identity(
+    item: &mut hir::Item,
+    semantic_info: &crate::semantics::SemanticInfo,
+    declarations: &DeclarationsBySpan<'_>,
+) {
+    let (span, global_id, source_identity, package) = match item {
+        hir::Item::Class(value) => (
+            value.span,
+            &mut value.global_id,
+            &mut value.source_identity,
+            &mut value.package,
+        ),
+        hir::Item::Enum(value) => (
+            value.span,
+            &mut value.global_id,
+            &mut value.source_identity,
+            &mut value.package,
+        ),
+        hir::Item::Function(value) => (
+            value.span,
+            &mut value.global_id,
+            &mut value.source_identity,
+            &mut value.package,
+        ),
+        hir::Item::Constant(value) => (
+            value.span,
+            &mut value.global_id,
+            &mut value.source_identity,
+            &mut value.package,
+        ),
+        hir::Item::Statement(_) => return,
+    };
+    if let Some(context) = semantic_info.compilation_contexts.get(&span.source) {
+        *source_identity = context.source.clone();
+        *package = context.package.clone();
+    }
+    if let Some(id) = declarations.get(&span) {
+        *global_id = Some((*id).clone());
+    }
+    if let hir::Item::Class(class) = item {
+        for method in class
+            .members
+            .iter_mut()
+            .flat_map(hir::ClassMember::callables_mut)
+        {
+            if let Some(context) = semantic_info.compilation_contexts.get(&method.span.source) {
+                method.source_identity = context.source.clone();
+                method.package = context.package.clone();
             }
         }
     }
 }
 
 fn apply_checked_error_semantics(
-    items: &mut [hir::Item],
+    item: &mut hir::Item,
     semantic_info: &crate::semantics::SemanticInfo,
 ) {
-    for item in items {
-        match item {
-            hir::Item::Function(function) => {
-                apply_function_checked_error_semantics(function, semantic_info)
-            }
-            hir::Item::Class(class) => {
-                for member in &mut class.members {
-                    for method in member.callables_mut() {
-                        apply_function_checked_error_semantics(method, semantic_info);
-                    }
+    match item {
+        hir::Item::Function(function) => {
+            apply_function_checked_error_semantics(function, semantic_info)
+        }
+        hir::Item::Class(class) => {
+            for member in &mut class.members {
+                for method in member.callables_mut() {
+                    apply_function_checked_error_semantics(method, semantic_info);
                 }
             }
-            hir::Item::Statement(statement) => {
-                apply_statement_checked_error_semantics(statement, semantic_info)
-            }
-            hir::Item::Enum(_) | hir::Item::Constant(_) => {}
         }
+        hir::Item::Statement(statement) => {
+            apply_statement_checked_error_semantics(statement, semantic_info)
+        }
+        hir::Item::Enum(_) | hir::Item::Constant(_) => {}
     }
 }
 

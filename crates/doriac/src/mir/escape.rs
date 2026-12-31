@@ -142,8 +142,15 @@ fn descriptor_enum(program: &Program, value: PayloadEnumType) -> bool {
 pub fn analyze(program: &Program) -> EscapeFacts {
     let groups = Groups::build(program);
     let mut graph = Graph::new(program);
-    for function in &program.functions {
-        graph.function(&groups, function);
+    let count = program.functions.len();
+    let mut workers = vec![(); crate::parallel::body_workers(count)];
+    let found = crate::parallel::map_with(&mut workers, count, |(), index| {
+        let mut flows = Flows::new(&groups, &graph.offsets);
+        flows.function(&program.functions[index]);
+        (flows.edges, flows.seeds)
+    });
+    for (edges, seeds) in found {
+        graph.add(edges, seeds);
     }
     graph.companion();
     let escaped = graph.solve();
@@ -233,6 +240,7 @@ impl<'p> Groups<'p> {
         let mut families: HashMap<&VirtualMethodFamily, FunctionId> = HashMap::default();
         let mut external = Vec::new();
         let mut adapted = Vec::new();
+        let mut methods: HashMap<(ClassId, &str), Vec<FunctionId>> = HashMap::default();
         for function in &program.functions {
             if let Some(closure) = &function.closure {
                 match groups.closure_bodies.get(&closure.function_type) {
@@ -245,6 +253,8 @@ impl<'p> Groups<'p> {
                 }
             }
             if let Some(method) = &function.method {
+                let named = methods.entry((method.class, &method.name)).or_default();
+                named.push(function.id);
                 if let Some(target) = method.direct_entry_of.filter(|id| valid(*id)) {
                     groups.union(function.id, target);
                 }
@@ -298,20 +308,11 @@ impl<'p> Groups<'p> {
                 // A call reaches the method of the implementing class that
                 // declares the interface method's name.
                 if let ImplementingType::Class(class) = table.implementing_type {
-                    let ancestry: Vec<ClassId> = std::iter::once(class)
-                        .chain(
-                            program
-                                .classes
-                                .get(class.0)
-                                .map(|class| class.ancestors.clone())
-                                .unwrap_or_default(),
-                        )
-                        .collect();
-                    for candidate in &program.functions {
-                        if candidate.method.as_ref().is_some_and(|identity| {
-                            identity.name == method.name && ancestry.contains(&identity.class)
-                        }) {
-                            groups.union(*entry, candidate.id);
+                    let ancestors = program.classes.get(class.0).map(|class| &class.ancestors);
+                    for class in std::iter::once(&class).chain(ancestors.into_iter().flatten()) {
+                        let named = methods.get(&(*class, method.name.as_str()));
+                        for candidate in named.into_iter().flatten() {
+                            groups.union(*entry, *candidate);
                         }
                     }
                 }
@@ -474,6 +475,23 @@ impl<'p> Groups<'p> {
     }
 }
 
+/// A local, by its number in the graph, or a boundary parameter that may pass
+/// parts, by group root and position.
+#[derive(Clone, Copy)]
+enum Node {
+    Local(usize),
+    Parameter(usize, usize),
+}
+
+/// What one function adds to the graph.
+struct Flows<'g> {
+    program: &'g Program,
+    groups: &'g Groups<'g>,
+    offsets: &'g [usize],
+    edges: Vec<(Node, Node)>,
+    seeds: Vec<Node>,
+}
+
 /// "If this node escapes, so do these": nodes are locals and boundary
 /// parameters.
 struct Graph<'p> {
@@ -500,50 +518,34 @@ struct Uses {
     values: Vec<(Vec<LocalId>, DescriptorSink, bool, bool)>,
 }
 
-impl<'p> Graph<'p> {
-    fn new(program: &'p Program) -> Self {
-        let mut offsets = Vec::with_capacity(program.functions.len());
-        let mut count = 0;
-        for function in &program.functions {
-            offsets.push(count);
-            count += function.locals.len();
-        }
+impl<'g> Flows<'g> {
+    fn new(groups: &'g Groups<'g>, offsets: &'g [usize]) -> Self {
         Self {
-            program,
+            program: groups.program,
+            groups,
             offsets,
-            parameters: HashMap::default(),
-            edges: vec![Vec::new(); count],
+            edges: Vec::new(),
             seeds: Vec::new(),
         }
     }
 
-    fn local(&self, function: FunctionId, local: LocalId) -> usize {
-        self.offsets[function.0] + local.0
-    }
-
-    fn node(&mut self) -> usize {
-        self.edges.push(Vec::new());
-        self.edges.len() - 1
+    fn local(&self, function: FunctionId, local: LocalId) -> Node {
+        Node::Local(self.offsets[function.0] + local.0)
     }
 
     /// The node of a boundary parameter that may pass parts.
-    fn parameter(&mut self, groups: &Groups<'_>, root: usize, position: usize) -> Option<usize> {
-        groups.parameter(root, position)?;
-        if let Some(node) = self.parameters.get(&(root, position)) {
-            return Some(*node);
-        }
-        let node = self.node();
-        self.parameters.insert((root, position), node);
-        Some(node)
+    fn parameter(&self, root: usize, position: usize) -> Option<Node> {
+        self.groups.parameter(root, position)?;
+        Some(Node::Parameter(root, position))
     }
 
     /// When `from` escapes, `to` escapes.
-    fn edge(&mut self, from: usize, to: usize) {
-        self.edges[from].push(to);
+    fn edge(&mut self, from: Node, to: Node) {
+        self.edges.push((from, to));
     }
 
-    fn function(&mut self, groups: &Groups<'_>, function: &Function) {
-        let program = self.program;
+    fn function(&mut self, function: &Function) {
+        let (program, groups) = (self.program, self.groups);
         let descriptor = |local: LocalId| {
             function
                 .locals
@@ -560,7 +562,7 @@ impl<'p> Graph<'p> {
             let node = self.local(function.id, *local);
             // A member that lets the value escape takes an object, which
             // its callers then build where they make the value.
-            match self.parameter(groups, root, position) {
+            match self.parameter(root, position) {
                 Some(parameter) => {
                     self.edge(parameter, node);
                     self.edge(node, parameter);
@@ -599,7 +601,7 @@ impl<'p> Graph<'p> {
                     }
                     _ => {}
                 }
-                self.uses(groups, function, returns_parts, uses);
+                self.uses(function, returns_parts, uses);
             }
             let mut uses = Uses::default();
             let mut touched = Vec::new();
@@ -624,12 +626,12 @@ impl<'p> Graph<'p> {
                 _ => None,
             };
             uses.accounted.extend(result);
-            self.uses(groups, function, returns_parts, uses);
+            self.uses(function, returns_parts, uses);
         }
     }
 
-    fn uses(&mut self, groups: &Groups<'_>, function: &Function, returns_parts: bool, uses: Uses) {
-        let program = self.program;
+    fn uses(&mut self, function: &Function, returns_parts: bool, uses: Uses) {
+        let (program, groups) = (self.program, self.groups);
         let descriptor = |local: &LocalId| {
             function
                 .locals
@@ -644,7 +646,7 @@ impl<'p> Graph<'p> {
         for (flows, sink, own, bare) in values {
             let flows: Vec<LocalId> = flows.into_iter().filter(descriptor).collect();
             accounted.extend(flows.iter().copied());
-            let nodes: Vec<usize> = flows
+            let nodes: Vec<Node> = flows
                 .iter()
                 .map(|local| self.local(function.id, *local))
                 .collect();
@@ -684,10 +686,7 @@ impl<'p> Graph<'p> {
                         .get(callee.0)
                         .and_then(|callee| callee.parameter_modes.get(position))
                         == Some(&FunctionParameterMode::Writable);
-                    (
-                        self.parameter(groups, groups.find(callee), position),
-                        writable,
-                    )
+                    (self.parameter(groups.find(callee), position), writable)
                 }
                 DescriptorSink::IndirectArgument { callee, position } => {
                     let entry = match callee {
@@ -706,7 +705,7 @@ impl<'p> Graph<'p> {
                             let writable = groups
                                 .parameter(root, position)
                                 .is_some_and(|(_, mode)| mode == FunctionParameterMode::Writable);
-                            (self.parameter(groups, root, position), writable)
+                            (self.parameter(root, position), writable)
                         }
                         None => (None, false),
                     }
@@ -747,6 +746,51 @@ impl<'p> Graph<'p> {
         for local in unaccounted {
             let node = self.local(function.id, local);
             self.seeds.push(node);
+        }
+    }
+}
+
+impl<'p> Graph<'p> {
+    fn new(program: &'p Program) -> Self {
+        let mut offsets = Vec::with_capacity(program.functions.len());
+        let mut count = 0;
+        for function in &program.functions {
+            offsets.push(count);
+            count += function.locals.len();
+        }
+        Self {
+            program,
+            offsets,
+            parameters: HashMap::default(),
+            edges: vec![Vec::new(); count],
+            seeds: Vec::new(),
+        }
+    }
+
+    fn local(&self, function: FunctionId, local: LocalId) -> usize {
+        self.offsets[function.0] + local.0
+    }
+
+    /// Adds what one function found.
+    fn add(&mut self, edges: Vec<(Node, Node)>, seeds: Vec<Node>) {
+        for (from, to) in edges {
+            let (from, to) = (self.number(from), self.number(to));
+            self.edges[from].push(to);
+        }
+        for seed in seeds {
+            let seed = self.number(seed);
+            self.seeds.push(seed);
+        }
+    }
+
+    fn number(&mut self, node: Node) -> usize {
+        match node {
+            Node::Local(number) => number,
+            Node::Parameter(root, position) => *(self.parameters.entry((root, position)))
+                .or_insert_with(|| {
+                    self.edges.push(Vec::new());
+                    self.edges.len() - 1
+                }),
         }
     }
 

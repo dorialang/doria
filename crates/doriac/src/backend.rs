@@ -400,7 +400,9 @@ fn emit_native(
             .join()
             .expect("MIR validation worker panicked")
             .and(executable)
-    })?;
+    });
+    crate::parallel::release(mir);
+    let executable = executable?;
     Ok(BackendOutput::Executable {
         extension: native_executable_extension().to_string(),
         bytes: executable.bytes,

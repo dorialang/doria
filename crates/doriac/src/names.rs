@@ -1,5 +1,6 @@
 use crate::collections::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::builtins::{is_reserved_intrinsic_name, Builtin};
@@ -678,6 +679,7 @@ pub fn graph_declaration_headers(
         .collect()
 }
 
+#[derive(Clone)]
 struct DeclarationRecord {
     id: GlobalSymbolId,
     kind: GlobalSymbolKind,
@@ -689,15 +691,16 @@ struct DeclarationRecord {
 
 struct Resolver<'a> {
     authored: &'a Program,
-    name_positions: crate::source::SpanIndex<&'a QualifiedNameRef>,
+    name_positions: Arc<crate::source::SpanIndex<&'a QualifiedNameRef>>,
     context: &'a CompilationContext,
     namespace: Option<String>,
-    declarations: BTreeMap<String, DeclarationRecord>,
-    imports: HashMap<String, ImportFact>,
+    declarations: Arc<BTreeMap<String, DeclarationRecord>>,
+    imports: Arc<HashMap<String, ImportFact>>,
     diagnostics: Vec<Diagnostic>,
     references: Vec<GlobalSymbolReference>,
     unresolved: Vec<UnresolvedGlobalReference>,
-    external_causes: HashSet<String>,
+    /// What each cause, which is reported once, stands at in `diagnostics`.
+    external_causes: HashMap<String, usize>,
     type_parameter_scopes: Vec<HashSet<String>>,
     environment: Option<&'a NameResolutionEnvironment>,
 }
@@ -706,24 +709,24 @@ impl<'a> Resolver<'a> {
     fn new(authored: &'a Program, context: &'a CompilationContext) -> Self {
         Self {
             authored,
-            name_positions: crate::source::SpanIndex::new(
+            name_positions: Arc::new(crate::source::SpanIndex::new(
                 authored
                     .qualified_names
                     .iter()
                     .map(|name| (name.span, name)),
-            ),
+            )),
             context,
             namespace: authored
                 .namespace
                 .as_ref()
                 .map(|value| value.name.canonical()),
-            declarations: BTreeMap::new(),
-            imports: HashMap::default(),
+            declarations: Arc::default(),
+            imports: Arc::default(),
             diagnostics: Vec::new(),
             references: Vec::new(),
             type_parameter_scopes: Vec::new(),
             unresolved: Vec::new(),
-            external_causes: HashSet::default(),
+            external_causes: HashMap::default(),
             environment: None,
         }
     }
@@ -736,6 +739,42 @@ impl<'a> Resolver<'a> {
         let mut resolver = Self::new(authored, context);
         resolver.environment = Some(environment);
         resolver
+    }
+
+    /// A resolver of one item, which knows what this one collected.
+    fn of_item(&self) -> Self {
+        Self {
+            authored: self.authored,
+            name_positions: self.name_positions.clone(),
+            context: self.context,
+            namespace: self.namespace.clone(),
+            declarations: self.declarations.clone(),
+            imports: self.imports.clone(),
+            diagnostics: Vec::new(),
+            references: Vec::new(),
+            unresolved: Vec::new(),
+            external_causes: HashMap::default(),
+            type_parameter_scopes: Vec::new(),
+            environment: self.environment,
+        }
+    }
+
+    /// Adds what the resolver of the next item found.
+    fn add(&mut self, item: Self) {
+        self.references.extend(item.references);
+        self.unresolved.extend(item.unresolved);
+        let causes = item.external_causes.into_iter();
+        let mut causes = causes
+            .map(|(cause, at)| (at, cause))
+            .collect::<HashMap<_, _>>();
+        for (at, diagnostic) in item.diagnostics.into_iter().enumerate() {
+            if causes
+                .remove(&at)
+                .is_none_or(|cause| self.is_new_cause(cause))
+            {
+                self.diagnostics.push(diagnostic);
+            }
+        }
     }
 
     fn resolve(mut self) -> ResolutionAnalysis {
@@ -789,7 +828,7 @@ impl<'a> Resolver<'a> {
                 access: declaration.access,
             })
             .collect();
-        let mut imports = self.imports.into_values().collect::<Vec<_>>();
+        let mut imports = self.imports.values().cloned().collect::<Vec<_>>();
         imports.sort_by_key(|import| import.alias_span.start);
         ResolutionAnalysis {
             resolved: ResolvedProgram {
@@ -949,7 +988,7 @@ impl<'a> Resolver<'a> {
                     &canonical, kind, name_span, previous,
                 ));
             } else {
-                self.declarations.insert(canonical, record);
+                Arc::make_mut(&mut self.declarations).insert(canonical, record);
             }
         }
     }
@@ -1055,7 +1094,7 @@ impl<'a> Resolver<'a> {
                     && standard_type_identity(&target).is_none()
                     && !crate::compiler_known_test::is_canonical_member(&target)
                 {
-                    self.imports.insert(
+                    Arc::make_mut(&mut self.imports).insert(
                         alias.clone(),
                         ImportFact {
                             source_identity: self.context.source.clone(),
@@ -1087,7 +1126,7 @@ impl<'a> Resolver<'a> {
                     source_spelling: entry.target.canonical(),
                     import_alias: entry.alias.as_ref().map(|alias| alias.text.clone()),
                 });
-                self.imports.insert(
+                Arc::make_mut(&mut self.imports).insert(
                     alias.clone(),
                     ImportFact {
                         source_identity: self.context.source.clone(),
@@ -1099,6 +1138,16 @@ impl<'a> Resolver<'a> {
                 );
             }
         }
+    }
+
+    /// Whether nothing reported `cause` yet. The caller then reports it.
+    fn is_new_cause(&mut self, cause: String) -> bool {
+        let at = self.diagnostics.len();
+        let known = self.external_causes.contains_key(&cause);
+        if !known {
+            self.external_causes.insert(cause, at);
+        }
+        !known
     }
 
     fn report_external(
@@ -1115,7 +1164,7 @@ impl<'a> Resolver<'a> {
             source_spelling: name.to_string(),
             import_alias,
         });
-        if !self.external_causes.insert(name.to_string()) {
+        if !self.is_new_cause(name.to_string()) {
             return;
         }
         if let Some(environment) = self.environment {
@@ -1167,7 +1216,7 @@ impl<'a> Resolver<'a> {
             source_spelling: name.to_string(),
             import_alias: None,
         });
-        if !self.external_causes.insert(format!("attribute:{name}")) {
+        if !self.is_new_cause(format!("attribute:{name}")) {
             return;
         }
         let (kind, title, explanation) = match self.environment {
@@ -1404,9 +1453,21 @@ impl<'a> Resolver<'a> {
 
     fn normalize_program(&mut self, program: &mut Program) {
         self.normalize_attributes(&mut program.attributes);
-        for item in &mut program.items {
-            self.normalize_item(item);
-        }
+        let count = program.items.len();
+        let mut workers = vec![(); crate::parallel::body_workers(count)];
+        let normalized = crate::parallel::map_with(&mut workers, count, |(), index| {
+            let mut item = program.items[index].clone();
+            let mut resolver = self.of_item();
+            resolver.normalize_item(&mut item);
+            (item, resolver)
+        });
+        program.items = normalized
+            .into_iter()
+            .map(|(item, resolver)| {
+                self.add(resolver);
+                item
+            })
+            .collect();
     }
 
     fn normalize_attributes(&mut self, attachments: &mut [AttributeAttachment]) {

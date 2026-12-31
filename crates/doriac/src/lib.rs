@@ -203,7 +203,7 @@ pub fn analyze_source_for_ide_with_source_context(
     resolution.resolved.program = compiler_known::augment(
         &resolution.resolved.program,
         &resolution.resolved.facts,
-        compiler_known::AuthoredUses::read(&source)?,
+        authored.authored_uses,
     );
     let (evaluation, _) =
         const_eval::evaluate_program_with_diagnostics(&resolution.resolved.program);
@@ -429,7 +429,9 @@ fn lower_source_file_with_context(
     source: SourceFile,
     context: CompilationContext,
 ) -> DiagnosticResult<hir::Program> {
-    Ok(lower_source_file_with_authored(source, context)?.0)
+    let (hir, authored) = lower_source_file_with_authored(source, context)?;
+    parallel::release(authored);
+    Ok(hir)
 }
 
 /// Lowers `source` and keeps its authored tree beside the result.
@@ -440,10 +442,9 @@ fn lower_source_file_with_authored(
     let prepared = prepare_source(&source, context)?;
     let semantic_info = analyze_prepared_source(&prepared, &source)?;
     let hir = lowering::lower_program_with_semantics(&prepared.resolved, semantic_info)?;
-    Ok((
-        complete_standalone_hir(hir, source, &prepared.context),
-        prepared.authored,
-    ))
+    let hir = complete_standalone_hir(hir, source, &prepared.context);
+    parallel::release((prepared.resolved, prepared.global_symbols));
+    Ok((hir, prepared.authored))
 }
 
 pub(crate) fn complete_standalone_hir(
@@ -554,7 +555,7 @@ pub fn compile_source_with_warnings(
 ) -> Result<(backend::BackendOutput, Vec<Diagnostic>), Vec<Diagnostic>> {
     let hir = lower_source(path, text)?;
     let warnings = hir.semantic_info.warnings.clone();
-    let output = backend::emit_with_options(&hir, options).map_err(|error| {
+    let output = emit_and_release(hir, options).map_err(|error| {
         error.diagnostics.unwrap_or_else(|| {
             let summary = error
                 .message
@@ -574,6 +575,16 @@ pub fn compile_source_with_warnings(
     Ok((output, warnings))
 }
 
+/// The output of `program`, which nothing reads afterwards.
+fn emit_and_release(
+    program: hir::Program,
+    options: CompileOptions,
+) -> Result<backend::BackendOutput, backend::BackendError> {
+    let output = backend::emit_with_options(&program, options);
+    parallel::release(program);
+    output
+}
+
 pub fn compile_source_with_context(
     path: impl Into<String>,
     text: impl Into<String>,
@@ -581,7 +592,7 @@ pub fn compile_source_with_context(
     options: CompileOptions,
 ) -> Result<backend::BackendOutput, Vec<Diagnostic>> {
     let hir = lower_source_with_context(path, text, context)?;
-    backend::emit_with_options(&hir, options).map_err(|error| {
+    emit_and_release(hir, options).map_err(|error| {
         error
             .diagnostics
             .unwrap_or_else(|| vec![Diagnostic::new("B0001", error.message, Span::default())])
@@ -632,6 +643,7 @@ pub fn lower_compilation_graph(
     semantic_info.warnings = diagnostics::separate_errors(analysis.diagnostics)?;
     let mut hir =
         lowering::lower_program_with_semantics(&analysis.resolved_program, semantic_info)?;
+    parallel::release(analysis.resolved_program);
     hir.sources = graph
         .sources
         .values()
@@ -764,7 +776,7 @@ pub fn compile_compilation_graph_with_warnings(
     };
     let hir = lower_compilation_graph(graph)?;
     let warnings = hir.semantic_info.warnings.clone();
-    let output = backend::emit_with_options(&hir, options).map_err(|error| {
+    let output = emit_and_release(hir, options).map_err(|error| {
         error
             .diagnostics
             .unwrap_or_else(|| vec![Diagnostic::new("B0001", error.message, Span::default())])
@@ -814,8 +826,10 @@ fn check_source_file_with_context(
     context: CompilationContext,
 ) -> DiagnosticResult<(Program, Vec<Diagnostic>)> {
     let prepared = prepare_source(source, context)?;
-    let info = analyze_prepared_source(&prepared, source)?;
-    Ok((prepared.authored, info.warnings))
+    let mut info = analyze_prepared_source(&prepared, source)?;
+    let warnings = std::mem::take(&mut info.warnings);
+    parallel::release((info, prepared.resolved, prepared.global_symbols));
+    Ok((prepared.authored, warnings))
 }
 
 pub(crate) fn analyze_prepared_source(
@@ -866,11 +880,8 @@ pub(crate) fn prepare_parsed_source(
     let resolution = names::resolve_program_for_ide(&authored, &context);
     let mut warnings = diagnostics::separate_errors(resolution.diagnostics)?;
     let mut resolved = resolution.resolved;
-    resolved.program = compiler_known::augment(
-        &resolved.program,
-        &resolved.facts,
-        compiler_known::AuthoredUses::read(source)?,
-    );
+    resolved.program =
+        compiler_known::augment(&resolved.program, &resolved.facts, authored.authored_uses);
     let source_context = testing::SourceSemanticContext::standalone(context.clone());
     let (evaluation, _) = const_eval::evaluate_program_with_diagnostics(&resolved.program);
     let elaboration = testing::elaborate_source(

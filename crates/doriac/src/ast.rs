@@ -32,6 +32,9 @@ pub struct Program {
     /// gives it. Name resolution chooses each reading once; a tree whose
     /// readings differ from that choice is parsed again with it.
     pub call_candidates: Vec<CallCandidate>,
+    /// What the tokens use of the compiler's own modules that no resolved name
+    /// shows.
+    pub(crate) authored_uses: crate::compiler_known::AuthoredUses,
     pub items: Items,
 }
 

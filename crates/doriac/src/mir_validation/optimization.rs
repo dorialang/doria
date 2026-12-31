@@ -2,6 +2,7 @@
 
 use super::*;
 use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ParameterFacts {
@@ -75,6 +76,18 @@ pub struct OptimizationMetrics {
 }
 
 impl OptimizationMetrics {
+    fn include(&mut self, other: &Self) {
+        self.direct_call_site_count += other.direct_call_site_count;
+        self.virtual_call_site_count += other.virtual_call_site_count;
+        self.interface_call_site_count += other.interface_call_site_count;
+        self.closure_call_site_count += other.closure_call_site_count;
+        self.stack_class_allocation_count += other.stack_class_allocation_count;
+        self.stack_closure_environment_count += other.stack_closure_environment_count;
+        self.pointer_readonly_parameter_count += other.pointer_readonly_parameter_count;
+        self.pointer_nocapture_parameter_count += other.pointer_nocapture_parameter_count;
+        self.pointer_noalias_parameter_count += other.pointer_noalias_parameter_count;
+    }
+
     fn calls(&mut self, program: &mir::Program, accesses: &ClassLocalAccesses<'_>) {
         for access in &accesses.accesses {
             if let ClassLocalAccess::Call(CallTarget::Direct { function, .. }, _) = access {
@@ -116,213 +129,247 @@ pub(crate) fn optimization_facts_with_metrics(
     program: &mir::Program,
     mut metrics: Option<&mut OptimizationMetrics>,
 ) -> OptimizationFacts {
-    let mut effects: Vec<Vec<Effects>> = program
-        .functions
-        .iter()
-        .map(|function| vec![Effects::default(); function.params.len()])
-        .collect();
-    let uses: Vec<OnceCell<RootUses<'_>>> =
-        program.functions.iter().map(|_| OnceCell::new()).collect();
-    let uses_of = |function: &'_ mir::Function| {
-        uses[function.id.0].get_or_init(|| RootUses::of(&program.functions[function.id.0]))
+    let functions = &program.functions;
+    let uses = functions.iter().map(|_| OnceLock::new());
+    let summaries = Summaries {
+        program,
+        uses: uses.collect(),
     };
+    let workers = &mut vec![(); crate::parallel::body_workers(functions.len())];
+    let mut effects = (functions.iter())
+        .map(|function| vec![Effects::default(); function.params.len()])
+        .collect::<Vec<_>>();
     // Start with no observed effects and propagate them through direct calls.
     // This finite lattice also handles mutually recursive noncapturing calls.
     loop {
-        let previous = effects.clone();
-        for function in &program.functions {
-            for (index, parameter) in function.params.iter().enumerate() {
-                effects[function.id.0][index] =
-                    root_effects(program, function, uses_of(function), *parameter, &previous);
-            }
-        }
-        if effects == previous {
+        let found = crate::parallel::map_with(workers, functions.len(), |(), index| {
+            let parameters = functions[index].params.iter();
+            parameters
+                .map(|parameter| summaries.effects(index, *parameter, &effects))
+                .collect::<Vec<_>>()
+        });
+        if effects == found {
             break;
         }
+        effects = found;
     }
     let constructors: HashSet<mir::FunctionId> = program
         .classes
         .iter()
         .filter_map(|class| class.constructor)
         .collect();
-    let functions = program
-        .functions
+    let counts = metrics.is_some();
+    let functions = crate::parallel::map_with(workers, functions.len(), |(), index| {
+        let mut metrics = counts.then(OptimizationMetrics::default);
+        let function = &functions[index];
+        let constructs = constructors.contains(&function.id);
+        let facts = function_facts(function, &summaries, &effects, constructs, &mut metrics);
+        (facts, metrics)
+    });
+    let functions = functions.into_iter().map(|(facts, found)| {
+        if let (Some(metrics), Some(found)) = (metrics.as_deref_mut(), found) {
+            metrics.include(&found);
+        }
+        facts
+    });
+    OptimizationFacts {
+        functions: functions.collect(),
+    }
+}
+
+/// What the effects of each function are found from.
+struct Summaries<'program> {
+    program: &'program mir::Program,
+    uses: Vec<OnceLock<RootUses<'program>>>,
+}
+
+impl<'program> Summaries<'program> {
+    fn uses(&self, function: usize) -> &RootUses<'program> {
+        self.uses[function].get_or_init(|| RootUses::of(&self.program.functions[function]))
+    }
+
+    /// What `function` does with `root`, given the effects of what it calls.
+    fn effects(&self, function: usize, root: mir::LocalId, summaries: &[Vec<Effects>]) -> Effects {
+        let uses = self.uses(function);
+        let function = &self.program.functions[function];
+        root_effects(self.program, function, uses, root, summaries)
+    }
+}
+
+fn function_facts(
+    function: &mir::Function,
+    summaries: &Summaries<'_>,
+    effects: &[Vec<Effects>],
+    constructs: bool,
+    metrics: &mut Option<OptimizationMetrics>,
+) -> FunctionOptimizationFacts {
+    let program = summaries.program;
+    let parameters = function
+        .params
         .iter()
-        .map(|function| {
-            let parameters = function
-                .params
-                .iter()
-                .enumerate()
-                .map(|(index, local)| {
-                    let mir::Type::Class(class) = function.locals[local.0].ty else {
-                        return ParameterFacts::default();
-                    };
-                    let class = &program.classes[class.0];
-                    // Opaque runtime owners do not have the source property layout
-                    // or ordinary-class alias guarantees. Aggregate carriers also
-                    // cannot receive facts about a single payload pointer.
-                    if class.is_open
-                        || class.runtime_payload.is_some()
-                        || function.closure.is_some()
-                        || (index == 0 && function.uses_virtual_receiver_abi())
-                    {
-                        return ParameterFacts::default();
-                    }
-                    let effect = effects[function.id.0][index];
-                    let scalar_payload = class.properties.iter().all(|property| {
-                        matches!(
-                            property.ty,
-                            mir::Type::Scalar(_) | mir::Type::NullableScalar(_)
-                        )
-                    });
-                    let facts = ParameterFacts {
-                        // Copying a string or inspecting shared access can write through
-                        // a payload pointer even when the source receiver is readonly.
-                        readonly: !effect.writes && scalar_payload,
-                        nocapture: !effect.captures,
-                        noalias: !effect.captures
-                            && function.parameter_modes[index]
-                                == mir::FunctionParameterMode::Writable
-                            && scalar_payload,
-                        nonnull: true,
-                        // The function may release a value it takes, and a
-                        // writable place it replaces, before it returns.
-                        dereferenceable: if function.parameter_modes[index]
-                            == mir::FunctionParameterMode::Readonly
-                        {
-                            class.layout.size
-                        } else {
-                            0
-                        },
-                        alignment: class.layout.align,
-                    };
-                    if let Some(metrics) = metrics.as_deref_mut() {
-                        metrics.pointer_readonly_parameter_count += usize::from(facts.readonly);
-                        metrics.pointer_nocapture_parameter_count += usize::from(facts.nocapture);
-                        metrics.pointer_noalias_parameter_count += usize::from(facts.noalias);
-                    }
-                    facts
-                })
-                .collect();
-            let mut stack_classes = HashMap::default();
-            let repeating = OnceCell::new();
-            // Bound the total added frame, not each allocation independently. Large
-            // objects keep the heap path.
-            let mut stack_bytes = 0_u32;
-            for block in &function.blocks {
-                for (index, statement) in block.statements.iter().enumerate() {
-                    let mir::Statement::AssignLocal {
-                        target,
-                        value:
-                            mir::Rvalue::Class(mir::ClassExpression::New {
-                                class,
-                                concrete_class,
-                                constructor,
-                                ..
-                            }),
-                    } = statement
-                    else {
-                        continue;
-                    };
-                    if class != concrete_class
-                        || program.classes[class.0].is_open
-                        || program.classes[class.0].runtime_payload.is_some()
-                        || !function.locals[target.0].owned
-                        || uses_of(function).assignments[target.0] != 1
-                        || repeating.get_or_init(|| repeating_blocks(function))[block.id.0]
-                            && !ends_before_next_construction(function, block.id, index, *target)
-                        || root_effects(program, function, uses_of(function), *target, &effects)
-                            .captures
-                        || constructor.is_some_and(|id| effects[id.0][0].captures)
-                    {
-                        continue;
-                    }
-                    let mut phase = Some(*class);
-                    let mut safe_drop = true;
-                    while let Some(id) = phase {
-                        let definition = &program.classes[id.0];
-                        safe_drop &= definition
-                            .destructor
-                            .is_none_or(|id| !effects[id.0][0].captures);
-                        phase = definition.parent;
-                    }
-                    let layout = &program.classes[class.0].layout;
-                    let end = stack_bytes
-                        .checked_add(layout.align - 1)
-                        .map(|value| value & !(layout.align - 1))
-                        .and_then(|value| value.checked_add(layout.size.max(1)));
-                    if safe_drop && end.is_some_and(|end| end <= 4096) {
-                        stack_bytes = end.unwrap();
-                        stack_classes.insert(*target, *class);
-                        if let Some(metrics) = metrics.as_deref_mut() {
-                            metrics.stack_class_allocation_count += 1;
-                        }
-                    }
-                }
+        .enumerate()
+        .map(|(index, local)| {
+            let mir::Type::Class(class) = function.locals[local.0].ty else {
+                return ParameterFacts::default();
+            };
+            let class = &program.classes[class.0];
+            // Opaque runtime owners do not have the source property layout
+            // or ordinary-class alias guarantees. Aggregate carriers also
+            // cannot receive facts about a single payload pointer.
+            if class.is_open
+                || class.runtime_payload.is_some()
+                || function.closure.is_some()
+                || (index == 0 && function.uses_virtual_receiver_abi())
+            {
+                return ParameterFacts::default();
             }
-            let mut constructed_closures = HashSet::default();
-            let mut recursion = Recursion::default();
-            for block in &function.blocks {
-                for statement in &block.statements {
-                    let accesses = collect_statement_class_local_accesses(statement);
-                    recursion.count(function, &accesses);
-                    if let Some(metrics) = metrics.as_deref_mut() {
-                        metrics.calls(program, &accesses);
-                    }
-                    constructed_closures.extend(accesses.closure_constructions);
-                }
-                let accesses = collect_terminator_class_local_accesses(&block.terminator);
-                recursion.count(function, &accesses);
-                if let Some(metrics) = metrics.as_deref_mut() {
-                    metrics.calls(program, &accesses);
-                    if let mir::Terminator::IndirectCall { callee, .. }
-                    | mir::Terminator::CheckedIndirectCall { callee, .. } = &block.terminator
-                    {
-                        match callee {
-                            mir::IndirectCallee::Closure(_) => metrics.closure_call_site_count += 1,
-                            mir::IndirectCallee::InterfaceMethod { .. } => {
-                                metrics.interface_call_site_count += 1
-                            }
-                        }
-                    }
-                }
-                constructed_closures.extend(accesses.closure_constructions);
-            }
-            if let Some(metrics) = metrics.as_deref_mut() {
-                metrics.stack_closure_environment_count += constructed_closures
-                    .iter()
-                    .filter(|id| {
-                        program.closure_descriptors[id.0].environment_placement
-                            == mir::ClosureEnvironmentPlacement::Stack
-                    })
-                    .count();
-            }
-            let uses = mir::local_values::Uses::of(function, &|callee, position| {
-                program.functions[callee.0]
-                    .parameter_modes
-                    .get(position)
-                    .copied()
+            let effect = effects[function.id.0][index];
+            let scalar_payload = class.properties.iter().all(|property| {
+                matches!(
+                    property.ty,
+                    mir::Type::Scalar(_) | mir::Type::NullableScalar(_)
+                )
             });
-            let borrowed_strings = borrowed_strings::borrowed_strings(
-                function,
-                &uses.parameters(function),
-                constructors.contains(&function.id),
-            );
-            let local_values =
-                mir::local_values::LocalValues::of(function, &uses, &borrowed_strings, |ty| {
-                    points_into_strings(program, ty)
-                });
-            FunctionOptimizationFacts {
-                parameters,
-                stack_classes,
-                borrowed_strings,
-                constructed_closures,
-                local_values,
-                recursion,
+            let facts = ParameterFacts {
+                // Copying a string or inspecting shared access can write through
+                // a payload pointer even when the source receiver is readonly.
+                readonly: !effect.writes && scalar_payload,
+                nocapture: !effect.captures,
+                noalias: !effect.captures
+                    && function.parameter_modes[index] == mir::FunctionParameterMode::Writable
+                    && scalar_payload,
+                nonnull: true,
+                // The function may release a value it takes, and a
+                // writable place it replaces, before it returns.
+                dereferenceable: if function.parameter_modes[index]
+                    == mir::FunctionParameterMode::Readonly
+                {
+                    class.layout.size
+                } else {
+                    0
+                },
+                alignment: class.layout.align,
+            };
+            if let Some(metrics) = metrics.as_mut() {
+                metrics.pointer_readonly_parameter_count += usize::from(facts.readonly);
+                metrics.pointer_nocapture_parameter_count += usize::from(facts.nocapture);
+                metrics.pointer_noalias_parameter_count += usize::from(facts.noalias);
             }
+            facts
         })
         .collect();
-    OptimizationFacts { functions }
+    let mut stack_classes = HashMap::default();
+    let repeating = OnceCell::new();
+    // Bound the total added frame, not each allocation independently. Large
+    // objects keep the heap path.
+    let mut stack_bytes = 0_u32;
+    for block in &function.blocks {
+        for (index, statement) in block.statements.iter().enumerate() {
+            let mir::Statement::AssignLocal {
+                target,
+                value:
+                    mir::Rvalue::Class(mir::ClassExpression::New {
+                        class,
+                        concrete_class,
+                        constructor,
+                        ..
+                    }),
+            } = statement
+            else {
+                continue;
+            };
+            if class != concrete_class
+                || program.classes[class.0].is_open
+                || program.classes[class.0].runtime_payload.is_some()
+                || !function.locals[target.0].owned
+                || summaries.uses(function.id.0).assignments[target.0] != 1
+                || repeating.get_or_init(|| repeating_blocks(function))[block.id.0]
+                    && !ends_before_next_construction(function, block.id, index, *target)
+                || summaries.effects(function.id.0, *target, effects).captures
+                || constructor.is_some_and(|id| effects[id.0][0].captures)
+            {
+                continue;
+            }
+            let mut phase = Some(*class);
+            let mut safe_drop = true;
+            while let Some(id) = phase {
+                let definition = &program.classes[id.0];
+                safe_drop &= definition
+                    .destructor
+                    .is_none_or(|id| !effects[id.0][0].captures);
+                phase = definition.parent;
+            }
+            let layout = &program.classes[class.0].layout;
+            let end = stack_bytes
+                .checked_add(layout.align - 1)
+                .map(|value| value & !(layout.align - 1))
+                .and_then(|value| value.checked_add(layout.size.max(1)));
+            if safe_drop && end.is_some_and(|end| end <= 4096) {
+                stack_bytes = end.unwrap();
+                stack_classes.insert(*target, *class);
+                if let Some(metrics) = metrics.as_mut() {
+                    metrics.stack_class_allocation_count += 1;
+                }
+            }
+        }
+    }
+    let mut constructed_closures = HashSet::default();
+    let mut recursion = Recursion::default();
+    for block in &function.blocks {
+        for statement in &block.statements {
+            let accesses = collect_statement_class_local_accesses(statement);
+            recursion.count(function, &accesses);
+            if let Some(metrics) = metrics.as_mut() {
+                metrics.calls(program, &accesses);
+            }
+            constructed_closures.extend(accesses.closure_constructions);
+        }
+        let accesses = collect_terminator_class_local_accesses(&block.terminator);
+        recursion.count(function, &accesses);
+        if let Some(metrics) = metrics.as_mut() {
+            metrics.calls(program, &accesses);
+            if let mir::Terminator::IndirectCall { callee, .. }
+            | mir::Terminator::CheckedIndirectCall { callee, .. } = &block.terminator
+            {
+                match callee {
+                    mir::IndirectCallee::Closure(_) => metrics.closure_call_site_count += 1,
+                    mir::IndirectCallee::InterfaceMethod { .. } => {
+                        metrics.interface_call_site_count += 1
+                    }
+                }
+            }
+        }
+        constructed_closures.extend(accesses.closure_constructions);
+    }
+    if let Some(metrics) = metrics.as_mut() {
+        metrics.stack_closure_environment_count += constructed_closures
+            .iter()
+            .filter(|id| {
+                program.closure_descriptors[id.0].environment_placement
+                    == mir::ClosureEnvironmentPlacement::Stack
+            })
+            .count();
+    }
+    let uses = mir::local_values::Uses::of(function, &|callee, position| {
+        program.functions[callee.0]
+            .parameter_modes
+            .get(position)
+            .copied()
+    });
+    let borrowed_strings =
+        borrowed_strings::borrowed_strings(function, &uses.parameters(function), constructs);
+    let local_values =
+        mir::local_values::LocalValues::of(function, &uses, &borrowed_strings, |ty| {
+            points_into_strings(program, ty)
+        });
+    FunctionOptimizationFacts {
+        parameters,
+        stack_classes,
+        borrowed_strings,
+        constructed_closures,
+        local_values,
+        recursion,
+    }
 }
 
 /// Whether a value of type `ty` can hold an address inside a string without a

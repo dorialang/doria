@@ -628,6 +628,7 @@ fn empty_program() -> Program {
         qualified_names: Vec::new(),
         attributes: Vec::new(),
         call_candidates: Vec::new(),
+        authored_uses: Default::default(),
         items: crate::ast::Items::new(),
     }
 }
@@ -854,8 +855,7 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
     let mut authored_uses = crate::compiler_known::AuthoredUses::default();
 
     for (identity, source) in &graph.sources {
-        authored_uses |=
-            crate::compiler_known::AuthoredUses::read_reporting(&source.source, &mut diagnostics);
+        authored_uses |= source.authored.authored_uses;
         let context = compilation_context(source);
         contexts.insert(source.id, context.clone());
         let environment = NameResolutionEnvironment {
@@ -1003,6 +1003,7 @@ pub fn check_compilation_graph_with_warnings(
 ) -> DiagnosticResult<(Program, Vec<crate::diagnostics::Diagnostic>)> {
     let analysis = analyze_compilation_graph_for_ide(graph);
     let warnings = crate::diagnostics::separate_errors(analysis.diagnostics)?;
+    crate::parallel::release(analysis.semantic_info);
     Ok((analysis.resolved_program, warnings))
 }
 

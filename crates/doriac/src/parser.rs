@@ -262,6 +262,7 @@ impl Parser {
     pub fn parse_program_with_candidates(
         mut self,
     ) -> (DiagnosticResult<Program>, Vec<CallCandidate>) {
+        let authored_uses = crate::compiler_known::AuthoredUses::of(&self.tokens);
         let (directives, namespace, imports, includes, items) = self.parse_source_items();
         let candidates = self.call_candidates.clone();
         let program = if self.diagnostics.is_empty() {
@@ -273,6 +274,7 @@ impl Parser {
                 qualified_names: self.qualified_names,
                 attributes: self.attributes,
                 call_candidates: self.call_candidates,
+                authored_uses,
                 items: items.into(),
             })
         } else {

@@ -10,8 +10,7 @@
 
 use crate::ast::Program;
 use crate::collections::HashMap;
-use crate::diagnostics::{Diagnostic, DiagnosticResult};
-use crate::lexer::{Lexer, Token};
+use crate::lexer::Token;
 use crate::names::{
     CompilationContext, CompilerKnownProvenance, CompilerSymbolIdentity, Edition,
     GlobalSymbolFacts, PackageIdentity, SourceIdentity,
@@ -352,25 +351,15 @@ pub(crate) fn append_hir_sources(program: &mut crate::hir::Program) {
 pub(crate) struct AuthoredUses(u32);
 
 impl AuthoredUses {
-    /// Reads one authored source.
-    pub(crate) fn read(source: &SourceFile) -> DiagnosticResult<Self> {
-        let tokens = Lexer::new(source).lex()?;
+    /// The uses in the tokens of one authored source.
+    pub(crate) fn of(tokens: &[Token]) -> Self {
         let mut uses = Self::default();
         for (index, module) in MODULES.iter().enumerate() {
-            if module.reads_authored.is_some_and(|reader| reader(&tokens)) {
+            if module.reads_authored.is_some_and(|reader| reader(tokens)) {
                 uses.insert(index);
             }
         }
-        Ok(uses)
-    }
-
-    /// Reads one source of a compilation graph. A source that has no tokens
-    /// adds its diagnostics and leaves every module unmarked.
-    pub(crate) fn read_reporting(source: &SourceFile, diagnostics: &mut Vec<Diagnostic>) -> Self {
-        Self::read(source).unwrap_or_else(|found| {
-            diagnostics.extend(found);
-            Self::default()
-        })
+        uses
     }
 
     fn insert(&mut self, index: usize) {
