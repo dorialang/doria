@@ -75,3 +75,21 @@ fn a_conformance_of_a_generic_type_brings_its_interface_method() {
         [[ResolvedType::Integer(IntegerType::Int64)]]
     );
 }
+
+#[test]
+fn a_conformance_found_late_answers_a_generic_call_through_its_interface() {
+    let source = r#"
+        class Box<T> {}
+        interface Shown { function show<U>(U $value): int; }
+        class Scale<T> implements Shown
+        {
+            function show<U>(U $value): int { let $box = new Box<U>(); return 3; }
+        }
+        function shown(Shown $shown): int { return $shown->show(4); }
+        function main(): void { echo shown(new Scale<string>()); }
+    "#;
+    assert_eq!(
+        uses(source, "Box"),
+        [[ResolvedType::Integer(IntegerType::Int64)]]
+    );
+}
