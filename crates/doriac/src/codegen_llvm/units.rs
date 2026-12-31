@@ -71,18 +71,30 @@ struct Exported {
     uses: Vec<String>,
 }
 
+/// Makes a machine for the platform that a program is compiled for. LLVM lets
+/// one thread at a time use a machine, so each unit has its own.
+type Target<'a> = &'a (dyn Fn() -> Result<TargetMachine, BackendError> + Sync);
+
 /// The objects of a program, which the linker joins into one executable.
 pub(super) fn compile(
     source: Source<'_>,
     saved: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
-    let machine = host_target_machine()?;
+    compile_for(source, &host_target_machine, saved)
+}
+
+fn compile_for(
+    source: Source<'_>,
+    target: Target<'_>,
+    saved: Option<&Path>,
+) -> Result<Vec<Vec<u8>>, BackendError> {
+    let machine = target()?;
     let saved = saved.and_then(|directory| {
         let context = saved_context(&machine)?;
         Some(SavedResults::open(directory, "optimized", &context))
     });
     let names = Names::new(source.program);
-    let surveyed = survey::survey(source, &names)?;
+    let surveyed = survey::survey(source, target, &names)?;
     let plan = plan::plan(&surveyed);
     let dependencies = (plan.units.iter())
         .map(|unit| unit.dependencies.clone())
@@ -93,6 +105,7 @@ pub(super) fn compile(
     let work = |index: usize, finished: &[OnceLock<Finished>]| match plan.units.get(index) {
         Some(unit) => Compilation {
             source,
+            target,
             names: &names,
             plan: &plan,
             finished,
@@ -100,7 +113,9 @@ pub(super) fn compile(
         }
         .unit(unit, used.contains(&index)),
         None => {
-            shared_data(source, &names, &plan, &surveyed, saved.as_ref()).map(|object| Finished {
+            let machine = target()?;
+            let object = shared_data(source, &machine, &names, &plan, &surveyed, saved.as_ref())?;
+            Ok(Finished {
                 object,
                 exported: None,
             })
@@ -115,6 +130,7 @@ pub(super) fn compile(
 
 struct Compilation<'a> {
     source: Source<'a>,
+    target: Target<'a>,
     names: &'a Names,
     plan: &'a Plan,
     finished: &'a [OnceLock<Finished>],
@@ -123,7 +139,7 @@ struct Compilation<'a> {
 
 impl Compilation<'_> {
     fn unit(&self, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
-        let machine = host_target_machine()?;
+        let machine = (self.target)()?;
         let context = Context::create();
         let module = empty_module(&context, &machine, None);
         let entries = self.lower(unit, &context, &module, &machine)?;
@@ -144,6 +160,11 @@ impl Compilation<'_> {
             true => Some(self.export(&module, &machine)?),
             false => None,
         };
+        for function in module.get_functions() {
+            if function.count_basic_blocks() > 0 {
+                place(&module, function.as_global_value(), ".text");
+            }
+        }
         super::finish_module(&module, &machine)?;
         let finished = Finished {
             object: machine_code::object(&module, &machine)?,
@@ -184,7 +205,7 @@ impl Compilation<'_> {
                 Some(member) if member.called => {
                     entries.push(entries::split(context, module, function)?);
                 }
-                Some(_) => define_for_others(module, function.as_global_value(), ".text"),
+                Some(_) => define_hidden(function.as_global_value()),
                 None => declare_only(function.as_global_value()),
             }
         }
@@ -252,8 +273,6 @@ impl Compilation<'_> {
             if function.get_linkage() != Linkage::External || function.count_basic_blocks() == 0 {
                 continue;
             }
-            // SAFETY: a function definition may have any section.
-            function.as_global_value().set_section(None);
             if instruction_count(function) > IMPORTED_INSTRUCTIONS
                 || private.contains(&(function.as_value_ref() as usize))
             {
@@ -388,14 +407,14 @@ fn names_private(module: &Module<'_>) -> HashSet<usize> {
 /// describes the source.
 fn shared_data(
     source: Source<'_>,
+    machine: &TargetMachine,
     names: &Names,
     plan: &Plan,
     surveyed: &[Surveyed],
     saved: Option<&SavedResults>,
 ) -> Result<Vec<u8>, BackendError> {
-    let machine = host_target_machine()?;
     let context = Context::create();
-    let module = empty_module(&context, &machine, None);
+    let module = empty_module(&context, machine, None);
     let target_data = machine.get_target_data();
     let declarations = Declarations::new(&context, &module, &target_data, source, true);
     for item in surveyed {
@@ -417,7 +436,8 @@ fn shared_data(
                 true => ".data.rel.ro",
                 false => ".data",
             };
-            define_for_others(&module, global, section);
+            define_hidden(global);
+            place(&module, global, section);
         }
     }
     module.verify().map_err(|error| {
@@ -427,7 +447,7 @@ fn shared_data(
     if let Some(object) = key.and_then(|(saved, key)| saved.find(key)) {
         return Ok(object);
     }
-    let object = machine_code::object(&module, &machine)?;
+    let object = machine_code::object(&module, machine)?;
     if let Some((saved, key)) = key {
         saved.save(key, &object);
     }
@@ -435,10 +455,21 @@ fn shared_data(
 }
 
 /// Makes `value` the definition that other units use. It stays out of the
-/// program's own exports, and in a section that the linker can leave out.
-fn define_for_others(module: &Module<'_>, value: GlobalValue<'_>, section: &str) {
+/// program's own exports.
+fn define_hidden(value: GlobalValue<'_>) {
     value.set_linkage(Linkage::External);
     value.set_visibility(GlobalVisibility::Hidden);
+}
+
+/// Puts `value` where the linker can leave it out, if it is a definition that
+/// other units use. This concerns the object of the module and nothing that
+/// another unit receives of it.
+fn place(module: &Module<'_>, value: GlobalValue<'_>, section: &str) {
+    if value.get_linkage() != Linkage::External
+        || value.get_visibility() != GlobalVisibility::Hidden
+    {
+        return;
+    }
     let name = value.get_name().to_string_lossy();
     let triple = module.get_triple();
     let triple = triple.as_str().to_string_lossy();
@@ -469,6 +500,7 @@ mod tests {
     use super::super::{mir_validation, native_closure_abi};
     use super::*;
     use crate::parallel::tests::without_threads;
+    use inkwell::targets::TargetTriple;
 
     /// Functions that each keep their own code and share two texts.
     fn source(functions: usize) -> String {
@@ -518,6 +550,22 @@ function work{index}(List<string> $names, int $size): int
             let objects = compile(source, None).unwrap();
             assert!(objects.len() > 20, "{}", objects.len());
             assert!(objects == without_threads(|| compile(source, None)).unwrap());
+        });
+    }
+
+    #[test]
+    fn every_platform_receives_its_objects() {
+        with_source(&program(source(40)), |source| {
+            let host = compile(source, None).unwrap();
+            let triple = TargetMachine::get_default_triple();
+            let triple = triple.as_str().to_string_lossy();
+            let architecture = triple.split('-').next().unwrap();
+            for system in ["pc-windows-msvc", "apple-macosx11.0.0", "unknown-linux-gnu"] {
+                let triple = TargetTriple::create(&format!("{architecture}-{system}"));
+                let machine = || crate::codegen_llvm::target_machine(&triple);
+                let objects = compile_for(source, &machine, None).unwrap();
+                assert_eq!(objects.len(), host.len(), "{system}");
+            }
         });
     }
 

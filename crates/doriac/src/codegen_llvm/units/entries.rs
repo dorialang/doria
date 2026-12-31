@@ -19,7 +19,7 @@ use inkwell::values::{AsValueRef, BasicMetadataValueEnum, CallSiteValue, Functio
 
 use super::super::build;
 use super::super::machine_code::for_each_call;
-use super::define_for_others;
+use super::define_hidden;
 use crate::backend::BackendError;
 
 /// Follows the name of a function in the name of its body.
@@ -103,7 +103,7 @@ impl Entry {
         let (Some(body), Some(entry)) = (body, entry) else {
             // The result was plain enough for the entry to hold it.
             if let Some(entry) = entry {
-                define_for_others(module, entry.as_global_value(), ".text");
+                define_hidden(entry.as_global_value());
             }
             return;
         };
@@ -123,9 +123,9 @@ impl Entry {
             let always = Attribute::get_named_enum_kind_id("alwaysinline");
             let always = context.create_enum_attribute(always, 0);
             entry.add_attribute(AttributeLoc::Function, always);
-            define_for_others(module, entry.as_global_value(), ".text");
+            define_hidden(entry.as_global_value());
         }
-        define_for_others(module, body.as_global_value(), ".text");
+        define_hidden(body.as_global_value());
     }
 }
 
