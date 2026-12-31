@@ -4,28 +4,14 @@ use super::*;
 
 pub(super) fn validate(program: &mir::Program) -> Result<Proof<'_>, BackendError> {
     let mut proof = Proof::new(program, Purpose::Writeback)?;
-    if let Some(entry) = program.selected_entry {
+    let graph = if let Some(entry) = program.selected_entry {
         seed_root(&mut proof, entry)?;
         for boundary in runtime_entries(program)? {
             if boundary != entry {
                 seed_root(&mut proof, boundary)?;
             }
         }
-        converge(&mut proof)?;
-        let graph = call_graph(program)?;
-        loop {
-            let roots = uncovered_roots(&proof, &graph);
-            if roots.is_empty() {
-                break;
-            }
-            // Solve callers before their helpers, including mutually recursive
-            // components. Never add an arbitrary unknown callback context in
-            // parallel with a helper's established executable call sites.
-            for root in roots {
-                seed_root(&mut proof, root)?;
-            }
-            converge(&mut proof)?;
-        }
+        Some(call_graph(program)?)
     } else {
         // Library MIR does not establish a closed exported-call boundary. An
         // internal caller cannot discharge the independent public obligation.
@@ -34,10 +20,34 @@ pub(super) fn validate(program: &mir::Program) -> Result<Proof<'_>, BackendError
                 seed_root(&mut proof, function.id)?;
             }
         }
+        None
+    };
+    loop {
         converge(&mut proof)?;
+        if let Some(graph) = &graph {
+            seed_uncovered(&mut proof, graph)?;
+        }
+        if proof.check()? {
+            return Ok(proof);
+        }
     }
-    proof.check()?;
-    Ok(proof)
+}
+
+/// Proves the bodies that no executable call reaches.
+fn seed_uncovered(proof: &mut Proof<'_>, graph: &[HashSet<usize>]) -> Result<(), BackendError> {
+    loop {
+        let roots = uncovered_roots(proof, graph);
+        if roots.is_empty() {
+            return Ok(());
+        }
+        // Solve callers before their helpers, including mutually recursive
+        // components. Never add an arbitrary unknown callback context in
+        // parallel with a helper's established executable call sites.
+        for root in roots {
+            seed_root(proof, root)?;
+        }
+        converge(proof)?;
+    }
 }
 
 fn seed_root(proof: &mut Proof<'_>, id: mir::FunctionId) -> Result<(), BackendError> {
