@@ -29,7 +29,7 @@ pub(super) struct WordElements {
 }
 
 /// The elements that one append function serves: every type of this form.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) struct AppendForm {
     deque: bool,
     width: u8,

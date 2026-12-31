@@ -24,6 +24,7 @@ mod entries;
 mod names;
 mod plan;
 mod survey;
+mod unchanged;
 
 use std::hash::Hasher as _;
 use std::path::Path;
@@ -50,6 +51,7 @@ use entries::Entry;
 use names::Names;
 use plan::{Plan, Unit};
 use survey::Surveyed;
+use unchanged::Unchanged;
 
 /// The largest optimized body, in instructions, that other units receive.
 /// LLVM's own limit for taking a body into its callers is about half of it.
@@ -94,7 +96,8 @@ fn compile_for(
         Some(SavedResults::open(directory, "optimized", &context))
     });
     let names = Names::new(source.program);
-    let surveyed = survey::survey(source, target, &names)?;
+    let unchanged = (saved.as_ref()).map(|saved| Unchanged::new(source, &names, saved));
+    let surveyed = survey::survey(source, target, &names, unchanged.as_ref())?;
     let plan = plan::plan(&surveyed);
     let dependencies = (plan.units.iter())
         .map(|unit| unit.dependencies.clone())
@@ -108,8 +111,10 @@ fn compile_for(
             target,
             names: &names,
             plan: &plan,
+            surveyed: &surveyed,
             finished,
             saved: saved.as_ref(),
+            unchanged: unchanged.as_ref(),
         }
         .unit(unit, used.contains(&index)),
         None => {
@@ -134,20 +139,39 @@ struct Compilation<'a> {
     names: &'a Names,
     plan: &'a Plan,
     finished: &'a [OnceLock<Finished>],
+    surveyed: &'a [Surveyed],
     saved: Option<&'a SavedResults>,
+    unchanged: Option<&'a Unchanged<'a>>,
 }
 
 impl Compilation<'_> {
     fn unit(&self, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
+        let received = self.received(unit)?;
+        let digests = || (received.iter()).map(|(_, exported)| exported.digest);
+        // What the unit is made from leads to the key of its module.
+        let made_from = (self.unchanged)
+            .and_then(|unchanged| unchanged.unit(unit, self.surveyed, used, digests()));
+        let known = (self.saved.zip(made_from)).and_then(|(saved, key)| saved.find::<Key>(key));
+        if let (Some(key), false) = (known, cfg!(debug_assertions)) {
+            if let Some(finished) = self.saved.and_then(|saved| saved.find(key)) {
+                return Ok(finished);
+            }
+        }
         let machine = (self.target)()?;
         let context = Context::create();
         let module = empty_module(&context, &machine, None);
         let entries = self.lower(unit, &context, &module, &machine)?;
-        let received = self.received(unit)?;
-        let key = (self.saved).map(|saved| {
-            let received = (received.iter()).map(|(_, exported)| exported.digest);
-            (saved, key_of(&module, used, received))
-        });
+        let key = (self.saved).map(|saved| (saved, key_of(&module, used, digests())));
+        if let Some((saved, key)) = key {
+            match known {
+                Some(known) => debug_assert_eq!(known, key, "a saved unit does not fit"),
+                None => {
+                    if let Some(made_from) = made_from {
+                        saved.save(made_from, &key);
+                    }
+                }
+            }
+        }
         if let Some(finished) = key.and_then(|(saved, key)| saved.find(key)) {
             return Ok(finished);
         }
@@ -344,12 +368,13 @@ fn import<'ctx>(
 
 /// Everything that LLVM's work on any module depends on besides the module:
 /// this compiler, which holds the passes and settings, the LLVM it uses, and
-/// the processor it compiles for. The module itself names its target.
+/// the target and processor it compiles for.
 fn saved_context(machine: &TargetMachine) -> Option<Vec<u8>> {
     let mut context = saved_results::compiler_identity()?;
     // An LLVM linked into the compiler is part of its identity.
     #[cfg(llvm_opened_on_first_use)]
     context.extend(super::library::identity()?);
+    context.extend_from_slice(machine.get_triple().as_str().to_bytes_with_nul());
     context.extend_from_slice(machine.get_cpu().to_bytes_with_nul());
     context.extend_from_slice(machine.get_feature_string().to_bytes_with_nul());
     Some(context)
@@ -596,5 +621,105 @@ function work{index}(List<string> $names, int $size): int
         // The unit of `main`, which takes in the function, the process entry,
         // which passes the length of the source, and the source itself.
         assert_eq!(changed.count(), 3);
+    }
+
+    /// The items whose keys the edits from `before` to `after` change, and
+    /// those that no key covers. Both builds share their saved results.
+    fn changed_items(before: &str, after: &str) -> Vec<String> {
+        let test = std::thread::current().id();
+        let directory = format!("doriac-changed-items-{}-{test:?}", std::process::id());
+        let directory = std::env::temp_dir().join(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let keys = |text: &str| {
+            with_source(&program(text.to_string()), |source| {
+                let saved = SavedResults::open(&directory, "optimized", b"");
+                let names = Names::new(source.program);
+                let unchanged = Unchanged::new(source, &names, &saved);
+                let target = &host_target_machine;
+                let surveyed = survey::survey(source, target, &names, Some(&unchanged)).unwrap();
+                saved.finish();
+                (surveyed.into_iter())
+                    .map(|item| (item.symbol, item.key))
+                    .collect::<HashMap<_, _>>()
+            })
+        };
+        let (before, after) = (keys(before), keys(after));
+        std::fs::remove_dir_all(&directory).unwrap();
+        let mut changed = (after.into_iter())
+            .filter(|(symbol, key)| key.is_none() || before.get(symbol) != Some(key))
+            .map(|(symbol, _)| symbol)
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        changed
+    }
+
+    #[test]
+    fn an_edit_changes_the_keys_of_what_it_reaches() {
+        let before = format!(
+            "class Counter\n{{\n    writable int $count = 0;\n    writable function add(int $size): void\n    {{\n        $this->count += $size;\n    }}\n}}\n\nfunction counted(int $size): int\n{{\n    let writable $counter = new Counter();\n    $counter->add($size);\n    return $counter->count;\n}}\n{}",
+            source(8).replacen("$sum % 7", "counted($sum)", 1)
+        );
+        assert_eq!(changed_items(&before, &before), ["main"]);
+        // A number in a function.
+        let place = before.find("function work3(").unwrap();
+        let (start, end) = before.split_at(place);
+        let after = format!("{start}{}", end.replacen("1000003", "1000033", 1));
+        assert_eq!(changed_items(&before, &after), ["doria.fn.work3", "main"]);
+        // Lines and a function before all others, which changes the numbers
+        // and positions of the rest.
+        let after = format!(
+            "\n\nfunction added(int $size): int\n{{\n    return $size * 3;\n}}\n{}",
+            before.replacen("$sum = 0;", "$sum = added(0);", 1)
+        );
+        assert_eq!(
+            changed_items(&before, &after),
+            ["doria.fn.added", "doria.fn.main", "main"]
+        );
+        // The name of a function that another one calls.
+        let after = before.replace("counted(", "tallied(");
+        assert_eq!(
+            changed_items(&before, &after),
+            ["doria.fn.main", "doria.fn.tallied", "main"]
+        );
+        // The layout of a class.
+        let after = before.replacen(
+            "writable int $count",
+            "writable int $step = 2;\n    writable int $count",
+            1,
+        );
+        let changed = changed_items(&before, &after);
+        assert!(
+            changed.contains(&"doria.fn.counted".to_string()),
+            "{changed:?}"
+        );
+        assert!(
+            !changed
+                .iter()
+                .any(|symbol| symbol.starts_with("doria.fn.work")),
+            "{changed:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_type_behind_a_view_changes_the_keys_of_what_reads_the_view() {
+        let shapes = r#"
+interface Shape { function area(): int; }
+class Square implements Shape
+{
+    function __construct(int $side) {}
+    function area(): int { return $this->side; }
+}
+function areaOf(?Shape $shape): int
+{
+    let $area = $shape?->area();
+    return $area ?? 0;
+}
+"#;
+        let used = "?Shape $shape = new Square(2); echo areaOf($shape); echo $sum;";
+        let before = format!("{shapes}{}", source(8).replacen("echo $sum;", used, 1));
+        let class = "class Dot implements Shape { function area(): int { return 0; } }\n";
+        let changed = changed_items(&before, &format!("{before}{class}"));
+        assert!(changed.contains(&"doria.fn.areaOf".to_string()));
+        assert!(!(changed.iter()).any(|symbol| symbol.starts_with("doria.fn.work")));
     }
 }

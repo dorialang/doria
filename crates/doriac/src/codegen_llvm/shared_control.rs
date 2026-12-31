@@ -25,14 +25,14 @@ use crate::native_abi::{
 };
 
 /// The two disjoint families of shared ownership (Decision 0106).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Family {
     Readonly,
     Writable,
 }
 
 #[derive(Clone, Copy)]
-enum Operation {
+pub(super) enum Operation {
     Create,
     Retain,
     CreateWeak,
@@ -175,7 +175,7 @@ const OPERATIONS: [(&str, Family, Operation); 21] = [
     ),
 ];
 
-fn operation(symbol: &str) -> Option<(&'static str, Family, Operation)> {
+pub(super) fn operation(symbol: &str) -> Option<(&'static str, Family, Operation)> {
     (OPERATIONS.iter().copied()).find(|(operation, ..)| *operation == symbol)
 }
 

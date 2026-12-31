@@ -95,7 +95,7 @@ impl Names {
     }
 
     /// The name of `item`, unless the one it has contains no number.
-    fn item(&self, program: &mir::Program, item: Item) -> Option<String> {
+    pub(super) fn item(&self, program: &mir::Program, item: Item) -> Option<String> {
         Some(match item {
             Item::Function(id) => format!("doria.fn.{}", self.functions[id.0]),
             Item::ClassDrop(id) => format!("doria.drop.{}", self.classes[id.0]),
@@ -117,7 +117,7 @@ impl Names {
         })
     }
 
-    fn data(&self, data: Data) -> Option<String> {
+    pub(super) fn data(&self, data: Data) -> Option<String> {
         Some(match data {
             Data::ClosureDescriptor(id) => format!("doria.closure.{}", self.closures[id.0]),
             Data::ClassDescriptor(id) => format!("doria.class.{}", self.classes[id.0]),

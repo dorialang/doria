@@ -194,6 +194,23 @@ function replaceAnimal(writable Animal $animal): void
     $animal = new Animal("none");
 }
 
+function viewed(): ?Shape
+{
+    return new Square(4);
+}
+
+function areaOf(?Shape $shape): int
+{
+    let $area = $shape?->area();
+    return $area ?? 0;
+}
+
+function legsOf(?Animal $animal): int
+{
+    let $legs = $animal?->legs();
+    return $legs ?? 0;
+}
+
 function keep(take mixed $value): int
 {
     List<mixed> $kept = [$value];
@@ -221,6 +238,9 @@ function main(): void
     replaceAnimal($animal);
     Counter::count = Counter::count + keep("text");
     echo "{$shape->area()} {$animal->legs()} {$animal->name} {Counter::count}\n";
+    ?Shape $viewed = viewed();
+    ?Animal $seen = new Dog("fido");
+    echo "{areaOf($viewed)} {areaOf(null)} {legsOf($seen)}\n";
     echo "{sizeOf(Size::Named("wide"))} {keep(Size::Small)} {half(9)}\n";
 }
 "#;
@@ -304,6 +324,8 @@ const DECLARATION_EDITS: &[(&str, &str, &str)] = &[
     ("a changed parameter", "function sizeOf(Size $size)", "function sizeOf(Size $size, int $unused = 5)"),
     ("a new implementer", "open class Animal", "class Circle implements Shape\n{\n    function area(): int\n    {\n        return 7;\n    }\n}\n\nopen class Animal"),
     ("a new subclass", "enum Size", "class Bird extends Animal\n{\n    function __construct()\n    {\n        parent::__construct(\"bird\");\n    }\n\n    override function legs(): int\n    {\n        return 2;\n    }\n}\n\nenum Size"),
+    ("a new type behind a borrowed view", "function viewed(): ?Shape\n{\n    return new Square(4);", "class Oblong implements Shape\n{\n    function __construct(int $width, int $height) {}\n\n    function area(): int\n    {\n        return $this->width * $this->height;\n    }\n}\n\nfunction viewed(): ?Shape\n{\n    return new Oblong(4, 5);"),
+    ("a subclass with a property", "class Dog extends Animal\n{", "class Dog extends Animal\n{\n    int $age = 6;"),
     ("a class that is open", "class Square implements Shape", "open class Square implements Shape"),
     ("a new interface", "interface Shape", "interface Named\n{\n    function name(): string;\n}\n\ninterface Shape"),
     ("a class with another method", "class Square implements Shape\n{", "class Square implements Shape\n{\n    function sides(): int\n    {\n        return 4;\n    }\n"),

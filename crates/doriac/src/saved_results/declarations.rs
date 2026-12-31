@@ -28,7 +28,7 @@ use crate::mir;
 use crate::native_closure_abi::NativeCallableSignaturePlan;
 
 /// The functions of a program and its tables. A function's row is its header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Table {
     Functions,
     Classes,
@@ -87,7 +87,7 @@ impl Table {
 }
 
 /// A row of a table, or the whole table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Declaration {
     pub(super) table: Table,
     pub(super) row: Option<usize>,
@@ -161,6 +161,16 @@ impl Program {
     /// The key of `function` as `facts` let it be compiled, and what the key
     /// covers.
     pub(crate) fn key(&self, function: &mir::Function, facts: &impl Serialize) -> (Key, Mentions) {
+        self.key_with(function, facts, [])
+    }
+
+    /// The key of `function` for a backend whose code also reads `rows`.
+    pub(crate) fn key_with(
+        &self,
+        function: &mir::Function,
+        facts: &impl Serialize,
+        rows: impl IntoIterator<Item = Declaration>,
+    ) -> (Key, Mentions) {
         let base = (function.source_span.source.0, function.source_span.start);
         let mut digester = Digester::new(&self.identities, Some(base));
         digester.value(&function.id);
@@ -175,6 +185,9 @@ impl Program {
             for table in [Table::Classes, Table::InterfaceVtables] {
                 digester.mentions.declarations.add(table.whole());
             }
+        }
+        for row in rows {
+            digester.mentions.declarations.add(row);
         }
         let (own, mentions) = digester.finish();
         let named = mentions.declarations.items().iter();

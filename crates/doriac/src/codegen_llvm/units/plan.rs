@@ -38,6 +38,8 @@ pub(super) struct Unit {
 
 pub(super) struct Member {
     pub(super) item: Item,
+    /// Where the survey describes it.
+    pub(super) place: usize,
     /// Whether another unit, or data that units share, names it.
     pub(super) shared: bool,
     /// Whether every use of it is a call.
@@ -190,6 +192,7 @@ fn order(
                 .iter()
                 .map(|item| Member {
                     item: surveyed[*item].item,
+                    place: *item,
                     shared: (users[*item].iter()).any(|(user, _)| group_of[*user] != *group),
                     called: (users[*item].iter())
                         .all(|(_, usage)| matches!(usage, Use::Call | Use::Calls)),
@@ -272,6 +275,7 @@ mod tests {
                 uses,
                 data: Vec::new(),
                 active_sites: None,
+                key: None,
             })
             .collect()
     }

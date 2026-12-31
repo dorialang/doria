@@ -12,6 +12,8 @@
 
 pub(crate) mod declarations;
 pub(crate) mod key;
+#[cfg(test)]
+pub(crate) mod uncovered;
 
 use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
