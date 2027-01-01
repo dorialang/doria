@@ -417,9 +417,8 @@ function main(): void { let $root = grow(3); echo $root->children->count; }
             assert_eq!(selective.definitions, exhaustive.definitions, "{source}");
             assert!(visits <= all_visits);
             saved_visits += all_visits - visits;
-            selective.check().unwrap();
             assert!(
-                !selective.changed,
+                selective.check().unwrap(),
                 "final checks must not discover new facts"
             );
             assert_eq!(selective.contexts, exhaustive.contexts, "{source}");
@@ -447,7 +446,48 @@ function main(): void { let $box = keep(twice(3)); echo $box->values->count; }
         // An entry made from a result that was still unknown is abandoned
         // once the result is known.
         assert!(proof.live().into_iter().all(|live| live));
-        proof.check().unwrap();
+        assert!(proof.check().unwrap());
+    }
+
+    #[test]
+    fn a_check_that_finds_a_new_fact_does_not_pass() {
+        let program = crate::lower_source_to_mir(
+            "unsettled.doria",
+            r#"
+class Box { function __construct(take List<int> $values) {} }
+function keep(take Box $box): Box { return $box; }
+function main(): void { let $box = keep(new Box([3])); echo $box->values->count; }
+"#,
+        )
+        .unwrap();
+        let (mut proof, _) = solve(&program, false);
+        let settled = proof.contexts.len();
+        let keep = (proof.contexts.iter())
+            .position(|context| program.functions[context.function.0].name == "keep")
+            .unwrap();
+        let returned = std::mem::take(&mut proof.contexts[keep].returned);
+        assert!(!proof.check().unwrap());
+        while proof.changed {
+            proof.changed = false;
+            proof.pass().unwrap();
+        }
+        assert!(proof.check().unwrap());
+        assert_eq!(proof.contexts[keep].returned, returned);
+        assert_eq!(proof.contexts.len(), settled);
+    }
+
+    #[test]
+    fn every_context_of_a_loop_over_nested_payloads_is_checked() {
+        let program = crate::lower_source_to_mir(
+            "key_events.doria",
+            include_str!("../../tests/fixtures/terminal/key_events.doria"),
+        )
+        .unwrap();
+        let mut proof = writeback::validate(&program).unwrap();
+        assert!(!proof.changed, "the last check found a new fact");
+        let contexts = proof.contexts.len();
+        assert!(proof.check().unwrap());
+        assert_eq!(proof.contexts.len(), contexts);
     }
 
     #[test]
@@ -468,8 +508,7 @@ function main(): void { let $box = keep(twice(3)); echo $box->values->count; }
         assert_eq!(proof.nested, 0);
         assert!(proof.contexts.len() > depth);
         assert!(proof.contexts.iter().all(|context| context.normal_return));
-        proof.check().unwrap();
-        assert!(!proof.changed);
+        assert!(proof.check().unwrap());
     }
 
     #[test]
@@ -2609,11 +2648,15 @@ pub(super) fn validate_pending(program: &mir::Program) -> Result<(), BackendErro
         proof
             .contexts
             .push(Context::new(function, None, Kind::Root, OWN, 0, inputs));
-        while proof.changed {
-            proof.changed = false;
-            proof.pass()?;
+        loop {
+            while proof.changed {
+                proof.changed = false;
+                proof.pass()?;
+            }
+            if proof.check()? {
+                break;
+            }
         }
-        proof.check()?;
     }
     Ok(())
 }
@@ -2747,14 +2790,23 @@ impl Proof<'_> {
         Ok(())
     }
 
-    fn check(&mut self) -> Result<(), BackendError> {
+    /// Checks every live context, and whether the facts are settled: a visit
+    /// that still finds a new one can reach storage and calls that no context
+    /// has seen. The answer is then no, and what the check found, failures
+    /// included, says nothing until the passes have followed the new fact.
+    fn check(&mut self) -> Result<bool, BackendError> {
+        self.callback_origins.clear();
+        self.changed = false;
         let live = self.live();
-        for context in 0..self.contexts.len() {
-            if live.get(context).copied().unwrap_or(true) {
-                self.body(context, true)?;
+        let mut failure = None;
+        for context in (0..self.contexts.len()).filter(|context| live[*context]) {
+            let checked = self.body(context, true);
+            if self.changed {
+                return Ok(false);
             }
+            failure = failure.or(checked.err());
         }
-        Ok(())
+        failure.map_or(Ok(true), Err)
     }
 
     /// Absolute creators of closures executed by a live call. A summary's
