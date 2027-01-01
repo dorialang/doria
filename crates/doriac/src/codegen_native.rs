@@ -1,16 +1,15 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-use std::process::Output;
 
 use crate::backend::{BackendError, NativeProfile};
 use crate::diagnostics::Diagnostic;
@@ -69,6 +68,9 @@ pub(crate) fn generate_validated_executable(
     saved_results: Option<&Path>,
 ) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
+    let hosting = runtime_artifact::RuntimeHosting::for_program(program);
+    let runtime = runtime_artifact::locate(profile, hosting)?;
+    let link = Link::start(&runtime.path, hosting, &plan)?;
     let objects = match profile {
         NativeProfile::Fast => vec![codegen_cranelift::lower_validated_mir_to_object(
             program,
@@ -76,10 +78,7 @@ pub(crate) fn generate_validated_executable(
         )?],
         NativeProfile::Release => lower_release_objects(program, None, saved_results)?,
     };
-    let hosting = runtime_artifact::RuntimeHosting::for_program(program);
-    let runtime = runtime_artifact::locate(profile, hosting)?;
-    let runtime_path = runtime.path;
-    let (bytes, _, _) = link_objects_with_metadata(&objects, &runtime_path, hosting, &plan)?;
+    let (bytes, _, _) = link.finish(&objects)?;
     Ok(LinkedExecutable {
         bytes,
         runtime_files: plan.runtime_files,
@@ -104,6 +103,16 @@ pub(crate) fn generate_executable_with_performance(
     crate::mir_validation::validate_program(program)?;
     let mir_validation = started.elapsed();
     let plan = link_plan(program, linking)?;
+
+    let started = Instant::now();
+    let hosting = runtime_artifact::RuntimeHosting::for_program(program);
+    let runtime = runtime_artifact::locate(profile, hosting)?;
+    let runtime_path = runtime.path.clone();
+    let runtime_selection = started.elapsed();
+
+    let started = Instant::now();
+    let link = Link::start(&runtime_path, hosting, &plan)?;
+    let link_start = started.elapsed();
 
     let started = Instant::now();
     let mut optimization = crate::mir_validation::OptimizationMetrics::default();
@@ -136,15 +145,8 @@ pub(crate) fn generate_executable_with_performance(
     }
 
     let started = Instant::now();
-    let hosting = runtime_artifact::RuntimeHosting::for_program(program);
-    let runtime = runtime_artifact::locate(profile, hosting)?;
-    let runtime_path = runtime.path.clone();
-    let runtime_selection = started.elapsed();
-
-    let started = Instant::now();
-    let (bytes, linker, link_command) =
-        link_objects_with_metadata(&objects, &runtime_path, hosting, &plan)?;
-    let linking = started.elapsed();
+    let (bytes, linker, link_command) = link.finish(&objects)?;
+    let linking = link_start + started.elapsed();
     Ok((
         LinkedExecutable {
             bytes,
@@ -186,36 +188,165 @@ fn lower_release_objects(
     ))
 }
 
-fn link_objects_with_metadata(
-    objects: &[Vec<u8>],
-    runtime_path: &Path,
+/// The link of one program, begun before its objects exist.
+///
+/// A linker spends most of a small link on its own start, so LLD starts while
+/// machine code is still being generated and waits for the names of the
+/// objects. Dropping an unfinished link stops it.
+struct Link<'plan> {
+    waiting: Option<WaitingLinker>,
+    /// LLD and its arguments, where the program can be linked with it.
+    direct: Option<(String, Vec<OsString>)>,
+    folder: LinkFolder,
+    runtime: &'plan Path,
     hosting: runtime_artifact::RuntimeHosting,
-    plan: &LinkPlan,
-) -> Result<(Vec<u8>, String, Vec<String>), BackendError> {
-    let folder = LinkFolder::create()?;
-    let executable_path = folder.file("program", executable_extension());
+    plan: &'plan LinkPlan,
+}
 
-    let mut object_paths = Vec::with_capacity(objects.len());
-    for (index, object) in objects.iter().enumerate() {
-        let path = folder.file(&format!("program{index}"), object_extension());
-        fs::write(&path, object)
-            .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
-        object_paths.push(path);
+impl<'plan> Link<'plan> {
+    fn start(
+        runtime: &'plan Path,
+        hosting: runtime_artifact::RuntimeHosting,
+        plan: &'plan LinkPlan,
+    ) -> Result<Self, BackendError> {
+        let folder = LinkFolder::create()?;
+        let direct = (env::var_os("CC").is_none() && plan.items.is_empty())
+            .then(ElfToolchain::find)
+            .flatten()
+            .filter(|_| object_list(&[folder.0.as_path()]).is_some())
+            .map(|toolchain| {
+                let arguments = toolchain.arguments(runtime, &executable_path(&folder));
+                (toolchain.linker, arguments)
+            });
+        // A system that refuses the process now may allow it once the threads
+        // of code generation have ended.
+        let waiting = (direct.clone())
+            .and_then(|(linker, arguments)| WaitingLinker::start(linker, arguments).ok());
+        Ok(Self {
+            waiting,
+            direct,
+            folder,
+            runtime,
+            hosting,
+            plan,
+        })
     }
-    let (linker, arguments) = invoke_linker(
-        &folder,
-        &object_paths,
-        runtime_path,
-        &executable_path,
-        hosting,
-        plan,
-    )?;
-    let executable_bytes = fs::read(&executable_path)
-        .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
-    let mut command = Vec::with_capacity(arguments.len() + 1);
-    command.push(linker.clone());
-    command.extend(arguments);
-    Ok((executable_bytes, linker, command))
+
+    /// The executable that `objects` make, its linker and the linker's
+    /// command.
+    fn finish(
+        mut self,
+        objects: &[Vec<u8>],
+    ) -> Result<(Vec<u8>, String, Vec<String>), BackendError> {
+        let mut paths = Vec::with_capacity(objects.len());
+        for (index, object) in objects.iter().enumerate() {
+            let path = (self.folder).file(&format!("program{index}"), object_extension());
+            fs::write(&path, object)
+                .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+            paths.push(path);
+        }
+        let executable = executable_path(&self.folder);
+        let (linker, arguments) = match (self.waiting.take(), self.direct.take()) {
+            (Some(waiting), _) => waiting.link(&paths)?,
+            (None, Some((linker, arguments))) => {
+                WaitingLinker::start(linker, arguments)?.link(&paths)?
+            }
+            (None, None) => invoke_linker(
+                &self.folder,
+                &paths,
+                self.runtime,
+                &executable,
+                self.hosting,
+                self.plan,
+            )?,
+        };
+        let bytes = fs::read(&executable)
+            .map_err(|error| BackendError::new(format!("backend emission failure: {error}")))?;
+        let mut command = Vec::with_capacity(arguments.len() + 1);
+        command.push(linker.clone());
+        command.extend(arguments);
+        Ok((bytes, linker, command))
+    }
+}
+
+fn executable_path(folder: &LinkFolder) -> PathBuf {
+    folder.file("program", executable_extension())
+}
+
+/// An LLD that reads the names of its objects from standard input.
+struct WaitingLinker {
+    /// `None` once the link has finished.
+    process: Option<Child>,
+    linker: String,
+    arguments: Vec<OsString>,
+}
+
+impl WaitingLinker {
+    fn start(linker: String, arguments: Vec<OsString>) -> Result<Self, BackendError> {
+        let process = Command::new(&linker)
+            .args(&arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| linker_did_not_start(&linker, &error.to_string(), false))?;
+        Ok(Self {
+            process: Some(process),
+            linker,
+            arguments,
+        })
+    }
+
+    fn link(mut self, objects: &[PathBuf]) -> Result<(String, Vec<String>), BackendError> {
+        let failure =
+            |error: std::io::Error| BackendError::new(format!("linker/toolchain failure: {error}"));
+        let list = object_list(objects).ok_or_else(|| {
+            BackendError::new("linker/toolchain failure: an object's path cannot be listed")
+        })?;
+        let mut process = self.process.take().expect("a link finishes once");
+        let mut input = process.stdin.take().expect("LLD reads a pipe");
+        // A linker that has already stopped reports why itself.
+        match input.write_all(&list) {
+            Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                self.process = Some(process);
+                return Err(failure(error));
+            }
+            _ => drop(input),
+        }
+        let output = process.wait_with_output().map_err(failure)?;
+        linker_result(
+            std::mem::take(&mut self.linker),
+            std::mem::take(&mut self.arguments),
+            &output,
+            false,
+        )
+    }
+}
+
+impl Drop for WaitingLinker {
+    fn drop(&mut self) {
+        if let Some(process) = &mut self.process {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+}
+
+/// The linker script that names `objects`, or `None` if a path holds a
+/// character that a name in a script cannot.
+fn object_list(objects: &[impl AsRef<Path>]) -> Option<Vec<u8>> {
+    let mut list = b"INPUT(".to_vec();
+    for object in objects {
+        let name = object.as_ref().as_os_str().as_encoded_bytes();
+        if name.iter().any(|byte| matches!(byte, b'"' | b'\n')) {
+            return None;
+        }
+        list.push(b'"');
+        list.extend_from_slice(name);
+        list.extend_from_slice(b"\" ");
+    }
+    list.extend_from_slice(b")\n");
+    Some(list)
 }
 
 /// More objects than this are named in a file. Windows allows 32,767
@@ -274,13 +405,6 @@ fn invoke_linker(
     // Doria does not generate C source or use C semantics as an oracle.
     let cc_is_set = env::var_os("CC").is_some();
     let msvc_host = cfg!(all(windows, target_env = "msvc"));
-    if !cc_is_set && plan.items.is_empty() {
-        if let Some(toolchain) = ElfToolchain::find() {
-            let objects = object_arguments(folder, objects, false)?;
-            let arguments = toolchain.arguments(&objects, runtime_path, executable_path);
-            return run_linker(toolchain.linker, arguments, cc_is_set, msvc_host);
-        }
-    }
     let linker = env::var("CC").unwrap_or_else(|_| default_linker(msvc_host).to_string());
     let msvc =
         cfg!(windows) && ((msvc_host && !cc_is_set) || is_msvc_style_compiler_driver(&linker));
@@ -341,7 +465,9 @@ impl ElfToolchain {
         Some(Self { linker, libraries })
     }
 
-    fn arguments(&self, objects: &[OsString], runtime: &Path, executable: &Path) -> Vec<OsString> {
+    /// The objects are named on standard input, in their place before the
+    /// runtime.
+    fn arguments(&self, runtime: &Path, executable: &Path) -> Vec<OsString> {
         let [entry, before, after] = ELF_STARTUP.map(|file| self.libraries.join(file));
         let mut search = OsString::from("-L");
         search.push(&self.libraries);
@@ -361,8 +487,7 @@ impl ElfToolchain {
         .map(OsString::from)
         .to_vec();
         arguments.extend([executable.into(), entry.into(), before.into()]);
-        arguments.extend_from_slice(objects);
-        arguments.extend([runtime.into(), search]);
+        arguments.extend(["/dev/stdin".into(), runtime.into(), search]);
         arguments.extend(["-lc".into(), "-lm".into(), after.into()]);
         arguments
     }
@@ -413,6 +538,16 @@ fn run_linker(
         }
     };
 
+    linker_result(linker, arguments, &output, cc_is_set)
+}
+
+/// The linker and its command, or what it reported when it failed.
+fn linker_result(
+    linker: String,
+    arguments: Vec<OsString>,
+    output: &Output,
+    cc_is_set: bool,
+) -> Result<(String, Vec<String>), BackendError> {
     if output.status.success() {
         return Ok((
             linker,
@@ -1048,11 +1183,7 @@ mod tests {
             linker: "/usr/bin/ld.lld".to_string(),
             libraries: PathBuf::from("/usr/lib64"),
         };
-        let arguments = toolchain.arguments(
-            &[OsString::from("main.o")],
-            Path::new("libdoria_rt.a"),
-            Path::new("main"),
-        );
+        let arguments = toolchain.arguments(Path::new("libdoria_rt.a"), Path::new("main"));
         let startup = |name: &str| toolchain.libraries.join(name).display().to_string();
         let position = |name: &str| {
             arguments
@@ -1064,7 +1195,7 @@ mod tests {
             "main",
             &startup("Scrt1.o"),
             &startup("crti.o"),
-            "main.o",
+            "/dev/stdin",
             "libdoria_rt.a",
             "-lc",
             "-lm",
@@ -1073,6 +1204,85 @@ mod tests {
         .map(position);
         assert!(order.is_sorted(), "{arguments:?}");
         assert_eq!(position("--dynamic-linker") + 1, position(ELF_LOADER));
+    }
+
+    #[test]
+    fn a_waiting_linker_is_given_every_object_in_order() {
+        assert_eq!(
+            object_list(&["/a b/0.o", "/a b/1.o"]).unwrap(),
+            b"INPUT(\"/a b/0.o\" \"/a b/1.o\" )\n"
+        );
+        assert_eq!(object_list(&["/a\"b/0.o"]), None);
+        assert_eq!(object_list(&["/a\nb/0.o"]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unfinished_link_leaves_no_process_and_no_files() {
+        let linker = WaitingLinker::start("/bin/cat".to_string(), Vec::new()).unwrap();
+        let process = PathBuf::from(format!("/proc/{}", linker.process.as_ref().unwrap().id()));
+        assert!(process.exists());
+        let folder = LinkFolder::create().unwrap();
+        let path = folder.0.clone();
+        let plan = LinkPlan::default();
+        drop(Link {
+            waiting: Some(linker),
+            direct: None,
+            folder,
+            runtime: Path::new("libdoria_rt.a"),
+            hosting: runtime_artifact::RuntimeHosting::CrtHosted,
+            plan: &plan,
+        });
+        assert!(!process.exists());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_link_refused_an_early_start_starts_later() {
+        let Some(toolchain) = ElfToolchain::find() else {
+            return;
+        };
+        let program = crate::lower_source_to_mir("m.doria", "function main(): void {}").unwrap();
+        let object = codegen_cranelift::lower_validated_mir_to_object(&program, None).unwrap();
+        let hosting = runtime_artifact::RuntimeHosting::for_program(&program);
+        let runtime = runtime_artifact::locate(NativeProfile::Fast, hosting).unwrap();
+        let plan = LinkPlan::default();
+        let link = |early: bool| {
+            let folder = LinkFolder::create().unwrap();
+            let arguments = toolchain.arguments(&runtime.path, &executable_path(&folder));
+            let direct = (toolchain.linker.clone(), arguments);
+            let waiting =
+                early.then(|| WaitingLinker::start(direct.0.clone(), direct.1.clone()).unwrap());
+            Link {
+                waiting,
+                direct: Some(direct),
+                folder,
+                runtime: &runtime.path,
+                hosting,
+                plan: &plan,
+            }
+            .finish(std::slice::from_ref(&object))
+            .unwrap()
+            .0
+        };
+        assert_eq!(link(true), link(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_waiting_linker_that_stops_early_reports_why() {
+        let arguments = ["-c", "echo 'unknown option' >&2; exit 3"].map(OsString::from);
+        let linker = WaitingLinker::start("/bin/sh".to_string(), arguments.to_vec()).unwrap();
+        // More names than a pipe holds, so that the write cannot succeed.
+        let objects = vec![PathBuf::from("/tmp/program.o"); 65_536];
+        let error = linker.link(&objects).unwrap_err();
+        assert!(
+            error.message.contains("unknown option"),
+            "{}",
+            error.message
+        );
+        let missing = WaitingLinker::start("/missing/ld.lld".to_string(), Vec::new());
+        assert!(missing.is_err());
     }
 
     #[test]
@@ -1112,11 +1322,6 @@ mod tests {
     fn every_object_of_a_program_is_linked_before_the_runtime() {
         let objects = ["program0.o", "program1.o"].map(OsString::from);
         let (runtime, executable) = (Path::new("doria_rt.lib"), Path::new("main"));
-        let direct = ElfToolchain {
-            linker: "/usr/bin/ld.lld".to_string(),
-            libraries: PathBuf::from("/usr/lib64"),
-        }
-        .arguments(&objects, runtime, executable);
         let driver = |name, clang_cl, windows| {
             linker_arguments(
                 name,
@@ -1133,7 +1338,6 @@ mod tests {
             )
         };
         for arguments in [
-            direct,
             driver("cc", false, false),
             driver("cl.exe", false, true),
             driver("clang-cl.exe", true, true),
