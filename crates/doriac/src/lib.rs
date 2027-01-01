@@ -638,7 +638,8 @@ pub fn analyze_compilation_graph_for_ide(
 pub fn lower_compilation_graph(
     graph: &compilation_graph::CompilationGraph,
 ) -> DiagnosticResult<hir::Program> {
-    let analysis = compilation_graph::analyze_compilation_graph_for_ide(graph);
+    let analysis =
+        compilation_graph::analyze_compilation_graph_for(semantics::AnalysisPurpose::Build, graph);
     let mut semantic_info = analysis.semantic_info;
     semantic_info.warnings = diagnostics::separate_errors(analysis.diagnostics)?;
     let mut hir =
@@ -845,7 +846,8 @@ pub(crate) fn analyze_prepared_source(
         &mut source_texts,
         &mut contexts,
     );
-    let analysis = semantics::analyze_program_for_ide_with_graph_and_test_context(
+    let analysis = semantics::analyze_program_for(
+        semantics::AnalysisPurpose::Build,
         &prepared.resolved,
         &source_texts,
         prepared.context.clone(),

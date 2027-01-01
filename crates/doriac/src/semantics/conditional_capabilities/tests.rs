@@ -22,6 +22,10 @@ fn with_checker_diagnostics(source: &str, inspect: impl FnOnce(&mut Checker<'_>)
     });
 }
 
+fn editor_analysis(declarations: Checker<'_>) -> super::super::SemanticAnalysis {
+    checked_analysis(super::super::AnalysisPurpose::Editor, declarations)
+}
+
 fn with_declarations<R>(source: &str, inspect: impl FnOnce(Checker<'_>) -> R) -> R {
     let context = crate::names::CompilationContext::standalone("composed-bodies.doria");
     let program = crate::parse_source("composed-bodies.doria", source).unwrap();
@@ -246,7 +250,7 @@ function main(): int {{
         );
         let (program, analysis) = with_declarations(&source, |declarations| {
             let program = declarations.program.clone();
-            (program, checked_analysis(declarations))
+            (program, editor_analysis(declarations))
         });
         assert!(
             analysis.diagnostics.is_empty(),
@@ -529,7 +533,7 @@ function main(): int {{
         ));
         let invalid = with_declarations(
             &format!("{source}\nconst int BROKEN = 1 / 0;"),
-            checked_analysis,
+            editor_analysis,
         );
         assert!(invalid
             .diagnostics
@@ -554,7 +558,7 @@ trait Reader<T> {
 class Dormant { uses Reader<int>; }
 function main(): int { let $reader = new Dormant(); return 0; }
 "#;
-    let analysis = with_declarations(source, checked_analysis);
+    let analysis = with_declarations(source, editor_analysis);
     assert!(
         analysis
             .diagnostics

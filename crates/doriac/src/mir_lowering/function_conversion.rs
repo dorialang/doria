@@ -43,6 +43,9 @@ impl FunctionValuePlans {
         context: &mut ClosurePlanBuildContext<'_>,
     ) -> DiagnosticResult<Self> {
         let conversions = &context.semantic_info.function_conversions;
+        if conversions.is_empty() && context.semantic_info.closures.is_empty() {
+            return Ok(Self::default());
+        }
         let mut closures = Vec::new();
         let mut converted = Vec::new();
         for_each_expression(block, expression, &mut |value| {

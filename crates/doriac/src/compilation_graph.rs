@@ -13,6 +13,7 @@ use crate::names::{
     NameResolutionEnvironment, PackageIdentity, SourceIdentity,
 };
 use crate::runtime_digest::sha256_hex;
+use crate::semantics::AnalysisPurpose;
 use crate::source::{SourceFile, SourceId, Span};
 use crate::source_map::{SourceMap, SourceRecord};
 use crate::source_provider::{
@@ -688,6 +689,13 @@ fn validate_resolved_source_shape(
 }
 
 pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSemanticAnalysis {
+    analyze_compilation_graph_for(AnalysisPurpose::Editor, graph)
+}
+
+pub(crate) fn analyze_compilation_graph_for(
+    purpose: AnalysisPurpose,
+    graph: &CompilationGraph,
+) -> GraphSemanticAnalysis {
     let mut diagnostics = Vec::new();
     let mut declaration_groups = BTreeMap::<String, Vec<GlobalSymbolDeclaration>>::new();
     for source in graph.sources.values() {
@@ -929,13 +937,14 @@ pub fn analyze_compilation_graph_for_ide(graph: &CompilationGraph) -> GraphSeman
         &mut source_texts,
         &mut contexts,
     );
-    let mut semantic = crate::semantics::analyze_program_for_ide_with_graph_and_test_context(
+    let mut semantic = crate::semantics::analyze_program_for(
+        purpose,
         &combined,
         &source_texts,
         selected_context(graph),
         contexts,
         source_semantic_contexts,
-        facts,
+        facts.into(),
         test_semantics,
     );
     diagnostics.append(&mut semantic.diagnostics);
@@ -1001,7 +1010,7 @@ pub fn check_compilation_graph(graph: &CompilationGraph) -> DiagnosticResult<Pro
 pub fn check_compilation_graph_with_warnings(
     graph: &CompilationGraph,
 ) -> DiagnosticResult<(Program, Vec<crate::diagnostics::Diagnostic>)> {
-    let analysis = analyze_compilation_graph_for_ide(graph);
+    let analysis = analyze_compilation_graph_for(AnalysisPurpose::Build, graph);
     let warnings = crate::diagnostics::separate_errors(analysis.diagnostics)?;
     crate::parallel::release(analysis.semantic_info);
     Ok((analysis.resolved_program, warnings))

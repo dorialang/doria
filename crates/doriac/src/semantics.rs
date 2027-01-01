@@ -305,6 +305,7 @@ pub struct SemanticInfo {
     pub class_member_surfaces: Vec<composition::ClassMemberSurface>,
     pub class_member_availability: HashMap<Span, composition::ClassMemberAvailability>,
     pub trait_adaptation_surfaces: Vec<composition::TraitAdaptationSurface>,
+    /// What renaming a member changes. Only an analysis for an editor has it.
     pub composition_rename: composition_rename::CompositionRenameFacts,
     /// Compiler-owned suites and unified test declarations. Runtime backends
     /// consume only the generated ordinary functions, never this metadata.
@@ -1285,6 +1286,15 @@ pub fn analyze_program_for_ide_with_graph_context<'source>(
     )
 }
 
+/// What an analysis is for. The program's errors and the facts that lowering
+/// reads are the same for both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnalysisPurpose {
+    Editor,
+    /// Leaves out `SemanticInfo::composition_rename`, which only editors read.
+    Build,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     program: &'source Program,
@@ -1298,7 +1308,32 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
     global_symbols: impl Into<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
     test_semantics: crate::testing::TestSemanticFacts,
 ) -> SemanticAnalysis {
-    let global_symbols = global_symbols.into();
+    analyze_program_for(
+        AnalysisPurpose::Editor,
+        program,
+        source_texts,
+        compilation_context,
+        compilation_contexts,
+        source_semantic_contexts,
+        global_symbols.into(),
+        test_semantics,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_program_for<'source>(
+    purpose: AnalysisPurpose,
+    program: &'source Program,
+    source_texts: &HashMap<crate::source::SourceId, &'source str>,
+    compilation_context: crate::names::CompilationContext,
+    compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
+    source_semantic_contexts: HashMap<
+        crate::source::SourceId,
+        crate::testing::SourceSemanticContext,
+    >,
+    global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
+    test_semantics: crate::testing::TestSemanticFacts,
+) -> SemanticAnalysis {
     let authored_program = program;
     let declarations = conditional_capabilities::check_declarations(program);
     if !declarations.diagnostics.is_empty() {
@@ -1315,7 +1350,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         };
     }
     if declarations.first_condition.is_some() {
-        return conditional_capabilities::checked_analysis(Checker::new(
+        let declarations = Checker::new(
             program,
             crate::const_eval::evaluate_program_with_diagnostics(program).0,
             source_texts,
@@ -1325,7 +1360,8 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
             source_semantic_contexts,
             test_semantics,
             std::sync::Arc::new(crate::narrowing::analyze_program(program)),
-        ));
+        );
+        return conditional_capabilities::checked_analysis(purpose, declarations);
     }
     let mut composition = crate::trait_composition::CompositionPlan::default();
     let mut composition_diagnostics = Vec::new();
@@ -1440,6 +1476,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         Checker::check,
     );
     finish_checked_analysis(
+        purpose,
         checker,
         provenance,
         authored_program,
@@ -1448,6 +1485,7 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
 }
 
 fn finish_checked_analysis(
+    purpose: AnalysisPurpose,
     mut checker: Checker<'_>,
     mut call_provenance: nonblocking::CallProvenance,
     authored_program: &Program,
@@ -1731,8 +1769,10 @@ fn finish_checked_analysis(
         },
         diagnostics: checker.diagnostics.into_owned(),
     };
-    analysis.info.composition_rename =
-        composition_rename::composition_rename_facts(authored_program, program, &analysis.info);
+    if purpose == AnalysisPurpose::Editor {
+        analysis.info.composition_rename =
+            composition_rename::composition_rename_facts(authored_program, program, &analysis.info);
+    }
     analysis.info.constant_property_defaults = constant_defaults::collect(program, &analysis.info);
     analysis
 }
@@ -2143,7 +2183,9 @@ fn collect_ordered_class_semantics_once(
     }
     let mut classes = Vec::new();
     for declaration in declarations {
-        let Some(class_info) = checker.classes.get(&declaration.name).cloned() else {
+        let Some(is_open) =
+            (checker.classes.get(&declaration.name)).map(|class_info| class_info.is_open)
+        else {
             continue;
         };
         let mut instances = if declaration.type_params.is_empty() {
@@ -2190,10 +2232,9 @@ fn collect_ordered_class_semantics_once(
                 else {
                     continue;
                 };
-                let Some(hierarchy_info) = checker.classes.get(&hierarchy_class.name).cloned()
-                else {
+                if !checker.classes.contains_key(&hierarchy_class.name) {
                     continue;
-                };
+                }
                 let substitutions = checker.class_type_substitutions(hierarchy_class);
                 let explicit =
                     hierarchy_declaration
@@ -2231,6 +2272,7 @@ fn collect_ordered_class_semantics_once(
                 // Slot writability comes from the checked property: a retained
                 // source is bound once even when its access is writable.
                 for (declaring_class, name, promoted) in declared {
+                    let hierarchy_info = &checker.classes[&hierarchy_class.name];
                     let Some(property) = hierarchy_info.properties.get(&name) else {
                         continue;
                     };
@@ -2255,7 +2297,9 @@ fn collect_ordered_class_semantics_once(
                         }
                         continue;
                     }
-                    let ty = checker.substitute_type_id(property.ty, &substitutions);
+                    let (ty, writable) = (property.ty, property.writable);
+                    let (borrowed_source, access) = (property.borrowed_source, property.access);
+                    let ty = checker.substitute_type_id(ty, &substitutions);
                     properties.push(PropertySemanticInfo {
                         id: PropertyId {
                             class: id,
@@ -2264,10 +2308,10 @@ fn collect_ordered_class_semantics_once(
                         declaring_class,
                         name,
                         ty: checker.types.resolved(ty),
-                        writable: property.writable,
+                        writable,
                         promoted,
-                        borrowed_source: property.borrowed_source,
-                        access: property.access,
+                        borrowed_source,
+                        access,
                     });
                 }
             }
@@ -2289,7 +2333,7 @@ fn collect_ordered_class_semantics_once(
                     .iter()
                     .map(|argument| checker.types.resolved(*argument))
                     .collect(),
-                is_open: class_info.is_open,
+                is_open,
                 parent: parent.map(|parent| {
                     ClassType::new(
                         parent.name,

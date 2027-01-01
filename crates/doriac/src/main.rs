@@ -263,10 +263,10 @@ fn run() -> Result<ExitCode, CliError> {
                 Input::Source(input) => input,
                 Input::BuildPlan(plan_path) => {
                     let (_, graph) = load_cli_graph(plan_path, options)?;
-                    let analysis = doriac::analyze_compilation_graph_for_ide(&graph);
-                    let warnings = match doriac::diagnostics::separate_errors(analysis.diagnostics)
-                    {
-                        Ok(warnings) => warnings,
+                    let checked =
+                        doriac::compilation_graph::check_compilation_graph_with_warnings(&graph);
+                    let warnings = match checked {
+                        Ok((_, warnings)) => warnings,
                         Err(diagnostics) => {
                             return Err(CliError::graph_diagnostics(
                                 graph.source_map,

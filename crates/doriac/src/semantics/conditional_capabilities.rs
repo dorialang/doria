@@ -44,7 +44,10 @@ pub(super) fn with_checked_program<R>(
     })
 }
 
-pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnalysis {
+pub(super) fn checked_analysis(
+    purpose: super::AnalysisPurpose,
+    declarations: Checker<'_>,
+) -> super::SemanticAnalysis {
     with_source_checked_program(declarations, |mut checker, diagnostics| {
         let authored = checker.callable_body_program();
         let program = checker.program;
@@ -61,7 +64,8 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
         let callable_conditions = checker.contracts.callable_conditions.clone();
         let (contracts, provenance) =
             super::callable_contracts::Seeds::collect(&mut checker, false);
-        let source = super::finish_checked_analysis(checker, provenance, authored, diagnostics);
+        let source =
+            super::finish_checked_analysis(purpose, checker, provenance, authored, diagnostics);
         if source
             .diagnostics
             .iter()
@@ -99,8 +103,13 @@ pub(super) fn checked_analysis(declarations: Checker<'_>) -> super::SemanticAnal
                 super::collect_concrete_instances(program, checker);
             },
         );
-        let mut result =
-            super::finish_checked_analysis(executable, provenance, authored, source.diagnostics);
+        let mut result = super::finish_checked_analysis(
+            purpose,
+            executable,
+            provenance,
+            authored,
+            source.diagnostics,
+        );
         // Editor occurrences belong to authored caller scopes, including bodies
         // that acquire no executable specialization in this compilation.
         result.info.class_member_availability = source.info.class_member_availability;
