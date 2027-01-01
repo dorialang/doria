@@ -4,16 +4,39 @@
 pub(crate) mod ordered;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
 /// Address space for one worker's stack. Checks recurse as deep as the source
 /// nests, so a worker must take whatever the main thread can.
 const STACK_BYTES: usize = 64 << 20;
 
+/// A thread that is always waited for. Letting go of one that is about to end
+/// can crash: glibc's `pthread_detach` reads the thread's record after the
+/// thread may have freed it together with a stack of this size.
+pub(crate) struct Thread<'scope, T>(Option<ScopedJoinHandle<'scope, T>>);
+
+impl<T> Thread<'_, T> {
+    pub(crate) fn join(mut self) -> std::thread::Result<T> {
+        self.0.take().expect("a thread is joined once").join()
+    }
+}
+
+impl<T> Drop for Thread<'_, T> {
+    fn drop(&mut self) {
+        let Some(Err(panic)) = self.0.take().map(ScopedJoinHandle::join) else {
+            return;
+        };
+        if !std::thread::panicking() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
 /// Work that runs beside the caller, or that the caller already did.
 pub(crate) enum Worker<'scope, T> {
-    Started(ScopedJoinHandle<'scope, T>),
+    Started(Thread<'scope, T>),
     Finished(T),
 }
 
@@ -31,7 +54,7 @@ impl<T> Worker<'_, T> {
 pub(crate) fn start<'scope, T: Send + 'scope>(
     scope: &'scope Scope<'scope, '_>,
     work: impl FnOnce() -> T + Send + 'scope,
-) -> Option<ScopedJoinHandle<'scope, T>> {
+) -> Option<Thread<'scope, T>> {
     #[cfg(test)]
     if tests::REFUSE_THREADS.get() {
         return None;
@@ -40,20 +63,31 @@ pub(crate) fn start<'scope, T: Send + 'scope>(
         .stack_size(STACK_BYTES)
         .spawn_scoped(scope, work)
         .ok()
+        .map(|handle| Thread(Some(handle)))
 }
 
-/// Frees `value` on a thread of its own, so that the build does not wait for
-/// memory nothing reads any more. A program that exits meanwhile leaves the
-/// rest to the system. When the system refuses the thread, the value is freed
-/// here before returning.
+/// Frees `value` on another thread, so that the build does not wait for memory
+/// nothing reads any more. A program that exits meanwhile leaves the rest to
+/// the system. When the system refuses the thread, the value is freed here
+/// before returning. The thread is let go of, so it has to outlast everything
+/// (see [`Thread`]): one thread frees all values and never ends.
 pub(crate) fn release<T: Send + 'static>(value: T) {
     #[cfg(test)]
     if tests::REFUSE_THREADS.get() {
         return;
     }
-    // Values nest as deep as the source, and freeing them recurses as deep.
-    let freeing = std::thread::Builder::new().stack_size(STACK_BYTES);
-    let _ = freeing.spawn(move || drop(value));
+    static VALUES: OnceLock<Option<Sender<Box<dyn Send>>>> = OnceLock::new();
+    let values = VALUES.get_or_init(|| {
+        let (values, released) = channel::<Box<dyn Send>>();
+        // Values nest as deep as the source, and freeing them recurses as deep.
+        let freeing = std::thread::Builder::new().stack_size(STACK_BYTES);
+        let started = freeing.spawn(move || released.into_iter().for_each(drop));
+        started.is_ok().then_some(values)
+    });
+    if let Some(values) = values {
+        // A value that cannot be sent comes back and is freed here.
+        let _ = values.send(Box::new(value));
+    }
 }
 
 /// Runs `work` on a thread of its own, or here before returning when the
@@ -234,6 +268,36 @@ pub(crate) mod tests {
                 (item % 997 != 996).then_some(()).ok_or(*item)
             });
             assert_eq!(outcome, Err(996));
+        });
+    }
+
+    #[test]
+    fn one_lasting_thread_frees_every_released_value() {
+        struct Freed(Sender<std::thread::ThreadId>);
+        impl Drop for Freed {
+            fn drop(&mut self) {
+                self.0.send(std::thread::current().id()).unwrap();
+            }
+        }
+        let (sender, freed) = channel();
+        for _ in 0..3 {
+            release(Freed(sender.clone()));
+        }
+        let first = freed.recv().unwrap();
+        assert_ne!(first, std::thread::current().id());
+        assert_eq!(freed.recv().unwrap(), first);
+        assert_eq!(freed.recv().unwrap(), first);
+    }
+
+    #[test]
+    fn a_worker_nobody_joins_is_waited_for() {
+        let done = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            drop(spawn(scope, || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                done.store(1, Ordering::Release);
+            }));
+            assert_eq!(done.load(Ordering::Acquire), 1);
         });
     }
 

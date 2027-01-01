@@ -372,8 +372,10 @@ pub(super) fn refined_checker<'source>(
 ) -> (Checker<'source>, nonblocking::CallProvenance) {
     // The next pass does not wait until the memory of the last one is free.
     std::thread::scope(|scope| {
+        let freeing = std::cell::RefCell::new(Vec::new());
         refine(fresh, check, |checker| {
-            crate::parallel::spawn(scope, move || drop(checker));
+            let worker = crate::parallel::spawn(scope, move || drop(checker));
+            freeing.borrow_mut().push(worker);
         })
     })
 }
