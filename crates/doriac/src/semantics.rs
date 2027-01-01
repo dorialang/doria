@@ -299,7 +299,7 @@ pub struct SemanticInfo {
     pub source_semantic_contexts:
         HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>,
     /// Canonical global declaration/reference facts produced before checking.
-    pub global_symbols: crate::names::GlobalSymbolFacts,
+    pub global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
     pub contracts: contracts::ContractFacts,
     pub composition: crate::trait_composition::CompositionPlan,
     pub class_member_surfaces: Vec<composition::ClassMemberSurface>,
@@ -1272,7 +1272,7 @@ pub fn analyze_program_for_ide_with_graph_context<'source>(
     source_texts: &HashMap<crate::source::SourceId, &'source str>,
     compilation_context: crate::names::CompilationContext,
     compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
-    global_symbols: crate::names::GlobalSymbolFacts,
+    global_symbols: impl Into<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
 ) -> SemanticAnalysis {
     analyze_program_for_ide_with_graph_and_test_context(
         program,
@@ -1295,9 +1295,10 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         crate::source::SourceId,
         crate::testing::SourceSemanticContext,
     >,
-    global_symbols: crate::names::GlobalSymbolFacts,
+    global_symbols: impl Into<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
     test_semantics: crate::testing::TestSemanticFacts,
 ) -> SemanticAnalysis {
+    let global_symbols = global_symbols.into();
     let authored_program = program;
     let declarations = conditional_capabilities::check_declarations(program);
     if !declarations.diagnostics.is_empty() {
@@ -3022,7 +3023,7 @@ struct Checker<'program> {
     compilation_contexts: Fixed<HashMap<crate::source::SourceId, crate::names::CompilationContext>>,
     source_semantic_contexts:
         Fixed<HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>>,
-    global_symbols: Fixed<crate::names::GlobalSymbolFacts>,
+    global_symbols: Fixed<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
     test_semantics: Fixed<crate::testing::TestSemanticFacts>,
     assertions: Table<Span, AssertionSemanticInfo>,
     assertion_completions: Table<Span, AssertionCompletionInfo>,
@@ -4060,7 +4061,7 @@ impl<'program> Checker<'program> {
         source_texts: &HashMap<crate::source::SourceId, &'program str>,
         compilation_context: crate::names::CompilationContext,
         compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
-        global_symbols: crate::names::GlobalSymbolFacts,
+        global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
         source_semantic_contexts: HashMap<
             crate::source::SourceId,
             crate::testing::SourceSemanticContext,

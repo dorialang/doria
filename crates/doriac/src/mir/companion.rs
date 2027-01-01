@@ -45,6 +45,10 @@ pub fn plan(program: &Program) -> Result<Companion, CompanionPlanError> {
                 });
         }
     }
+    // Without a region and a C-callable function nothing enters a companion.
+    if groups.is_empty() && program.c_entries.is_empty() {
+        return Ok(Companion::default());
+    }
     let parameter_modes = program
         .functions
         .iter()

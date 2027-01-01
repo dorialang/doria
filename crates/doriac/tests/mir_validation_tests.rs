@@ -9452,7 +9452,7 @@ fn valid_void_program() -> Program {
         source: doriac::source::SourceFile::new("<test>", ""),
         compilation_context: doriac::names::CompilationContext::standalone("<test>"),
         namespace: None,
-        global_symbols: doriac::names::GlobalSymbolFacts::default(),
+        global_symbols: Default::default(),
         classes: vec![],
         collection_types: vec![],
         interface_types: vec![mir::InterfaceType::error()],

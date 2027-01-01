@@ -459,10 +459,11 @@ fn package_identity_and_namespace_are_independent() {
         .info
         .global_symbols
         .declarations
-        .into_iter()
+        .iter()
         .find(|declaration| declaration.qualified_name == "Shared\\Value")
         .unwrap()
         .id
+        .clone()
     };
 
     let first = analyze("one/package");

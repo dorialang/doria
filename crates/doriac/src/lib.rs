@@ -118,7 +118,7 @@ struct PreparedSource {
     authored: Program,
     resolved: Program,
     context: CompilationContext,
-    global_symbols: GlobalSymbolFacts,
+    global_symbols: std::sync::Arc<GlobalSymbolFacts>,
     source_semantic_contexts:
         crate::collections::HashMap<source::SourceId, testing::SourceSemanticContext>,
     test_semantics: testing::TestSemanticFacts,
@@ -245,7 +245,7 @@ pub fn analyze_source_for_ide_with_source_context(
             .info
             .compilation_contexts
             .insert(source.id, context);
-        analysis.info.global_symbols = resolution.resolved.facts;
+        analysis.info.global_symbols = resolution.resolved.facts.into();
     }
     Ok((authored, analysis))
 }
@@ -897,7 +897,7 @@ pub(crate) fn prepare_parsed_source(
         authored,
         resolved: elaboration.program,
         context,
-        global_symbols: resolved.facts,
+        global_symbols: resolved.facts.into(),
         source_semantic_contexts: crate::collections::HashMap::from_iter([(
             source.id,
             source_context,

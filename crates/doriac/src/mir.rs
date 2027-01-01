@@ -147,7 +147,7 @@ pub struct Program {
     pub source: SourceFile,
     pub compilation_context: crate::names::CompilationContext,
     pub namespace: Option<String>,
-    pub global_symbols: crate::names::GlobalSymbolFacts,
+    pub global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
     pub classes: Vec<Class>,
     pub enums: Vec<EnumDefinition>,
     pub collection_types: Vec<CollectionType>,

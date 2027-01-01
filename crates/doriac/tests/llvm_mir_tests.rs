@@ -778,7 +778,7 @@ fn rejects_malformed_mixed_width_float_mir_before_llvm_emission() {
         source: doriac::source::SourceFile::new("llvm-test.doria", ""),
         compilation_context: doriac::names::CompilationContext::standalone("llvm-test.doria"),
         namespace: None,
-        global_symbols: doriac::names::GlobalSymbolFacts::default(),
+        global_symbols: Default::default(),
         enums: vec![],
         classes: vec![],
         collection_types: vec![],
