@@ -224,6 +224,27 @@ impl Checker<'_> {
         let program = self.program;
         let backing_fields = self.property_backing_fields();
         collect_ordered_class_semantics(program, self, &backing_fields);
+        let mut instances = Vec::new();
+        for instance in self.callable_instances.iter() {
+            let substitutions = instance
+                .bindings
+                .iter()
+                .map(|(name, ty)| (name.clone(), self.types.resolved(*ty)))
+                .collect::<HashMap<_, _>>();
+            let body = callable_contracts::BodyInstance::new(
+                self.callable_body_program,
+                instance.declaration,
+                substitutions.clone(),
+                &self.composition,
+            );
+            if !substitutions.is_empty() || body.declaration != instance.declaration {
+                instances.push((instance.declaration, substitutions, body));
+            }
+        }
+        // Every other callable keeps the contract of its declaration.
+        if instances.is_empty() {
+            return HashMap::default();
+        }
         let mut functions = HashMap::default();
         for item in &self.callable_body_program().items {
             match item {
@@ -257,21 +278,7 @@ impl Checker<'_> {
         let terminal_assertions = self.terminal_assertion_spans();
         let mut plans = Vec::new();
         let mut facts = HashMap::default();
-        for instance in self.callable_instances.clone() {
-            let substitutions = instance
-                .bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), self.types.resolved(*ty)))
-                .collect::<HashMap<_, _>>();
-            let body = callable_contracts::BodyInstance::new(
-                self.callable_body_program,
-                instance.declaration,
-                substitutions.clone(),
-                &self.composition,
-            );
-            if substitutions.is_empty() && body.declaration == instance.declaration {
-                continue;
-            }
+        for (declaration, substitutions, body) in instances {
             let Some(signature) = self.function_signatures.get(&body.declaration).cloned() else {
                 continue;
             };
@@ -307,7 +314,7 @@ impl Checker<'_> {
                     result,
                 );
                 facts.insert(
-                    specialized_ownership::Instance::new(instance.declaration, &substitutions),
+                    specialized_ownership::Instance::new(declaration, &substitutions),
                     borrow,
                 );
                 continue;
@@ -355,7 +362,7 @@ impl Checker<'_> {
             let borrowed_parameters =
                 crate::ownership::return_borrow_parameters(parameters.into_iter());
             plans.push((
-                instance.declaration,
+                declaration,
                 function.clone(),
                 substitutions,
                 body,

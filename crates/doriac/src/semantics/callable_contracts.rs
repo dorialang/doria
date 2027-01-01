@@ -367,8 +367,21 @@ impl Seeds {
 
 /// Returns the checker whose bodies were checked under the settled contracts.
 pub(super) fn refined_checker<'source>(
+    fresh: impl FnMut() -> Checker<'source>,
+    check: impl Fn(&mut Checker<'source>),
+) -> (Checker<'source>, nonblocking::CallProvenance) {
+    // The next pass does not wait until the memory of the last one is free.
+    std::thread::scope(|scope| {
+        refine(fresh, check, |checker| {
+            crate::parallel::spawn(scope, move || drop(checker));
+        })
+    })
+}
+
+fn refine<'source>(
     mut fresh: impl FnMut() -> Checker<'source>,
     check: impl Fn(&mut Checker<'source>),
+    release: impl Fn(Checker<'source>),
 ) -> (Checker<'source>, nonblocking::CallProvenance) {
     let mut discovery = fresh();
     discovery.discovers_contracts = true;
@@ -380,6 +393,7 @@ pub(super) fn refined_checker<'source>(
         .filter(|(span, _)| discovery.test_semantics.is_generated_function(**span))
         .map(|(span, effects)| (*span, effects.clone()))
         .collect::<HashMap<_, _>>();
+    release(discovery);
 
     // Each pass rebuilds callable types from complete loans and effects. Catch
     // coverage narrows the initial over-approximation until all contracts agree.
@@ -393,6 +407,7 @@ pub(super) fn refined_checker<'source>(
         if seeds.equivalent(&refined) {
             return (checker, provenance);
         }
+        release(checker);
         seeds = refined;
     }
 }
