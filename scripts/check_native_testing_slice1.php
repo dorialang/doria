@@ -77,7 +77,8 @@ $required = [
         'elaborate_source',
         'scope: source.scope',
         'package functions before resolving dispatcher references',
-        'analyze_program_for_ide_with_graph_and_test_context',
+        'crate::semantics::analyze_program_for(',
+        "source_semantic_contexts,\n        facts.into(),\n        test_semantics,",
     ],
     'metadata' => [
         'AttributeMetadataDocumentV1',
