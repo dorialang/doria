@@ -44,10 +44,22 @@ pub(super) fn holds_native_storage(program: &hir::Program) -> bool {
         })
         .collect::<HashSet<_>>();
     let checked = &program.semantic_info;
-    checked.call_targets.values().any(|target| {
-        matches!(target, CallableTarget::Method { class_type, method_name, .. }
-            if class_type.name == crate::compiler_known_time::DEADLINE && method_name == "fromNow")
-    }) || checked
+    // A program holds only values of classes it declares or uses.
+    let uses_deadlines =
+        declares_class(program, |name| name == crate::compiler_known_time::DEADLINE);
+    if uses_deadlines
+        && checked.call_targets.values().any(|target| {
+            matches!(target, CallableTarget::Method { class_type, method_name, .. }
+                if class_type.name == crate::compiler_known_time::DEADLINE
+                    && method_name == "fromNow")
+        })
+    {
+        return true;
+    }
+    if runtime_classes.is_empty() {
+        return false;
+    }
+    checked
         .expression_types
         .iter()
         .any(|(span, ty)| !runtime_declaration(span.source) && holds(ty, &runtime_classes))
@@ -85,6 +97,9 @@ pub(super) fn holds_native_storage(program: &hir::Program) -> bool {
 /// any input is read.
 pub(super) fn operates_standard_device(program: &hir::Program) -> bool {
     use crate::compiler_known_stream::{standard_device, StreamOperation};
+    if !declares_class(program, |name| standard_device(name).is_some()) {
+        return false;
+    }
     let checked = &program.semantic_info;
     let own = |span: crate::source::Span| !span.source.is_compiler_owned();
     let mut erased = false;
@@ -155,6 +170,15 @@ pub(super) fn operates_standard_device(program: &hir::Program) -> bool {
                 || checked.mixed_box_plans.contains_key(span));
     }
     erased && dispatches
+}
+
+/// Whether the program has a class with such a name. Name resolution adds the
+/// compiler-known classes that a program uses to its declarations.
+fn declares_class(program: &hir::Program, named: impl Fn(&str) -> bool) -> bool {
+    program
+        .items
+        .iter()
+        .any(|item| matches!(item, hir::Item::Class(class) if named(&class.name)))
 }
 
 /// Whether the type is, or names among its arguments, a type `matches`

@@ -459,7 +459,7 @@ mod tests {
             &source_texts,
             context,
             HashMap::default(),
-            resolution.resolved.facts,
+            resolution.resolved.facts.into(),
             HashMap::default(),
             crate::testing::TestSemanticFacts::default(),
             std::sync::Arc::new(crate::narrowing::analyze_program(&program)),

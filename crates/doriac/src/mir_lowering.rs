@@ -59,6 +59,20 @@ struct CheckedTypes<'a>(crate::source::SpanIndex<&'a ResolvedType>);
 
 impl<'a> CheckedTypes<'a> {
     fn of(semantic: &'a SemanticInfo) -> Self {
+        // Most expressions have a type that lowering does not number.
+        let plain = |ty: &ResolvedType| {
+            matches!(
+                ty,
+                ResolvedType::Integer(_)
+                    | ResolvedType::Float(_)
+                    | ResolvedType::Bool
+                    | ResolvedType::String
+                    | ResolvedType::Class(_)
+                    | ResolvedType::Enum(_)
+                    | ResolvedType::Void
+                    | ResolvedType::Null
+            )
+        };
         // The index keeps this order for types recorded for one span.
         Self(crate::source::SpanIndex::new(
             semantic
@@ -66,6 +80,7 @@ impl<'a> CheckedTypes<'a> {
                 .iter()
                 .chain(&semantic.collection_construction_types)
                 .chain(&semantic.type_test_types)
+                .filter(|(_, ty)| !plain(ty))
                 .map(|(span, ty)| (*span, ty)),
         ))
     }

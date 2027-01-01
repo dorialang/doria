@@ -603,7 +603,7 @@ fn void_program() -> Program {
         source: doriac::source::SourceFile::new("<test>", ""),
         compilation_context: doriac::names::CompilationContext::standalone("<test>"),
         namespace: None,
-        global_symbols: doriac::names::GlobalSymbolFacts::default(),
+        global_symbols: Default::default(),
         enums: vec![],
         classes: vec![],
         collection_types: vec![],

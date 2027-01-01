@@ -299,7 +299,7 @@ pub struct SemanticInfo {
     pub source_semantic_contexts:
         HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>,
     /// Canonical global declaration/reference facts produced before checking.
-    pub global_symbols: crate::names::GlobalSymbolFacts,
+    pub global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
     pub contracts: contracts::ContractFacts,
     pub composition: crate::trait_composition::CompositionPlan,
     pub class_member_surfaces: Vec<composition::ClassMemberSurface>,
@@ -1272,7 +1272,7 @@ pub fn analyze_program_for_ide_with_graph_context<'source>(
     source_texts: &HashMap<crate::source::SourceId, &'source str>,
     compilation_context: crate::names::CompilationContext,
     compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
-    global_symbols: crate::names::GlobalSymbolFacts,
+    global_symbols: impl Into<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
 ) -> SemanticAnalysis {
     analyze_program_for_ide_with_graph_and_test_context(
         program,
@@ -1295,9 +1295,10 @@ pub fn analyze_program_for_ide_with_graph_and_test_context<'source>(
         crate::source::SourceId,
         crate::testing::SourceSemanticContext,
     >,
-    global_symbols: crate::names::GlobalSymbolFacts,
+    global_symbols: impl Into<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
     test_semantics: crate::testing::TestSemanticFacts,
 ) -> SemanticAnalysis {
+    let global_symbols = global_symbols.into();
     let authored_program = program;
     let declarations = conditional_capabilities::check_declarations(program);
     if !declarations.diagnostics.is_empty() {
@@ -3022,7 +3023,7 @@ struct Checker<'program> {
     compilation_contexts: Fixed<HashMap<crate::source::SourceId, crate::names::CompilationContext>>,
     source_semantic_contexts:
         Fixed<HashMap<crate::source::SourceId, crate::testing::SourceSemanticContext>>,
-    global_symbols: Fixed<crate::names::GlobalSymbolFacts>,
+    global_symbols: Fixed<std::sync::Arc<crate::names::GlobalSymbolFacts>>,
     test_semantics: Fixed<crate::testing::TestSemanticFacts>,
     assertions: Table<Span, AssertionSemanticInfo>,
     assertion_completions: Table<Span, AssertionCompletionInfo>,
@@ -4060,7 +4061,7 @@ impl<'program> Checker<'program> {
         source_texts: &HashMap<crate::source::SourceId, &'program str>,
         compilation_context: crate::names::CompilationContext,
         compilation_contexts: HashMap<crate::source::SourceId, crate::names::CompilationContext>,
-        global_symbols: crate::names::GlobalSymbolFacts,
+        global_symbols: std::sync::Arc<crate::names::GlobalSymbolFacts>,
         source_semantic_contexts: HashMap<
             crate::source::SourceId,
             crate::testing::SourceSemanticContext,
@@ -8033,13 +8034,18 @@ impl<'program> Checker<'program> {
                     .push(type_parameter_scope(&function.type_params));
                 let condition_scope_depth = self.nominal_condition_scopes.len();
                 self.assume_callable_condition(function.span);
-                let calls = if checked_bodies {
+                // Owned carrier contents use retained-storage contracts; views
+                // and returned callbacks retain an inferred result-borrow contract.
+                let retains_result =
+                    region.is_some() || self.non_null_function_type(signature.return_ty).is_some();
+                let graph = graphs.get(&function.span).and_then(Option::as_ref);
+                let calls = if checked_bodies && (graph.is_some() || retains_result) {
                     self.checked_return_borrow_calls(function, &scopes, method_context.as_ref())
                 } else {
                     HashMap::default()
                 };
                 let has_body = function.body.as_block().is_some();
-                let inferred = if let Some(Some(graph)) = graphs.get(&function.span) {
+                let inferred = if let Some(graph) = graph {
                     crate::ownership::function_return_borrow_with_bindings(
                         function,
                         borrowed_parameters,
@@ -8062,10 +8068,6 @@ impl<'program> Checker<'program> {
                         &mut |call| self.call_return_borrow(call, &scopes, method_context.as_ref()),
                     )
                 };
-                // Owned carrier contents use retained-storage contracts; views
-                // and returned callbacks retain an inferred result-borrow contract.
-                let retains_result =
-                    region.is_some() || self.non_null_function_type(signature.return_ty).is_some();
                 let retained = retains_result.then(|| {
                     crate::ownership::returned_retained_provenance(
                         function,
@@ -9817,11 +9819,13 @@ impl<'program> Checker<'program> {
     }
 
     fn is_accepted_program_entrypoint(&self, function: &FunctionDecl) -> bool {
+        if !crate::names::source_name_is(&function.name, "main") {
+            return false;
+        }
         let Some(signature) = self.function_signatures.get(&function.span) else {
             return false;
         };
-        if !crate::names::source_name_is(&function.name, "main")
-            || !function.type_params.is_empty()
+        if !function.type_params.is_empty()
             || self
                 .functions
                 .get(&function.name)
