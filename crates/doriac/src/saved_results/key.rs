@@ -64,6 +64,8 @@ pub(crate) struct Mentions {
     functions: Ordered<mir::FunctionId>,
     origins: Ordered<u64>,
     bindings: Ordered<u64>,
+    /// The sources of every position.
+    sources: Vec<u32>,
 }
 
 pub(super) struct Ordered<T> {
@@ -94,6 +96,10 @@ impl<T: Copy + Eq + Hash> Ordered<T> {
 }
 
 impl Mentions {
+    pub(super) fn sources(&self) -> &[u32] {
+        &self.sources
+    }
+
     pub(crate) fn place_of_function(&self, id: mir::FunctionId) -> Option<u32> {
         self.functions.places.get(&id).copied()
     }
@@ -187,6 +193,10 @@ impl<'a> Digester<'a> {
                 }
             }
             Meaning::Source => {
+                let source = value as u32;
+                if !self.mentions.sources.contains(&source) {
+                    self.mentions.sources.push(source);
+                }
                 let (Some((source, _)), Some(identities)) = (self.base, self.identities) else {
                     return;
                 };

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -485,6 +486,8 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
             "--out",
             "--performance-report",
             "--saved-results",
+            "--saved-package-results",
+            "--downloaded-package",
         ])
         .collect();
     let (input, options) = input_and_options("compile", &args, &with_value)?;
@@ -498,6 +501,8 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
     let mut out = None::<String>;
     let mut performance_report = None::<String>;
     let mut saved_results = None::<PathBuf>;
+    let mut package_results = None::<PathBuf>;
+    let mut downloaded = BTreeSet::new();
     let mut linking = doriac::native_link::NativeLinking::default();
     let mut link_flags = false;
     let working_directory = env::current_dir()
@@ -518,6 +523,8 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
             "--release" => release = true,
             "--performance-report" => performance_report = Some(value()?.to_string()),
             "--saved-results" => saved_results = Some(PathBuf::from(value()?)),
+            "--saved-package-results" => package_results = Some(PathBuf::from(value()?)),
+            "--downloaded-package" => drop(downloaded.insert(value()?.to_string())),
             flag if doriac::native_link::LINK_FLAGS.contains(&flag) => {
                 linking.apply_flag(flag, value()?, &working_directory)?;
                 link_flags = true;
@@ -555,6 +562,18 @@ fn compile_command(executable: &OsStr, args: &[String]) -> Result<(), CliError> 
         );
     }
     linking.finish_flags()?;
+    if package_results.is_some() != !downloaded.is_empty() {
+        return Err(
+            "--saved-package-results and --downloaded-package are only valid together".into(),
+        );
+    }
+    if package_results.is_some() && (saved_results.is_none() || plan_path.is_none()) {
+        return Err("--saved-package-results requires --saved-results and --build-plan".into());
+    }
+    let saved_results = saved_results.map(|project| doriac::SavedResultsFolders {
+        project,
+        packages: package_results.map(|folder| doriac::PackageResults { folder, downloaded }),
+    });
 
     let source_load_started = Instant::now();
     let input = match input {

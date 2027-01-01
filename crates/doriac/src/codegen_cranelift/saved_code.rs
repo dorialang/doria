@@ -18,7 +18,7 @@ use crate::mir;
 use crate::mir_validation::OptimizationFacts;
 use crate::saved_results::declarations::{Program, Table};
 use crate::saved_results::key::{Key, Mentions};
-use crate::saved_results::SavedResults;
+use crate::saved_results::{Home, SavedResults};
 
 pub(super) struct SavedCode<'a> {
     results: &'a SavedResults,
@@ -36,6 +36,7 @@ pub(super) struct SavedCode<'a> {
 pub(super) struct CodeKey {
     id: FuncId,
     key: Key,
+    home: Home,
     mentions: Mentions,
 }
 
@@ -120,7 +121,11 @@ impl<'a> SavedCode<'a> {
         Self {
             results,
             context: crate::saved_results::digest(context),
-            program: Program::new(program, &declarations.types.identities),
+            program: Program::new(
+                program,
+                &declarations.types.identities,
+                results.homes(program),
+            ),
             facts,
             declarations,
             functions: (declarations.function_ids.iter().enumerate())
@@ -264,12 +269,13 @@ impl SavedBodies<NativeBody<'_>> for SavedCode<'_> {
         Some(CodeKey {
             id,
             key: Key::of([self.context, key]),
+            home: self.program.home(&mentions),
             mentions,
         })
     }
 
     fn find(&self, key: &CodeKey, shared: Shared<'_>) -> Option<CompiledFunction> {
-        let entry = self.results.find::<Entry<Vec<AddedFunction>>>(key.key)?;
+        let entry = (self.results).find::<Entry<Vec<AddedFunction>>>(key.home, key.key)?;
         let relocations = (entry.relocations.into_iter())
             .map(|(offset, kind, addend, target)| {
                 Some(ModuleReloc {
@@ -354,6 +360,6 @@ impl SavedBodies<NativeBody<'_>> for SavedCode<'_> {
             functions: &function.added.functions,
             data,
         };
-        self.results.save(key.key, &entry);
+        self.results.save(key.home, key.key, &entry);
     }
 }

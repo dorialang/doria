@@ -76,6 +76,7 @@ mod numbering;
 mod parallel;
 /// Starts freshly linked programs with the policy every Doria tool shares.
 pub use doria_process_launch as native_process;
+pub use saved_results::{PackageResults, SavedResultsFolders};
 mod native_shared;
 pub mod native_types;
 pub mod numeric;
@@ -113,7 +114,7 @@ use backend::{BackendTarget, CompileOptions};
 use diagnostics::{Diagnostic, DiagnosticFormat, DiagnosticResult, RenderOptions};
 use names::{CompilationContext, GlobalSymbolFacts};
 use source::{SourceFile, Span};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 struct PreparedSource {
     authored: Program,
@@ -767,10 +768,10 @@ pub fn compile_compilation_graph(
 
 /// Compiles a graph. A graph with warnings and no errors compiles; its
 /// warnings come back beside the output for the caller to report. Results that
-/// the next build can use are saved in `saved_results`.
+/// a later build can use are saved in `saved_results`.
 pub fn compile_compilation_graph_with_warnings(
     graph: &compilation_graph::CompilationGraph,
-    saved_results: Option<PathBuf>,
+    saved_results: Option<SavedResultsFolders>,
 ) -> Result<(backend::BackendOutput, Vec<Diagnostic>), Vec<Diagnostic>> {
     let options = CompileOptions {
         saved_results,

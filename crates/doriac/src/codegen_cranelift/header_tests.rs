@@ -11,6 +11,7 @@ use crate::native_types::NativeTypes;
 use crate::saved_results::declarations::Program;
 use crate::saved_results::identity::Identities;
 use crate::saved_results::uncovered::{examples, for_each, Uncovered};
+use crate::saved_results::Homes;
 use cranelift_module::FuncId;
 use cranelift_object::ObjectModule;
 
@@ -36,7 +37,7 @@ pub(super) fn assert_lowers_from_what_keys_cover(
         Ok::<_, super::BackendError>(describe(id, &context, &functions.into_added()))
     };
     let identities = &declarations.types.identities;
-    let keys = Program::new(program, identities);
+    let keys = Program::new(program, identities, Homes::default());
     let mut uncovered = Uncovered::new(program, identities, |changed| {
         // The declared data is numbered after these two tables. Saved code
         // refers to it by its name.

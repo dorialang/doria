@@ -27,7 +27,6 @@ mod survey;
 mod unchanged;
 
 use std::hash::Hasher as _;
-use std::path::Path;
 use std::sync::OnceLock;
 
 use inkwell::comdat::ComdatSelectionKind;
@@ -46,7 +45,7 @@ use super::{backend_failure, empty_module, host_target_machine, inlining};
 use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
 use crate::saved_results::key::Key;
-use crate::saved_results::{self, SavedResults};
+use crate::saved_results::{self, Home, SavedResults, SavedResultsFolders};
 use entries::Entry;
 use names::Names;
 use plan::{Plan, Unit};
@@ -80,7 +79,7 @@ type Target<'a> = &'a (dyn Fn() -> Result<TargetMachine, BackendError> + Sync);
 /// The objects of a program, which the linker joins into one executable.
 pub(super) fn compile(
     source: Source<'_>,
-    saved: Option<&Path>,
+    saved: Option<&SavedResultsFolders>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     compile_for(source, &host_target_machine, saved)
 }
@@ -88,12 +87,12 @@ pub(super) fn compile(
 fn compile_for(
     source: Source<'_>,
     target: Target<'_>,
-    saved: Option<&Path>,
+    saved: Option<&SavedResultsFolders>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     let machine = target()?;
-    let saved = saved.and_then(|directory| {
+    let saved = saved.and_then(|folders| {
         let context = saved_context(&machine)?;
-        Some(SavedResults::open(directory, "optimized", &context))
+        Some(SavedResults::open(folders, "optimized", &context))
     });
     let names = Names::new(source.program);
     let unchanged = (saved.as_ref()).map(|saved| Unchanged::new(source, &names, saved));
@@ -148,12 +147,17 @@ impl Compilation<'_> {
     fn unit(&self, unit: &Unit, used: bool) -> Result<Finished, BackendError> {
         let received = self.received(unit)?;
         let digests = || (received.iter()).map(|(_, exported)| exported.digest);
+        let home = (unit.members.iter())
+            .map(|member| self.surveyed[member.place].home)
+            .max()
+            .unwrap_or_default();
         // What the unit is made from leads to the key of its module.
         let made_from = (self.unchanged)
             .and_then(|unchanged| unchanged.unit(unit, self.surveyed, used, digests()));
-        let known = (self.saved.zip(made_from)).and_then(|(saved, key)| saved.find::<Key>(key));
+        let known =
+            (self.saved.zip(made_from)).and_then(|(saved, key)| saved.find::<Key>(home, key));
         if let (Some(key), false) = (known, cfg!(debug_assertions)) {
-            if let Some(finished) = self.saved.and_then(|saved| saved.find(key)) {
+            if let Some(finished) = self.saved.and_then(|saved| saved.find(home, key)) {
                 return Ok(finished);
             }
         }
@@ -167,12 +171,12 @@ impl Compilation<'_> {
                 Some(known) => debug_assert_eq!(known, key, "a saved unit does not fit"),
                 None => {
                     if let Some(made_from) = made_from {
-                        saved.save(made_from, &key);
+                        saved.save(home, made_from, &key);
                     }
                 }
             }
         }
-        if let Some(finished) = key.and_then(|(saved, key)| saved.find(key)) {
+        if let Some(finished) = key.and_then(|(saved, key)| saved.find(home, key)) {
             return Ok(finished);
         }
         let module = import(&context, module, &received)?;
@@ -195,7 +199,7 @@ impl Compilation<'_> {
             exported,
         };
         if let Some((saved, key)) = key {
-            saved.save(key, &finished);
+            saved.save(home, key, &finished);
         }
         Ok(finished)
     }
@@ -469,12 +473,12 @@ fn shared_data(
         backend_failure(format!("LLVM verification failed for shared data: {error}"))
     })?;
     let key = saved.map(|saved| (saved, key_of(&module, false, std::iter::empty())));
-    if let Some(object) = key.and_then(|(saved, key)| saved.find(key)) {
+    if let Some(object) = key.and_then(|(saved, key)| saved.find(Home::Project, key)) {
         return Ok(object);
     }
     let object = machine_code::object(&module, machine)?;
     if let Some((saved, key)) = key {
-        saved.save(key, &object);
+        saved.save(Home::Project, key, &object);
     }
     Ok(object)
 }
@@ -633,7 +637,8 @@ function work{index}(List<string> $names, int $size): int
         std::fs::create_dir_all(&directory).unwrap();
         let keys = |text: &str| {
             with_source(&program(text.to_string()), |source| {
-                let saved = SavedResults::open(&directory, "optimized", b"");
+                let saved =
+                    SavedResults::open(&saved_results::folder(directory.clone()), "optimized", b"");
                 let names = Names::new(source.program);
                 let unchanged = Unchanged::new(source, &names, &saved);
                 let target = &host_target_machine;

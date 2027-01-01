@@ -23,6 +23,7 @@ use serde::Serialize;
 
 use super::identity::Identities;
 use super::key::{Digester, Key, Mentions};
+use super::{Home, Homes};
 use crate::collections::{HashMap, HashSet};
 use crate::graph;
 use crate::mir;
@@ -140,12 +141,16 @@ pub(crate) struct Program<'a> {
     leads_to: Vec<Vec<usize>>,
     /// The digest of each declaration and everything it leads to.
     digests: Vec<Key>,
+    /// Where what is made from each declaration, and so from everything it
+    /// leads to, belongs.
+    homes: Vec<Home>,
+    sources: Homes,
     /// The classes that compiled code finds by their names.
     standard_errors: Vec<Declaration>,
 }
 
 impl<'a> Program<'a> {
-    pub(crate) fn new(program: &mir::Program, identities: &'a Identities) -> Self {
+    pub(crate) fn new(program: &mir::Program, identities: &'a Identities, sources: Homes) -> Self {
         let own = own_digests(program, identities);
         let mut starts = [0; TABLES + 1];
         for (table, rows) in own.iter().enumerate() {
@@ -153,16 +158,20 @@ impl<'a> Program<'a> {
         }
         let mut leads_to = Vec::with_capacity(starts[TABLES]);
         let mut contents = Vec::with_capacity(starts[TABLES]);
+        let mut homes = Vec::with_capacity(starts[TABLES]);
         for (table, rows) in own.into_iter().enumerate() {
             let whole = starts[table]..starts[table] + rows.len();
             for (content, mentions) in rows {
                 let declarations = mentions.declarations.items().iter();
                 leads_to.push(declarations.map(|item| place(&starts, *item)).collect());
                 contents.push(content);
+                homes.push(sources.of(mentions.sources()));
             }
             leads_to.push(whole.collect());
             contents.push(Key([table as u64, 0]));
+            homes.push(Home::default());
         }
+        let components = graph::components(&leads_to);
         Self {
             rows: Table::ALL.map(|table| {
                 let rows = identities.rows(table).iter().enumerate();
@@ -170,7 +179,9 @@ impl<'a> Program<'a> {
             }),
             identities,
             starts,
-            digests: digests(&contents, &leads_to),
+            digests: digests(&contents, &leads_to, &components),
+            homes: joined(homes, &leads_to, &components),
+            sources,
             leads_to,
             standard_errors: (program.classes.iter())
                 .filter(|class| {
@@ -249,6 +260,14 @@ impl<'a> Program<'a> {
         (self.digest(declaration), mentions)
     }
 
+    /// Where a result belongs whose key has these `mentions`.
+    pub(crate) fn home(&self, mentions: &Mentions) -> Home {
+        let named = mentions.declarations.items().iter();
+        named
+            .map(|declaration| self.homes[place(&self.starts, *declaration)])
+            .fold(self.sources.of(mentions.sources()), Home::max)
+    }
+
     /// The places of the declarations that `mentions` leads to.
     fn reached(&self, mentions: &Mentions) -> Vec<bool> {
         let mut reached = vec![false; self.digests.len()];
@@ -291,8 +310,7 @@ fn place(starts: &[usize; TABLES + 1], declaration: Declaration) -> usize {
 
 /// For each declaration, the digest of `contents` and of everything it leads
 /// to.
-fn digests(contents: &[Key], leads_to: &[Vec<usize>]) -> Vec<Key> {
-    let components = graph::components(leads_to);
+fn digests(contents: &[Key], leads_to: &[Vec<usize>], components: &[usize]) -> Vec<Key> {
     let count = components.iter().max().map_or(0, |last| last + 1);
     let mut members = vec![Vec::new(); count];
     for (declaration, component) in components.iter().enumerate() {
@@ -318,7 +336,28 @@ fn digests(contents: &[Key], leads_to: &[Vec<usize>]) -> Vec<Key> {
         totals[component] = Key::of(std::iter::once(length).chain(own).chain(others));
     }
     (contents.iter().zip(components))
-        .map(|(content, component)| Key::of([*content, totals[component]]))
+        .map(|(content, component)| Key::of([*content, totals[*component]]))
+        .collect()
+}
+
+/// For each declaration, the greatest of its home and those of everything it
+/// leads to.
+fn joined(homes: Vec<Home>, leads_to: &[Vec<usize>], components: &[usize]) -> Vec<Home> {
+    // A component has a lower number than every component it leads to.
+    let mut order = (0..homes.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|declaration| std::cmp::Reverse(components[*declaration]));
+    let mut totals = vec![Home::default(); homes.len()];
+    for declaration in order {
+        let targets = leads_to[declaration].iter();
+        let home = targets
+            .map(|target| totals[components[*target]])
+            .fold(homes[declaration], Home::max);
+        let total = &mut totals[components[declaration]];
+        *total = home.max(*total);
+    }
+    components
+        .iter()
+        .map(|component| totals[*component])
         .collect()
 }
 
@@ -580,7 +619,7 @@ function main(): void {
         let keys = |source: &str| {
             let program = crate::lower_source_to_mir("keys.doria", source).unwrap();
             let identities = Identities::new(&program);
-            let digests = Program::new(&program, &identities);
+            let digests = Program::new(&program, &identities, Homes::default());
             (program.functions.iter())
                 .map(|function| (function.name.clone(), digests.key(function, &()).0))
                 .collect::<HashMap<_, _>>()

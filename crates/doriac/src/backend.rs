@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use crate::diagnostics::Diagnostic;
 use crate::runtime_artifact::SharedRuntimeDependency;
+use crate::saved_results::SavedResultsFolders;
 use crate::source::Span;
 use crate::{codegen_native, codegen_php, hir, mir, mir_interpreter, mir_lowering};
 
@@ -275,9 +276,9 @@ pub struct CompileOptions {
     /// The link inputs of the native libraries the program names
     /// (Decision 0148 section 18).
     pub linking: crate::native_link::NativeLinking,
-    /// Where results that the next build of the same program can use are
-    /// saved. Without a directory every build does all of its work.
-    pub saved_results: Option<std::path::PathBuf>,
+    /// Where results that a later build can use are saved. Without them every
+    /// build does all of its work.
+    pub saved_results: Option<SavedResultsFolders>,
 }
 
 impl CompileOptions {
@@ -382,7 +383,7 @@ fn emit_native(
     program: &hir::Program,
     native_profile: NativeProfile,
     linking: &crate::native_link::NativeLinking,
-    saved_results: Option<&std::path::Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<BackendOutput, BackendError> {
     let mir = mir_lowering::lower_program(program).map_err(BackendError::from_diagnostics)?;
     crate::mir_validation::validate_structure(&mir)?;
@@ -479,7 +480,7 @@ pub fn emit_with_options(
             program,
             options.native_profile,
             &options.linking,
-            options.saved_results.as_deref(),
+            options.saved_results.as_ref(),
         ),
         BackendTarget::Php => emit_php(program, &options.linking),
         BackendTarget::Debug => emit_debug(program, &options.linking),

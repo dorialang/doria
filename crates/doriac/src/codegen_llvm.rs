@@ -170,7 +170,7 @@ const UNDIVIDED_BLOCKS: usize = 128;
 pub(crate) fn lower_validated_mir_to_objects(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
-    saved_results: Option<&std::path::Path>,
+    saved_results: Option<&crate::saved_results::SavedResultsFolders>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     // A small program gains nothing from being divided.
     let size = (program.functions.iter()).map(|function| function.blocks.len());

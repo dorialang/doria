@@ -23,7 +23,7 @@ use crate::mir;
 use crate::native_closure_abi;
 use crate::saved_results::declarations::{Declaration, Program, Table};
 use crate::saved_results::key::{Key, Mentions};
-use crate::saved_results::{self, SavedResults};
+use crate::saved_results::{self, Home, SavedResults};
 
 pub(super) struct Unchanged<'a> {
     source: Source<'a>,
@@ -82,7 +82,11 @@ impl<'a> Unchanged<'a> {
             source,
             names,
             saved,
-            program: Program::new(source.program, &source.types.identities),
+            program: Program::new(
+                source.program,
+                &source.types.identities,
+                saved.homes(source.program),
+            ),
         }
     }
 
@@ -113,8 +117,12 @@ impl<'a> Unchanged<'a> {
         Some((Key::of([kind, key]), mentions))
     }
 
+    pub(super) fn home(&self, mentions: &Mentions) -> Home {
+        self.program.home(mentions)
+    }
+
     pub(super) fn find(&self, item: Item, (key, mentions): &(Key, Mentions)) -> Option<Surveyed> {
-        let known = self.saved.find::<Known>(*key)?;
+        let known = (self.saved).find::<Known>(self.home(mentions), *key)?;
         let uses = (known.uses.into_iter())
             .map(|(item, usage)| Some((self.item(item)?, usage)))
             .collect::<Option<_>>()?;
@@ -130,6 +138,7 @@ impl<'a> Unchanged<'a> {
             data,
             active_sites: known.active_sites,
             key: None,
+            home: Home::Project,
         })
     }
 
@@ -148,7 +157,7 @@ impl<'a> Unchanged<'a> {
                 data,
                 active_sites: surveyed.active_sites.clone(),
             };
-            self.saved.save(*key, &known);
+            self.saved.save(self.home(mentions), *key, &known);
         }
     }
 
@@ -394,7 +403,7 @@ mod tests {
         let types = NativeTypes::new(program);
         let source = source_of(program, facts, &types);
         let surveyed = survey::survey(source, &host_target_machine, &names, None).unwrap();
-        let saved = SavedResults::open(std::path::Path::new(""), "none", b"");
+        let saved = SavedResults::open(&saved_results::folder("".into()), "none", b"");
         let unchanged = Unchanged::new(source, &names, &saved);
         let mut uncovered = Uncovered::new(program, &types.identities, |changed| {
             changed.classes.truncate(program.classes.len());

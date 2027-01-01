@@ -38,16 +38,25 @@ same function. The executable is the same as without the option. A function is
 compiled again when its source, a declaration it uses, the compiler, the target
 or an option that affects its code changes. Adding a declaration leaves the code
 of the functions that do not depend on it as it is: each type has a number that
-follows from what the type is, whatever else the program declares. The directory
-holds one file, which every build replaces and limits to the results that build
-used. It is safe to delete at any time. A damaged or unwritable file only means
-that functions are compiled as in a first build. Every build still checks the
-whole program.
+follows from what the type is, whatever else the program declares. Each build
+leaves only the results it used. The files of other compiler versions are removed
+after about two weeks. The directory is safe to delete at any time. A damaged or
+unwritable file only means that functions are compiled as in a first build. Every
+build still checks the whole program.
 
 With `--release`, a program that is large enough to be optimized in parts keeps
 the optimized code of each part. A part is optimized again when its functions, or
 the functions it takes in from other parts, change. Smaller programs are
 optimized whole and save nothing.
+
+Projects can share the results of packages they have in common. With a build
+plan, `--saved-package-results <directory>` names a directory for them, and
+`--downloaded-package <package>` names a package of the plan whose sources stay
+as they are. Repeat the second option for each package. Code that follows from
+such packages alone is saved there, with one file for each package. Code that
+needs anything of the project, such as a generic function of a package with a
+class of the project, stays with the project. Shared results that no build used
+for 14 days are removed. Baton passes both options for Git packages.
 
 ## Stage 26b performance baseline foundation
 

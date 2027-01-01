@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::backend::{BackendError, BackendOutput, CompileOptions};
 use crate::diagnostics::Diagnostic;
 use crate::names::CompilationContext;
+use crate::saved_results::SavedResultsFolders;
 use crate::source::SourceFile;
 use crate::{codegen_native, lowering, mir_lowering};
 
@@ -38,7 +39,7 @@ pub fn compile_native_graph(
     plan_path: &str,
     graph_load: Duration,
     command: Vec<String>,
-    saved_results: Option<std::path::PathBuf>,
+    saved_results: Option<SavedResultsFolders>,
 ) -> Result<PerformanceCompilation, Vec<Diagnostic>> {
     let started = Instant::now();
     let options = CompileOptions {
@@ -156,7 +157,7 @@ fn emit_native(
         &mir,
         options.native_profile,
         &options.linking,
-        options.saved_results.as_deref(),
+        options.saved_results.as_ref(),
     )
     .map_err(backend_diagnostics)?;
     let crate::codegen_native::LinkedExecutable {

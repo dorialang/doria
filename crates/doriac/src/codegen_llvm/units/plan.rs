@@ -253,6 +253,7 @@ impl Groups {
 mod tests {
     use super::*;
     use crate::mir::FunctionId;
+    use crate::saved_results::Home;
 
     fn function(id: usize) -> Item {
         Item::Function(FunctionId(id))
@@ -276,6 +277,7 @@ mod tests {
                 data: Vec::new(),
                 active_sites: None,
                 key: None,
+                home: Home::Project,
             })
             .collect()
     }

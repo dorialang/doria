@@ -13,6 +13,7 @@ use super::Target;
 use crate::backend::BackendError;
 use crate::collections::{HashMap, HashSet};
 use crate::saved_results::key::Key;
+use crate::saved_results::Home;
 
 /// How an item uses another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -40,6 +41,8 @@ pub(super) struct Surveyed {
     pub(super) active_sites: Option<Vec<u64>>,
     /// The key of what it brings to a unit, if it has one.
     pub(super) key: Option<Key>,
+    /// Where a result belongs that is made from it.
+    pub(super) home: Home,
 }
 
 /// The items lowered in one module. Smaller batches repeat more declarations,
@@ -126,7 +129,10 @@ fn find_or_survey(
                     item
                 }
             };
-            item.key = (key.as_ref()).map(|(code, _)| unchanged.key_in_unit(&item, *code));
+            if let Some((code, mentions)) = key {
+                item.key = Some(unchanged.key_in_unit(&item, *code));
+                item.home = unchanged.home(mentions);
+            }
             Ok(item)
         })
         .collect()
@@ -161,6 +167,7 @@ fn survey_batch(
             data: Vec::new(),
             active_sites: None,
             key: None,
+            home: Home::Project,
         });
     }
     names.apply(&declarations, &module);

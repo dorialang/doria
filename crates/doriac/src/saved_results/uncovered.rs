@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::declarations::{Program, Table};
 use super::identity::Identities;
 use super::key::Mentions;
+use super::Homes;
 use crate::collections::HashSet;
 use crate::mir;
 
@@ -177,7 +178,7 @@ impl<'a> Uncovered<'a> {
         let mut changed = with_changed_declarations(&headers);
         keep_lengths(&mut changed);
         Self {
-            keys: Program::new(program, identities),
+            keys: Program::new(program, identities, Homes::default()),
             others_changed: changed.clone(),
             headers,
             changed,

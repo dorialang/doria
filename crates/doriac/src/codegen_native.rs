@@ -15,6 +15,7 @@ use std::process::Output;
 use crate::backend::{BackendError, NativeProfile};
 use crate::diagnostics::Diagnostic;
 use crate::native_link::{LinkPlan, NativeLinking, WindowsSubsystem};
+use crate::saved_results::SavedResultsFolders;
 use crate::source::Span;
 use crate::{codegen_cranelift, mir, runtime_artifact};
 
@@ -66,7 +67,7 @@ pub(crate) fn generate_validated_executable(
     program: &mir::Program,
     profile: NativeProfile,
     linking: &NativeLinking,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<LinkedExecutable, BackendError> {
     let plan = link_plan(program, linking)?;
     let objects = match profile {
@@ -98,7 +99,7 @@ pub(crate) fn generate_executable_with_performance(
     program: &mir::Program,
     profile: NativeProfile,
     linking: &NativeLinking,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<(LinkedExecutable, NativePerformance), BackendError> {
     let started = Instant::now();
     crate::mir_validation::validate_program(program)?;
@@ -170,7 +171,7 @@ pub(crate) fn generate_executable_with_performance(
 fn lower_release_objects(
     program: &mir::Program,
     metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     crate::codegen_llvm::lower_validated_mir_to_objects(program, metrics, saved_results)
 }
@@ -179,7 +180,7 @@ fn lower_release_objects(
 fn lower_release_objects(
     _program: &mir::Program,
     _metrics: Option<&mut crate::mir_validation::OptimizationMetrics>,
-    _saved_results: Option<&Path>,
+    _saved_results: Option<&SavedResultsFolders>,
 ) -> Result<Vec<Vec<u8>>, BackendError> {
     Err(BackendError::new(
         "LLVM release support is not available in this doriac build\nhelp: rebuild doriac with the llvm-backend feature",

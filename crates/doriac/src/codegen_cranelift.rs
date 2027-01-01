@@ -14,8 +14,6 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use std::path::Path;
-
 use self::parallel::FunctionModule;
 use self::saved_code::SavedCode;
 use crate::backend::BackendError;
@@ -85,7 +83,7 @@ use crate::native_closure_abi;
 use crate::native_types::{AncestorPlace, InterfaceViews, NativeTypes, ANCESTRY_WORD, NO_ANCESTRY};
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
 use crate::saved_results::declarations::Table;
-use crate::saved_results::SavedResults;
+use crate::saved_results::{SavedResults, SavedResultsFolders};
 
 const RUNTIME_RETURNED_TRAP: u8 = 1;
 
@@ -175,7 +173,7 @@ pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendErr
 
 pub(crate) fn lower_validated_mir_to_object(
     program: &mir::Program,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<Vec<u8>, BackendError> {
     lower_validated_mir_to_object_with_metrics(program, None, saved_results)
 }
@@ -183,7 +181,7 @@ pub(crate) fn lower_validated_mir_to_object(
 pub(crate) fn lower_validated_mir_to_object_with_metrics(
     program: &mir::Program,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<Vec<u8>, BackendError> {
     let isa_builder =
         cranelift_native::builder().map_err(|error| backend_failure(error.to_string()))?;
@@ -247,7 +245,7 @@ fn lower_validated_mir_to_object_for_isa(
     isa_builder: cranelift_codegen::isa::Builder,
     metrics: Option<&mut mir_validation::OptimizationMetrics>,
     companion: Option<&mir::companion::CompanionLibrary>,
-    saved_results: Option<&Path>,
+    saved_results: Option<&SavedResultsFolders>,
 ) -> Result<Vec<u8>, BackendError> {
     let isa = isa_builder
         .finish(native_flags()?)
@@ -418,17 +416,17 @@ fn lower_validated_mir_to_object_for_isa(
         &bodies,
     );
     let isa = &*compiler_isa;
-    let context = saved_results.and_then(|directory| {
+    let context = saved_results.and_then(|folders| {
         let mut context = crate::saved_results::compiler_identity()?;
         let target = format!("{} {}", isa.triple(), isa.flags());
         context.extend_from_slice(target.as_bytes());
         for setting in isa.isa_flags() {
             context.extend_from_slice(format!(" {setting}").as_bytes());
         }
-        Some((directory, context))
+        Some((folders, context))
     });
     let saved = (context.as_ref())
-        .map(|(directory, context)| SavedResults::open(directory, "functions", context));
+        .map(|(folders, context)| SavedResults::open(folders, "functions", context));
     let code = saved
         .as_ref()
         .zip(context.as_ref())

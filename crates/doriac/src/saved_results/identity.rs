@@ -29,7 +29,7 @@ const FIRST_NUMBER: u32 = 4;
 pub(crate) struct Identities {
     rows: [Vec<Key>; TABLES],
     numbers: [Vec<u32>; TABLES],
-    sources: Vec<Key>,
+    sources: HashMap<u64, Key>,
 }
 
 impl Identities {
@@ -42,7 +42,7 @@ impl Identities {
                 .map(|source| {
                     let mut digester = Digester::new(None, None);
                     digester.value(&(&source.package, &source.identity));
-                    digester.finish().0
+                    (source.id.0.into(), digester.finish().0)
                 })
                 .collect(),
         }
@@ -95,12 +95,11 @@ impl Identities {
         &self.rows[table as usize]
     }
 
-    /// The identity of the source with the number `source`. Code that no
-    /// source holds has a number of its own.
+    /// The identity of the source with the number `source`. Sources of the
+    /// compiler have numbers that no program changes.
     pub(super) fn source(&self, source: u64) -> Key {
-        let known = usize::try_from(source).ok();
-        (known.and_then(|source| self.sources.get(source)).copied())
-            .unwrap_or(Key([source, u64::MAX]))
+        let known = self.sources.get(&source).copied();
+        known.unwrap_or(Key([source, u64::MAX]))
     }
 }
 
