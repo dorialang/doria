@@ -522,8 +522,9 @@ fn leave_out_contents(global: GlobalValue<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{mir_validation, native_closure_abi};
+    use super::super::mir_validation;
     use super::*;
+    use crate::native_types::NativeTypes;
     use crate::parallel::tests::without_threads;
     use inkwell::targets::TargetTriple;
 
@@ -564,7 +565,7 @@ function work{index}(List<string> $names, int $size): int
         run(Source {
             program,
             facts: &mir_validation::optimization_facts_with_metrics(program, None),
-            borrow_homes: &native_closure_abi::BorrowHomeIndex::new(program),
+            types: &NativeTypes::new(program),
             companion: None,
         })
     }
@@ -718,7 +719,9 @@ function areaOf(?Shape $shape): int
         let used = "?Shape $shape = new Square(2); echo areaOf($shape); echo $sum;";
         let before = format!("{shapes}{}", source(8).replacen("echo $sum;", used, 1));
         let class = "class Dot implements Shape { function area(): int { return 0; } }\n";
-        let changed = changed_items(&before, &format!("{before}{class}"));
+        let used = "echo areaOf($shape); echo areaOf(new Dot());";
+        let after = before.replacen("echo areaOf($shape);", used, 1);
+        let changed = changed_items(&before, &format!("{after}{class}"));
         assert!(changed.contains(&"doria.fn.areaOf".to_string()));
         assert!(!(changed.iter()).any(|symbol| symbol.starts_with("doria.fn.work")));
     }

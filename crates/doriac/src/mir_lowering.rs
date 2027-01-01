@@ -956,6 +956,7 @@ struct PropertyInitializer {
 
 #[derive(Clone)]
 struct ClosureLoweringPlan {
+    name: String,
     descriptor: mir::ClosureDescriptorId,
     function: mir::FunctionId,
     function_type: mir::FunctionTypeId,
@@ -1239,6 +1240,14 @@ struct ClosurePlanBuildContext<'a> {
     layouts: &'a mut Vec<mir::ClosureEnvironmentLayout>,
 }
 
+impl ClosurePlanBuildContext<'_> {
+    /// The name of a function that the source gives none. It counts within
+    /// the callable alone, so no other one has an effect on it.
+    fn function_name(&self, kind: &str, number: usize) -> String {
+        format!("{}::{kind}#{number}", self.containing_name)
+    }
+}
+
 fn build_closure_plans(
     mut expressions: Vec<hir::ClosureExpression>,
     context: &mut ClosurePlanBuildContext<'_>,
@@ -1339,6 +1348,7 @@ fn build_closure_plans(
 
         let descriptor = mir::ClosureDescriptorId(context.descriptors.len());
         let function_id = mir::FunctionId(context.first_function_id + context.descriptors.len());
+        let name = context.function_name("closure", plans.len());
         let (line, column) = context.source.line_col(expression.span.start);
         let debug_identity = format!(
             "closure at {}:{line}:{column} in {}",
@@ -1375,6 +1385,7 @@ fn build_closure_plans(
         plans.insert(
             expression.closure_id,
             ClosureLoweringPlan {
+                name,
                 descriptor,
                 function: function_id,
                 function_type,
@@ -5263,6 +5274,7 @@ fn lower_closure_function(
     );
     Ok(closure_function(
         ClosureFunctionParts {
+            name: plan.name.clone(),
             descriptor: plan.descriptor,
             function: plan.function,
             environment_layout: plan.environment_layout,
@@ -5283,6 +5295,7 @@ fn lower_closure_function(
 
 /// What identifies the function of a function value and its environment.
 struct ClosureFunctionParts {
+    name: String,
     descriptor: mir::ClosureDescriptorId,
     function: mir::FunctionId,
     environment_layout: Option<mir::ClosureEnvironmentLayoutId>,
@@ -5299,7 +5312,7 @@ fn closure_function(
 ) -> mir::Function {
     mir::Function {
         id: parts.function,
-        name: format!("__doria_closure_{}", parts.descriptor.0),
+        name: parts.name,
         source_span: parts.source_span,
         diagnostic_frame: mir::DiagnosticFrame::Authored,
         method: None,

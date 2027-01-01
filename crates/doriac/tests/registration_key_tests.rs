@@ -64,7 +64,7 @@ fn keys_and_nullable_keys_are_copy_with_exact_generic_identity() {
     let keys = key_types(&program);
     assert_eq!(keys.len(), 2);
     assert_ne!(keys[0], keys[1]);
-    assert_ne!(keys[0].type_id(), keys[1].type_id());
+    assert_ne!(keys[0].nominal_class(), keys[1].nominal_class());
     for ty in keys {
         assert_eq!(ty.storage_bytes(), 16);
         let InlineValueType::RegistrationKey(id) = ty else {

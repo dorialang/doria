@@ -7,8 +7,9 @@ use super::parallel::{Added, FunctionModule};
 use super::{lower_body, saved_code, DeclaredNativeItems, NativeBody};
 use crate::mir;
 use crate::mir_validation::OptimizationFacts;
-use crate::native_closure_abi::BorrowHomeIndex;
+use crate::native_types::NativeTypes;
 use crate::saved_results::declarations::Program;
+use crate::saved_results::identity::Identities;
 use crate::saved_results::uncovered::{examples, for_each, Uncovered};
 use cranelift_module::FuncId;
 use cranelift_object::ObjectModule;
@@ -25,17 +26,18 @@ pub(super) fn assert_lowers_from_what_keys_cover(
     bodies: &[NativeBody<'_>],
 ) {
     let isa = cranelift_module::Module::isa(module);
-    let lower = |program: &mir::Program, body: &NativeBody<'_>| {
+    let lower = |program: &mir::Program, identities: Identities, body: &NativeBody<'_>| {
         let functions = FunctionModule::new(isa, module);
         let declarations = DeclaredNativeItems {
-            borrow_homes: &BorrowHomeIndex::new(program),
+            types: &NativeTypes::with_identities(program, identities),
             ..*declarations
         };
         let (id, context) = lower_body(&functions, program, &declarations, optimization, body)?;
         Ok::<_, super::BackendError>(describe(id, &context, &functions.into_added()))
     };
-    let keys = Program::new(program);
-    let mut uncovered = Uncovered::new(program, |changed| {
+    let identities = &declarations.types.identities;
+    let keys = Program::new(program, identities);
+    let mut uncovered = Uncovered::new(program, identities, |changed| {
         // The declared data is numbered after these two tables. Saved code
         // refers to it by its name.
         changed.statics.truncate(program.statics.len());
@@ -43,7 +45,7 @@ pub(super) fn assert_lowers_from_what_keys_cover(
     });
     for body in bodies {
         // A program that does not lower is reported where it is compiled.
-        let Ok(expected) = lower(program, body) else {
+        let Ok(expected) = lower(program, identities.clone(), body) else {
             continue;
         };
         let actual = match saved_code::key(&keys, optimization, body) {
@@ -52,10 +54,12 @@ pub(super) fn assert_lowers_from_what_keys_cover(
                     NativeBody::Function(function) => Some(*function),
                     _ => None,
                 };
-                uncovered.lower(&mentions, function, |program| lower(program, body))
+                uncovered.lower(&mentions, function, |program, identities| {
+                    lower(program, identities, body)
+                })
             }
             // Code that is never saved may read every declaration.
-            None => lower(&uncovered.headers, body),
+            None => lower(&uncovered.headers, identities.clone(), body),
         };
         assert_eq!(
             actual.unwrap_or_else(|error| format!("{error:?}")),

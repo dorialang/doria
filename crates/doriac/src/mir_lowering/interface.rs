@@ -873,7 +873,12 @@ fn build_collection_entry(
     };
     Ok(mir::Function {
         id,
-        name: format!("<collection#{}>::{}", collection.0, method.name),
+        name: format!(
+            "<{:?} as {}>::{}",
+            registry.types[collection.0].kind,
+            registry.interface_types[table.interface.0].name,
+            method.name
+        ),
         source_span: method.requirement_origins[0],
         diagnostic_frame: mir::DiagnosticFrame::Caller,
         method: None,
@@ -1117,7 +1122,10 @@ fn build_entry(
     }
     Ok(mir::Function {
         id,
-        name: format!("{}::<interface-entry#{}>", implementation.name, table.id.0),
+        name: format!(
+            "{}::<as {}>",
+            implementation.name, registry.interface_types[table.interface.0].name
+        ),
         source_span: span,
         // A compiler-known implementation reports at its caller's site, and
         // so does the entry that forwards to it.

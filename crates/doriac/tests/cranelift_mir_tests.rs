@@ -121,9 +121,9 @@ function main(): void {}
     let table = object
         .symbols()
         .find(|symbol| {
-            symbol
-                .name()
-                .is_ok_and(|name| name.trim_start_matches('_') == "doria_interface_vtable_0")
+            symbol.name().is_ok_and(|name| {
+                (name.trim_start_matches('_')).starts_with("doria_interface_vtable_")
+            })
         })
         .expect("interface dispatch must have a static vtable");
     let section = object
@@ -162,11 +162,11 @@ function main(): void
         .expect("nonescaping closure should lower to an object");
     assert!(object_contains(
         &local_object,
-        "__doria_closure_descriptor_0"
+        "__doria_closure_descriptor_"
     ));
     assert!(object_contains(
         &local_object,
-        "__doria_drop_closure_environment_0"
+        "__doria_drop_closure_environment_"
     ));
     assert!(!object_contains(
         &local_object,

@@ -21,6 +21,7 @@
 
 use serde::Serialize;
 
+use super::identity::Identities;
 use super::key::{Digester, Key, Mentions};
 use crate::collections::{HashMap, HashSet};
 use crate::graph;
@@ -46,9 +47,45 @@ pub(crate) enum Table {
     PointerTypes,
 }
 
-const TABLES: usize = Table::PointerTypes as usize + 1;
+pub(super) const TABLES: usize = Table::PointerTypes as usize + 1;
 
 impl Table {
+    pub(super) const ALL: [Self; TABLES] = [
+        Self::Functions,
+        Self::Classes,
+        Self::Enums,
+        Self::CollectionTypes,
+        Self::InterfaceTypes,
+        Self::InterfaceVtables,
+        Self::Statics,
+        Self::Constants,
+        Self::ErrorDescriptors,
+        Self::FunctionTypes,
+        Self::ClosureDescriptors,
+        Self::ClosureEnvironmentLayouts,
+        Self::ForeignAggregates,
+        Self::PointerTypes,
+    ];
+
+    pub(super) fn length(self, program: &mir::Program) -> usize {
+        match self {
+            Self::Functions => program.functions.len(),
+            Self::Classes => program.classes.len(),
+            Self::Enums => program.enums.len(),
+            Self::CollectionTypes => program.collection_types.len(),
+            Self::InterfaceTypes => program.interface_types.len(),
+            Self::InterfaceVtables => program.interface_vtables.len(),
+            Self::Statics => program.statics.len(),
+            Self::Constants => program.constants.len(),
+            Self::ErrorDescriptors => program.error_descriptors.len(),
+            Self::FunctionTypes => program.function_types.len(),
+            Self::ClosureDescriptors => program.closure_descriptors.len(),
+            Self::ClosureEnvironmentLayouts => program.closure_environment_layouts.len(),
+            Self::ForeignAggregates => program.foreign_aggregates.len(),
+            Self::PointerTypes => program.pointer_types.len(),
+        }
+    }
+
     /// The table whose rows a number of the type `id` counts.
     pub(super) fn numbered_by(id: &str) -> Option<Self> {
         Some(match id {
@@ -93,10 +130,10 @@ pub(crate) struct Declaration {
     pub(super) row: Option<usize>,
 }
 
-pub(crate) struct Program {
-    /// By `FunctionId`, which function it is.
-    identities: Vec<Key>,
-    functions: HashMap<Key, mir::FunctionId>,
+pub(crate) struct Program<'a> {
+    identities: &'a Identities,
+    /// The row that has an identity.
+    rows: [HashMap<Key, usize>; TABLES],
     /// Where each table starts among the declarations, and where the last one
     /// ends. The whole table follows its rows.
     starts: [usize; TABLES + 1],
@@ -107,10 +144,9 @@ pub(crate) struct Program {
     standard_errors: Vec<Declaration>,
 }
 
-impl Program {
-    pub(crate) fn new(program: &mir::Program) -> Self {
-        let identities = identities(program);
-        let own = own_digests(program, &identities);
+impl<'a> Program<'a> {
+    pub(crate) fn new(program: &mir::Program, identities: &'a Identities) -> Self {
+        let own = own_digests(program, identities);
         let mut starts = [0; TABLES + 1];
         for (table, rows) in own.iter().enumerate() {
             starts[table + 1] = starts[table] + rows.len() + 1;
@@ -128,9 +164,10 @@ impl Program {
             contents.push(Key([table as u64, 0]));
         }
         Self {
-            functions: (identities.iter().enumerate())
-                .map(|(index, identity)| (*identity, mir::FunctionId(index)))
-                .collect(),
+            rows: Table::ALL.map(|table| {
+                let rows = identities.rows(table).iter().enumerate();
+                rows.map(|(row, identity)| (*identity, row)).collect()
+            }),
             identities,
             starts,
             digests: digests(&contents, &leads_to),
@@ -151,11 +188,21 @@ impl Program {
 
     /// What `id` stands for in a digest, whatever its number is.
     pub(crate) fn identity(&self, id: mir::FunctionId) -> Key {
-        self.identities[id.0]
+        self.identities.of(Table::Functions, id.0)
     }
 
     pub(crate) fn function(&self, identity: Key) -> Option<mir::FunctionId> {
-        self.functions.get(&identity).copied()
+        self.row(Table::Functions, identity).map(mir::FunctionId)
+    }
+
+    /// The row of `table` that has this identity.
+    pub(crate) fn row(&self, table: Table, identity: Key) -> Option<usize> {
+        self.rows[table as usize].get(&identity).copied()
+    }
+
+    #[cfg(test)]
+    pub(super) fn identities(&self) -> &'a Identities {
+        self.identities
     }
 
     /// The key of `function` as `facts` let it be compiled, and what the key
@@ -172,7 +219,7 @@ impl Program {
         rows: impl IntoIterator<Item = Declaration>,
     ) -> (Key, Mentions) {
         let base = (function.source_span.source.0, function.source_span.start);
-        let mut digester = Digester::new(&self.identities, Some(base));
+        let mut digester = Digester::new(Some(self.identities), Some(base));
         digester.value(&function.id);
         digester.value(function);
         digester.value(facts);
@@ -242,20 +289,6 @@ fn place(starts: &[usize; TABLES + 1], declaration: Declaration) -> usize {
     place
 }
 
-/// A name and, among the functions that share it, an ordinal.
-fn identities(program: &mir::Program) -> Vec<Key> {
-    let mut equals = HashMap::<&str, u32>::default();
-    (program.functions.iter())
-        .map(|function| {
-            let ordinal = equals.entry(&function.name).or_default();
-            *ordinal += 1;
-            let mut digester = Digester::new(&[], None);
-            digester.value(&(&function.name, *ordinal));
-            digester.finish().0
-        })
-        .collect()
-}
-
 /// For each declaration, the digest of `contents` and of everything it leads
 /// to.
 fn digests(contents: &[Key], leads_to: &[Vec<usize>]) -> Vec<Key> {
@@ -290,7 +323,7 @@ fn digests(contents: &[Key], leads_to: &[Vec<usize>]) -> Vec<Key> {
 }
 
 /// The content of every row of every table, and what the row names.
-fn own_digests(program: &mir::Program, identities: &[Key]) -> [Vec<(Key, Mentions)>; TABLES] {
+fn own_digests(program: &mir::Program, identities: &Identities) -> [Vec<(Key, Mentions)>; TABLES] {
     let mir::Program {
         // The data that shows source to a reader is written on every build,
         // and so is the process entry that names the program.
@@ -337,60 +370,102 @@ fn own_digests(program: &mir::Program, identities: &[Key]) -> [Vec<(Key, Mention
     let c_entries = c_entries.iter().collect::<HashSet<_>>();
     let rows = Rows { identities };
     let mut digests: [_; TABLES] = std::array::from_fn(|_| Vec::new());
-    digests[Table::Functions as usize] = rows.of(functions, |digester, function| {
-        header(digester, function);
-        digester.value(&c_entries.contains(&function.id));
-    });
-    digests[Table::Classes as usize] = rows.of(classes, |digester, class| {
+    digests[Table::Functions as usize] =
+        rows.of(Table::Functions, functions, |digester, function| {
+            header(digester, function);
+            digester.value(&c_entries.contains(&function.id));
+        });
+    digests[Table::Classes as usize] = rows.of(Table::Classes, classes, |digester, class| {
         digester.value(class);
         digester.value(&views_of(mir::ImplementingType::Class(class.id)));
     });
-    digests[Table::CollectionTypes as usize] = rows.of(collection_types, |digester, collection| {
-        digester.value(collection);
-        digester.value(&views_of(mir::ImplementingType::Collection(collection.id)));
-        digester.value(&views_of(mir::ImplementingType::CollectionIterator(
-            collection.id,
-        )));
-    });
-    digests[Table::InterfaceTypes as usize] = rows.of(interface_types, |digester, interface| {
-        digester.value(interface);
-        // Which requirement a method answers follows from where the standard
-        // library declares it, and a digest leaves positions out.
-        for slot in 0..interface.methods.len() {
-            let operation = interface.stream_operation(slot);
-            digester.value(&operation.map(|operation| operation as u8));
-        }
-    });
-    digests[Table::Enums as usize] = rows.plain(enums);
-    digests[Table::InterfaceVtables as usize] = rows.plain(interface_vtables);
-    digests[Table::Statics as usize] = rows.plain(statics);
-    digests[Table::Constants as usize] = rows.plain(constants);
-    digests[Table::ErrorDescriptors as usize] = rows.plain(error_descriptors);
-    digests[Table::FunctionTypes as usize] = rows.plain(function_types);
-    digests[Table::ClosureDescriptors as usize] = rows.plain(closure_descriptors);
-    digests[Table::ClosureEnvironmentLayouts as usize] = rows.plain(closure_environment_layouts);
-    digests[Table::ForeignAggregates as usize] = rows.plain(foreign_aggregates);
-    digests[Table::PointerTypes as usize] = rows.plain(pointer_types);
+    digests[Table::CollectionTypes as usize] = rows.of(
+        Table::CollectionTypes,
+        collection_types,
+        |digester, collection| {
+            digester.value(collection);
+            digester.value(&views_of(mir::ImplementingType::Collection(collection.id)));
+            digester.value(&views_of(mir::ImplementingType::CollectionIterator(
+                collection.id,
+            )));
+        },
+    );
+    digests[Table::InterfaceTypes as usize] = rows.of(
+        Table::InterfaceTypes,
+        interface_types,
+        |digester, interface| {
+            digester.value(interface);
+            // Which requirement a method answers follows from where the standard
+            // library declares it, and a digest leaves positions out.
+            for slot in 0..interface.methods.len() {
+                let operation = interface.stream_operation(slot);
+                digester.value(&operation.map(|operation| operation as u8));
+            }
+        },
+    );
+    digests[Table::Enums as usize] = rows.plain(Table::Enums, enums);
+    digests[Table::InterfaceVtables as usize] =
+        rows.plain(Table::InterfaceVtables, interface_vtables);
+    digests[Table::Statics as usize] = rows.plain(Table::Statics, statics);
+    digests[Table::Constants as usize] = rows.plain(Table::Constants, constants);
+    digests[Table::ErrorDescriptors as usize] =
+        rows.plain(Table::ErrorDescriptors, error_descriptors);
+    digests[Table::FunctionTypes as usize] = rows.plain(Table::FunctionTypes, function_types);
+    digests[Table::ClosureDescriptors as usize] = rows.of(
+        Table::ClosureDescriptors,
+        closure_descriptors,
+        |digester, closure| {
+            let mir::ClosureDescriptor {
+                id,
+                source_closure: _,
+                source_instance,
+                function_type,
+                entry_function,
+                environment_layout,
+                environment_placement,
+                invocation_mode,
+                source_span: _,
+                // It says at which line the closure is. Only the records that
+                // describe the source hold it, which every build writes.
+                debug_identity: _,
+            } = closure;
+            digester.value(&(id, source_instance, function_type, entry_function));
+            digester.value(&(environment_layout, environment_placement, invocation_mode));
+        },
+    );
+    digests[Table::ClosureEnvironmentLayouts as usize] = rows.plain(
+        Table::ClosureEnvironmentLayouts,
+        closure_environment_layouts,
+    );
+    digests[Table::ForeignAggregates as usize] =
+        rows.plain(Table::ForeignAggregates, foreign_aggregates);
+    digests[Table::PointerTypes as usize] = rows.plain(Table::PointerTypes, pointer_types);
     digests
 }
 
 struct Rows<'a> {
-    identities: &'a [Key],
+    identities: &'a Identities,
 }
 
 impl Rows<'_> {
-    fn of<T>(&self, rows: &[T], digest: impl Fn(&mut Digester, &T)) -> Vec<(Key, Mentions)> {
-        (rows.iter())
-            .map(|row| {
-                let mut digester = Digester::new(self.identities, None);
+    fn of<T>(
+        &self,
+        table: Table,
+        rows: &[T],
+        digest: impl Fn(&mut Digester, &T),
+    ) -> Vec<(Key, Mentions)> {
+        (rows.iter().enumerate())
+            .map(|(number, row)| {
+                let mut digester = Digester::new(Some(self.identities), None);
+                digester.value(&self.identities.number(table, number));
                 digest(&mut digester, row);
                 digester.finish()
             })
             .collect()
     }
 
-    fn plain<T: Serialize>(&self, rows: &[T]) -> Vec<(Key, Mentions)> {
-        self.of(rows, |digester, row| digester.value(row))
+    fn plain<T: Serialize>(&self, table: Table, rows: &[T]) -> Vec<(Key, Mentions)> {
+        self.of(table, rows, |digester, row| digester.value(row))
     }
 }
 
@@ -504,7 +579,8 @@ function main(): void {
     fn changed_keys(from: &str, to: &str) -> Vec<String> {
         let keys = |source: &str| {
             let program = crate::lower_source_to_mir("keys.doria", source).unwrap();
-            let digests = Program::new(&program);
+            let identities = Identities::new(&program);
+            let digests = Program::new(&program, &identities);
             (program.functions.iter())
                 .map(|function| (function.name.clone(), digests.key(function, &()).0))
                 .collect::<HashMap<_, _>>()
@@ -523,10 +599,8 @@ function main(): void {
 
     #[test]
     fn a_new_declaration_leaves_the_keys_of_functions_that_do_not_use_it() {
-        // `main` writes output, which can raise an `Error` of the standard
-        // library. Those classes are numbered after the program's own.
         let class = "class Added { function __construct(int $y) {} }\nfunction main";
-        assert_eq!(changed_keys("function main", class), ["main"]);
+        assert!(changed_keys("function main", class).is_empty());
         let list = "function added(): int { return [1.5]->count; }\nfunction main";
         assert!(changed_keys("function main", list).is_empty());
     }
@@ -547,11 +621,8 @@ function main(): void {
     }
 
     #[test]
-    fn a_class_that_moves_changes_the_keys_of_the_functions_that_use_it() {
-        assert_eq!(
-            changed_keys("class Label", "class Added {}\nclass Label"),
-            ["Label::__construct", "main", "text"]
-        );
+    fn a_class_that_moves_leaves_all_keys() {
+        assert!(changed_keys("class Label", "class Added {}\nclass Label").is_empty());
     }
 
     #[test]

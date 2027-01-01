@@ -7,6 +7,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use super::declarations::{Program, Table};
+use super::identity::Identities;
 use super::key::Mentions;
 use crate::collections::HashSet;
 use crate::mir;
@@ -149,19 +150,20 @@ fn with_changed_declarations(program: &mir::Program) -> mir::Program {
 }
 
 /// A program in which only what a key covers is as it was.
-pub(crate) struct Uncovered {
-    keys: Program,
+pub(crate) struct Uncovered<'a> {
+    keys: Program<'a>,
     /// The program without what no key covers.
     pub(crate) headers: mir::Program,
     changed: mir::Program,
     others_changed: mir::Program,
 }
 
-impl Uncovered {
+impl<'a> Uncovered<'a> {
     /// Every table has one row more than in `program`. `keep_lengths` can
     /// shorten those whose length the backend covers in another way.
     pub(crate) fn new(
         program: &mir::Program,
+        identities: &'a Identities,
         keep_lengths: impl FnOnce(&mut mir::Program),
     ) -> Self {
         let mut headers = program.clone();
@@ -169,10 +171,13 @@ impl Uncovered {
         headers.readable = Default::default();
         headers.escape = Default::default();
         headers.functions = program.functions.iter().map(header).collect();
+        for closure in &mut headers.closure_descriptors {
+            closure.debug_identity = "another place".into();
+        }
         let mut changed = with_changed_declarations(&headers);
         keep_lengths(&mut changed);
         Self {
-            keys: Program::new(program),
+            keys: Program::new(program, identities),
             others_changed: changed.clone(),
             headers,
             changed,
@@ -185,14 +190,15 @@ impl Uncovered {
         &mut self,
         mentions: &Mentions,
         function: Option<&mir::Function>,
-        lower: impl FnOnce(&mir::Program) -> T,
+        lower: impl FnOnce(&mir::Program, Identities) -> T,
     ) -> T {
         let covered = self.keys.covered_rows(mentions);
         copy_rows(&mut self.others_changed, &self.headers, &covered);
         if let Some(function) = function {
             self.others_changed.functions[function.id.0] = function.clone();
         }
-        let lowered = lower(&self.others_changed);
+        let identities = (self.keys.identities()).uncovered(&self.others_changed, &covered);
+        let lowered = lower(&self.others_changed, identities);
         copy_rows(&mut self.others_changed, &self.changed, &covered);
         lowered
     }

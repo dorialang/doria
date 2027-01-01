@@ -320,7 +320,7 @@ fn a_function_declares_the_storage_it_returns() {
         },
         Case {
             example: "main_stage35_interface_exact_self",
-            function: Some("Factory::duplicate::<interface-entry#2>"),
+            function: Some("Factory::duplicate::<as Duplicate>"),
             place: "/blocks/*/statements/*",
             change: Change::Remove,
             message: "does not prove exact dynamic class#",
@@ -669,14 +669,14 @@ fn a_missing_part_is_rejected_before_a_proof_needs_it() {
         },
         Case {
             example: "main_byte_region_nullable",
-            function: Some("__doria_closure_1"),
+            function: Some("main::closure#1"),
             place: "/closure",
             change: Change::Set("null"),
             message: "closure descriptor entry function lacks closure metadata",
         },
         Case {
             example: "main_byte_region_nullable",
-            function: Some("__doria_closure_1"),
+            function: Some("main::closure#1"),
             place: "/closure/capture_locals/*/0",
             change: Change::Set("99"),
             message: "synthetic closure capture local has the wrong field or type",

@@ -18,6 +18,7 @@ use super::survey::{Surveyed, Use};
 use crate::class_layout::ClassId;
 use crate::collections::HashSet;
 use crate::compiler_known_stream::StreamOperation;
+use crate::inline_value::InlineValueKind;
 use crate::mir;
 use crate::native_closure_abi;
 use crate::saved_results::declarations::{Declaration, Program, Table};
@@ -28,33 +29,38 @@ pub(super) struct Unchanged<'a> {
     source: Source<'a>,
     names: &'a Names,
     saved: &'a SavedResults,
-    program: Program,
-    /// What every item depends on besides what it leads to.
-    tables: Key,
+    program: Program<'a>,
 }
 
-/// An [`Item`] by what stays the same when an edit changes the numbers of
-/// functions. The key covers the numbers of everything else.
+/// An [`Item`] by what stays the same when the numbers of declarations change.
 #[derive(serde::Serialize, serde::Deserialize)]
 enum KnownItem {
     Function(Key),
-    ClassDrop(ClassId),
-    ClassContentsDrop(ClassId),
-    CollectionDrop(mir::CollectionTypeId),
-    ClosureDrop(mir::ClosureDescriptorId),
+    ClassDrop(Key),
+    ClassContentsDrop(Key),
+    CollectionDrop(Key),
+    ClosureDrop(Key),
     Append(AppendForm),
     SharedOperation(String),
     SharedInitialize(Family),
     CEntry(Key),
-    StreamCallback(mir::Type, StreamOperation),
+    StreamCallback(KnownReceiver, StreamOperation),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum KnownReceiver {
+    Class(Key),
+    Interface(Key),
+    /// A value of a compiler-known class, by the name of the class.
+    Inline(String, Key),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum KnownData {
-    ClosureDescriptor(mir::ClosureDescriptorId),
-    ClassDescriptor(ClassId),
-    InterfaceVtable(mir::InterfaceVtableId),
-    Static(mir::StaticId),
+    ClosureDescriptor(Key),
+    ClassDescriptor(Key),
+    InterfaceVtable(Key),
+    Static(Key),
     /// By its place among the origins that the function names.
     ErrorOrigin(u32),
     Callable(Key),
@@ -72,17 +78,11 @@ struct Known {
 
 impl<'a> Unchanged<'a> {
     pub(super) fn new(source: Source<'a>, names: &'a Names, saved: &'a SavedResults) -> Self {
-        let program = source.program;
         Self {
             source,
             names,
             saved,
-            // A class descriptor has a place for every class and interface.
-            tables: digest(&(
-                program.classes.len().div_ceil(8),
-                program.interface_types.len(),
-            )),
-            program: Program::new(program),
+            program: Program::new(source.program, &source.types.identities),
         }
     }
 
@@ -96,21 +96,21 @@ impl<'a> Unchanged<'a> {
                 let facts = &self.source.facts.functions[id.0];
                 let stored = stored_types(self.source, function);
                 let (key, mentions) = self.program.key_with(function, facts, stored);
-                return Some((Key::of([self.tables, key]), mentions));
+                return Some((key, mentions));
             }
             Item::ClassDrop(id) | Item::ClassContentsDrop(id) => Table::Classes.row(id.0),
             Item::CollectionDrop(id) => Table::CollectionTypes.row(id.0),
             Item::ClosureDrop(id) => Table::ClosureDescriptors.row(id.0),
             Item::Append(_) | Item::SharedOperation(_) | Item::SharedInitialize(_) => {
                 let form = saved_results::digest(format!("{item:?}").as_bytes());
-                return Some((Key::of([self.tables, form]), Mentions::default()));
+                return Some((form, Mentions::default()));
             }
             Item::CEntry(_) | Item::StreamCallback(..) | Item::ProcessMain => return None,
         };
         let (key, mentions) = self.program.key_of_declaration(row);
         let contents = matches!(item, Item::ClassContentsDrop(_));
         let kind = Key([u64::from(contents), 1]);
-        Some((Key::of([self.tables, kind, key]), mentions))
+        Some((Key::of([kind, key]), mentions))
     }
 
     pub(super) fn find(&self, item: Item, (key, mentions): &(Key, Mentions)) -> Option<Surveyed> {
@@ -199,19 +199,61 @@ impl<'a> Unchanged<'a> {
         ))
     }
 
+    fn key_of(&self, table: Table, row: usize) -> Key {
+        self.source.types.identities.of(table, row)
+    }
+
+    fn class(&self, key: Key) -> Option<ClassId> {
+        self.program.row(Table::Classes, key).map(ClassId)
+    }
+
+    fn known_receiver(&self, receiver: mir::Type) -> Option<KnownReceiver> {
+        Some(match receiver {
+            mir::Type::Class(id) => KnownReceiver::Class(self.key_of(Table::Classes, id.0)),
+            mir::Type::Interface(id) => {
+                KnownReceiver::Interface(self.key_of(Table::InterfaceTypes, id.0))
+            }
+            mir::Type::Scalar(mir::ScalarType::Inline(ty)) => KnownReceiver::Inline(
+                ty.name().to_string(),
+                self.key_of(Table::Classes, ty.nominal_class()?.0),
+            ),
+            _ => return None,
+        })
+    }
+
+    fn receiver(&self, receiver: KnownReceiver) -> Option<mir::Type> {
+        Some(match receiver {
+            KnownReceiver::Class(key) => mir::Type::Class(self.class(key)?),
+            KnownReceiver::Interface(key) => {
+                let row = self.program.row(Table::InterfaceTypes, key)?;
+                mir::Type::Interface(mir::InterfaceTypeId(row))
+            }
+            KnownReceiver::Inline(name, key) => {
+                let ty = InlineValueKind::for_name(&name)?.specialize(self.class(key)?);
+                mir::Type::Scalar(mir::ScalarType::Inline(ty))
+            }
+        })
+    }
+
     fn known_item(&self, item: Item) -> Option<KnownItem> {
         Some(match item {
             Item::Function(id) => KnownItem::Function(self.program.identity(id)),
-            Item::ClassDrop(id) => KnownItem::ClassDrop(id),
-            Item::ClassContentsDrop(id) => KnownItem::ClassContentsDrop(id),
-            Item::CollectionDrop(id) => KnownItem::CollectionDrop(id),
-            Item::ClosureDrop(id) => KnownItem::ClosureDrop(id),
+            Item::ClassDrop(id) => KnownItem::ClassDrop(self.key_of(Table::Classes, id.0)),
+            Item::ClassContentsDrop(id) => {
+                KnownItem::ClassContentsDrop(self.key_of(Table::Classes, id.0))
+            }
+            Item::CollectionDrop(id) => {
+                KnownItem::CollectionDrop(self.key_of(Table::CollectionTypes, id.0))
+            }
+            Item::ClosureDrop(id) => {
+                KnownItem::ClosureDrop(self.key_of(Table::ClosureDescriptors, id.0))
+            }
             Item::Append(form) => KnownItem::Append(form),
             Item::SharedOperation(symbol) => KnownItem::SharedOperation(symbol.to_string()),
             Item::SharedInitialize(family) => KnownItem::SharedInitialize(family),
             Item::CEntry(id) => KnownItem::CEntry(self.program.identity(id)),
             Item::StreamCallback(receiver, operation) => {
-                KnownItem::StreamCallback(receiver, operation)
+                KnownItem::StreamCallback(self.known_receiver(receiver)?, operation)
             }
             Item::ProcessMain => return None,
         })
@@ -220,10 +262,16 @@ impl<'a> Unchanged<'a> {
     fn item(&self, item: KnownItem) -> Option<Item> {
         Some(match item {
             KnownItem::Function(identity) => Item::Function(self.program.function(identity)?),
-            KnownItem::ClassDrop(id) => Item::ClassDrop(id),
-            KnownItem::ClassContentsDrop(id) => Item::ClassContentsDrop(id),
-            KnownItem::CollectionDrop(id) => Item::CollectionDrop(id),
-            KnownItem::ClosureDrop(id) => Item::ClosureDrop(id),
+            KnownItem::ClassDrop(key) => Item::ClassDrop(self.class(key)?),
+            KnownItem::ClassContentsDrop(key) => Item::ClassContentsDrop(self.class(key)?),
+            KnownItem::CollectionDrop(key) => {
+                let row = self.program.row(Table::CollectionTypes, key)?;
+                Item::CollectionDrop(mir::CollectionTypeId(row))
+            }
+            KnownItem::ClosureDrop(key) => {
+                let row = self.program.row(Table::ClosureDescriptors, key)?;
+                Item::ClosureDrop(mir::ClosureDescriptorId(row))
+            }
             KnownItem::Append(form) => Item::Append(form),
             KnownItem::SharedOperation(symbol) => {
                 Item::SharedOperation(shared_control::operation(&symbol)?.0)
@@ -231,17 +279,23 @@ impl<'a> Unchanged<'a> {
             KnownItem::SharedInitialize(family) => Item::SharedInitialize(family),
             KnownItem::CEntry(identity) => Item::CEntry(self.program.function(identity)?),
             KnownItem::StreamCallback(receiver, operation) => {
-                Item::StreamCallback(receiver, operation)
+                Item::StreamCallback(self.receiver(receiver)?, operation)
             }
         })
     }
 
     fn known_data(&self, data: Data, mentions: &Mentions) -> Option<KnownData> {
         Some(match data {
-            Data::ClosureDescriptor(id) => KnownData::ClosureDescriptor(id),
-            Data::ClassDescriptor(id) => KnownData::ClassDescriptor(id),
-            Data::InterfaceVtable(id) => KnownData::InterfaceVtable(id),
-            Data::Static(id) => KnownData::Static(id),
+            Data::ClosureDescriptor(id) => {
+                KnownData::ClosureDescriptor(self.key_of(Table::ClosureDescriptors, id.0))
+            }
+            Data::ClassDescriptor(id) => {
+                KnownData::ClassDescriptor(self.key_of(Table::Classes, id.0))
+            }
+            Data::InterfaceVtable(id) => {
+                KnownData::InterfaceVtable(self.key_of(Table::InterfaceVtables, id.0))
+            }
+            Data::Static(id) => KnownData::Static(self.key_of(Table::Statics, id.0)),
             Data::ErrorOrigin(id) => KnownData::ErrorOrigin(mentions.place_of_origin(id)?),
             Data::Callable(id) => KnownData::Callable(self.program.identity(id)),
             Data::SourcePath(_) | Data::SourceText(_) => return None,
@@ -250,10 +304,18 @@ impl<'a> Unchanged<'a> {
 
     fn data(&self, data: KnownData, mentions: &Mentions) -> Option<Data> {
         Some(match data {
-            KnownData::ClosureDescriptor(id) => Data::ClosureDescriptor(id),
-            KnownData::ClassDescriptor(id) => Data::ClassDescriptor(id),
-            KnownData::InterfaceVtable(id) => Data::InterfaceVtable(id),
-            KnownData::Static(id) => Data::Static(id),
+            KnownData::ClosureDescriptor(key) => {
+                let row = self.program.row(Table::ClosureDescriptors, key)?;
+                Data::ClosureDescriptor(mir::ClosureDescriptorId(row))
+            }
+            KnownData::ClassDescriptor(key) => Data::ClassDescriptor(self.class(key)?),
+            KnownData::InterfaceVtable(key) => {
+                let row = self.program.row(Table::InterfaceVtables, key)?;
+                Data::InterfaceVtable(mir::InterfaceVtableId(row))
+            }
+            KnownData::Static(key) => {
+                Data::Static(mir::StaticId(self.program.row(Table::Statics, key)?))
+            }
             KnownData::ErrorOrigin(place) => Data::ErrorOrigin(mentions.origin_at(place)?),
             KnownData::Callable(identity) => Data::Callable(self.program.function(identity)?),
         })
@@ -269,7 +331,7 @@ fn stored_types(source: Source<'_>, function: &mir::Function) -> Vec<Declaration
         .filter(|ty| native_closure_abi::has_nominal_borrow_home(*ty))
         .collect::<HashSet<_>>();
     let mut rows = (read.into_iter())
-        .flat_map(|ty| source.borrow_homes.projection_types(source.program, ty))
+        .flat_map(|ty| source.types.projection_types(source.program, ty))
         .filter_map(|ty| match ty {
             mir::Type::Class(id) => Some(Table::Classes.row(id.0)),
             mir::Type::Scalar(mir::ScalarType::Inline(ty)) => {
@@ -295,18 +357,19 @@ mod tests {
     use super::super::super::{empty_module, host_target_machine, mir_validation};
     use super::super::survey;
     use super::*;
-    use crate::native_closure_abi::BorrowHomeIndex;
+    use crate::native_types::NativeTypes;
+    use crate::saved_results::identity::Identities;
     use crate::saved_results::uncovered::{examples, for_each, Uncovered};
 
     fn source_of<'a>(
         program: &'a mir::Program,
         facts: &'a mir_validation::OptimizationFacts,
-        borrow_homes: &'a BorrowHomeIndex,
+        types: &'a NativeTypes,
     ) -> Source<'a> {
         Source {
             program,
             facts,
-            borrow_homes,
+            types,
             companion: None,
         }
     }
@@ -317,23 +380,23 @@ mod tests {
         let machine = host_target_machine().unwrap();
         let facts = &mir_validation::optimization_facts_with_metrics(program, None);
         let names = Names::new(program);
-        let lower = |program: &mir::Program, item: Item| {
+        let lower = |program: &mir::Program, identities: Identities, item: Item| {
             let context = inkwell::context::Context::create();
             let module = empty_module(&context, &machine, None);
-            let borrow_homes = BorrowHomeIndex::new(program);
+            let types = NativeTypes::with_identities(program, identities);
             let data = machine.get_target_data();
-            let source = source_of(program, facts, &borrow_homes);
+            let source = source_of(program, facts, &types);
             let declarations = Declarations::new(&context, &module, &data, source, false);
             declarations.define(item)?;
             names.apply(&declarations, &module);
             Ok::<_, crate::backend::BackendError>(module.print_to_string().to_string())
         };
-        let borrow_homes = BorrowHomeIndex::new(program);
-        let source = source_of(program, facts, &borrow_homes);
+        let types = NativeTypes::new(program);
+        let source = source_of(program, facts, &types);
         let surveyed = survey::survey(source, &host_target_machine, &names, None).unwrap();
         let saved = SavedResults::open(std::path::Path::new(""), "none", b"");
         let unchanged = Unchanged::new(source, &names, &saved);
-        let mut uncovered = Uncovered::new(program, |changed| {
+        let mut uncovered = Uncovered::new(program, &types.identities, |changed| {
             changed.classes.truncate(program.classes.len());
             // A class cannot be its own ancestor.
             for (changed, class) in changed.classes.iter_mut().zip(&program.classes) {
@@ -356,16 +419,16 @@ mod tests {
                 Item::Function(id) => Some(&program.functions[id.0]),
                 _ => None,
             };
-            let expected = lower(program, item.item).unwrap();
-            uncovered.lower(&mentions, function, |program| {
-                let actual = lower(program, item.item);
+            let expected = lower(program, types.identities.clone(), item.item).unwrap();
+            uncovered.lower(&mentions, function, |program, identities| {
+                let actual = lower(program, identities.clone(), item.item);
                 let actual = actual.unwrap_or_else(|error| format!("{error:?}"));
                 if actual == expected {
                     return;
                 }
                 // An interface that has another type covers that one as well.
-                let borrow_homes = BorrowHomeIndex::new(program);
-                let changed = source_of(program, facts, &borrow_homes);
+                let types = NativeTypes::with_identities(program, identities);
+                let changed = source_of(program, facts, &types);
                 let other_types = function.is_some_and(|function| {
                     stored_types(changed, function) != stored_types(source, function)
                 });

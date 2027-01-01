@@ -5,13 +5,10 @@
 //!
 //! - a position counts from the start of its function, so lines added above
 //!   the function do not matter;
-//! - a [`mir::FunctionId`] stands for the function it numbers, so functions
-//!   added before it do not matter;
+//! - a [`mir::FunctionId`] or the number of a table row stands for what it
+//!   numbers, so declarations added before it do not matter;
 //! - a [`mir::ErrorOriginId`] and the binding of a local are numbered through
 //!   the whole program, and only which uses mean the same one matters.
-//!
-//! The number of a table row stays part of the digest, because machine code
-//! holds it: a class knows its ancestors by their numbers.
 //!
 //! The MIR is read through its `serde` encoding, which holds every field. A
 //! field added to it is part of the key without a change here.
@@ -25,6 +22,7 @@ use crate::collections::HashMap;
 use crate::mir;
 
 use super::declarations::{Declaration, Table};
+use super::identity::Identities;
 
 #[derive(
     Debug,
@@ -130,8 +128,9 @@ enum Meaning {
 /// Feeds the encoding of a value to a hash.
 pub(crate) struct Digester<'a> {
     hasher: SipHasher13,
-    /// By `FunctionId`, which function it is.
-    identities: &'a [Key],
+    /// What the rows are that a value names. While these are not known, the
+    /// digest holds the order in which the value names rows.
+    identities: Option<&'a Identities>,
     pub(super) mentions: Mentions,
     /// The source and offset that positions count from. Without one they are
     /// left out: no code depends on where a declaration it uses stands.
@@ -141,7 +140,7 @@ pub(crate) struct Digester<'a> {
 }
 
 impl<'a> Digester<'a> {
-    pub(super) fn new(identities: &'a [Key], base: Option<(u32, usize)>) -> Self {
+    pub(super) fn new(identities: Option<&'a Identities>, base: Option<(u32, usize)>) -> Self {
         Self {
             hasher: SipHasher13::new(),
             identities,
@@ -165,14 +164,13 @@ impl<'a> Digester<'a> {
             Meaning::Itself => self.hasher.write_u64(value),
             Meaning::Declaration(table) => {
                 let number = value as usize;
-                self.mentions.declarations.add(table.row(number));
+                let place = self.mentions.declarations.add(table.row(number));
                 if let Table::Functions = table {
                     self.mentions.functions.add(mir::FunctionId(number));
-                    for word in self.identities[number].0 {
-                        self.hasher.write_u64(word);
-                    }
-                } else {
-                    self.hasher.write_u64(value);
+                }
+                match self.identities {
+                    Some(identities) => self.key(identities.of(table, number)),
+                    None => self.hasher.write_u32(place),
                 }
             }
             Meaning::Origin => {
@@ -189,12 +187,21 @@ impl<'a> Digester<'a> {
                 }
             }
             Meaning::Source => {
-                if let Some((source, _)) = self.base {
-                    let elsewhere = (value != u64::from(source)).then_some(value);
-                    self.hasher
-                        .write_u64(elsewhere.map_or(0, |source| source + 1));
+                let (Some((source, _)), Some(identities)) = (self.base, self.identities) else {
+                    return;
+                };
+                if value == u64::from(source) {
+                    self.hasher.write_u8(0);
+                } else {
+                    self.key(identities.source(value));
                 }
             }
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        for word in key.0 {
+            self.hasher.write_u64(word);
         }
     }
 

@@ -56,19 +56,15 @@ use crate::native_abi::{
     COLLECTION_VALUE_AT, ERROR_ASSERTION_PRESENTATION, FLOAT_PARSE, FORMAT_F32, FORMAT_F64,
     FORMAT_I64, FORMAT_STRING, FORMAT_U64, INT_PARSE, MIXED_CLONE_OWNED, MIXED_FREE, MIXED_NEW,
     MIXED_NEW_AGGREGATE, MIXED_NEW_AGGREGATE_BORROWED, MIXED_NEW_BORROWED, MIXED_PAYLOAD,
-    MIXED_RELEASE_OWNED, MIXED_TAG, MIXED_TAG_BOOL, MIXED_TAG_BOUNDARY, MIXED_TAG_CLASS,
-    MIXED_TAG_ENUM, MIXED_TAG_FLOAT32, MIXED_TAG_FLOAT64, MIXED_TAG_FOREIGN_AGGREGATE,
-    MIXED_TAG_FUNCTION, MIXED_TAG_INLINE, MIXED_TAG_INT16, MIXED_TAG_INT32, MIXED_TAG_INT64,
-    MIXED_TAG_INT8, MIXED_TAG_INTERFACE, MIXED_TAG_PAYLOAD_ENUM, MIXED_TAG_POINTER,
-    MIXED_TAG_STRING, MIXED_TAG_UINT16, MIXED_TAG_UINT32, MIXED_TAG_UINT64, MIXED_TAG_UINT8,
-    MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE_BYTES, READ_STDIN_BYTES,
-    READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR, SHARED_RELEASE,
-    SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE, STRING_BYTE_LENGTH,
-    STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
-    STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
-    STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
-    STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
-    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    MIXED_RELEASE_OWNED, MIXED_TAG, MIXED_TAG_CLASS, MIXED_TAG_FUNCTION, MIXED_TAG_INTERFACE,
+    MIXED_TAG_PAYLOAD_ENUM, MIXED_TAG_STRING, MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT,
+    READ_FILE_BYTES, READ_STDIN_BYTES, READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD,
+    SHARED_PAYLOAD_DESCRIPTOR, SHARED_RELEASE, SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE,
+    STRING_ASSERTION_QUOTE, STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
+    STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
+    STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
+    STRING_FROM_BYTES, STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64,
+    STRING_FROM_U64, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -86,7 +82,9 @@ use crate::native_abi::{
     FILE_READINESS_SOURCE_HOME, PENDING_REQUEST_COMPLETE, PENDING_REQUEST_CONFIGURE_FILE,
 };
 use crate::native_closure_abi;
+use crate::native_types::{AncestorPlace, InterfaceViews, NativeTypes, ANCESTRY_WORD, NO_ANCESTRY};
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
+use crate::saved_results::declarations::Table;
 use crate::saved_results::SavedResults;
 
 const RUNTIME_RETURNED_TRAP: u8 = 1;
@@ -167,7 +165,7 @@ struct DeclaredNativeItems<'a> {
     class_descriptor_ids: &'a [DataId],
     static_ids: &'a [DataId],
     runtime_data: crate::native_abi::RuntimeDataAccess,
-    borrow_homes: &'a native_closure_abi::BorrowHomeIndex,
+    types: &'a NativeTypes,
 }
 
 pub fn lower_mir_to_object(program: &mir::Program) -> Result<Vec<u8>, BackendError> {
@@ -268,7 +266,7 @@ fn lower_validated_mir_to_object_for_isa(
     let emits = |function: &mir::Function| {
         companion.is_none_or(|library| library.emitted.contains(&function.id))
     };
-    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
+    let types = NativeTypes::new(program);
     let mut function_ids = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         if !emits(function) {
@@ -297,7 +295,7 @@ fn lower_validated_mir_to_object_for_isa(
             class_descriptor_ids: &[],
             static_ids: &[],
             runtime_data,
-            borrow_homes: &borrow_homes,
+            types: &types,
         };
         let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
             lower_body(module, program, &declarations, &optimization, body)
@@ -311,7 +309,7 @@ fn lower_validated_mir_to_object_for_isa(
             parallel::NOT_SAVED,
             lower,
         )?;
-        let mut bodies = borrowed_places::readers(&module, program);
+        let mut bodies = borrowed_places::readers(&module, program, &types);
         bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
         parallel::compile_functions(
             &mut module,
@@ -338,24 +336,28 @@ fn lower_validated_mir_to_object_for_isa(
             .emit()
             .map_err(|error| backend_failure(error.to_string()));
     }
-    let class_drop_function_ids = declare_class_drop_functions(&mut module, program)?;
-    let collection_drop_function_ids = declare_collection_drop_functions(&mut module, program)?;
-    let closure_drop_function_ids = declare_closure_drop_functions(&mut module, program)?;
+    let class_drop_function_ids = declare_class_drop_functions(&mut module, program, &types)?;
+    let collection_drop_function_ids =
+        declare_collection_drop_functions(&mut module, program, &types)?;
+    let closure_drop_function_ids = declare_closure_drop_functions(&mut module, program, &types)?;
     let closure_descriptor_ids = define_closure_descriptors(
         &mut module,
         program,
+        &types,
         &function_ids,
         &closure_drop_function_ids,
     )?;
     let class_descriptor_ids = define_class_descriptors(
         &mut module,
         program,
+        &types,
         &function_ids,
         &class_drop_function_ids,
     )?;
     let static_ids = define_static_data(
         &mut module,
         program,
+        &types,
         &function_ids,
         &class_drop_function_ids,
         &collection_drop_function_ids,
@@ -370,9 +372,9 @@ fn lower_validated_mir_to_object_for_isa(
         class_descriptor_ids: &class_descriptor_ids,
         static_ids: &static_ids,
         runtime_data,
-        borrow_homes: &borrow_homes,
+        types: &types,
     };
-    let stream_callbacks = stream_callbacks::declare(&mut module, program)?;
+    let stream_callbacks = stream_callbacks::declare(&mut module, program, &types)?;
 
     // The process entry point is C `main(int argc, char **argv)`. Both
     // parameters are always declared, even when the Doria entry ignores them,
@@ -446,7 +448,7 @@ fn lower_validated_mir_to_object_for_isa(
         saved.finish();
     }
     // What the functions above asked for, and what calls them from outside.
-    let mut bodies = borrowed_places::readers(&module, program);
+    let mut bodies = borrowed_places::readers(&module, program, &types);
     bodies.extend(c_entry::define_frames(&mut module, program, &c_entries)?);
     bodies.extend(stream_callbacks.iter().map(NativeBody::StreamCallback));
     bodies.push(NativeBody::ProcessMain(process_main_id, &process_signature));
@@ -468,6 +470,7 @@ fn lower_validated_mir_to_object_for_isa(
 fn declare_class_drop_functions(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
 ) -> Result<Vec<FuncId>, BackendError> {
     let pointer = module.target_config().pointer_type();
     program
@@ -479,7 +482,7 @@ fn declare_class_drop_functions(
             signature.params.push(AbiParam::new(pointer));
             module
                 .declare_function(
-                    &format!("__doria_drop_class_{}", class.id.0),
+                    &format!("__doria_drop_class_{}", types.class(class.id)),
                     Linkage::Local,
                     &signature,
                 )
@@ -491,6 +494,7 @@ fn declare_class_drop_functions(
 fn declare_collection_drop_functions(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
 ) -> Result<Vec<FuncId>, BackendError> {
     let pointer = module.target_config().pointer_type();
     program
@@ -502,7 +506,10 @@ fn declare_collection_drop_functions(
             signature.params.push(AbiParam::new(pointer));
             module
                 .declare_function(
-                    &format!("__doria_drop_collection_{}", collection.id.0),
+                    &format!(
+                        "__doria_drop_collection_{}",
+                        types.collection(collection.id)
+                    ),
                     Linkage::Local,
                     &signature,
                 )
@@ -514,6 +521,7 @@ fn declare_collection_drop_functions(
 fn declare_closure_drop_functions(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
 ) -> Result<Vec<FuncId>, BackendError> {
     let pointer = module.target_config().pointer_type();
     program
@@ -525,7 +533,10 @@ fn declare_closure_drop_functions(
             signature.params.push(AbiParam::new(pointer));
             module
                 .declare_function(
-                    &format!("__doria_drop_closure_environment_{}", descriptor.id.0),
+                    &format!(
+                        "__doria_drop_closure_environment_{}",
+                        types.closure(descriptor.id)
+                    ),
                     Linkage::Local,
                     &signature,
                 )
@@ -537,6 +548,7 @@ fn declare_closure_drop_functions(
 fn define_closure_descriptors(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
     function_ids: &[Option<FuncId>],
     closure_drop_function_ids: &[FuncId],
 ) -> Result<Vec<DataId>, BackendError> {
@@ -555,7 +567,10 @@ fn define_closure_descriptors(
                 .ok_or_else(|| malformed_mir("closure descriptor drop glue was not declared"))?;
             let id = module
                 .declare_data(
-                    &format!("__doria_closure_descriptor_{}", descriptor.id.0),
+                    &format!(
+                        "__doria_closure_descriptor_{}",
+                        types.closure(descriptor.id)
+                    ),
                     Linkage::Local,
                     false,
                     false,
@@ -578,13 +593,42 @@ fn define_closure_descriptors(
         .collect()
 }
 
+fn ancestry_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// The views of a concrete type as interfaces, which its descriptor refers to.
+fn interface_views(
+    module: &mut ObjectModule,
+    types: &NativeTypes,
+    ty: mir::ImplementingType,
+) -> Result<DataDescription, BackendError> {
+    let width = usize::from(module.target_config().pointer_bytes());
+    let views = types.interface_views(ty);
+    let mut bytes = views.header().to_vec();
+    bytes.resize(InterfaceViews::HEADER + width * views.places.len(), 0);
+    let mut data = DataDescription::new();
+    data.set_align(width as u64);
+    data.define(bytes.into_boxed_slice());
+    for (place, view) in views.places.iter().enumerate() {
+        if let Some(view) = view {
+            let id = declare_interface_vtable(module, types, *view)?;
+            let reference = module.declare_data_in_data(id, &mut data);
+            let offset = InterfaceViews::HEADER + width * place;
+            data.write_data_addr(offset as u32, reference, 0);
+        }
+    }
+    Ok(data)
+}
+
 fn declare_interface_vtable(
     module: &mut ObjectModule,
+    types: &NativeTypes,
     id: mir::InterfaceVtableId,
 ) -> Result<DataId, BackendError> {
     module
         .declare_data(
-            &format!("__doria_interface_vtable_{}", id.0),
+            &types.interface_vtable_symbol(id),
             Linkage::Local,
             false,
             false,
@@ -595,6 +639,7 @@ fn declare_interface_vtable(
 fn define_class_descriptors(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
     function_ids: &[Option<FuncId>],
     class_drop_function_ids: &[FuncId],
 ) -> Result<Vec<DataId>, BackendError> {
@@ -605,7 +650,7 @@ fn define_class_descriptors(
         .map(|class| {
             module
                 .declare_data(
-                    &format!("__doria_class_descriptor_{}", class.id.0),
+                    &format!("__doria_class_descriptor_{}", types.class(class.id)),
                     Linkage::Local,
                     false,
                     false,
@@ -617,19 +662,15 @@ fn define_class_descriptors(
     for class in &program.classes {
         let ancestry_id = module
             .declare_data(
-                &format!("__doria_class_ancestry_{}", class.id.0),
+                &format!("__doria_class_ancestry_{}", types.class(class.id)),
                 Linkage::Local,
                 false,
                 false,
             )
             .map_err(|error| backend_failure(error.to_string()))?;
-        let mut ancestry = vec![0_u8; program.classes.len().div_ceil(8).max(1)];
-        for member in std::iter::once(class.id).chain(class.ancestors.iter().copied()) {
-            ancestry[member.0 / 8] |= 1 << (member.0 % 8);
-        }
         let mut ancestry_data = DataDescription::new();
-        ancestry_data.set_align(1);
-        ancestry_data.define(ancestry.into_boxed_slice());
+        ancestry_data.set_align(ANCESTRY_WORD as u64);
+        ancestry_data.define(ancestry_bytes(&types.ancestry(program, class.id)).into());
         module
             .define_data(ancestry_id, &ancestry_data)
             .map_err(|error| backend_failure(error.to_string()))?;
@@ -639,7 +680,7 @@ fn define_class_descriptors(
         } else {
             let id = module
                 .declare_data(
-                    &format!("__doria_class_vtable_{}", class.id.0),
+                    &format!("__doria_class_vtable_{}", types.class(class.id)),
                     Linkage::Local,
                     false,
                     false,
@@ -673,25 +714,14 @@ fn define_class_descriptors(
 
         let interfaces_id = module
             .declare_data(
-                &format!("__doria_class_interfaces_{}", class.id.0),
+                &format!("__doria_class_interfaces_{}", types.class(class.id)),
                 Linkage::Local,
                 false,
                 false,
             )
             .map_err(|error| backend_failure(error.to_string()))?;
-        let mut interfaces = DataDescription::new();
-        interfaces.set_align(pointer_bytes as u64);
-        interfaces
-            .define(vec![0; pointer_bytes * program.interface_types.len()].into_boxed_slice());
-        for table in program
-            .interface_vtables
-            .iter()
-            .filter(|table| table.implementing_type == mir::ImplementingType::Class(class.id))
-        {
-            let id = declare_interface_vtable(module, table.id)?;
-            let reference = module.declare_data_in_data(id, &mut interfaces);
-            interfaces.write_data_addr((pointer_bytes * table.interface.0) as u32, reference, 0);
-        }
+        let implementing = mir::ImplementingType::Class(class.id);
+        let interfaces = interface_views(module, types, implementing)?;
         module
             .define_data(interfaces_id, &interfaces)
             .map_err(|error| backend_failure(error.to_string()))?;
@@ -700,7 +730,7 @@ fn define_class_descriptors(
         descriptor.set_align(pointer_bytes as u64);
         let mut bytes = vec![0; pointer_bytes * 6];
         bytes[pointer_bytes..pointer_bytes * 2]
-            .copy_from_slice(&(class.id.0 as u64).to_le_bytes()[..pointer_bytes]);
+            .copy_from_slice(&u64::from(types.class(class.id)).to_le_bytes()[..pointer_bytes]);
         descriptor.define(bytes.into_boxed_slice());
         if let Some(parent) = class.parent {
             let parent = *descriptor_ids.get(parent.0).ok_or_else(|| {
@@ -790,26 +820,44 @@ fn lower_class_ancestry_test_to_branch(
     else_block: Block,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<(), BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let ancestry = builder.ins().load(
-        pointer,
-        cranelift_codegen::ir::MachMemFlags::trusted(),
-        descriptor,
-        i32::from(resources.module.target_config().pointer_bytes()) * 4,
-    );
-    let byte = builder.ins().load(
-        types::I8,
-        cranelift_codegen::ir::MachMemFlags::trusted(),
-        ancestry,
-        i32::try_from(target.0 / 8)
-            .map_err(|_| malformed_mir("class hierarchy bitmap offset exceeds i32"))?,
-    );
-    let mask = builder.ins().iconst(types::I8, 1_i64 << (target.0 % 8));
-    let matched = builder.ins().band(byte, mask);
+    let matched = lower_class_ancestry_test(builder, descriptor, target, resources);
     builder
         .ins()
         .brif(matched, then_block, &[], else_block, &[]);
     Ok(())
+}
+
+/// Whether the class that `descriptor` describes is `target` or derives from
+/// it.
+fn lower_class_ancestry_test(
+    builder: &mut FunctionBuilder,
+    descriptor: Value,
+    target: crate::class_layout::ClassId,
+    resources: &LoweringResources<'_, '_>,
+) -> Value {
+    let pointer = resources.module.target_config().pointer_type();
+    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
+    let ancestry = builder
+        .ins()
+        .load(pointer, flags, descriptor, (pointer.bytes() * 4) as i32);
+    let (ancestry, offset) = match resources.types.ancestor_place(resources.program, target) {
+        AncestorPlace::Word(word) => (ancestry, (word * ANCESTRY_WORD) as i32),
+        AncestorPlace::WordOrLast(word) => {
+            let length = builder.ins().load(types::I32, flags, ancestry, 0);
+            let last = builder.ins().iadd_imm_u(length, 1);
+            let word = builder.ins().iconst(types::I32, word as i64);
+            let word = builder.ins().umin(word, last);
+            let offset = builder.ins().imul_imm_u(word, ANCESTRY_WORD as i64);
+            let offset = match pointer {
+                types::I32 => offset,
+                _ => builder.ins().uextend(pointer, offset),
+            };
+            (builder.ins().iadd(ancestry, offset), 0)
+        }
+    };
+    let actual = builder.ins().load(types::I32, flags, ancestry, offset);
+    let expected = i64::from(resources.types.class(target));
+    builder.ins().icmp_imm_u(IntCC::Equal, actual, expected)
 }
 
 fn class_descriptor_address(
@@ -1328,7 +1376,7 @@ fn scalar_storage_bytes(ty: mir::ScalarType) -> u32 {
 
 fn define_nonclass_interface_vtable(
     module: &mut ObjectModule,
-    program: &mir::Program,
+    types: &NativeTypes,
     table: &mir::InterfaceVtable,
     functions: &[Option<FuncId>],
     collection_drops: &[FuncId],
@@ -1340,7 +1388,7 @@ fn define_nonclass_interface_vtable(
         mir::ImplementingType::CollectionIterator(collection) => (collection, true),
         _ => return Err(malformed_mir("nonclass metadata received a class")),
     };
-    let symbol = format!("__doria_interface_vtable_{}", table.id.0);
+    let symbol = types.interface_vtable_symbol(table.id);
     let drop = if cursor {
         let mut signature = module.make_signature();
         signature.params = vec![AbiParam::new(pointer), AbiParam::new(pointer)];
@@ -1369,28 +1417,14 @@ fn define_nonclass_interface_vtable(
     let name = format!(
         "{}collection#{}",
         if cursor { "iterator " } else { "" },
-        collection.0
+        types.collection(collection)
     );
     let name_data = define_bytes("type_name", name.as_bytes().to_vec())?;
-    let ancestry = define_bytes(
-        "ancestry",
-        vec![0; program.classes.len().div_ceil(8).max(1)],
-    )?;
+    let ancestry = define_bytes("ancestry", ancestry_bytes(&NO_ANCESTRY))?;
     let views = module
         .declare_data(&format!("{symbol}_views"), Linkage::Local, false, false)
         .map_err(|error| backend_failure(error.to_string()))?;
-    let mut data = DataDescription::new();
-    data.set_align(width as u64);
-    data.define(vec![0; width * program.interface_types.len()].into_boxed_slice());
-    for view in program
-        .interface_vtables
-        .iter()
-        .filter(|view| view.implementing_type == table.implementing_type)
-    {
-        let id = declare_interface_vtable(module, view.id)?;
-        let reference = module.declare_data_in_data(id, &mut data);
-        data.write_data_addr((width * view.interface.0) as u32, reference, 0);
-    }
+    let data = interface_views(module, types, table.implementing_type)?;
     module
         .define_data(views, &data)
         .map_err(|error| backend_failure(error.to_string()))?;
@@ -1401,7 +1435,7 @@ fn define_nonclass_interface_vtable(
     data.set_align(width as u64);
     let mut bytes = vec![0; width * 6];
     // Nonclass identities occupy a disjoint private descriptor domain.
-    let identity = u64::MAX - (collection.0 as u64 * 2 + u64::from(cursor));
+    let identity = types.collection_descriptor(collection, cursor);
     bytes[width..width * 2].copy_from_slice(&identity.to_le_bytes()[..width]);
     data.define(bytes.into_boxed_slice());
     let drop_ref = module.declare_func_in_data(drop, &mut data);
@@ -1413,14 +1447,14 @@ fn define_nonclass_interface_vtable(
     module
         .define_data(descriptor, &data)
         .map_err(|error| backend_failure(error.to_string()))?;
-    let id = declare_interface_vtable(module, table.id)?;
+    let id = declare_interface_vtable(module, types, table.id)?;
     let mut data = DataDescription::new();
     data.set_align(width as u64);
     let mut bytes =
         vec![0; width * (crate::native_abi::INTERFACE_VTABLE_HEADER_WORDS + table.methods.len())];
     bytes[width..width * 2].copy_from_slice(&(name.len() as u64).to_le_bytes()[..width]);
     bytes[width * 9..width * 10]
-        .copy_from_slice(&(table.interface.0 as u64).to_le_bytes()[..width]);
+        .copy_from_slice(&u64::from(types.interface(table.interface)).to_le_bytes()[..width]);
     data.define(bytes.into_boxed_slice());
     for (word, id) in [(0, name_data), (8, descriptor)] {
         let reference = module.declare_data_in_data(id, &mut data);
@@ -1448,6 +1482,7 @@ fn define_nonclass_interface_vtable(
 fn define_static_data(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
     function_ids: &[Option<FuncId>],
     class_drop_function_ids: &[FuncId],
     collection_drop_function_ids: &[FuncId],
@@ -1457,8 +1492,9 @@ fn define_static_data(
     let mut ids = Vec::with_capacity(program.statics.len());
     for property in &program.statics {
         let symbol = format!(
-            "__doria_static_{}_{}_{}",
-            property.class.0, property.id.0, property.name
+            "__doria_static_{}_{}",
+            types.identities.number(Table::Statics, property.id.0),
+            property.name
         );
         let runtime_initialized = matches!(property.initializer, mir::StaticValue::PayloadEnum(_));
         let id = module
@@ -1547,11 +1583,11 @@ fn define_static_data(
         ids.push(id);
     }
     for table in &program.interface_vtables {
-        let symbol = format!("__doria_interface_vtable_{}", table.id.0);
+        let symbol = types.interface_vtable_symbol(table.id);
         let mir::ImplementingType::Class(class_id) = table.implementing_type else {
             ids.push(define_nonclass_interface_vtable(
                 module,
-                program,
+                types,
                 table,
                 function_ids,
                 collection_drop_function_ids,
@@ -1631,7 +1667,7 @@ fn define_static_data(
                 Ok::<_, BackendError>(offsets_id)
             })
             .transpose()?;
-        let id = declare_interface_vtable(module, table.id)?;
+        let id = declare_interface_vtable(module, types, table.id)?;
         let mut description = DataDescription::new();
         description.set_align(pointer_bytes as u64);
         let mut bytes = Vec::with_capacity(
@@ -1657,7 +1693,11 @@ fn define_static_data(
             pointer_bytes,
         );
         append_target_word(&mut bytes, 0, pointer_bytes);
-        append_target_word(&mut bytes, table.interface.0 as u64, pointer_bytes);
+        append_target_word(
+            &mut bytes,
+            u64::from(types.interface(table.interface)),
+            pointer_bytes,
+        );
         append_target_word(
             &mut bytes,
             u64::from(io_transferred_count_offset.unwrap_or(0)),
@@ -1774,7 +1814,7 @@ fn lower_function(
         class_descriptor_ids,
         static_ids,
         runtime_data,
-        borrow_homes,
+        types,
         ..
     } = declarations;
     let function_id = function_ids
@@ -1995,10 +2035,9 @@ fn lower_function(
                         local_slot(&local_slots, local.id)?,
                         0,
                     ),
-                    source_type: builder.ins().iconst(
-                        pointer_type,
-                        native_closure_abi::borrow_home_type_key(local.ty) as i64,
-                    ),
+                    source_type: builder
+                        .ins()
+                        .iconst(pointer_type, types.borrow_home_key(local.ty) as i64),
                 };
                 let descriptor = borrow_home_descriptor(&mut builder, home, pointer_type);
                 borrow_home_addresses.insert(local.id, descriptor);
@@ -2032,7 +2071,7 @@ fn lower_function(
         let mut resources = LoweringResources {
             module,
             program,
-            borrow_homes,
+            types,
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
@@ -3101,10 +3140,11 @@ fn lower_process_main(
         if takes_arguments {
             runtime_args.extend([argc, argv]);
             let ty = local_in(entry, entry.params[0])?.ty;
-            runtime_args.push(builder.ins().iconst(
-                pointer_type,
-                native_closure_abi::borrow_home_type_key(ty) as i64,
-            ));
+            runtime_args.push(
+                builder
+                    .ins()
+                    .iconst(pointer_type, declarations.types.borrow_home_key(ty) as i64),
+            );
         }
         if integer_entry {
             let doria_source = program
@@ -3356,7 +3396,7 @@ fn clif_tag_type(width: u32) -> Result<ClifType, BackendError> {
 struct LoweringResources<'module, 'program> {
     module: &'module FunctionModule<'module>,
     program: &'program mir::Program,
-    borrow_homes: &'program native_closure_abi::BorrowHomeIndex,
+    types: &'program NativeTypes,
     function_ids: &'program [Option<FuncId>],
     class_drop_function_ids: &'program [FuncId],
     collection_drop_function_ids: &'program [FuncId],
@@ -3430,7 +3470,7 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
         Self {
             module,
             program,
-            borrow_homes: declarations.borrow_homes,
+            types: declarations.types,
             function_ids: declarations.function_ids,
             class_drop_function_ids: declarations.class_drop_function_ids,
             collection_drop_function_ids: declarations.collection_drop_function_ids,
@@ -3608,7 +3648,7 @@ fn with_borrow_home_type(
     ) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
     let source_types = resources
-        .borrow_homes
+        .types
         .projection_storage(resources.program, target);
     if source_types.is_empty() {
         return action(
@@ -3624,7 +3664,7 @@ fn with_borrow_home_type(
         .into_iter()
         .map(|source| {
             let matched = builder.create_block();
-            dispatch.set_entry(u128::from(source.key()), matched);
+            dispatch.set_entry(u128::from(resources.types.storage_key(source)), matched);
             (source, matched)
         })
         .collect::<Vec<_>>();
@@ -3649,7 +3689,7 @@ fn project_stored_value(
     target_storage: native_closure_abi::BorrowHomeStorage,
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<LoweredValue, BackendError> {
-    if source_storage.key() == target_storage.key() {
+    if resources.types.storage_key(source_storage) == resources.types.storage_key(target_storage) {
         return Ok(value);
     }
     let source = source_storage.ty();
@@ -4184,10 +4224,9 @@ fn lower_bind_closure_environment(
             },
             mir::ClosureEnvironmentStorage::Owned => BorrowHome {
                 address: field_address,
-                source_type: builder.ins().iconst(
-                    pointer,
-                    native_closure_abi::borrow_home_type_key(field.ty) as i64,
-                ),
+                source_type: builder
+                    .ins()
+                    .iconst(pointer, resources.types.borrow_home_key(field.ty) as i64),
             },
         };
         let target_slot = local_slot(resources.local_slots, *target)?;
@@ -4391,10 +4430,9 @@ fn lower_statement(
                                 home.address,
                                 i64::from(prefix) + i64::from(layout.offset),
                             );
-                            let source_type = builder.ins().iconst(
-                                pointer,
-                                native_closure_abi::borrow_home_type_key(field.ty) as i64,
-                            );
+                            let source_type = builder
+                                .ins()
+                                .iconst(pointer, resources.types.borrow_home_key(field.ty) as i64);
                             store_borrow_home_descriptor(
                                 builder,
                                 descriptor,
@@ -4868,7 +4906,7 @@ fn lower_statement(
                     && matches!(definition.ty, mir::Type::String | mir::Type::NullableString)
                 {
                     sync_borrowed_string_capture(builder, home, definition.ty, current, resources)?;
-                } else if native_closure_abi::borrow_home_type_key(definition.ty) != 0 {
+                } else if native_closure_abi::has_borrow_home(definition.ty) {
                     restore_nominal_borrow_home(builder, home, definition.ty, current, resources)?;
                 } else {
                     store_lowered_to_address(
@@ -5733,25 +5771,12 @@ fn lower_class_interface_vtable(
     let mir::ImplementingType::Class(class) = table.implementing_type else {
         return Err(malformed_mir("class conversion uses a non-class vtable"));
     };
-    let pointer = resources.module.target_config().pointer_type();
     let fallback = class_descriptor_address(builder, class, resources)?;
     // An absent nullable class has no dynamic descriptor. Select a valid
     // descriptor before loading; the caller clears both output words on null.
     let present = builder.ins().icmp_imm_u(IntCC::NotEqual, dynamic, 0);
     let dynamic = builder.ins().select(present, dynamic, fallback);
-    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-    let views = builder.ins().load(
-        pointer,
-        flags,
-        dynamic,
-        (pointer.bytes() * crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD) as i32,
-    );
-    Ok(builder.ins().load(
-        pointer,
-        flags,
-        views,
-        (pointer.bytes() as usize * interface.0) as i32,
-    ))
+    lower_interface_view(builder, dynamic, interface, resources)
 }
 
 fn load_lowered_from_stack(
@@ -8097,8 +8122,7 @@ fn finish_checked_resource(
                         address: raw,
                         source_type: builder.ins().iconst(
                             pointer,
-                            native_closure_abi::borrow_home_type_key(mir::Type::Class(*class))
-                                as i64,
+                            resources.types.borrow_home_key(mir::Type::Class(*class)) as i64,
                         ),
                     };
                     store_borrow_home_descriptor(builder, descriptor, home, pointer);
@@ -9818,7 +9842,7 @@ fn closure_source_home(
         address: closure_source_address(builder, local, resources)?,
         source_type: builder
             .ins()
-            .iconst(pointer, native_closure_abi::borrow_home_type_key(ty) as i64),
+            .iconst(pointer, resources.types.borrow_home_key(ty) as i64),
     })
 }
 
@@ -9894,7 +9918,7 @@ fn prepare_assigned_borrow_home(
             ),
             source_type: builder.ins().iconst(
                 pointer,
-                native_closure_abi::borrow_home_type_key(definition.ty) as i64,
+                resources.types.borrow_home_key(definition.ty) as i64,
             ),
         }
     };
@@ -9981,7 +10005,7 @@ fn materialize_owned_borrow_home(
     };
     let source_type = builder
         .ins()
-        .iconst(pointer, native_closure_abi::borrow_home_type_key(ty) as i64);
+        .iconst(pointer, resources.types.borrow_home_key(ty) as i64);
     Ok(borrow_home_descriptor(
         builder,
         BorrowHome {
@@ -10110,8 +10134,7 @@ fn rvalue_borrow_home(
                         .expect("readiness source home returns a pointer");
                         home.source_type = builder.ins().iconst(
                             pointer,
-                            native_closure_abi::borrow_home_type_key(mir::Type::Class(class))
-                                as i64,
+                            resources.types.borrow_home_key(mir::Type::Class(class)) as i64,
                         );
                         0
                     }
@@ -10137,8 +10160,7 @@ fn rvalue_borrow_home(
                         .expect("standard readiness source home returns a pointer");
                         home.source_type = builder.ins().iconst(
                             pointer,
-                            native_closure_abi::borrow_home_type_key(mir::Type::Class(class))
-                                as i64,
+                            resources.types.borrow_home_key(mir::Type::Class(class)) as i64,
                         );
                         0
                     }
@@ -10152,16 +10174,19 @@ fn rvalue_borrow_home(
                 address: lower_property_address(builder, object, property, resources)?,
                 source_type: builder.ins().iconst(
                     pointer,
-                    native_closure_abi::borrow_home_type_key(
-                        property_definition(resources.program, property)?.ty,
-                    ) as i64,
+                    resources
+                        .types
+                        .borrow_home_key(property_definition(resources.program, property)?.ty)
+                        as i64,
                 ),
             },
             native_closure_abi::BorrowHomePlace::Static(id) => BorrowHome {
                 address: lower_static_address(builder, id, resources)?,
                 source_type: builder.ins().iconst(
                     pointer,
-                    native_closure_abi::borrow_home_type_key(resources.program.statics[id.0].ty)
+                    resources
+                        .types
+                        .borrow_home_key(resources.program.statics[id.0].ty)
                         as i64,
                 ),
             },
@@ -10303,9 +10328,10 @@ fn rvalue_borrow_home(
                 address: lower_property_address(builder, object, property, resources)?,
                 source_type: builder.ins().iconst(
                     pointer,
-                    native_closure_abi::borrow_home_type_key(
-                        property_definition(resources.program, property)?.ty,
-                    ) as i64,
+                    resources
+                        .types
+                        .borrow_home_key(property_definition(resources.program, property)?.ty)
+                        as i64,
                 ),
             };
             Ok(borrow_home_descriptor(builder, home, pointer))
@@ -10372,9 +10398,10 @@ fn interface_borrow_home(
                 address: lower_property_address(builder, *object, *property, resources)?,
                 source_type: builder.ins().iconst(
                     pointer,
-                    native_closure_abi::borrow_home_type_key(
-                        property_definition(resources.program, *property)?.ty,
-                    ) as i64,
+                    resources
+                        .types
+                        .borrow_home_key(property_definition(resources.program, *property)?.ty)
+                        as i64,
                 ),
             };
             Ok(borrow_home_descriptor(builder, home, pointer))
@@ -10461,7 +10488,7 @@ fn mixed_payload_borrow_home(
     } else {
         builder
             .ins()
-            .iconst(pointer, native_closure_abi::borrow_home_type_key(ty) as i64)
+            .iconst(pointer, resources.types.borrow_home_key(ty) as i64)
     };
     Ok(BorrowHome {
         address,
@@ -11387,6 +11414,8 @@ fn lower_interface_upcast(
     })
 }
 
+/// The view of the value that `dynamic` describes as `interface`, which its
+/// type is known to implement.
 fn lower_interface_view(
     builder: &mut FunctionBuilder,
     dynamic: Value,
@@ -11394,19 +11423,69 @@ fn lower_interface_view(
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
-    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-    let views = builder.ins().load(
+    Ok(load_interface_view(
+        builder,
         pointer,
-        flags,
         dynamic,
-        (pointer.bytes() * crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD) as i32,
-    );
-    Ok(builder.ins().load(
-        pointer,
-        flags,
-        views,
-        (pointer.bytes() as usize * interface.0) as i32,
+        resources.types.interface(interface),
     ))
+}
+
+/// What [`InterfaceViews`] holds at the place for the interface `number`. For
+/// a type that does not implement the interface, that can be another view.
+fn load_interface_view(
+    builder: &mut FunctionBuilder,
+    pointer: ClifType,
+    descriptor: Value,
+    number: u32,
+) -> Value {
+    let flags = cranelift_codegen::ir::MachMemFlags::trusted();
+    let word = (pointer.bytes() * crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD) as i32;
+    let views = builder.ins().load(pointer, flags, descriptor, word);
+    let shift = builder.ins().load(types::I32, flags, views, 0);
+    let mask = builder.ins().load(types::I32, flags, views, 4);
+    let number = builder.ins().iconst(types::I32, i64::from(number));
+    let place = builder.ins().ushr(number, shift);
+    let place = builder.ins().band(place, mask);
+    let place = match pointer {
+        types::I32 => place,
+        _ => builder.ins().uextend(pointer, place),
+    };
+    let offset = builder.ins().imul_imm_u(place, i64::from(pointer.bytes()));
+    let view = builder.ins().iadd(views, offset);
+    builder
+        .ins()
+        .load(pointer, flags, view, InterfaceViews::HEADER as i32)
+}
+
+fn lower_interface_test_to_branch(
+    builder: &mut FunctionBuilder,
+    descriptor: Value,
+    interface: mir::InterfaceTypeId,
+    then_block: Block,
+    else_block: Block,
+    resources: &mut LoweringResources<'_, '_>,
+) -> Result<(), BackendError> {
+    let pointer = resources.module.target_config().pointer_type();
+    let number = resources.types.interface(interface);
+    let view = load_interface_view(builder, pointer, descriptor, number);
+    let found = builder.create_block();
+    builder.ins().brif(view, found, &[], else_block, &[]);
+    builder.switch_to_block(found);
+    builder.seal_block(found);
+    let actual = builder.ins().load(
+        pointer,
+        cranelift_codegen::ir::MachMemFlags::trusted(),
+        view,
+        (pointer.bytes() * crate::native_abi::INTERFACE_VTABLE_INTERFACE_WORD) as i32,
+    );
+    let matches = builder
+        .ins()
+        .icmp_imm_u(IntCC::Equal, actual, i64::from(number));
+    builder
+        .ins()
+        .brif(matches, then_block, &[], else_block, &[]);
+    Ok(())
 }
 
 fn lower_nominal_local_parts(
@@ -14778,7 +14857,9 @@ fn remember_collection_borrow_home(
     let pointer = resources.module.target_config().pointer_type();
     let source_type = builder.ins().iconst(
         pointer,
-        native_closure_abi::BorrowHomeStorage::element(stored).key() as i64,
+        resources
+            .types
+            .storage_key(native_closure_abi::BorrowHomeStorage::element(stored)) as i64,
     );
     let descriptor = borrow_home_descriptor(
         builder,
@@ -18795,12 +18876,7 @@ fn lower_drop_mixed_value(
         mir::Type::Class(crate::class_layout::ClassId(0)),
         pointer,
     )?;
-    let payload_enums = resources
-        .program
-        .enums
-        .iter()
-        .filter_map(|definition| definition.payload_type())
-        .collect::<Vec<_>>();
+    let payload_enums = resources.types.payload_enums(resources.program);
     if payload_enums.is_empty() {
         builder.ins().jump(after_payload_enum, &[]);
     } else {
@@ -18813,7 +18889,10 @@ fn lower_drop_mixed_value(
             let check = checks[index];
             let next = checks.get(index + 1).copied().unwrap_or(after_payload_enum);
             builder.switch_to_block(check);
-            let expected = builder.ins().iconst(types::I32, payload_ty.id.0 as i64);
+            let expected = builder.ins().iconst(
+                types::I32,
+                i64::from(resources.types.enumeration(payload_ty.id)),
+            );
             let matches = builder.ins().icmp(IntCC::Equal, type_id, expected);
             let drop_payload = builder.create_block();
             builder.ins().brif(matches, drop_payload, &[], next, &[]);
@@ -18922,32 +19001,6 @@ fn lower_own_nullable_mixed_value(
     Ok(result)
 }
 
-fn mixed_tag_value(tag: mir::MixedTag) -> (u8, u32) {
-    match tag {
-        mir::MixedTag::Bool => (MIXED_TAG_BOOL, 0),
-        mir::MixedTag::Integer(IntegerType::Int8) => (MIXED_TAG_INT8, 0),
-        mir::MixedTag::Integer(IntegerType::Int16) => (MIXED_TAG_INT16, 0),
-        mir::MixedTag::Integer(IntegerType::Int32) => (MIXED_TAG_INT32, 0),
-        mir::MixedTag::Integer(IntegerType::Int64) => (MIXED_TAG_INT64, 0),
-        mir::MixedTag::Integer(IntegerType::UInt8) => (MIXED_TAG_UINT8, 0),
-        mir::MixedTag::Integer(IntegerType::UInt16) => (MIXED_TAG_UINT16, 0),
-        mir::MixedTag::Integer(IntegerType::UInt32) => (MIXED_TAG_UINT32, 0),
-        mir::MixedTag::Integer(IntegerType::UInt64) => (MIXED_TAG_UINT64, 0),
-        mir::MixedTag::Float(FloatType::Float32) => (MIXED_TAG_FLOAT32, 0),
-        mir::MixedTag::Float(FloatType::Float64) => (MIXED_TAG_FLOAT64, 0),
-        mir::MixedTag::String => (MIXED_TAG_STRING, 0),
-        mir::MixedTag::Class(class) => (MIXED_TAG_CLASS, class.0 as u32),
-        mir::MixedTag::Interface(interface) => (MIXED_TAG_INTERFACE, interface.0 as u32),
-        mir::MixedTag::Enum(enum_id) => (MIXED_TAG_ENUM, enum_id.0 as u32),
-        mir::MixedTag::Inline(ty) => (MIXED_TAG_INLINE, ty.type_id()),
-        mir::MixedTag::PayloadEnum(ty) => (MIXED_TAG_PAYLOAD_ENUM, ty.id.0 as u32),
-        mir::MixedTag::Function(ty) => (MIXED_TAG_FUNCTION, ty.0 as u32),
-        mir::MixedTag::Pointer(ty) => (MIXED_TAG_POINTER, ty.0 as u32),
-        mir::MixedTag::Boundary(boundary) => (MIXED_TAG_BOUNDARY, boundary as u32),
-        mir::MixedTag::ForeignAggregate(ty) => (MIXED_TAG_FOREIGN_AGGREGATE, ty.id.0 as u32),
-    }
-}
-
 fn lower_mixed_box(
     builder: &mut FunctionBuilder,
     tag: mir::MixedTag,
@@ -18957,7 +19010,7 @@ fn lower_mixed_box(
 ) -> Result<Value, BackendError> {
     let pointer = resources.module.target_config().pointer_type();
     let payload_ty = tag.ty();
-    let (tag_value, type_id) = mixed_tag_value(tag);
+    let (tag_value, type_id) = resources.types.mixed_tag(tag);
     let tag = builder.ins().iconst(types::I8, i64::from(tag_value));
     let type_id = builder.ins().iconst(types::I32, i64::from(type_id));
     if matches!(payload_ty, mir::Type::Scalar(mir::ScalarType::Inline(ty)) if ty.storage_bytes() > 8)
@@ -19050,7 +19103,9 @@ fn lower_mixed_expression(
         mir::MixedExpression::BoxForeignAggregate(value) => {
             let ty = value.ty();
             let source = lower_foreign_aggregate_expression(builder, value, resources)?;
-            let (tag, type_id) = mixed_tag_value(mir::MixedTag::ForeignAggregate(ty));
+            let (tag, type_id) = resources
+                .types
+                .mixed_tag(mir::MixedTag::ForeignAggregate(ty));
             let tag = builder.ins().iconst(types::I8, i64::from(tag));
             let type_id = builder.ins().iconst(types::I32, i64::from(type_id));
             let size = builder.ins().iconst(pointer, i64::from(ty.size));
@@ -19104,7 +19159,9 @@ fn lower_mixed_expression(
             let source = builder.ins().stack_addr(pointer, slot, 0);
             // The home domain is static; dispatch and destruction use the
             // payload's replaceable dynamic descriptor.
-            let stored_class = builder.ins().iconst(types::I32, class.0 as i64);
+            let stored_class = builder
+                .ins()
+                .iconst(types::I32, i64::from(resources.types.class(class)));
             let tag = builder.ins().iconst(types::I8, i64::from(MIXED_TAG_CLASS));
             let size = builder
                 .ins()
@@ -19127,7 +19184,7 @@ fn lower_mixed_expression(
         mir::MixedExpression::BoxPayloadEnum { value } => {
             let ty = value.ty();
             let source = lower_payload_enum_expression(builder, value, resources)?;
-            let (tag_value, type_id) = mixed_tag_value(mir::MixedTag::PayloadEnum(ty));
+            let (tag_value, type_id) = resources.types.mixed_tag(mir::MixedTag::PayloadEnum(ty));
             let tag = builder.ins().iconst(types::I8, i64::from(tag_value));
             let type_id = builder.ins().iconst(types::I32, i64::from(type_id));
             let size = builder.ins().iconst(pointer, i64::from(ty.size));
@@ -19165,7 +19222,9 @@ fn lower_mixed_expression(
             let tag = builder
                 .ins()
                 .iconst(types::I8, i64::from(MIXED_TAG_INTERFACE));
-            let type_id = builder.ins().iconst(types::I32, interface.0 as i64);
+            let type_id = builder
+                .ins()
+                .iconst(types::I32, i64::from(resources.types.interface(interface)));
             let size = builder
                 .ins()
                 .iconst(pointer, i64::from(pointer.bytes() * 2));
@@ -19204,7 +19263,9 @@ fn lower_mixed_expression(
                 pointer,
             )?;
             let source = builder.ins().stack_addr(pointer, slot, 0);
-            let (tag_value, type_id) = mixed_tag_value(mir::MixedTag::Function(function_type));
+            let (tag_value, type_id) = resources
+                .types
+                .mixed_tag(mir::MixedTag::Function(function_type));
             let tag = builder.ins().iconst(types::I8, i64::from(tag_value));
             let type_id = builder.ins().iconst(types::I32, i64::from(type_id));
             let size = builder
@@ -19325,7 +19386,7 @@ fn lower_nullable_mixed_expression(
             let payload = builder
                 .ins()
                 .iadd_imm_u(source, i64::from(ty.nullable_payload_offset));
-            let (tag_value, type_id) = mixed_tag_value(mir::MixedTag::PayloadEnum(ty));
+            let (tag_value, type_id) = resources.types.mixed_tag(mir::MixedTag::PayloadEnum(ty));
             let tag = builder.ins().iconst(types::I8, i64::from(tag_value));
             let type_id = builder.ins().iconst(types::I32, i64::from(type_id));
             let size = builder.ins().iconst(pointer, i64::from(ty.size));
@@ -19600,7 +19661,7 @@ fn lower_mixed_is(
         resources,
     )?
     .ok_or_else(|| backend_failure("mixed tag read produced no result"))?;
-    let (expected_tag, expected_type_id) = mixed_tag_value(tag);
+    let (expected_tag, expected_type_id) = resources.types.mixed_tag(tag);
     let expected_tag = builder.ins().iconst(types::I8, i64::from(expected_tag));
     let tag_matches = builder.ins().icmp(IntCC::Equal, actual_tag, expected_tag);
     let result = if let mir::MixedTag::Class(target) = tag {
@@ -19631,18 +19692,7 @@ fn lower_mixed_is(
         let descriptor = builder
             .ins()
             .load(pointer, flags, address, pointer.bytes() as i32);
-        let ancestry = builder
-            .ins()
-            .load(pointer, flags, descriptor, (pointer.bytes() * 4) as i32);
-        let byte = builder.ins().load(
-            types::I8,
-            flags,
-            ancestry,
-            i32::try_from(target.0 / 8)
-                .map_err(|_| malformed_mir("class hierarchy bitmap offset exceeds i32"))?,
-        );
-        let mask = builder.ins().iconst(types::I8, 1_i64 << (target.0 % 8));
-        let matched = builder.ins().band(byte, mask);
+        let matched = lower_class_ancestry_test(builder, descriptor, target, resources);
         builder.ins().jump(done, &[BlockArg::Value(matched)]);
         builder.switch_to_block(not_class);
         let zero = builder.ins().iconst(types::I8, 0);
@@ -22631,7 +22681,7 @@ fn lower_call_args_with_optional_parameters(
             // Keep the argument's checked representation in its invocation
             // slot; the separate home descriptor preserves physical storage.
             let address = if resources.closure_bound_fields.contains_key(&local)
-                || (native_closure_abi::borrow_home_type_key(argument.ty()) != 0
+                || (native_closure_abi::has_borrow_home(argument.ty())
                     && resources.borrow_home_addresses.contains_key(&local))
             {
                 let pointer = resources.module.target_config().pointer_type();
@@ -24020,13 +24070,9 @@ fn lower_condition_to_branch(
                 mir::Type::Class(class) => lower_class_ancestry_test_to_branch(
                     builder, descriptor, *class, then_block, else_block, resources,
                 )?,
-                mir::Type::Interface(interface) => {
-                    let view = lower_interface_view(builder, descriptor, *interface, resources)?;
-                    let matches = builder.ins().icmp_imm_u(IntCC::NotEqual, view, 0);
-                    builder
-                        .ins()
-                        .brif(matches, then_block, &[], else_block, &[]);
-                }
+                mir::Type::Interface(interface) => lower_interface_test_to_branch(
+                    builder, descriptor, *interface, then_block, else_block, resources,
+                )?,
                 _ => return Err(malformed_mir("nominal type test has a non-nominal target")),
             }
         }

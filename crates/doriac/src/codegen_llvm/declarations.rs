@@ -18,6 +18,7 @@ use inkwell::{AddressSpace, IntPredicate};
 
 use super::*;
 use crate::class_layout::ClassId;
+use crate::native_types::{InterfaceViews, NativeTypes, NO_ANCESTRY};
 use crate::source::{SourceFile, SourceId};
 
 /// A function that a module can define. Every other function a module names
@@ -76,7 +77,7 @@ impl Data {
 pub(super) struct Source<'a> {
     pub(super) program: &'a mir::Program,
     pub(super) facts: &'a mir_validation::OptimizationFacts,
-    pub(super) borrow_homes: &'a native_closure_abi::BorrowHomeIndex,
+    pub(super) types: &'a NativeTypes,
     pub(super) companion: Option<&'a mir::companion::CompanionLibrary>,
 }
 
@@ -87,7 +88,7 @@ pub(super) struct Declarations<'a, 'ctx> {
     program: &'a mir::Program,
     source: Source<'a>,
     export: crate::native_abi::SymbolExport,
-    pub(super) borrow_homes: &'a native_closure_abi::BorrowHomeIndex,
+    pub(super) types: &'a NativeTypes,
     /// Whether the module holds what [`Data::describes_source`].
     describes_source: bool,
     items: RefCell<Named<Item, FunctionValue<'ctx>>>,
@@ -138,7 +139,7 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             program: source.program,
             source,
             export: crate::native_abi::SymbolExport::for_object(&triple.as_str().to_string_lossy()),
-            borrow_homes: source.borrow_homes,
+            types: source.types,
             describes_source,
             items: RefCell::new(Named::new()),
             data: RefCell::new(Named::new()),
@@ -228,22 +229,31 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             }
             Item::ClassDrop(class) => {
                 class_definition(program, class)?;
-                drop(format!("__doria_drop_class_{}", class.0))
+                drop(format!("__doria_drop_class_{}", self.types.class(class)))
             }
             Item::ClassContentsDrop(class) => {
                 class_definition(program, class)?;
-                drop(format!("__doria_drop_contents_class_{}", class.0))
+                drop(format!(
+                    "__doria_drop_contents_class_{}",
+                    self.types.class(class)
+                ))
             }
             Item::CollectionDrop(collection) => {
                 (program.collection_types)
                     .get(collection.0)
                     .filter(|definition| definition.id == collection)
                     .ok_or_else(|| malformed_mir("collection drop glue does not exist"))?;
-                drop(format!("__doria_drop_collection_{}", collection.0))
+                drop(format!(
+                    "__doria_drop_collection_{}",
+                    self.types.collection(collection)
+                ))
             }
             Item::ClosureDrop(closure) => {
                 closure_descriptor_in(program, closure)?;
-                drop(format!("__doria_drop_closure_environment_{}", closure.0))
+                drop(format!(
+                    "__doria_drop_closure_environment_{}",
+                    self.types.closure(closure)
+                ))
             }
             Item::Append(form) => Ok(form.declare(context, module)),
             Item::SharedOperation(symbol) => {
@@ -256,9 +266,14 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
                 let library = self.source.companion;
                 c_entry::declare(context, module, program, library, self.export, id)
             }
-            Item::StreamCallback(receiver, operation) => {
-                stream_callbacks::declare(context, module, self.target_data, receiver, operation)
-            }
+            Item::StreamCallback(receiver, operation) => stream_callbacks::declare(
+                context,
+                module,
+                self.target_data,
+                self.types,
+                receiver,
+                operation,
+            ),
             Item::ProcessMain => Ok(declare_process_main(context, module)),
         }
     }
@@ -604,6 +619,48 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
         Ok(global.as_pointer_value())
     }
 
+    fn ancestry(&self, words: &[u32], name: &str) -> PointerValue<'ctx> {
+        let word = self.context.i32_type();
+        let words = (words.iter())
+            .map(|value| word.const_int((*value).into(), false))
+            .collect::<Vec<_>>();
+        let words = word.const_array(&words);
+        let global = self.module.add_global(words.get_type(), None, name);
+        global.set_initializer(&words);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        global.set_unnamed_address(UnnamedAddress::Global);
+        global.as_pointer_value()
+    }
+
+    /// The views of a concrete type as interfaces, as [`InterfaceViews`] says.
+    fn interface_views(
+        &self,
+        ty: mir::ImplementingType,
+    ) -> Result<StructValue<'ctx>, BackendError> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let half = self.context.i32_type();
+        let InterfaceViews {
+            shift,
+            mask,
+            places,
+        } = self.types.interface_views(ty);
+        let views = (places.into_iter())
+            .map(|view| match view {
+                Some(view) => self.interface_vtable(view),
+                None => Ok(pointer.const_null()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.context.const_struct(
+            &[
+                half.const_int(shift.into(), false).into(),
+                half.const_int(mask.into(), false).into(),
+                pointer.const_array(&views).into(),
+            ],
+            false,
+        ))
+    }
+
     fn class_descriptor_value(
         &self,
         class: &mir::Class,
@@ -636,35 +693,17 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             global.as_pointer_value()
         };
 
-        let mut ancestry = vec![0_u8; program.classes.len().div_ceil(8).max(1)];
-        for ancestor in std::iter::once(&class.id).chain(&class.ancestors) {
-            ancestry[ancestor.0 / 8] |= 1_u8 << (ancestor.0 % 8);
-        }
-        let ancestry = context.const_string(&ancestry, false);
-        let ancestry_global = module.add_global(
-            ancestry.get_type(),
-            None,
+        let ancestry = self.ancestry(
+            &self.types.ancestry(program, class.id),
             &format!("__doria_class_ancestry_{}", class.id.0),
         );
-        ancestry_global.set_initializer(&ancestry);
-        ancestry_global.set_constant(true);
-        ancestry_global.set_linkage(Linkage::Private);
-        ancestry_global.set_unnamed_address(UnnamedAddress::Global);
 
         let parent = match class.parent {
             Some(parent) => self.class_descriptor(parent)?,
             None => pointer.const_null(),
         };
         let drop = self.address(Item::ClassDrop(class.id))?;
-        let mut views = vec![pointer.const_null(); program.interface_types.len()];
-        for table in program
-            .interface_vtables
-            .iter()
-            .filter(|table| table.implementing_type == mir::ImplementingType::Class(class.id))
-        {
-            views[table.interface.0] = self.interface_vtable(table.id)?;
-        }
-        let views = pointer.const_array(&views);
+        let views = self.interface_views(mir::ImplementingType::Class(class.id))?;
         let views_global = module.add_global(
             views.get_type(),
             None,
@@ -675,10 +714,11 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
         views_global.set_linkage(Linkage::Private);
         let initializer = descriptor_type.const_named_struct(&[
             parent.into(),
-            word.const_int(class.id.0 as u64, false).into(),
+            word.const_int(u64::from(self.types.class(class.id)), false)
+                .into(),
             drop.into(),
             vtable.into(),
-            ancestry_global.as_pointer_value().into(),
+            ancestry.into(),
             views_global.as_pointer_value().into(),
         ]);
         Ok(initializer)
@@ -835,7 +875,7 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
         collection: mir::CollectionTypeId,
         cursor: bool,
     ) -> Result<StructValue<'ctx>, BackendError> {
-        let (context, module, program) = (self.context, self.module, self.program);
+        let (context, module) = (self.context, self.module);
         let target_data = self.target_data;
         let pointer = context.ptr_type(AddressSpace::default());
         let word = context.ptr_sized_int_type(target_data, None);
@@ -860,7 +900,7 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
         let name = format!(
             "{}collection#{}",
             if cursor { "iterator " } else { "" },
-            collection.0
+            self.types.collection(collection)
         );
         let type_name = define_bytes(
             context,
@@ -868,21 +908,8 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             name.as_bytes(),
             &format!("{prefix}_type_name"),
         );
-        let ancestry = define_bytes(
-            context,
-            module,
-            &vec![0; program.classes.len().div_ceil(8).max(1)],
-            &format!("{prefix}_ancestry"),
-        );
-        let mut views = vec![pointer.const_null(); program.interface_types.len()];
-        for view in program
-            .interface_vtables
-            .iter()
-            .filter(|view| view.implementing_type == table.implementing_type)
-        {
-            views[view.interface.0] = self.interface_vtable(view.id)?;
-        }
-        let views = pointer.const_array(&views);
+        let ancestry = self.ancestry(&NO_ANCESTRY, &format!("{prefix}_ancestry"));
+        let views = self.interface_views(table.implementing_type)?;
         let view_global = module.add_global(views.get_type(), None, &format!("{prefix}_views"));
         view_global.set_initializer(&views);
         view_global.set_constant(true);
@@ -892,11 +919,8 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
         descriptor.set_initializer(
             &descriptor_type.const_named_struct(&[
                 pointer.const_null().into(),
-                word.const_int(
-                    u64::MAX - (collection.0 as u64 * 2 + u64::from(cursor)),
-                    false,
-                )
-                .into(),
+                word.const_int(self.types.collection_descriptor(collection, cursor), false)
+                    .into(),
                 drop.into(),
                 pointer.const_null().into(),
                 ancestry.into(),
@@ -921,7 +945,8 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
                 word.const_zero().into(),
                 word.const_zero().into(),
                 descriptor.as_pointer_value().into(),
-                word.const_int(table.interface.0 as u64, false).into(),
+                word.const_int(u64::from(self.types.interface(table.interface)), false)
+                    .into(),
                 word.const_zero().into(),
                 word.const_zero().into(),
                 pointer.const_array(&methods).into(),
@@ -1027,7 +1052,8 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
                 )
                 .into(),
                 self.class_descriptor(class_id)?.into(),
-                word.const_int(table.interface.0 as u64, false).into(),
+                word.const_int(u64::from(self.types.interface(table.interface)), false)
+                    .into(),
                 word.const_int(u64::from(io_transferred_count_offset.unwrap_or(0)), false)
                     .into(),
                 word.const_int(

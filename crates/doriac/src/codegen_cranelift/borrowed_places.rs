@@ -58,7 +58,7 @@ pub(super) fn read_into(
             Ok(())
         }
         Read::ByFunction => {
-            let reader = declare_reader(resources.module, target)?;
+            let reader = declare_reader(resources.module, resources.types, target)?;
             let reader = resources.module.declare_func_in_func(reader, builder.func);
             let output = builder.ins().stack_addr(pointer, target_slot, 0);
             builder
@@ -106,7 +106,7 @@ fn read_storage(
     } else {
         load_borrow_home_storage(builder, resources.program, source, home.address, pointer)
     };
-    if native_closure_abi::borrow_home_type_key(target) == 0 {
+    if !native_closure_abi::has_borrow_home(target) {
         return Ok(value);
     }
     project_stored_value(
@@ -118,24 +118,29 @@ fn read_storage(
     )
 }
 
-fn reader_name(target: mir::Type) -> String {
-    format!(
-        "__doria_read_borrowed_{}",
-        native_closure_abi::borrow_home_type_key(target)
-    )
+fn reader_name(types: &NativeTypes, target: mir::Type) -> String {
+    format!("__doria_read_borrowed_{}", types.borrow_home_key(target))
 }
 
 /// The function that reads a `target` view: the place's address, its key and
 /// where the view goes. A nullable view has its type's layout, and its reader.
-fn declare_reader(module: &FunctionModule<'_>, target: mir::Type) -> Result<FuncId, BackendError> {
+fn declare_reader(
+    module: &FunctionModule<'_>,
+    types: &NativeTypes,
+    target: mir::Type,
+) -> Result<FuncId, BackendError> {
     let pointer = module.target_config().pointer_type();
     let mut signature = module.make_signature();
     signature.params.extend([AbiParam::new(pointer); 3]);
-    module.declare_function(&reader_name(target), Linkage::Local, &signature)
+    module.declare_function(&reader_name(types, target), Linkage::Local, &signature)
 }
 
 /// The reading functions that the functions compiled so far call.
-pub(super) fn readers(module: &ObjectModule, program: &mir::Program) -> Vec<NativeBody<'static>> {
+pub(super) fn readers(
+    module: &ObjectModule,
+    program: &mir::Program,
+    types: &NativeTypes,
+) -> Vec<NativeBody<'static>> {
     let classes = program
         .classes
         .iter()
@@ -144,10 +149,12 @@ pub(super) fn readers(module: &ObjectModule, program: &mir::Program) -> Vec<Nati
         .map(|interface| mir::Type::Interface(mir::InterfaceTypeId(interface)));
     classes
         .chain(interfaces)
-        .filter_map(|target| match module.get_name(&reader_name(target)) {
-            Some(FuncOrDataId::Func(id)) => Some(NativeBody::BorrowReader(target, id)),
-            _ => None,
-        })
+        .filter_map(
+            |target| match module.get_name(&reader_name(types, target)) {
+                Some(FuncOrDataId::Func(id)) => Some(NativeBody::BorrowReader(target, id)),
+                _ => None,
+            },
+        )
         .collect()
 }
 

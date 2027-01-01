@@ -77,6 +77,7 @@ mod parallel;
 /// Starts freshly linked programs with the policy every Doria tool shares.
 pub use doria_process_launch as native_process;
 mod native_shared;
+pub mod native_types;
 pub mod numeric;
 pub mod ownership;
 pub mod parser;

@@ -10,6 +10,7 @@ use doriac::native_abi::{
     INTERFACE_VTABLE_IO_PROGRESS_MAGIC_WORD, INTERFACE_VTABLE_IO_TRANSFERRED_COUNT_WORD,
     IO_ERROR_PROGRESS_DESCRIPTOR_MAGIC,
 };
+use doriac::native_types::NativeTypes;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,12 +114,13 @@ fn assert_headers(program: &Program, bytes: &[u8]) {
             u64::from_be_bytes(value)
         }
     };
+    let types = NativeTypes::new(program);
     let mut saw_io = false;
     let mut saw_assertion = false;
     let mut saw_nonclass = false;
     let mut saw_methods = false;
     for table in &program.interface_vtables {
-        let name = format!("__doria_interface_vtable_{}", table.id.0);
+        let name = types.interface_vtable_symbol(table.id);
         let symbol = object
             .symbols()
             .find(|symbol| {
@@ -164,7 +166,7 @@ fn assert_headers(program: &Program, bytes: &[u8]) {
         );
         assert_eq!(
             word(data, 9),
-            table.interface.0 as u64,
+            u64::from(types.interface(table.interface)),
             "{name} interface identity"
         );
         assert_eq!(
@@ -216,6 +218,7 @@ fn llvm_error_progress_metadata_preserves_all_interface_headers() {
     let program = lower();
     let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
     let word = format!("i{}", usize::BITS);
+    let types = NativeTypes::new(&program);
     let mut progress = 0;
     for table in &program.interface_vtables {
         let name = format!("@__doria_interface_vtable_{} =", table.id.0);
@@ -240,7 +243,7 @@ fn llvm_error_progress_metadata_preserves_all_interface_headers() {
         progress += usize::from(progress_offset.is_some());
         let expected = format!(
             "{word} {}, {word} {}, {word} {}, [{} x ptr]",
-            table.interface.0,
+            types.interface(table.interface),
             progress_offset.unwrap_or(0),
             progress_offset.map_or(0, |_| IO_ERROR_PROGRESS_DESCRIPTOR_MAGIC),
             table.methods.len(),

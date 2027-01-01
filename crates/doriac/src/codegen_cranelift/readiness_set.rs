@@ -276,6 +276,7 @@ pub(super) fn lower(
                 builder,
                 resources.module,
                 resources.program,
+                resources.types,
                 resources.function_ids,
                 resources.static_ids,
                 plan,
@@ -296,6 +297,7 @@ pub(super) fn lower(
                 builder,
                 resources.module,
                 resources.program,
+                resources.types,
                 ty,
                 Op::ReadinessSource,
             )?
@@ -424,9 +426,10 @@ pub(super) fn lower(
                     address: builder.ins().load(pointer, flags, returned_home, 0),
                     source_type: builder.ins().iconst(
                         pointer,
-                        native_closure_abi::borrow_home_type_key(mir::Type::Interface(
-                            plan.interface,
-                        )) as i64,
+                        resources
+                            .types
+                            .borrow_home_key(mir::Type::Interface(plan.interface))
+                            as i64,
                     ),
                 };
                 let descriptor = *resources
@@ -578,6 +581,7 @@ fn pending_adapter(
             builder,
             resources.module,
             resources.program,
+            resources.types,
             ty,
             operation,
         )?);

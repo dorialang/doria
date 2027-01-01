@@ -94,7 +94,7 @@ function show(Holder $holder): int { return $holder->shape->area() + $holder->pe
         );
         assert_eq!(
             entered(&one, "show"),
-            ["Dog::legs", "Square::area::<interface-entry#0>"]
+            ["Dog::legs", "Square::area::<as Shape>"]
         );
         // Each class gets its own proof of the helper it is passed to, and
         // each proof follows one implementation.
@@ -117,8 +117,8 @@ function show(Holder $holder): int { return $holder->shape->area() + $holder->pe
             [
                 "Bird::legs",
                 "Dog::legs",
-                "Line::area::<interface-entry#1>",
-                "Square::area::<interface-entry#0>"
+                "Line::area::<as Shape>",
+                "Square::area::<as Shape>"
             ]
         );
     }

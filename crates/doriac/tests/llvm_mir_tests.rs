@@ -158,11 +158,12 @@ function main(): void
         "closure descriptor is not immutable two-word data:\n{local_ir}"
     );
     assert!(
-        local_ir.contains("@__doria_drop_closure_environment_0"),
+        local_ir.contains("@__doria_drop_closure_environment_"),
         "closure descriptor has no generated drop identity:\n{local_ir}"
     );
     assert!(
-        local_ir.contains("closure.environment.0 = alloca"),
+        (local_ir.lines())
+            .any(|line| line.contains("closure.environment.") && line.contains(" = alloca")),
         "nonescaping closure has no stack environment:\n{local_ir}"
     );
     assert!(
@@ -302,7 +303,7 @@ fn checked_error_ir_uses_status_out_slots_static_metadata_and_entry_scratch() {
         "first-throw origin is not set conditionally:\n{ir}"
     );
     assert!(
-        ir.contains("nominal.class.field") && ir.contains("class.ancestry.masked"),
+        ir.contains("class.ancestry.field") && ir.contains("class.ancestor.place"),
         "class catch does not test the interface carrier's nominal ancestry:\n{ir}"
     );
     for forbidden in [" invoke ", "landingpad", "personality", "resume "] {

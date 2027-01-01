@@ -20,6 +20,7 @@ pub(super) struct FunctionValuePlans {
 
 #[derive(Clone)]
 pub(super) struct ConversionPlan {
+    name: String,
     pub(super) descriptor: mir::ClosureDescriptorId,
     layout: mir::ClosureEnvironmentLayoutId,
     function: mir::FunctionId,
@@ -123,6 +124,7 @@ fn plan(
         plans.insert(
             span,
             ConversionPlan {
+                name: context.function_name("function_value", plans.len()),
                 descriptor,
                 layout,
                 function,
@@ -434,6 +436,7 @@ pub(super) fn lower_function(
     let body = context.finish()?;
     Ok(closure_function(
         ClosureFunctionParts {
+            name: plan.name.clone(),
             descriptor: plan.descriptor,
             function: plan.function,
             environment_layout: layout,

@@ -255,7 +255,7 @@ function main(): void {
         .unwrap()
         .id;
     assert!(program.functions.iter().any(|function| {
-        function.name.contains("interface-entry") && function.blocks.iter().flat_map(|block| &block.statements).any(|statement| {
+        function.name.contains("::<as ") && function.blocks.iter().flat_map(|block| &block.statements).any(|statement| {
             matches!(statement, Statement::ControlFlowPlan(mir::ControlFlowPlan::RetainedSources(plan))
                 if plan.returns.iter().any(|source| source.owned_path.first().is_some_and(|field| field.class == base)))
         })
@@ -1293,7 +1293,7 @@ function main(): void {
     .unwrap();
     doriac::mir_validation::validate_program(&program).unwrap();
     for is_target in [
-        |name: &str| name.contains("<interface-entry#"),
+        |name: &str| name.contains("::<as "),
         |name: &str| name.contains("constrained"),
     ] {
         let mut missing = program.clone();

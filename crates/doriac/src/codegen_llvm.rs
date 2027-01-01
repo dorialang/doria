@@ -59,19 +59,16 @@ use crate::native_abi::{
     COLLECTION_VALUES_FIELD, COLLECTION_VALUE_AT, ERROR_ASSERTION_PRESENTATION, FLOAT_PARSE,
     FORMAT_F32, FORMAT_F64, FORMAT_I64, FORMAT_STRING, FORMAT_U64, INT_PARSE, MIXED_CLONE_OWNED,
     MIXED_FREE, MIXED_NEW, MIXED_NEW_AGGREGATE, MIXED_NEW_AGGREGATE_BORROWED, MIXED_NEW_BORROWED,
-    MIXED_PAYLOAD, MIXED_RELEASE_OWNED, MIXED_TAG, MIXED_TAG_BOOL, MIXED_TAG_BOUNDARY,
-    MIXED_TAG_CLASS, MIXED_TAG_ENUM, MIXED_TAG_FLOAT32, MIXED_TAG_FLOAT64,
-    MIXED_TAG_FOREIGN_AGGREGATE, MIXED_TAG_FUNCTION, MIXED_TAG_INLINE, MIXED_TAG_INT16,
-    MIXED_TAG_INT32, MIXED_TAG_INT64, MIXED_TAG_INT8, MIXED_TAG_INTERFACE, MIXED_TAG_PAYLOAD_ENUM,
-    MIXED_TAG_POINTER, MIXED_TAG_STRING, MIXED_TAG_UINT16, MIXED_TAG_UINT32, MIXED_TAG_UINT64,
-    MIXED_TAG_UINT8, MIXED_TYPE_ID, NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE_BYTES,
-    READ_STDIN_BYTES, READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR,
-    SHARED_RELEASE, SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE,
-    STRING_BYTE_LENGTH, STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS,
-    STRING_CONTAINS_IGNORE_CASE, STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH,
-    STRING_ENDS_WITH, STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL,
-    STRING_FROM_BYTES, STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64,
-    STRING_FROM_U64, STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
+    MIXED_PAYLOAD, MIXED_RELEASE_OWNED, MIXED_TAG, MIXED_TAG_CLASS, MIXED_TAG_FUNCTION,
+    MIXED_TAG_INTERFACE, MIXED_TAG_PAYLOAD_ENUM, MIXED_TAG_STRING, MIXED_TYPE_ID,
+    NULLABLE_STRING_EQUAL, PROCESS_EXIT, READ_FILE_BYTES, READ_STDIN_BYTES,
+    READ_STDIN_LINE_PROMPTED, SHARED_PAYLOAD, SHARED_PAYLOAD_DESCRIPTOR, SHARED_RELEASE,
+    SHARED_RELEASE_WEAK, STRING_ASSERTION_DIFFERENCE, STRING_ASSERTION_QUOTE, STRING_BYTE_LENGTH,
+    STRING_COMPARE, STRING_CONCAT, STRING_CONTAINS, STRING_CONTAINS_IGNORE_CASE,
+    STRING_COUNT_OCCURRENCES, STRING_DATA, STRING_DISPLAY_WIDTH, STRING_ENDS_WITH,
+    STRING_ENDS_WITH_IGNORE_CASE, STRING_EQUALS_IGNORE_CASE, STRING_FROM_BOOL, STRING_FROM_BYTES,
+    STRING_FROM_BYTES_AT, STRING_FROM_F32, STRING_FROM_F64, STRING_FROM_I64, STRING_FROM_U64,
+    STRING_GRAPHEME_BOUNDARY_AFTER, STRING_GRAPHEME_LENGTH, STRING_INDEX_OF,
     STRING_INDEX_OF_IGNORE_CASE, STRING_IS_EMPTY, STRING_JOIN, STRING_LAST_INDEX_OF,
     STRING_LAST_INDEX_OF_IGNORE_CASE, STRING_LOWER, STRING_LOWER_FIRST, STRING_PAD_END,
     STRING_PAD_START, STRING_RELEASE, STRING_REPEAT, STRING_REPLACE, STRING_RETAIN, STRING_SLICE,
@@ -87,6 +84,7 @@ use crate::native_abi::{
     PENDING_REQUEST_CONFIGURE_FILE,
 };
 use crate::native_closure_abi;
+use crate::native_types::{AncestorPlace, InterfaceViews, NativeTypes};
 use crate::numeric::{FloatType, FloatValue, IntegerPanic, IntegerType, IntegerValue};
 use declarations::{Declarations, Item, Source};
 
@@ -183,11 +181,11 @@ pub(crate) fn lower_validated_mir_to_objects(
         return Ok(vec![machine_code::object(&module, &machine)?]);
     }
     let facts = mir_validation::optimization_facts_with_metrics(program, metrics);
-    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
+    let types = NativeTypes::new(program);
     let source = Source {
         program,
         facts: &facts,
-        borrow_homes: &borrow_homes,
+        types: &types,
         companion: None,
     };
     units::compile(source, saved_results)
@@ -302,11 +300,11 @@ fn build_module<'ctx>(
     let module = empty_module(context, target_machine, companion);
     let target_data = target_machine.get_target_data();
     let facts = mir_validation::optimization_facts_with_metrics(program, metrics);
-    let borrow_homes = native_closure_abi::BorrowHomeIndex::new(program);
+    let types = NativeTypes::new(program);
     let source = Source {
         program,
         facts: &facts,
-        borrow_homes: &borrow_homes,
+        types: &types,
         companion,
     };
     let declarations = Declarations::new(context, &module, &target_data, source, true);
@@ -645,7 +643,10 @@ fn define_body<'ctx>(
             )?;
             let slot = build(builder.build_alloca(
                 context.i8_type().array_type(layout.layout.size.max(1)),
-                &format!("closure.environment.{}", descriptor.id.0),
+                &format!(
+                    "closure.environment.{}",
+                    declarations.types.closure(descriptor.id)
+                ),
             ))?;
             slot.as_instruction_value()
                 .ok_or_else(|| backend_failure("closure environment alloca has no instruction"))?
@@ -1030,7 +1031,7 @@ fn define_process_main<'ctx>(
         let ty = local_in(entry, entry.params[0])?.ty;
         runtime_args.push(
             usize_type
-                .const_int(native_closure_abi::borrow_home_type_key(ty), false)
+                .const_int(declarations.types.borrow_home_key(ty), false)
                 .into(),
         );
     }
@@ -1761,7 +1762,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let mir::ImplementingType::Class(class) = table.implementing_type else {
             return Err(malformed_mir("class conversion uses a non-class vtable"));
         };
-        let pointer = self.context.ptr_type(AddressSpace::default());
         let present = build(
             self.builder
                 .build_is_not_null(dynamic, "class.descriptor.present"),
@@ -1773,26 +1773,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             "class.descriptor.or-static",
         ))?
         .into_pointer_value();
-        let views = build(self.builder.build_struct_gep(
-            class_descriptor_type(self.context, self.target_data),
-            dynamic,
-            crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD,
-            "class.interfaces",
-        ))?;
-        let views = build(
-            self.builder
-                .build_load(pointer, views, "class.interface-table"),
-        )?
-        .into_pointer_value();
-        let offset = self
-            .context
-            .ptr_sized_int_type(self.target_data, None)
-            .const_int(table.interface.0 as u64, false);
-        let slot = build(unsafe {
-            self.builder
-                .build_in_bounds_gep(pointer, views, &[offset], "interface.slot")
-        })?;
-        Ok(build(self.builder.build_load(pointer, slot, "interface.vtable"))?.into_pointer_value())
+        self.lower_interface_view(dynamic, table.interface)
     }
 
     fn error_origin_address(
@@ -2824,7 +2805,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.context
             .ptr_sized_int_type(self.target_data, None)
             .const_int(
-                native_closure_abi::BorrowHomeStorage::element(ty).key(),
+                self.declarations
+                    .types
+                    .storage_key(native_closure_abi::BorrowHomeStorage::element(ty)),
                 false,
             )
     }
@@ -2832,7 +2815,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     fn borrow_home_type_key(&self, ty: mir::Type) -> IntValue<'ctx> {
         self.context
             .ptr_sized_int_type(self.target_data, None)
-            .const_int(native_closure_abi::borrow_home_type_key(ty), false)
+            .const_int(self.declarations.types.borrow_home_key(ty), false)
     }
 
     fn load_borrow_home(
@@ -3104,7 +3087,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
     ) -> Result<(), BackendError> {
         let sources = self
             .declarations
-            .borrow_homes
+            .types
             .projection_storage(self.program, target);
         if sources.is_empty() {
             return operation(native_closure_abi::BorrowHomeStorage::Value(target));
@@ -3122,7 +3105,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 (
                     self.context
                         .ptr_sized_int_type(self.target_data, None)
-                        .const_int(source.key(), false),
+                        .const_int(self.declarations.types.storage_key(*source), false),
                     self.context
                         .append_basic_block(function, "borrow.home.source"),
                 )
@@ -3326,7 +3309,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             _ => {}
         }
-        if source_storage.key() == target_storage.key() {
+        let types = self.declarations.types;
+        if types.storage_key(source_storage) == types.storage_key(target_storage) {
             return Ok(value);
         }
         match (source, target) {
@@ -3596,10 +3580,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         };
         let plain = Storage::Value(ty);
         let nullable = Storage::Value(mir::Type::NullableScalar(scalar));
-        let sources = self
-            .declarations
-            .borrow_homes
-            .projection_storage(self.program, ty);
+        let types = self.declarations.types;
+        let sources = types.projection_storage(self.program, ty);
         if native_closure_abi::nullable_scalar_is_zero_is_null(scalar)
             || sources.len() != 2
             || !sources.contains(&plain)
@@ -3620,12 +3602,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             block("borrow.home.optional"),
             block("borrow.home.read"),
         );
-        let nullable_key = word.const_int(nullable.key(), false);
+        let nullable_key = word.const_int(types.storage_key(nullable), false);
         build(self.builder.build_switch(
             home.source_type,
             invalid,
             &[
-                (word.const_int(plain.key(), false), read),
+                (word.const_int(types.storage_key(plain), false), read),
                 (nullable_key, optional),
             ],
         ))?;
@@ -5380,7 +5362,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                         && matches!(local.ty, mir::Type::String | mir::Type::NullableString)
                     {
                         self.sync_borrowed_string_capture(home, slot, local.ty)?;
-                    } else if native_closure_abi::borrow_home_type_key(local.ty) != 0 {
+                    } else if native_closure_abi::has_borrow_home(local.ty) {
                         self.restore_nominal_borrow_home(home, slot, local.ty)?;
                     } else if let Some(layout) = native_closure_abi::memory_value_layout(local.ty) {
                         self.copy_memory_value(address, slot, layout)?;
@@ -11156,35 +11138,63 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(result)
     }
 
+    /// The view of the value that `descriptor` describes as `interface`, which
+    /// its type is known to implement.
     fn lower_interface_view(
         &self,
         descriptor: PointerValue<'ctx>,
         interface: mir::InterfaceTypeId,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let views = build(self.builder.build_struct_gep(
-            class_descriptor_type(self.context, self.target_data),
+        let number = self.declarations.types.interface(interface);
+        load_interface_view(
+            self.context,
+            &self.builder,
+            self.target_data,
             descriptor,
-            crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD,
-            "interface.views",
-        ))?;
-        let views = build(
-            self.builder
-                .build_load(pointer, views, "interface.view-table"),
-        )?
-        .into_pointer_value();
-        let offset = self
-            .context
-            .ptr_sized_int_type(self.target_data, None)
-            .const_int(interface.0 as u64, false);
-        let slot = build(unsafe {
-            self.builder
-                .build_in_bounds_gep(pointer, views, &[offset], "interface.slot")
-        })?;
-        Ok(
-            build(self.builder.build_load(pointer, slot, "interface.new-view"))?
-                .into_pointer_value(),
+            number,
         )
+    }
+
+    fn lower_interface_test(
+        &self,
+        descriptor: PointerValue<'ctx>,
+        interface: mir::InterfaceTypeId,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        let view = self.lower_interface_view(descriptor, interface)?;
+        let start = (self.builder.get_insert_block())
+            .ok_or_else(|| backend_failure("an interface test has no block"))?;
+        let function = current_function(&self.builder)?;
+        let found = (self.context).append_basic_block(function, "nominal.view");
+        let done = (self.context).append_basic_block(function, "nominal.tested");
+        let any = build(self.builder.build_is_not_null(view, "nominal.view.any"))?;
+        build(self.builder.build_conditional_branch(any, found, done))?;
+        self.builder.position_at_end(found);
+        let word = self.context.ptr_sized_int_type(self.target_data, None);
+        let place = build(unsafe {
+            self.builder.build_in_bounds_gep(
+                word,
+                view,
+                &[word.const_int(
+                    u64::from(crate::native_abi::INTERFACE_VTABLE_INTERFACE_WORD),
+                    false,
+                )],
+                "nominal.view.interface",
+            )
+        })?;
+        let actual = build(self.builder.build_load(word, place, "nominal.interface"))?;
+        let number = self.declarations.types.interface(interface);
+        let matches = build(self.builder.build_int_compare(
+            IntPredicate::EQ,
+            actual.into_int_value(),
+            word.const_int(u64::from(number), false),
+            "nominal.conforms",
+        ))?;
+        build(self.builder.build_unconditional_branch(done))?;
+        self.builder.position_at_end(done);
+        let bool_type = self.context.bool_type();
+        let result = build(self.builder.build_phi(bool_type, "nominal.result"))?;
+        result.add_incoming(&[(&bool_type.const_zero(), start), (&matches, found)]);
+        Ok(result.as_basic_value().into_int_value())
     }
 
     fn lower_nominal_local_parts(
@@ -11255,32 +11265,45 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             "class.ancestry",
         ))?
         .into_pointer_value();
-        let byte_address = build(unsafe {
-            self.builder.build_in_bounds_gep(
-                self.context.i8_type(),
-                ancestry,
-                &[self
-                    .context
-                    .i32_type()
-                    .const_int((target.0 / 8) as u64, false)],
-                "class.ancestry.byte.address",
-            )
+        let word_type = self.context.i32_type();
+        let word = match self.declarations.types.ancestor_place(self.program, target) {
+            AncestorPlace::Word(word) => word_type.const_int(word as u64, false),
+            AncestorPlace::WordOrLast(word) => {
+                let length = build(self.builder.build_load(
+                    word_type,
+                    ancestry,
+                    "class.ancestry.length",
+                ))?
+                .into_int_value();
+                let one = word_type.const_int(1, false);
+                let last = build(
+                    self.builder
+                        .build_int_add(length, one, "class.ancestry.last"),
+                )?;
+                let word = word_type.const_int(word as u64, false);
+                let within = build(self.builder.build_int_compare(
+                    IntPredicate::ULT,
+                    word,
+                    last,
+                    "class.ancestry.within",
+                ))?;
+                build(
+                    self.builder
+                        .build_select(within, word, last, "class.ancestry.word"),
+                )?
+                .into_int_value()
+            }
+        };
+        let place = build(unsafe {
+            self.builder
+                .build_in_bounds_gep(word_type, ancestry, &[word], "class.ancestor.place")
         })?;
-        let byte = build(self.builder.build_load(
-            self.context.i8_type(),
-            byte_address,
-            "class.ancestry.byte",
-        ))?
-        .into_int_value();
-        let masked = build(self.builder.build_and(
-            byte,
-            self.context.i8_type().const_int(1 << (target.0 % 8), false),
-            "class.ancestry.masked",
-        ))?;
+        let actual = build(self.builder.build_load(word_type, place, "class.ancestor"))?;
+        let number = self.declarations.types.class(target);
         build(self.builder.build_int_compare(
-            IntPredicate::NE,
-            masked,
-            self.context.i8_type().const_zero(),
+            IntPredicate::EQ,
+            actual.into_int_value(),
+            word_type.const_int(u64::from(number), false),
             "class.is.matches",
         ))
     }
@@ -18934,32 +18957,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         Ok(())
     }
 
-    fn mixed_tag_value(&self, tag: mir::MixedTag) -> (u8, u32) {
-        match tag {
-            mir::MixedTag::Bool => (MIXED_TAG_BOOL, 0),
-            mir::MixedTag::Integer(IntegerType::Int8) => (MIXED_TAG_INT8, 0),
-            mir::MixedTag::Integer(IntegerType::Int16) => (MIXED_TAG_INT16, 0),
-            mir::MixedTag::Integer(IntegerType::Int32) => (MIXED_TAG_INT32, 0),
-            mir::MixedTag::Integer(IntegerType::Int64) => (MIXED_TAG_INT64, 0),
-            mir::MixedTag::Integer(IntegerType::UInt8) => (MIXED_TAG_UINT8, 0),
-            mir::MixedTag::Integer(IntegerType::UInt16) => (MIXED_TAG_UINT16, 0),
-            mir::MixedTag::Integer(IntegerType::UInt32) => (MIXED_TAG_UINT32, 0),
-            mir::MixedTag::Integer(IntegerType::UInt64) => (MIXED_TAG_UINT64, 0),
-            mir::MixedTag::Float(FloatType::Float32) => (MIXED_TAG_FLOAT32, 0),
-            mir::MixedTag::Float(FloatType::Float64) => (MIXED_TAG_FLOAT64, 0),
-            mir::MixedTag::String => (MIXED_TAG_STRING, 0),
-            mir::MixedTag::Class(class) => (MIXED_TAG_CLASS, class.0 as u32),
-            mir::MixedTag::Interface(interface) => (MIXED_TAG_INTERFACE, interface.0 as u32),
-            mir::MixedTag::Enum(enum_id) => (MIXED_TAG_ENUM, enum_id.0 as u32),
-            mir::MixedTag::Inline(ty) => (MIXED_TAG_INLINE, ty.type_id()),
-            mir::MixedTag::PayloadEnum(ty) => (MIXED_TAG_PAYLOAD_ENUM, ty.id.0 as u32),
-            mir::MixedTag::Function(ty) => (MIXED_TAG_FUNCTION, ty.0 as u32),
-            mir::MixedTag::Pointer(ty) => (MIXED_TAG_POINTER, ty.0 as u32),
-            mir::MixedTag::Boundary(boundary) => (MIXED_TAG_BOUNDARY, boundary as u32),
-            mir::MixedTag::ForeignAggregate(ty) => (MIXED_TAG_FOREIGN_AGGREGATE, ty.id.0 as u32),
-        }
-    }
-
     fn lower_mixed_box(
         &mut self,
         tag: mir::MixedTag,
@@ -18977,7 +18974,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     "mixed.inline.source",
                 )?;
                 build(self.builder.build_store(slot, payload))?;
-                let (tag, type_id) = self.mixed_tag_value(tag);
+                let (tag, type_id) = self.declarations.types.mixed_tag(tag);
                 return Ok(self
                     .call_runtime(
                         MIXED_NEW_AGGREGATE_BORROWED,
@@ -19006,7 +19003,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
         }
         let payload = self.value_to_collection_word(payload, tag.ty())?;
-        let (tag, type_id) = self.mixed_tag_value(tag);
+        let (tag, type_id) = self.declarations.types.mixed_tag(tag);
         Ok(self
             .call_runtime(
                 if payload_owned {
@@ -19075,7 +19072,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             mir::MixedExpression::BoxForeignAggregate(value) => {
                 let ty = value.ty();
                 let source = self.lower_foreign_aggregate_expression(value)?;
-                let (tag, type_id) = self.mixed_tag_value(mir::MixedTag::ForeignAggregate(ty));
+                let (tag, type_id) = self
+                    .declarations
+                    .types
+                    .mixed_tag(mir::MixedTag::ForeignAggregate(ty));
                 let i8_type = self.context.i8_type();
                 let i32_type = self.context.i32_type();
                 let i64_type = self.context.i64_type();
@@ -19132,7 +19132,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 build(self.builder.build_store(source, carrier))?;
                 // The home domain is static; dispatch and destruction use the
                 // payload's replaceable dynamic descriptor.
-                let stored_class = self.context.i32_type().const_int(class.0 as u64, false);
+                let stored_class = (self.context.i32_type())
+                    .const_int(u64::from(self.declarations.types.class(class)), false);
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 Ok(self
@@ -19180,7 +19181,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let source =
                     self.entry_alloca(error_carrier_type(self.context), "mixed.interface")?;
                 build(self.builder.build_store(source, value))?;
-                let (tag, type_id) = self.mixed_tag_value(mir::MixedTag::Interface(interface));
+                let (tag, type_id) = self
+                    .declarations
+                    .types
+                    .mixed_tag(mir::MixedTag::Interface(interface));
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 Ok(self
                     .call_runtime(
@@ -19239,7 +19243,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let carrier_type = closure_carrier_type(self.context);
                 let source = self.entry_alloca(carrier_type, "mixed.function")?;
                 build(self.builder.build_store(source, value))?;
-                let (tag, type_id) = self.mixed_tag_value(mir::MixedTag::Function(function_type));
+                let (tag, type_id) = self
+                    .declarations
+                    .types
+                    .mixed_tag(mir::MixedTag::Function(function_type));
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
                 Ok(self
                     .call_runtime(
@@ -19287,7 +19294,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let i8_type = self.context.i8_type();
                 let i32_type = self.context.i32_type();
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-                let (tag, type_id) = self.mixed_tag_value(mir::MixedTag::PayloadEnum(ty));
+                let (tag, type_id) = self
+                    .declarations
+                    .types
+                    .mixed_tag(mir::MixedTag::PayloadEnum(ty));
                 Ok(self
                     .call_runtime(
                         MIXED_NEW_AGGREGATE,
@@ -19420,7 +19430,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let i8_type = self.context.i8_type();
                 let i32_type = self.context.i32_type();
                 let usize_type = self.context.ptr_sized_int_type(self.target_data, None);
-                let (tag, type_id) = self.mixed_tag_value(mir::MixedTag::PayloadEnum(ty));
+                let (tag, type_id) = self
+                    .declarations
+                    .types
+                    .mixed_tag(mir::MixedTag::PayloadEnum(ty));
                 let boxed = self
                     .call_runtime(
                         MIXED_NEW_AGGREGATE,
@@ -19731,7 +19744,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?
             .ok_or_else(|| backend_failure("mixed tag read produced no result"))?
             .into_int_value();
-        let (expected_tag, expected_type_id) = self.mixed_tag_value(tag);
+        let (expected_tag, expected_type_id) = self.declarations.types.mixed_tag(tag);
         let tag_matches = build(self.builder.build_int_compare(
             IntPredicate::EQ,
             actual_tag,
@@ -19780,52 +19793,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 "mixed.class.is.descriptor",
             ))?
             .into_pointer_value();
-            let ancestry_field = build(self.builder.build_struct_gep(
-                class_descriptor_type(self.context, self.target_data),
-                descriptor,
-                4,
-                "mixed.class.is.ancestry.field",
-            ))?;
-            let ancestry = build(self.builder.build_load(
-                pointer,
-                ancestry_field,
-                "mixed.class.is.ancestry",
-            ))?
-            .into_pointer_value();
-            let byte_address = unsafe {
-                build(
-                    self.builder.build_in_bounds_gep(
-                        self.context.i8_type(),
-                        ancestry,
-                        &[self
-                            .context
-                            .i32_type()
-                            .const_int(target.0.div_euclid(8) as u64, false)],
-                        "mixed.class.is.ancestry.byte.address",
-                    ),
-                )?
-            };
-            let byte = build(self.builder.build_load(
-                self.context.i8_type(),
-                byte_address,
-                "mixed.class.is.ancestry.byte",
-            ))?
-            .into_int_value();
-            let masked = build(
-                self.builder.build_and(
-                    byte,
-                    self.context
-                        .i8_type()
-                        .const_int(1_u64 << (target.0 % 8), false),
-                    "mixed.class.is.ancestry.masked",
-                ),
-            )?;
-            let matches = build(self.builder.build_int_compare(
-                IntPredicate::NE,
-                masked,
-                self.context.i8_type().const_zero(),
-                "mixed.class.is.matches",
-            ))?;
+            let matches = self.lower_class_ancestry_test(descriptor, target)?;
             build(self.builder.build_unconditional_branch(done))?;
             let inspect_end = self
                 .builder
@@ -20087,12 +20055,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             pointer,
             "mixed.payload-enum.address",
         ))?;
-        let payload_enums = self
-            .program
-            .enums
-            .iter()
-            .filter_map(|definition| definition.payload_type())
-            .collect::<Vec<_>>();
+        let payload_enums = self.declarations.types.payload_enums(self.program);
         if payload_enums.is_empty() {
             build(self.builder.build_unconditional_branch(after_payload_enum))?;
         } else {
@@ -20111,7 +20074,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 let matched = build(self.builder.build_int_compare(
                     IntPredicate::EQ,
                     type_id,
-                    i32_type.const_int(payload_ty.id.0 as u64, false),
+                    i32_type.const_int(
+                        u64::from(self.declarations.types.enumeration(payload_ty.id)),
+                        false,
+                    ),
                     "mixed.drop.payload-enum.matches",
                 ))?;
                 let drop_payload = self
@@ -23140,7 +23106,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 self.refresh_borrowed_local(local)?;
                 let address = if self.closure_bound_fields.contains_key(&local)
                     || (self.borrow_home_addresses.contains_key(&local)
-                        && native_closure_abi::borrow_home_type_key(argument.ty()) != 0)
+                        && native_closure_abi::has_borrow_home(argument.ty()))
                 {
                     // Keep the argument's checked representation in its
                     // invocation slot; the home descriptor preserves storage.
@@ -24310,10 +24276,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     mir::Type::Class(class) => {
                         self.lower_class_ancestry_test(descriptor, *class)?
                     }
-                    mir::Type::Interface(interface) => build(self.builder.build_is_not_null(
-                        self.lower_interface_view(descriptor, *interface)?,
-                        "nominal.conforms",
-                    ))?,
+                    mir::Type::Interface(interface) => {
+                        self.lower_interface_test(descriptor, *interface)?
+                    }
                     _ => return Err(malformed_mir("nominal type test has a non-nominal target")),
                 };
                 build(
@@ -25864,6 +25829,47 @@ fn mir_class_is_subtype(
 fn open_class_carrier_type(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
     context.struct_type(&[pointer.into(), pointer.into()], false)
+}
+
+/// What [`InterfaceViews`] holds at the place for the interface `number`. For
+/// a type that does not implement the interface, that can be another view.
+fn load_interface_view<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    target_data: &TargetData,
+    descriptor: PointerValue<'ctx>,
+    number: u32,
+) -> Result<PointerValue<'ctx>, BackendError> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let half = context.i32_type();
+    let views = build(builder.build_struct_gep(
+        class_descriptor_type(context, target_data),
+        descriptor,
+        crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD,
+        "interface.views",
+    ))?;
+    let views = build(builder.build_load(pointer, views, "interface.view-table"))?;
+    let views = views.into_pointer_value();
+    let place = |element: BasicTypeEnum<'ctx>, base, index: IntValue<'ctx>, name| {
+        build(unsafe { builder.build_in_bounds_gep(element, base, &[index], name) })
+    };
+    let shift = build(builder.build_load(half, views, "interface.shift"))?.into_int_value();
+    let mask = place(
+        half.into(),
+        views,
+        half.const_int(1, false),
+        "interface.mask.place",
+    )?;
+    let mask = build(builder.build_load(half, mask, "interface.mask"))?.into_int_value();
+    let number = half.const_int(u64::from(number), false);
+    let index = build(builder.build_right_shift(number, shift, false, "interface.bits"))?;
+    let index = build(builder.build_and(index, mask, "interface.place"))?;
+    let header = half.const_int(InterfaceViews::HEADER as u64 / 4, false);
+    let first = place(half.into(), views, header, "interface.first")?;
+    let word = context.ptr_sized_int_type(target_data, None);
+    let index = build(builder.build_int_z_extend_or_bit_cast(index, word, "interface.index"))?;
+    let slot = place(pointer.into(), first, index, "interface.slot")?;
+    Ok(build(builder.build_load(pointer, slot, "interface.new-view"))?.into_pointer_value())
 }
 
 fn class_descriptor_type<'ctx>(

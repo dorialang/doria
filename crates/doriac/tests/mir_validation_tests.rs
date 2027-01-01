@@ -218,7 +218,7 @@ function main(): void {
         .functions
         .iter_mut()
         .find(|function| {
-            function.name.starts_with("<collection#") && function.name.ends_with("::getCurrent")
+            function.name.contains(" as Iterator") && function.name.ends_with("::getCurrent")
         })
         .unwrap();
     let Terminator::Return(Rvalue::Value(ValueExpression::Inline(

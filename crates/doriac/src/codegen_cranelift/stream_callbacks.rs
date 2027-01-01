@@ -24,16 +24,16 @@ pub(super) enum CallTarget {
     Dynamic(Value),
 }
 
-fn symbol(receiver: mir::Type, operation: Op) -> Result<String, BackendError> {
+fn symbol(types: &NativeTypes, receiver: mir::Type, operation: Op) -> Result<String, BackendError> {
     let receiver = match receiver {
-        mir::Type::Class(id) => format!("class_{}", id.0),
-        mir::Type::Scalar(mir::ScalarType::Inline(ty)) => format!(
-            "inline_{}",
-            ty.nominal_class()
-                .ok_or_else(|| malformed_mir("inline stream callback has no nominal identity"))?
-                .0,
-        ),
-        mir::Type::Interface(id) => format!("interface_{}", id.0),
+        mir::Type::Class(id) => format!("class_{}", types.class(id)),
+        mir::Type::Scalar(mir::ScalarType::Inline(ty)) => {
+            let class = ty
+                .nominal_class()
+                .ok_or_else(|| malformed_mir("inline stream callback has no nominal identity"))?;
+            format!("inline_{}", types.class(class))
+        }
+        mir::Type::Interface(id) => format!("interface_{}", types.interface(id)),
         _ => return Err(malformed_mir("stream callback receiver is not nominal")),
     };
     Ok(format!("__doria_stream_callback_{receiver}_{operation:?}"))
@@ -71,6 +71,7 @@ fn signature(isa: &dyn TargetIsa, operation: Op) -> Signature {
 pub(super) fn declare(
     module: &mut ObjectModule,
     program: &mir::Program,
+    types: &NativeTypes,
 ) -> Result<Vec<Callback>, BackendError> {
     let mut callbacks: Vec<Callback> = Vec::new();
     for function in &program.functions {
@@ -95,7 +96,7 @@ pub(super) fn declare(
                 }
                 let function = module
                     .declare_function(
-                        &symbol(receiver, operation)?,
+                        &symbol(types, receiver, operation)?,
                         Linkage::Local,
                         &signature(module.isa(), operation),
                     )
@@ -111,6 +112,7 @@ pub(super) fn address(
     builder: &mut FunctionBuilder,
     module: &FunctionModule<'_>,
     program: &mir::Program,
+    types: &NativeTypes,
     receiver: mir::Type,
     operation: Op,
 ) -> Result<Option<Value>, BackendError> {
@@ -118,7 +120,7 @@ pub(super) fn address(
         return Ok(None);
     }
     let function = module.declare_function(
-        &symbol(receiver, operation)?,
+        &symbol(types, receiver, operation)?,
         Linkage::Local,
         &signature(module.isa(), operation),
     )?;
@@ -136,6 +138,7 @@ pub(super) fn resolve_target(
     builder: &mut FunctionBuilder,
     module: &FunctionModule<'_>,
     program: &mir::Program,
+    types: &NativeTypes,
     functions: &[Option<FuncId>],
     statics: &[DataId],
     plan: mir::StreamCallbackPlan,
@@ -160,18 +163,8 @@ pub(super) fn resolve_target(
             ));
         }
         mir::StreamCallbackTarget::ClassDescriptor => {
-            let views = builder.ins().load(
-                pointer,
-                flags,
-                descriptor,
-                (pointer.bytes() * crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD) as i32,
-            );
-            builder.ins().load(
-                pointer,
-                flags,
-                views,
-                word_offset(pointer, plan.interface.0)?,
-            )
+            let number = types.interface(plan.interface);
+            super::load_interface_view(builder, pointer, descriptor, number)
         }
         mir::StreamCallbackTarget::InterfaceDescriptor => descriptor,
     };
@@ -207,6 +200,7 @@ pub(super) fn lower(
         &mut builder,
         module,
         program,
+        declarations.types,
         callback.plan,
         declarations.function_ids,
         declarations.static_ids,
@@ -230,6 +224,7 @@ fn emit(
     builder: &mut FunctionBuilder,
     module: &FunctionModule<'_>,
     program: &mir::Program,
+    types: &NativeTypes,
     plan: mir::StreamCallbackPlan,
     functions: &[Option<FuncId>],
     statics: &[DataId],
@@ -287,7 +282,7 @@ fn emit(
     let abi = native_closure_abi::NativeCallableSignaturePlan::interface_entry(contract);
     let source_type = builder.ins().iconst(
         pointer,
-        native_closure_abi::borrow_home_type_key(if resolver {
+        types.borrow_home_key(if resolver {
             mir::Type::Interface(plan.interface)
         } else {
             plan.receiver
@@ -347,7 +342,7 @@ fn emit(
                 };
                 let source_type = builder
                     .ins()
-                    .iconst(pointer, native_closure_abi::borrow_home_type_key(ty) as i64);
+                    .iconst(pointer, types.borrow_home_key(ty) as i64);
                 super::borrow_home_descriptor(
                     builder,
                     super::BorrowHome {
@@ -365,7 +360,7 @@ fn emit(
         });
     }
     let (target, vtable) = resolve_target(
-        builder, module, program, functions, statics, plan, descriptor,
+        builder, module, program, types, functions, statics, plan, descriptor,
     )?;
     values.extend([object, vtable]);
     if is_pending {
@@ -634,10 +629,16 @@ mod tests {
     #[test]
     fn unregistered_types_and_empty_readiness_construction_emit_no_callbacks() {
         let program = fixture();
-        assert!(declare(&mut module(), &program).unwrap().is_empty());
+        assert!(
+            declare(&mut module(), &program, &NativeTypes::new(&program))
+                .unwrap()
+                .is_empty()
+        );
         let empty = crate::lower_source_to_mir("empty-callbacks.doria",
             "function main(): void throws Doria\\Std\\Io\\IoError { let $set = new Doria\\Std\\Io\\ReadinessSet(); }").unwrap();
-        assert!(declare(&mut module(), &empty).unwrap().is_empty());
+        assert!(declare(&mut module(), &empty, &NativeTypes::new(&empty))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -658,6 +659,7 @@ mod tests {
         } else {
             fixture()
         };
+        let types = NativeTypes::new(&program);
         let mut module = module();
         let functions = program
             .functions
@@ -689,7 +691,7 @@ mod tests {
             program
                 .interface_vtables
                 .iter()
-                .map(|table| declare_interface_vtable(&mut module, table.id).unwrap()),
+                .map(|table| declare_interface_vtable(&mut module, &types, table.id).unwrap()),
         );
         let closed = mir::Type::Class(
             program
@@ -721,7 +723,6 @@ mod tests {
                 method.name = format!("renamedMethod{slot}");
             }
         }
-        let borrow_homes = native_closure_abi::BorrowHomeIndex::new(&program);
         let declarations = DeclaredNativeItems {
             function_ids: &functions,
             class_drop_function_ids: &[],
@@ -731,7 +732,7 @@ mod tests {
             class_descriptor_ids: &[],
             static_ids: &statics,
             runtime_data: crate::native_abi::RuntimeDataAccess::Direct,
-            borrow_homes: &borrow_homes,
+            types: &types,
         };
         for receiver in [closed, open, erased] {
             for operation in OPERATIONS {
@@ -739,7 +740,11 @@ mod tests {
                 let sig = signature(module.isa(), operation);
                 assert_eq!(sig.params.len(), argument_count(operation));
                 let function = module
-                    .declare_function(&symbol(receiver, operation).unwrap(), Linkage::Local, &sig)
+                    .declare_function(
+                        &symbol(&types, receiver, operation).unwrap(),
+                        Linkage::Local,
+                        &sig,
+                    )
                     .unwrap();
                 let callback = Callback { plan, function };
                 let callbacks = FunctionModule::new(module.isa(), &module);

@@ -132,7 +132,7 @@ main_bool_short_circuit_42	main	/blocks/*/terminator/CheckedCall/success	other-n
 main_byte_region_bounds_panic	Doria\Std\Io\IoError::__construct	/blocks/*/statements/*/AssignProperty/value/Value/Enum/Use/operand	set {"RegionIndex":{"index":{"Value":{"Integer":{"Use":{"operand":{"Local":7},"ty":"Int64"}}}},"index_span":{"end":405,"expansion":0,"source":0,"start":391},"region":5}}	enum expression uses an incompatible operand
 main_byte_region_bounds_panic	index	/blocks/*/terminator/Return/Value/Integer/Use/operand	set {"RegionIndex":{"index":{"Value":{"Integer":{"Use":{"operand":{"Local":7},"ty":"Int64"}}}},"index_span":{"end":405,"expansion":0,"source":0,"start":391},"region":5}}	a byte region element read is uint8
 main_byte_region_nullable	-	/function_types/*/return_borrow/source/Parameter	other-number	structural function type return-borrow parameter does not exist
-main_byte_region_nullable	__doria_closure_0	/return_borrow/source/Parameter	other-number	byte region return source parameter is missing
+main_byte_region_nullable	main::closure#0	/return_borrow/source/Parameter	other-number	byte region return source parameter is missing
 main_byte_region_nullable	main	/blocks/*/statements/*/AssignLocal/value/Region/AssumePresent/value/Local/kind/access	set "Writable"	byte region presence changes its access capability
 main_byte_region_nullable	main	/blocks/*/statements/*/AssignLocal/value/Region/Call/function	other-number	byte region call has inconsistent retained return contract
 main_byte_region_reuse	main	/blocks/*/statements/*/AssignLocal	set {"target":1,"value":{"Collection":{"BytesAllocate":{"collection":1,"length":{"Use":{"operand":{"Scalar":{"Integer":{"bits":4,"ty":"Int64"}}},"ty":"Int64"}},"length_span":{"end":213,"expansion":0,"source":0,"start":212}}}}}	source local{} is mutated or ended while a live value retains it
@@ -180,7 +180,7 @@ main_collection_alias_contract	main	/blocks/*/statements/*/AssignCollectionIndex
 main_collection_alias_contract	main	/blocks/*/statements/*/AssignCollectionIndex/value/Value/Bool/Use	set {"operand":{"CollectionLength":1},"ty":"Int64"}	collection length is used as {} instead of int/int64
 main_collection_alias_contract	main	/blocks/*/terminator/Branch/condition/CollectionHas/collection	other-number	collection has source is not a collection
 main_collection_alias_contract	main	/blocks/*/terminator/Branch/condition/CollectionHas/op	set "Add"	collection membership operation does not match its collection kind
-main_collection_callback_mutation	__doria_closure_5	/blocks/*/statements/*/CollectionAdd/index	set null	collection mutation does not match its collection kind
+main_collection_callback_mutation	main::closure#4	/blocks/*/statements/*/CollectionAdd/index	set null	collection mutation does not match its collection kind
 main_collection_callback_mutation	main	/blocks/*/statements/*/AssignLocal/value/Function/CollectionIndex/collection	other-number	function collection access uses a non-collection local
 main_collection_clear	main	/blocks/*/statements/*/AssignLocal/value/Collection/From/source	other-number	Set::from source is not a collection
 main_collection_clear_ownership	clearDictionary	/blocks/*/statements/*/CollectionClear/collection	other-number	collection clear targets a non-collection or nullable local
@@ -202,7 +202,7 @@ main_constructor_parameter_roles	main	/blocks/*/statements/*/AssignLocal/value/S
 main_constructor_property_write_order	Holder::__construct	/blocks/*/statements/*	remove	constructor {} conditionally initializes property{} without a maybe-initialized writable obligation
 main_constructor_property_write_order	Token::__construct	/blocks/*/statements/*/AssignProperty/kind	set "InitializeOrReplace"	property{} conditional initialization must target a writable property on the direct constructor receiver
 main_consuming_receiver_direct	-	/classes/*	set {"ancestors":[],"arguments":[],"constructed":true,"constructor":3,"declaration_name":"Product","destructor":4,"error_descriptor":null,"error_origin_offset":null,"id":2,"implementations_reached":true,"is_open":false,"layout":{"align":8,"class":2,"properties":[{"align":8,"id":{"class":2,"index":0},"offset":0,"size":8,"ty":"String"}],"size":8},"name":"Product","parent":null,"properties":[{"access":"External","borrowed_source":null,"id":{"class":2,"index":0},"inherited":false,"name":"label","promoted":true,"ty":"String","writable":false}],"runtime_payload":null,"source_span":{"end":462,"expansion":0,"source":0,"start":296},"virtual_methods":[]}	class table slot {} contains class#{}
-main_consuming_receiver_dispatch	Resource::finish::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/InterfaceReceiver/transfer	set false	{} receives a borrowed interface receiver
+main_consuming_receiver_dispatch	Resource::finish::<as Finisher>	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/InterfaceReceiver/transfer	set false	{} receives a borrowed interface receiver
 main_consuming_retained_receiver	Cursor::__construct	/blocks/*/statements/*/AssignProperty/property/index	other-number	retained source initialization must borrow its declared constructor parameter
 main_consuming_retained_receiver	Cursor::pass	/blocks/*/statements/*/AssignLocal	set {"target":3,"value":{"Interface":{"interface":0,"value":{"FromClass":{"object":{"New":{"args":[{"String":{"Literal":"stopped"}}],"class":0,"concrete_class":0,"constructor":0,"properties":[{"property":{"class":0,"index":0},"source":"ConstructorBody"}],"span":{"end":619,"expansion":0,"source":0,"start":597}}},"vtable":0}}}}}	returned storage disagrees with executable ownership provenance in `{}`: inferred {}, declared {}
 main_display_conversion	main	/blocks/*/statements/*/AssignLocal/target	other-number	non-Error local local{} receives an Error rvalue
@@ -715,10 +715,10 @@ main_stage35_concrete_conformance	-	/interface_types/*/methods/*/exact_dynamic_r
 main_stage35_concrete_conformance	-	/interface_types/*/methods/*/requirement_origins/*	remove	interface requirement has no declaration origin
 main_stage35_concrete_conformance	-	/interface_types/*/methods/*/requirement_origins/*	repeat	interface method specialization has duplicate declaration origins or slots
 main_stage35_concrete_conformance	-	/interface_types/*/requirement_origins/*	remove	interface executable method has no matching nominal requirement
-main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/InterfaceReceiver/vtable	other-number	interface payload projection has no exact entry-vtable proof
-main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/checked_effects/*	repeat	interface vtable entry disagrees with its complete requirement ABI
-main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/diagnostic_frame/Forwarded	other-number	forwarded diagnostic frame does not identify an authored dispatch implementation
-main_stage35_concrete_conformance	Report::render::<interface-entry#0>	/params/*	other-number	interface vtable entry has an incompatible parameter
+main_stage35_concrete_conformance	Report::render::<as Renderable>	/blocks/*/statements/*/AssignLocal/value/String/Call/args/*/Class/InterfaceReceiver/vtable	other-number	interface payload projection has no exact entry-vtable proof
+main_stage35_concrete_conformance	Report::render::<as Renderable>	/checked_effects/*	repeat	interface vtable entry disagrees with its complete requirement ABI
+main_stage35_concrete_conformance	Report::render::<as Renderable>	/diagnostic_frame/Forwarded	other-number	forwarded diagnostic frame does not identify an authored dispatch implementation
+main_stage35_concrete_conformance	Report::render::<as Renderable>	/params/*	other-number	interface vtable entry has an incompatible parameter
 main_stage35_interface_ancestor_views	-	/interface_types/*/ancestors/*	repeat	interface ancestry is cyclic or duplicated
 main_stage35_interface_ancestor_views	borrowView	/blocks/*/terminator/Return/Interface/value/Upcast/source/interface	other-number	interface upcast does not name a declared ancestor view
 main_stage35_interface_builtin_iteration	optional	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromValue	set {"value":{"Collection":{"Local":{"assume_non_null":false,"collection":3,"local":16,"transfer":false}}},"vtable":2}	value conversion has the wrong implementing type or interface
@@ -753,7 +753,7 @@ main_stage35_interface_equality	nullable	/blocks/*/statements/*/ControlFlowPlan/
 main_stage35_interface_error_carrier	erase	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Present/FromNullableClass/object/Local/class	other-number	nullable interface conversion does not match its implementing type and view
 main_stage35_interface_error_carrier	main	/blocks/*/statements/*/AssignLocal/value/NullableInterface/value/Call/function	other-number	nullable Error call has an incompatible result
 main_stage35_interface_errors	Job::run	/checked_effects/*/Interface	other-number	interface checked effect must name an Error subinterface
-main_stage35_interface_exact_self	Factory::duplicate::<interface-entry#2>	/blocks/*/statements/*	remove	interface self entry function{} does not prove exact dynamic class#{} on every return
+main_stage35_interface_exact_self	Factory::duplicate::<as Duplicate>	/blocks/*/statements/*	remove	interface self entry function{} does not prove exact dynamic class#{} on every return
 main_stage35_interface_fill	-	/collection_types/*/value/Class	other-number	sequence fill has invalid source, capacity, or ownership
 main_stage35_interface_fill	main	/blocks/*/statements/*	remove	collection finalization has no construction proof
 main_stage35_interface_fill	main	/blocks/*/statements/*	remove	sequence fill must duplicate once per initialized slot
@@ -783,8 +783,8 @@ main_stage35_interface_finalizer_returns	interruptedWhen	/blocks/*/statements/*/
 main_stage35_interface_finalizer_returns	interruptedWhen	/locals/*/synthetic	set false	finalizer replacement does not own a synthetic Error carrier
 main_stage35_interface_generic_closures	-	/closure_descriptors/*/source_instance/Callable	other-number	duplicate source closure in one callable or property instance
 main_stage35_interface_generic_closures	-	/closure_descriptors/*/source_instance/Callable	other-number	source closure instance must identify its root callable
-main_stage35_interface_generic_closures	__doria_closure_1	/entry_block	other-number	retained source contract must dominate the function
-main_stage35_interface_generic_closures	__doria_closure_2	/blocks/*/terminator/Return/Interface/value/Local/transfer	set false	owning interface return receives a borrowed view
+main_stage35_interface_generic_closures	invoke::closure#0	/entry_block	other-number	retained source contract must dominate the function
+main_stage35_interface_generic_closures	invoke::closure#0	/blocks/*/terminator/Return/Interface/value/Local/transfer	set false	owning interface return receives a borrowed view
 main_stage35_interface_generic_closures	invoke	/locals/*/owned	set false	indirect call result ownership disagrees with its returned-borrow contract
 main_stage35_interface_generic_closures	main	/blocks/*/terminator/CheckedIndirectCall/function_type	other-number	interface call disagrees with its requirement signature
 main_stage35_interface_generic_shared	forward	/return_type/Value/WritableSharedReference/Interface	other-number	writable shared call returns another handle type
@@ -800,7 +800,7 @@ main_stage35_interface_hash_set	main	/locals/*/owned	set true	core collection op
 main_stage35_interface_hash_set	main	/locals/*/synthetic	set false	core collection output is not a compiler temporary
 main_stage35_interface_iteration_flow	main	/blocks/*/statements/*/ControlFlowPlan/PublicForeach/calls/*/call	other-number	ordinary iteration call has an invalid continuation
 main_stage35_interface_mixed	main	/blocks/*/statements/*/AssignLocal/value/Mixed/BoxInterface/value/value/Local/transfer	set false	mixed interface box ownership disagrees with its carrier expression
-main_stage35_interface_null_safe_generics	Selector::choose::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/NullableString/Call/function	other-number	nullable-string call targets another return type
+main_stage35_interface_null_safe_generics	Selector::choose::<as Select<int>>	/blocks/*/statements/*/AssignLocal/value/NullableString/Call/function	other-number	nullable-string call targets another return type
 main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/AssignLocal/value/String/Display/Integer/Use/operand/CollectionLength	other-number	unfinished collection is observed or escapes its construction region
 main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/ControlFlowPlan/CollectionBuild/source	other-number	collection construction overwrites its source or bound
 main_stage35_interface_nullable_duplication	erased	/blocks/*/statements/*/ControlFlowPlan/CoreValue/call	other-number	erased core operation has no indirect call
@@ -853,10 +853,10 @@ main_stage35_interface_stack_cursor	-	/function_types/*/return_type	set {"Value"
 main_stage35_interface_stack_cursor	-	/function_types/*/return_type/Value/Scalar	set {"Integer":"Int64"}	collection cursor presence must return bool
 main_stage35_interface_stack_cursor	-	/interface_types/*/methods/*	remove	collection adapter exposes an unsupported public contract
 main_stage35_interface_stack_cursor	-	/interface_vtables/*	remove	collection acquisition has no matching cursor implementation
-main_stage35_interface_stack_cursor	<collection#0>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/receiver	other-number	collection adapter receiver lacks its exact vtable proof
-main_stage35_interface_stack_cursor	<collection#0>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/vtable	other-number	collection adapter has another implementing type
-main_stage35_interface_stack_cursor	<collection#0>::advance	/locals/*/writable	set false	advancement requires a writable cursor
-main_stage35_interface_stack_cursor	<collection#0>::iterator	/blocks/*/terminator/Return/Interface/value/NewCollectionIterator/vtable	other-number	collection cursor has the wrong implementing type or interface
+main_stage35_interface_stack_cursor	<List as Iterator<Book>>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/receiver	other-number	collection adapter receiver lacks its exact vtable proof
+main_stage35_interface_stack_cursor	<List as Iterator<Book>>::advance	/blocks/*/statements/*/AdvanceCollectionIterator/vtable	other-number	collection adapter has another implementing type
+main_stage35_interface_stack_cursor	<List as Iterator<Book>>::advance	/locals/*/writable	set false	advancement requires a writable cursor
+main_stage35_interface_stack_cursor	<List as Iterable<Book>>::iterator	/blocks/*/terminator/Return/Interface/value/NewCollectionIterator/vtable	other-number	collection cursor has the wrong implementing type or interface
 main_stage35_interface_stack_cursor	inspect	/blocks/*/statements/*/AssignLocal/value/Interface/value/NewCollectionIterator	set {"source":1,"vtable":3}	collection cursor source is not a present collection
 main_stage35_interface_stack_cursor	main	/blocks/*/terminator/Branch/condition/Use	set {"operand":{"CollectionIteratorPosition":{"receiver":0,"vtable":3}},"ty":"Int64"}	iterator position is int, not bool
 main_stage35_interface_uint64	-	/collection_types/*/comparator	set {"UnsignedInteger":64}	collection#{} must not carry a comparator identity
@@ -880,13 +880,13 @@ main_stage35a_transferred_closure	CallbackOwner::invoke	/blocks/*/statements/*	r
 main_stage35a_transferred_closure	CallbackOwner::invoke	/blocks/*/statements/*/AssignLocal/value/Function/Property/function_type	other-number	local local{} receives a mismatched function-value rvalue
 main_stage35a_transferred_closure	CallbackOwner::invoke	/blocks/*/terminator/CheckedIndirectCall/function_type	other-number	indirect closure disagrees with its structural function type
 main_stage35a_transferred_closure	CallbackOwner::invoke	/locals/*/owned	set true	function-value local local{} has inconsistent ownership
-main_stage35a_transferred_closure	__doria_closure_1	/blocks/*/statements/*/AssignLocal/target	other-number	closure environments may only enter through hidden parameters
-main_stage35a_transferred_closure	__doria_closure_1	/parameter_modes/*	swap	synthetic closure source parameter does not match its structural type
-main_stage35a_transferred_closure	__doria_closure_2	/blocks/*/statements/*/BindClosureEnvironment/bindings/*/*	other-number	closure environment binding disagrees with synthetic function metadata
-main_stage35a_transferred_closure	__doria_closure_2	/closure/capture_locals/*	remove	synthetic closure capture bindings do not match its environment
-main_stage35a_transferred_closure	__doria_closure_2	/closure/hidden_environment	other-number	synthetic closure function {} disagrees with its descriptor or structural type
-main_stage35a_transferred_closure	__doria_closure_2	/locals/*/writable	set true	synthetic closure function has an invalid hidden environment parameter
-main_stage35a_transferred_closure	__doria_closure_2	/parameter_modes/*	set "Writable"	synthetic closure hidden environment mode is invalid
+main_stage35a_transferred_closure	main::closure#0	/blocks/*/statements/*/AssignLocal/target	other-number	closure environments may only enter through hidden parameters
+main_stage35a_transferred_closure	main::closure#0	/parameter_modes/*	swap	synthetic closure source parameter does not match its structural type
+main_stage35a_transferred_closure	main::closure#1	/blocks/*/statements/*/BindClosureEnvironment/bindings/*/*	other-number	closure environment binding disagrees with synthetic function metadata
+main_stage35a_transferred_closure	main::closure#1	/closure/capture_locals/*	remove	synthetic closure capture bindings do not match its environment
+main_stage35a_transferred_closure	main::closure#1	/closure/hidden_environment	other-number	synthetic closure function {} disagrees with its descriptor or structural type
+main_stage35a_transferred_closure	main::closure#1	/locals/*/writable	set true	synthetic closure function has an invalid hidden environment parameter
+main_stage35a_transferred_closure	main::closure#1	/parameter_modes/*	set "Writable"	synthetic closure hidden environment mode is invalid
 main_stage35a_transferred_closure	main	/blocks/*/statements/*/AssignLocal/value/Function/Create/descriptor	other-number	closure construction disagrees with its descriptor
 main_stage35a_transferred_closure	main	/blocks/*/terminator/CheckedIndirectCall/args/*/Function/Local/function_type	other-number	indirect call passes {} argument {} to {} parameter
 main_stage35a_transferred_closure	main	/blocks/*/terminator/CheckedIndirectCall/args/*/Function/Local/transfer	set false	indirect call borrows argument {} for a take parameter
@@ -895,7 +895,7 @@ main_stage36_cached_property	SalesReport::__construct	/blocks/*/statements/*/Ass
 main_stage36_cached_property	SalesReport::total::get	/blocks/*/statements/*/AssignLocal/value/Collection/Property/assume_non_null	set true	collection property expression type mismatch
 main_stage36_cached_property	SalesReport::total::get	/blocks/*/statements/*/AssignLocal/value/Collection/Property/object	other-number	collection property access uses a non-class local
 main_stage36_hook_composition	maybe	/locals/*/writable	set true	nullable interface view requires a writable source path
-main_stage36_hook_ownership	Store::item::get::<interface-entry#0>	/blocks/*/statements/*/AssignLocal/value/Class/Call/args/*/Class	set {"New":{"args":[],"class":2,"concrete_class":2,"constructor":10,"properties":[{"property":{"class":2,"index":0},"source":"ConstructorBody"},{"property":{"class":2,"index":1},"source":"ConstructorBody"},{"property":{"class":2,"index":2},"source":"ConstructorBody"}],"span":{"end":919,"expansion":0,"source":0,"start":908}}}	borrowed local{} receives an owning value
+main_stage36_hook_ownership	Store::item::get::<as Storage>	/blocks/*/statements/*/AssignLocal/value/Class/Call/args/*/Class	set {"New":{"args":[],"class":2,"concrete_class":2,"constructor":10,"properties":[{"property":{"class":2,"index":0},"source":"ConstructorBody"},{"property":{"class":2,"index":1},"source":"ConstructorBody"},{"property":{"class":2,"index":2},"source":"ConstructorBody"}],"span":{"end":919,"expansion":0,"source":0,"start":908}}}	borrowed local{} receives an owning value
 main_stage36_temperature	Temperature::celsius::get	/blocks/*/statements/*	set {"AssignProperty":{"kind":"Initialize","object":0,"property":{"class":0,"index":0},"span":{"end":0,"expansion":0,"source":0,"start":0},"value":{"Value":{"Float":{"Use":{"operand":{"Scalar":{"Float":{"bits":0,"ty":"Float64"}}},"ty":"Float64"}}}}}}	property{} initialization does not target the direct constructor receiver
 main_stage36_temperature	main	/blocks/*/statements/*/DropClass/local	other-number	drop class#{} references borrowed local{}
 main_stream_close_error	main	/blocks/*/statements/*/AssignLocal/value/String/Display	set {"Enum":{"Use":{"enum_id":0,"operand":{"Local":1}}}}	enum display requires an explicit projection
@@ -931,7 +931,7 @@ main_stream_readable_file	Doria\Std\Io\LockedFile<Doria\Std\Io\DuplexFile>::unlo
 main_stream_readable_file	Doria\Std\Io\ReadableFile::seek	/blocks/*/terminator/CheckedIo/operation/ControlOwnedFile/control/Seek/offset	other-number	file seek requires a canonical-int offset
 main_stream_readiness_source	Doria\Std\Io\LockedFile<Doria\Std\Io\WritableFile>::unlock	/locals/*/ty/Class	other-number	property take target has another type
 main_stream_readiness_source	Doria\Std\Io\WritableFile::write	/locals/*/ty/Region/access	set "Writable"	file write requires readonly borrowed byte storage
-main_stream_readiness_source	__doria_closure_0	/blocks/*/terminator/Return/Value/Bool/ClassIs/value/Class	set {"FileReadinessSource":{"class":10,"file":0}}	readiness projection has an unrelated result type
+main_stream_readiness_source	inspectSource::closure#0	/blocks/*/terminator/Return/Value/Bool/ClassIs/value/Class	set {"FileReadinessSource":{"class":10,"file":0}}	readiness projection has an unrelated result type
 main_stream_typed_registration	Doria\Std\Io\File::openReadWrite	/blocks/*/terminator/CheckedIo/operation/OpenOwnedFile/class	other-number	file open does not return an exact compiler-owned file
 main_string_comparison_42	main	/blocks/*/terminator/Jump	other-number	the walk reaches it twice
 main_string_operands	main	/blocks/*/statements/*/AssignLocal/value/NullableScalar/StringIntrinsic/call/kind	set "Contains"	String {} has result {}, expected {}

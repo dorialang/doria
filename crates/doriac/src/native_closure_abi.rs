@@ -44,14 +44,14 @@ impl BorrowHomeStorage {
         }
     }
 
-    pub fn key(self) -> u64 {
-        match self {
-            Self::Value(ty) => borrow_home_type_key(ty),
-            Self::BoxedClass(class) => {
-                ((class.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | BORROW_HOME_BOXED_CLASS_KIND
-            }
-            Self::NullableStringElement => 13,
-        }
+    /// How places store values of type `ty`.
+    pub fn all_of(ty: mir::Type) -> impl Iterator<Item = Self> {
+        let other = match ty {
+            mir::Type::Class(class) => Some(Self::BoxedClass(class)),
+            mir::Type::NullableString => Some(Self::NullableStringElement),
+            _ => None,
+        };
+        std::iter::once(Self::Value(ty)).chain(other)
     }
 
     pub fn is_boxed_class(self) -> bool {
@@ -59,47 +59,25 @@ impl BorrowHomeStorage {
     }
 }
 
-pub fn borrow_home_type_key(ty: mir::Type) -> u64 {
-    match ty {
-        mir::Type::Class(id) | mir::Type::NullableClass(id) => {
-            ((id.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | BORROW_HOME_CLASS_KIND
-        }
-        mir::Type::Interface(id) | mir::Type::NullableInterface(id) => {
-            ((id.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | BORROW_HOME_INTERFACE_KIND
-        }
-        mir::Type::Collection(id) | mir::Type::NullableCollection(id) => {
-            ((id.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | 3
-        }
-        // Inline nullable carriers have a presence prefix. Their original
-        // layout must stay distinct from the corresponding nonnullable slot.
-        mir::Type::PayloadEnum(ty) => ((ty.id.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | 4,
-        mir::Type::NullablePayloadEnum(ty) => {
-            ((ty.id.0 as u64) << BORROW_HOME_NOMINAL_ID_SHIFT) | 5
-        }
-        mir::Type::Scalar(ty) => (scalar_home_identity(ty) << BORROW_HOME_NOMINAL_ID_SHIFT) | 6,
-        mir::Type::NullableScalar(ty) => {
-            (scalar_home_identity(ty) << BORROW_HOME_NOMINAL_ID_SHIFT) | 7
-        }
-        mir::Type::String => 8,
-        mir::Type::NullableString => 9,
-        mir::Type::Region(kind) => {
-            (u64::from(kind.is_writable()) << BORROW_HOME_NOMINAL_ID_SHIFT) | 11
-        }
-        mir::Type::NullableRegion(kind) => {
-            (u64::from(kind.is_writable()) << BORROW_HOME_NOMINAL_ID_SHIFT) | 12
-        }
-        _ => 0,
-    }
-}
-
-fn scalar_home_identity(ty: mir::ScalarType) -> u64 {
-    match ty {
-        mir::ScalarType::Integer(ty) => (ty as u64) << 2,
-        mir::ScalarType::Float(ty) => ((ty as u64) << 2) | 1,
-        mir::ScalarType::Bool => 2,
-        mir::ScalarType::Enum(id) => ((id.0 as u64 + 1) << 2) | 2,
-        mir::ScalarType::Inline(ty) => (u64::from(ty.type_id()) << 2) | 3,
-    }
+/// Whether places that hold a value of type `ty` say what they store.
+pub fn has_borrow_home(ty: mir::Type) -> bool {
+    matches!(
+        ty,
+        mir::Type::Class(_)
+            | mir::Type::NullableClass(_)
+            | mir::Type::Interface(_)
+            | mir::Type::NullableInterface(_)
+            | mir::Type::Collection(_)
+            | mir::Type::NullableCollection(_)
+            | mir::Type::PayloadEnum(_)
+            | mir::Type::NullablePayloadEnum(_)
+            | mir::Type::Scalar(_)
+            | mir::Type::NullableScalar(_)
+            | mir::Type::String
+            | mir::Type::NullableString
+            | mir::Type::Region(_)
+            | mir::Type::NullableRegion(_)
+    )
 }
 
 pub fn local_needs_borrow_home(function: &mir::Function, local: &mir::Local) -> bool {
@@ -486,7 +464,10 @@ pub struct BorrowHomeIndex {
     subclasses: Vec<Vec<crate::class_layout::ClassId>>,
     /// Concrete types with a view of the interface, by interface.
     implementers: Vec<Vec<mir::ImplementingType>>,
-    interfaces: crate::collections::HashMap<mir::ImplementingType, Vec<mir::InterfaceTypeId>>,
+    interfaces: crate::collections::HashMap<
+        mir::ImplementingType,
+        Vec<(mir::InterfaceTypeId, mir::InterfaceVtableId)>,
+    >,
 }
 
 impl BorrowHomeIndex {
@@ -507,16 +488,24 @@ impl BorrowHomeIndex {
                 .interfaces
                 .entry(table.implementing_type)
                 .or_default()
-                .push(table.interface);
+                .push((table.interface, table.id));
         }
         index
+    }
+
+    /// The views of `ty`, each with the interface that it is a view as.
+    pub fn views_of(
+        &self,
+        ty: mir::ImplementingType,
+    ) -> impl Iterator<Item = (mir::InterfaceTypeId, mir::InterfaceVtableId)> + '_ {
+        self.interfaces.get(&ty).into_iter().flatten().copied()
     }
 
     fn interfaces_of(
         &self,
         ty: mir::ImplementingType,
     ) -> impl Iterator<Item = mir::InterfaceTypeId> + '_ {
-        self.interfaces.get(&ty).into_iter().flatten().copied()
+        self.views_of(ty).map(|(interface, _)| interface)
     }
 
     /// Nominal views and nullable enum views can change representation. Other
@@ -612,24 +601,6 @@ impl BorrowHomeIndex {
                     .into_iter()
                     .map(|collection| mir::Type::Collection(mir::CollectionTypeId(collection))),
             )
-            .collect()
-    }
-
-    pub fn projection_storage(
-        &self,
-        program: &mir::Program,
-        target: mir::Type,
-    ) -> Vec<BorrowHomeStorage> {
-        self.projection_types(program, target)
-            .into_iter()
-            .flat_map(|ty| {
-                let other = match ty {
-                    mir::Type::Class(class) => Some(BorrowHomeStorage::BoxedClass(class)),
-                    mir::Type::NullableString => Some(BorrowHomeStorage::NullableStringElement),
-                    _ => None,
-                };
-                std::iter::once(BorrowHomeStorage::Value(ty)).chain(other)
-            })
             .collect()
     }
 }
@@ -1421,84 +1392,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn borrow_home_keys_preserve_storage_identity_across_nullable_views() {
-        use super::borrow_home_type_key as key;
-        let class = crate::class_layout::ClassId(3);
-        let interface = mir::InterfaceTypeId(3);
-        let collection = mir::CollectionTypeId(3);
-        assert_eq!(
-            key(mir::Type::Class(class)),
-            key(mir::Type::NullableClass(class))
-        );
-        assert_eq!(
-            key(mir::Type::Interface(interface)),
-            key(mir::Type::NullableInterface(interface))
-        );
-        assert_eq!(
-            key(mir::Type::Collection(collection)),
-            key(mir::Type::NullableCollection(collection))
-        );
-        let payload_enum = mir::PayloadEnumType {
-            id: crate::enums::EnumId(3),
-            capabilities: crate::enums::EnumCapabilities {
-                copy: false,
-                trivial_copy: false,
-                needs_drop: true,
-                equality: false,
-            },
-            size: 16,
-            align: 8,
-            nullable_size: 24,
-            nullable_payload_offset: 8,
-        };
-        let keys = [
-            key(mir::Type::Class(class)),
-            super::BorrowHomeStorage::BoxedClass(class).key(),
-            super::BorrowHomeStorage::BoxedClass(crate::class_layout::ClassId(4)).key(),
-            key(mir::Type::Interface(interface)),
-            key(mir::Type::Collection(collection)),
-            key(mir::Type::Class(crate::class_layout::ClassId(4))),
-            key(mir::Type::PayloadEnum(payload_enum)),
-            key(mir::Type::NullablePayloadEnum(payload_enum)),
-            key(mir::Type::String),
-            key(mir::Type::NullableString),
-            key(mir::Type::Region(mir::RegionType::bytes(
-                crate::types::ByteRegionKind::Readonly,
-            ))),
-            key(mir::Type::NullableRegion(mir::RegionType::bytes(
-                crate::types::ByteRegionKind::Readonly,
-            ))),
-            key(mir::Type::Region(mir::RegionType::bytes(
-                crate::types::ByteRegionKind::Writable,
-            ))),
-            key(mir::Type::NullableRegion(mir::RegionType::bytes(
-                crate::types::ByteRegionKind::Writable,
-            ))),
-            key(mir::Type::Scalar(mir::ScalarType::Bool)),
-            key(mir::Type::NullableScalar(mir::ScalarType::Bool)),
-            key(mir::Type::Scalar(mir::ScalarType::Integer(
-                crate::numeric::IntegerType::Int64,
-            ))),
-            key(mir::Type::NullableScalar(mir::ScalarType::Integer(
-                crate::numeric::IntegerType::Int64,
-            ))),
-            key(mir::Type::Scalar(mir::ScalarType::Float(
-                crate::numeric::FloatType::Float64,
-            ))),
-            key(mir::Type::NullableScalar(mir::ScalarType::Float(
-                crate::numeric::FloatType::Float64,
-            ))),
-            key(mir::Type::Scalar(mir::ScalarType::Enum(
-                crate::enums::EnumId(0),
-            ))),
-        ];
-        for (index, key) in keys.iter().enumerate() {
-            assert_ne!(*key, 0);
-            assert!(!keys[index + 1..].contains(key));
-        }
-    }
-
     /// Whether a value of the concrete type `value` can be seen as `view`.
     fn views(program: &mir::Program, value: mir::ImplementingType, view: mir::Type) -> bool {
         use mir::{ImplementingType, Type};
@@ -1537,7 +1430,7 @@ mod tests {
         for example in examples {
             let source = std::fs::read_to_string(format!("{root}{example}")).unwrap();
             let program = crate::lower_source_to_mir(example, &source).unwrap();
-            let index = super::BorrowHomeIndex::new(&program);
+            let index = crate::native_types::NativeTypes::new(&program);
             let values = program
                 .classes
                 .iter()
@@ -1576,7 +1469,7 @@ mod tests {
                 let sources = index.projection_storage(&program, *target);
                 let keys = sources
                     .iter()
-                    .map(|source| source.key())
+                    .map(|source| index.storage_key(*source))
                     .collect::<crate::collections::HashSet<_>>();
                 assert_eq!(keys.len(), sources.len(), "{example}: a storage repeats");
                 for stored in &nominal {
@@ -1624,13 +1517,13 @@ mod tests {
         )
         .expect("classes should lower");
         let target = mir::Type::Class(program.classes[0].id);
-        let index = super::BorrowHomeIndex::new(&program);
+        let index = crate::native_types::NativeTypes::new(&program);
         let storage = index.projection_storage(&program, target);
         for class in &program.classes {
             let ordinary = BorrowHomeStorage::Value(mir::Type::Class(class.id));
             let boxed = BorrowHomeStorage::BoxedClass(class.id);
             assert_eq!(ordinary.ty(), boxed.ty());
-            assert_ne!(ordinary.key(), boxed.key());
+            assert_ne!(index.storage_key(ordinary), index.storage_key(boxed));
             assert!(storage.contains(&ordinary));
             assert!(storage.contains(&boxed));
         }
@@ -1640,7 +1533,7 @@ mod tests {
         );
         let keys = storage
             .iter()
-            .map(|storage| storage.key())
+            .map(|storage| index.storage_key(*storage))
             .collect::<crate::collections::HashSet<_>>();
         assert_eq!(keys.len(), storage.len());
     }
@@ -1912,7 +1805,7 @@ function main(): void { let $input = StandardStreams::input; observe($input); }
             .find(|class| class.name == crate::compiler_known_stream::STANDARD_INPUT)
             .expect("standard input class");
         let ty = class.inline_copy_type().expect("inline standard input");
-        let index = super::BorrowHomeIndex::new(&program);
+        let index = crate::native_types::NativeTypes::new(&program);
         for interface in &program.interface_types {
             let sources = index.projection_storage(&program, mir::Type::Interface(interface.id));
             let conforms = program

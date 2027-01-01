@@ -227,27 +227,6 @@ impl InlineValueType {
         }
     }
 
-    pub fn type_id(self) -> u32 {
-        match self {
-            Self::Duration => 0,
-            Self::Deadline => 1,
-            Self::Pointer => 2,
-            Self::RegistrationKey(class)
-            | Self::ReadTransferKey(class)
-            | Self::WriteTransferKey(class)
-            | Self::WatchKey(class)
-            | Self::WatchSource(class)
-            | Self::CancellationToken(class)
-            | Self::StandardInput(class)
-            | Self::StandardOutput(class)
-            | Self::StandardError(class)
-            | Self::Terminal(_, class) => u32::try_from(class.0)
-                .ok()
-                .and_then(|id| id.checked_add(3))
-                .expect("validated inline nominal type identity"),
-        }
-    }
-
     pub fn nominal_class(self) -> Option<ClassId> {
         match self {
             Self::RegistrationKey(class)
@@ -347,11 +326,8 @@ mod tests {
             crate::compiler_known_concurrency::CANCELLATION_TOKEN
         );
         assert_eq!(token.nominal_class(), Some(ClassId(7)));
-        assert_eq!(token.type_id(), 10);
         assert_eq!(token.storage_bytes(), 8);
         assert_ne!(token, InlineValueType::ReadTransferKey(ClassId(7)));
-        assert_ne!(token.type_id(), InlineValueType::Duration.type_id());
-        assert_ne!(token.type_id(), InlineValueType::Deadline.type_id());
         for pointer_size in [4, 8] {
             let plain = Type::Scalar(ScalarType::Inline(token));
             let nullable = Type::NullableScalar(ScalarType::Inline(token));

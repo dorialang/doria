@@ -20,16 +20,16 @@ pub(super) enum CallTarget<'ctx> {
     Dynamic(PointerValue<'ctx>),
 }
 
-fn symbol(receiver: mir::Type, operation: Op) -> Result<String, BackendError> {
+fn symbol(types: &NativeTypes, receiver: mir::Type, operation: Op) -> Result<String, BackendError> {
     let receiver = match receiver {
-        mir::Type::Class(id) => format!("class_{}", id.0),
-        mir::Type::Scalar(mir::ScalarType::Inline(ty)) => format!(
-            "inline_{}",
-            ty.nominal_class()
-                .ok_or_else(|| malformed_mir("inline stream callback has no nominal identity"))?
-                .0,
-        ),
-        mir::Type::Interface(id) => format!("interface_{}", id.0),
+        mir::Type::Class(id) => format!("class_{}", types.class(id)),
+        mir::Type::Scalar(mir::ScalarType::Inline(ty)) => {
+            let class = ty
+                .nominal_class()
+                .ok_or_else(|| malformed_mir("inline stream callback has no nominal identity"))?;
+            format!("inline_{}", types.class(class))
+        }
+        mir::Type::Interface(id) => format!("interface_{}", types.interface(id)),
         _ => return Err(malformed_mir("stream callback receiver is not nominal")),
     };
     Ok(format!("__doria_stream_callback_{receiver}_{operation:?}"))
@@ -70,11 +70,12 @@ pub(super) fn declare<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     target_data: &TargetData,
+    types: &NativeTypes,
     receiver: mir::Type,
     operation: Op,
 ) -> Result<FunctionValue<'ctx>, BackendError> {
     let function = module.add_function(
-        &symbol(receiver, operation)?,
+        &symbol(types, receiver, operation)?,
         signature(context, target_data, operation),
         Some(Linkage::Internal),
     );
@@ -120,29 +121,8 @@ pub(super) fn resolve_target<'ctx>(
             return Ok((CallTarget::Static(declarations.function(entry)?), vtable));
         }
         mir::StreamCallbackTarget::ClassDescriptor => {
-            let views = build(unsafe {
-                builder.build_gep(
-                    pointer,
-                    descriptor,
-                    &[word.const_int(
-                        u64::from(crate::native_abi::CLASS_DESCRIPTOR_INTERFACE_WORD),
-                        false,
-                    )],
-                    "stream.class.views",
-                )
-            })?;
-            let views = build(builder.build_load(pointer, views, "stream.class.interfaces"))?
-                .into_pointer_value();
-            let slot = build(unsafe {
-                builder.build_gep(
-                    pointer,
-                    views,
-                    &[word.const_int(plan.interface.0 as u64, false)],
-                    "stream.interface.slot",
-                )
-            })?;
-            build(builder.build_load(pointer, slot, "stream.interface.vtable"))?
-                .into_pointer_value()
+            let number = declarations.types.interface(plan.interface);
+            super::load_interface_view(context, builder, target_data, descriptor, number)?
         }
         mir::StreamCallbackTarget::InterfaceDescriptor => descriptor,
     };
@@ -177,6 +157,7 @@ pub(super) fn define<'ctx>(
         builder: &builder,
         target_data,
         program: declarations.program(),
+        types: declarations.types,
         function,
     }
     .emit(plan, declarations)
@@ -187,6 +168,7 @@ struct Emitter<'a, 'ctx> {
     builder: &'a Builder<'ctx>,
     target_data: &'a TargetData,
     program: &'a mir::Program,
+    types: &'a NativeTypes,
     function: FunctionValue<'ctx>,
 }
 
@@ -307,7 +289,7 @@ impl<'ctx> Emitter<'_, 'ctx> {
         build(self.builder.build_store(
             self.offset(home, bytes)?,
             word.const_int(
-                native_closure_abi::borrow_home_type_key(if resolver {
+                self.types.borrow_home_key(if resolver {
                     mir::Type::Interface(plan.interface)
                 } else {
                     plan.receiver
@@ -379,7 +361,7 @@ impl<'ctx> Emitter<'_, 'ctx> {
                     build(self.builder.build_store(descriptor, carrier))?;
                     build(self.builder.build_store(
                         self.offset(descriptor, bytes)?,
-                        word.const_int(native_closure_abi::borrow_home_type_key(ty), false),
+                        word.const_int(self.types.borrow_home_key(ty), false),
                     ))?;
                     descriptor.into()
                 }
@@ -844,7 +826,7 @@ mod tests {
         let source = declarations::Source {
             program: &program,
             facts: &mir_validation::optimization_facts_with_metrics(&program, None),
-            borrow_homes: &native_closure_abi::BorrowHomeIndex::new(&program),
+            types: &NativeTypes::new(&program),
             companion: None,
         };
         let declarations = Declarations::new(&context, &module, &target, source, true);

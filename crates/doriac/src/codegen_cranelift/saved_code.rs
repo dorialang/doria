@@ -25,7 +25,7 @@ pub(super) struct SavedCode<'a> {
     /// The digest of what every function depends on besides the program: the
     /// compiler, the target and the options.
     context: Key,
-    program: Program,
+    program: Program<'a>,
     facts: &'a OptimizationFacts,
     declarations: &'a DeclaredNativeItems<'a>,
     functions: HashMap<FuncId, mir::FunctionId>,
@@ -88,7 +88,7 @@ struct Entry<F> {
 /// The key of `body` in `program`, and what the key covers. Some code is
 /// never saved, because it reads declarations that nothing names.
 pub(super) fn key(
-    program: &Program,
+    program: &Program<'_>,
     facts: &OptimizationFacts,
     body: &NativeBody<'_>,
 ) -> Option<(Key, Mentions)> {
@@ -120,7 +120,7 @@ impl<'a> SavedCode<'a> {
         Self {
             results,
             context: crate::saved_results::digest(context),
-            program: Program::new(program),
+            program: Program::new(program, &declarations.types.identities),
             facts,
             declarations,
             functions: (declarations.function_ids.iter().enumerate())

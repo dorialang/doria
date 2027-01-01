@@ -11,6 +11,7 @@
 //! that another build is writing, only costs the work it would have saved.
 
 pub(crate) mod declarations;
+pub(crate) mod identity;
 pub(crate) mod key;
 #[cfg(test)]
 pub(crate) mod uncovered;

@@ -302,9 +302,9 @@ function main(): void {
     {
         let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
         assert!(!llvm_body(&ir, function(&program, "unrelated")).contains("closure.environment."));
-        assert!(
-            llvm_body(&ir, function(&program, "main")).contains("closure.environment.0 = alloca")
-        );
+        assert!(llvm_body(&ir, function(&program, "main"))
+            .lines()
+            .any(|line| line.contains("closure.environment.") && line.contains(" = alloca")));
     }
 }
 
