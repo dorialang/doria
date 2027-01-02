@@ -728,6 +728,7 @@ mod tests {
             class_drop_function_ids: &[],
             collection_drop_function_ids: &[],
             closure_drop_function_ids: &[],
+            io_error_function_id: None,
             closure_descriptor_ids: &[],
             class_descriptor_ids: &[],
             static_ids: &statics,

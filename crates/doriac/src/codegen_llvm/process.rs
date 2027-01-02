@@ -52,8 +52,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             };
             build(self.builder.build_store(element, *value))?;
         }
-        let [tag_slot, _, message_slot, path_slot, system_slot, valid_slot, invalid_slot, transferred_slot, meta_slot] =
-            self.checked_io_output_slots()?;
+        let [_, _, message_slot, path_slot, system_slot, _, _, transferred_slot, meta_slot] =
+            self.empty_io_report()?;
         let value_slot = self.entry_alloca(int, "process.value")?;
         build(self.builder.build_store(value_slot, int.const_zero()))?;
         let status = self
@@ -90,23 +90,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .ok_or_else(|| backend_failure("process operation produced no status"))?
             .into_int_value();
         self.finish_checked_resource(
-            operation,
-            result,
-            error,
-            success,
-            failure,
-            status,
-            [
-                tag_slot,
-                value_slot,
-                message_slot,
-                path_slot,
-                system_slot,
-                valid_slot,
-                invalid_slot,
-                transferred_slot,
-                meta_slot,
-            ],
+            operation, result, error, success, failure, status, value_slot,
         )
     }
 

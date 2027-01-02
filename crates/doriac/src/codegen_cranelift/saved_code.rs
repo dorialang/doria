@@ -101,6 +101,7 @@ pub(super) fn key(
         NativeBody::ClassDrop(class) => Table::Classes.row(class.0),
         NativeBody::CollectionDrop(collection) => Table::CollectionTypes.row(collection.0),
         NativeBody::ClosureDrop(closure) => Table::ClosureDescriptors.row(closure.id.0),
+        NativeBody::IoError(_) => return Some(program.key_of_standard_errors()),
         NativeBody::BorrowReader(..)
         | NativeBody::CEntry(_)
         | NativeBody::StreamCallback(_)
@@ -263,6 +264,7 @@ impl SavedBodies<NativeBody<'_>> for SavedCode<'_> {
             NativeBody::ClosureDrop(closure) => {
                 declarations.closure_drop_function_ids[closure.id.0]
             }
+            NativeBody::IoError(id) => *id,
             _ => return None,
         };
         let (key, mentions) = key(&self.program, self.facts, body)?;

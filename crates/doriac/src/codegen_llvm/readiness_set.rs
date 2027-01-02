@@ -37,7 +37,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             let pointer = self.context.ptr_type(AddressSpace::default());
             let byte = self.context.i8_type();
             let integer = self.context.i64_type();
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             let group = build(self.builder.build_load(
                 pointer,
                 local_slot(&self.local_slots, *group)?,
@@ -85,13 +85,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("transfer resubmission produced no status"))?
                 .into_int_value();
             return self.finish_checked_resource(
-                operation, result, error, success, failure, status, slots,
+                operation, result, error, success, failure, status, slots[1],
             );
         }
         if let mir::CheckedIoOperation::ResubmitWatch { group, key } = operation {
             self.set_active_panic_site(span)?;
             let pointer = self.context.ptr_type(AddressSpace::default());
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             let group = build(self.builder.build_load(
                 pointer,
                 local_slot(&self.local_slots, *group)?,
@@ -111,13 +111,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("watch resubmission produced no status"))?
                 .into_int_value();
             return self.finish_checked_resource(
-                operation, result, error, success, failure, status, slots,
+                operation, result, error, success, failure, status, slots[1],
             );
         }
         if let mir::CheckedIoOperation::TransferGroupReadRegion { group, key } = operation {
             self.set_active_panic_site(span)?;
             let pointer = self.context.ptr_type(AddressSpace::default());
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             let group = build(self.builder.build_load(
                 pointer,
                 local_slot(&self.local_slots, *group)?,
@@ -139,7 +139,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("completed read access produced no status"))?
                 .into_int_value();
             return self.finish_checked_resource(
-                operation, result, error, success, failure, status, slots,
+                operation, result, error, success, failure, status, slots[1],
             );
         }
         if let mir::CheckedIoOperation::BeginTransferGroup {
@@ -153,7 +153,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.set_active_panic_site(span)?;
             let pointer = self.context.ptr_type(AddressSpace::default());
             let byte = self.context.i8_type();
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             let set = build(self.builder.build_load(
                 pointer,
                 local_slot(&self.local_slots, *set)?,
@@ -204,11 +204,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 pointer,
                 "group.cancellation",
             ))?;
-            let error_address = local_slot(&self.local_slots, error)?;
-            build(
-                self.builder
-                    .build_store(error_address, error_carrier_type(self.context).const_zero()),
-            )?;
+            let error_address = self.emptied_error(error)?;
             let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![
                 self.current_frame.into(),
                 set.into(),
@@ -243,7 +239,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             )?;
             self.builder.position_at_end(inspect);
             return self.finish_checked_resource(
-                operation, result, error, success, failure, status, slots,
+                operation, result, error, success, failure, status, slots[1],
             );
         }
         self.set_active_panic_site(span)?;
@@ -251,7 +247,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let byte = self.context.i8_type();
         let result = result.ok_or_else(|| malformed_mir("membership call has no result"))?;
         let result_slot = local_slot(&self.local_slots, result)?;
-        let slots = self.checked_io_output_slots()?;
+        let slots = self.empty_io_report()?;
         let carrier = self.entry_alloca(error_carrier_type(self.context), "membership.carrier")?;
         let returned_home = self.entry_alloca(pointer, "membership.returned-home")?;
         build(
@@ -445,9 +441,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .build_conditional_branch(is_error, build_error, invalid),
         )?;
         self.builder.position_at_end(build_error);
-        self.lower_checked_io_error(
-            error, slots[2], slots[3], slots[4], slots[5], slots[6], slots[7], slots[8], failure,
-        )?;
+        self.store_io_error(error, failure)?;
         self.builder.position_at_end(invalid);
         self.trap_invalid_membership_transport()?;
         Ok(())
@@ -814,7 +808,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         let byte = self.context.i8_type();
         let integer = self.context.i64_type();
         let word = self.context.ptr_sized_int_type(self.target_data, None);
-        let slots = self.checked_io_output_slots()?;
+        let slots = self.empty_io_report()?;
         let group = build(self.builder.build_load(
             pointer,
             local_slot(&self.local_slots, group)?,
@@ -832,11 +826,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             integer.array_type(crate::native_abi::transfer_control_size(pointer_bytes) / 8),
             "observe.control",
         )?;
-        let error_address = local_slot(&self.local_slots, error)?;
-        build(
-            self.builder
-                .build_store(error_address, error_carrier_type(self.context).const_zero()),
-        )?;
+        let error_address = self.emptied_error(error)?;
         let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![
             self.current_frame.into(),
             group.into(),
@@ -894,7 +884,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .build_conditional_branch(ok, store, ordinary_error),
         )?;
         self.builder.position_at_end(ordinary_error);
-        self.finish_checked_resource(operation, None, error, success, failure, status, slots)?;
+        self.finish_checked_resource(operation, None, error, success, failure, status, slots[1])?;
         self.builder.position_at_end(store);
         let address = local_slot(
             &self.local_slots,
@@ -1035,30 +1025,5 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             build(self.builder.build_unconditional_branch(success))?;
         }
         Ok(())
-    }
-
-    /// Every slot is empty on each call, including counts unused by membership.
-    pub(super) fn checked_io_output_slots(&self) -> Result<[PointerValue<'ctx>; 9], BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let word = self.context.ptr_sized_int_type(self.target_data, None);
-        let int = self.context.i64_type();
-        let mut slots = Vec::with_capacity(9);
-        for (name, ty) in [
-            ("checked.io.tag", int.into()),
-            ("checked.io.value", word.into()),
-            ("checked.io.message", pointer.into()),
-            ("checked.io.path", pointer.into()),
-            ("checked.io.system-code", int.into()),
-            ("checked.io.valid-count", word.into()),
-            ("checked.io.invalid-count", word.into()),
-            ("checked.io.transferred-count", word.into()),
-            ("checked.io.meta", int.into()),
-        ] {
-            let ty: BasicTypeEnum<'ctx> = ty;
-            let slot = self.entry_alloca(ty, name)?;
-            build(self.builder.build_store(slot, ty.const_zero()))?;
-            slots.push(slot);
-        }
-        Ok(slots.try_into().expect("nine checked I/O output slots"))
     }
 }

@@ -49,17 +49,8 @@ pub(super) fn lower(
     }
     let operands = builder.ins().stack_addr(pointer, operands, 0);
     let count = builder.ins().iconst(pointer, words.len() as i64);
-    let mut slots = checked_io_output_slots(builder, pointer);
-    slots[1] =
-        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let word_zero = builder.ins().iconst(types::I64, 0);
-    builder
-        .ins()
-        .stack_store(types::I64, word_zero, slots[1], 0);
-    let out = slots
-        .iter()
-        .map(|slot| builder.ins().stack_addr(pointer, *slot, 0))
-        .collect::<Vec<_>>();
+    let report = resources.empty_io_report(builder);
+    let out: [Value; 9] = std::array::from_fn(|index| report.address(builder, pointer, index));
     let tag = builder.ins().iconst(types::I8, i64::from(function.tag()));
     let status = runtime_call(
         builder,
@@ -95,7 +86,7 @@ pub(super) fn lower(
     )?
     .ok_or_else(|| backend_failure("process operation produced no status"))?;
     finish_checked_resource(
-        builder, operation, result, error, success, failure, status, slots, resources,
+        builder, operation, result, error, success, failure, status, resources,
     )
 }
 

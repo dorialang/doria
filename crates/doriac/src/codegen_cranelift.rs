@@ -92,6 +92,7 @@ mod c_entry;
 mod companion;
 #[cfg(test)]
 mod header_tests;
+mod io_errors;
 mod parallel;
 mod process;
 mod readiness_set;
@@ -110,6 +111,7 @@ enum NativeBody<'a> {
     CollectionDrop(mir::CollectionTypeId),
     ClosureDrop(&'a mir::ClosureDescriptor),
     BorrowReader(mir::Type, FuncId),
+    IoError(FuncId),
     CEntry(c_entry::Entry<'a>),
     StreamCallback(&'a stream_callbacks::Callback),
     ProcessMain(FuncId, &'a Signature),
@@ -142,6 +144,7 @@ fn lower_body(
         NativeBody::BorrowReader(target, id) => {
             borrowed_places::lower_reader(module, program, *target, *id, declarations)
         }
+        NativeBody::IoError(id) => io_errors::lower(module, program, *id, declarations),
         NativeBody::CEntry(entry) => {
             c_entry::lower(module, program, entry, declarations.function_ids)
         }
@@ -159,6 +162,8 @@ struct DeclaredNativeItems<'a> {
     class_drop_function_ids: &'a [FuncId],
     collection_drop_function_ids: &'a [FuncId],
     closure_drop_function_ids: &'a [FuncId],
+    /// Builds the Error of a failed I/O operation, in a program that has one.
+    io_error_function_id: Option<FuncId>,
     closure_descriptor_ids: &'a [DataId],
     class_descriptor_ids: &'a [DataId],
     static_ids: &'a [DataId],
@@ -289,6 +294,7 @@ fn lower_validated_mir_to_object_for_isa(
             class_drop_function_ids: &[],
             collection_drop_function_ids: &[],
             closure_drop_function_ids: &[],
+            io_error_function_id: None,
             closure_descriptor_ids: &[],
             class_descriptor_ids: &[],
             static_ids: &[],
@@ -338,6 +344,7 @@ fn lower_validated_mir_to_object_for_isa(
     let collection_drop_function_ids =
         declare_collection_drop_functions(&mut module, program, &types)?;
     let closure_drop_function_ids = declare_closure_drop_functions(&mut module, program, &types)?;
+    let io_error_function_id = io_errors::declare(&mut module, program)?;
     let closure_descriptor_ids = define_closure_descriptors(
         &mut module,
         program,
@@ -366,6 +373,7 @@ fn lower_validated_mir_to_object_for_isa(
         class_drop_function_ids: &class_drop_function_ids,
         collection_drop_function_ids: &collection_drop_function_ids,
         closure_drop_function_ids: &closure_drop_function_ids,
+        io_error_function_id,
         closure_descriptor_ids: &closure_descriptor_ids,
         class_descriptor_ids: &class_descriptor_ids,
         static_ids: &static_ids,
@@ -404,6 +412,7 @@ fn lower_validated_mir_to_object_for_isa(
             .iter()
             .map(NativeBody::ClosureDrop),
     );
+    bodies.extend(io_error_function_id.map(NativeBody::IoError));
     let lower = |module: &FunctionModule<'_>, body: &NativeBody<'_>| {
         lower_body(module, program, &declarations, &optimization, body)
     };
@@ -2073,6 +2082,8 @@ fn lower_function(
             function_ids,
             class_drop_function_ids,
             collection_drop_function_ids,
+            io_error_function_id: declarations.io_error_function_id,
+            io_report: None,
             closure_descriptor_ids,
             class_descriptor_ids,
             closure_environment_slots: &closure_environment_slots,
@@ -3398,6 +3409,9 @@ struct LoweringResources<'module, 'program> {
     function_ids: &'program [Option<FuncId>],
     class_drop_function_ids: &'program [FuncId],
     collection_drop_function_ids: &'program [FuncId],
+    io_error_function_id: Option<FuncId>,
+    /// What the I/O operations of the function report in.
+    io_report: Option<io_errors::Report>,
     closure_descriptor_ids: &'program [DataId],
     class_descriptor_ids: &'program [DataId],
     closure_environment_slots: &'program [Option<StackSlot>],
@@ -3472,6 +3486,8 @@ impl<'module, 'program> LoweringResources<'module, 'program> {
             function_ids: declarations.function_ids,
             class_drop_function_ids: declarations.class_drop_function_ids,
             collection_drop_function_ids: declarations.collection_drop_function_ids,
+            io_error_function_id: declarations.io_error_function_id,
+            io_report: None,
             closure_descriptor_ids: declarations.closure_descriptor_ids,
             class_descriptor_ids: declarations.class_descriptor_ids,
             closure_environment_slots: &[],
@@ -7305,34 +7321,9 @@ fn lower_checked_io_terminator(
         (data, length)
     };
 
-    let pointer_slot = || {
-        StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            pointer.bytes(),
-            pointer.bytes().ilog2() as u8,
-        )
-    };
-    let result_slot = builder.create_sized_stack_slot(pointer_slot());
-    let message_slot = builder.create_sized_stack_slot(pointer_slot());
-    let path_slot = builder.create_sized_stack_slot(pointer_slot());
-    let system_code_slot =
-        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let valid_count_slot = builder.create_sized_stack_slot(pointer_slot());
-    let invalid_count_slot = builder.create_sized_stack_slot(pointer_slot());
-    let transferred_count_slot = builder.create_sized_stack_slot(pointer_slot());
-    let meta_slot =
-        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let report = resources.io_report(builder);
     let operation_code = builder.ins().iconst(types::I8, i64::from(operation_code));
-    let out = [
-        builder.ins().stack_addr(pointer, result_slot, 0),
-        builder.ins().stack_addr(pointer, message_slot, 0),
-        builder.ins().stack_addr(pointer, path_slot, 0),
-        builder.ins().stack_addr(pointer, system_code_slot, 0),
-        builder.ins().stack_addr(pointer, valid_count_slot, 0),
-        builder.ins().stack_addr(pointer, invalid_count_slot, 0),
-        builder.ins().stack_addr(pointer, transferred_count_slot, 0),
-        builder.ins().stack_addr(pointer, meta_slot, 0),
-    ];
+    let out: [Value; 8] = std::array::from_fn(|index| report.address(builder, pointer, index + 1));
     let status = runtime_call(
         builder,
         CHECKED_IO,
@@ -7386,7 +7377,7 @@ fn lower_checked_io_terminator(
 
     builder.switch_to_block(success_store);
     if let Some(result) = result {
-        let raw = builder.ins().stack_load(pointer, pointer, result_slot, 0);
+        let raw = report.load(builder, pointer, pointer, 1);
         let definition = local_definition(resources.program, resources.function_id, result)?;
         let slot = local_slot(resources.local_slots, result)?;
         match definition.ty {
@@ -7416,19 +7407,7 @@ fn lower_checked_io_terminator(
         .ins()
         .brif(failed, build_error, &[], invalid_status, &[]);
     builder.switch_to_block(build_error);
-    lower_checked_io_error(
-        builder,
-        error,
-        message_slot,
-        path_slot,
-        system_code_slot,
-        valid_count_slot,
-        invalid_count_slot,
-        transferred_count_slot,
-        meta_slot,
-        failure,
-        resources,
-    )?;
+    resources.store_io_error(builder, error, failure)?;
 
     builder.switch_to_block(invalid_status);
     builder
@@ -7626,17 +7605,8 @@ fn lower_checked_stream_terminator(
         }
         _ => unreachable!(),
     };
-    let mut slots = checked_io_output_slots(builder, pointer);
-    if control_arguments.is_some() {
-        slots[1] =
-            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let zero = builder.ins().iconst(types::I64, 0);
-        builder.ins().stack_store(types::I64, zero, slots[1], 0);
-    }
-    let out = slots
-        .iter()
-        .map(|slot| builder.ins().stack_addr(pointer, *slot, 0))
-        .collect::<Vec<_>>();
+    let report = resources.empty_io_report(builder);
+    let out: [Value; 9] = std::array::from_fn(|index| report.address(builder, pointer, index));
     let code = builder.ins().iconst(types::I8, code);
     let status = if let Some(stream) = standard_stream {
         runtime_call(
@@ -7711,10 +7681,7 @@ fn lower_checked_stream_terminator(
         if pending_standard.is_some() {
             parameters[2] = types::I8;
         }
-        let error_address =
-            builder
-                .ins()
-                .stack_addr(pointer, local_slot(resources.local_slots, error)?, 0);
+        let error_address = resources.emptied_error(builder, error)?;
         runtime_call(
             builder,
             if pending_standard.is_some() {
@@ -7824,7 +7791,7 @@ fn lower_checked_stream_terminator(
         release_string(builder, path, resources)?;
     }
     finish_checked_resource(
-        builder, operation, result, error, success, failure, status, slots, resources,
+        builder, operation, result, error, success, failure, status, resources,
     )
 }
 
@@ -7847,7 +7814,7 @@ fn lower_checked_transfer_plan(
     {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         let result = result.ok_or_else(|| malformed_mir("transfer key lookup has no result"))?;
         let plan = builder.ins().stack_load(
             pointer,
@@ -7870,9 +7837,7 @@ fn lower_checked_transfer_plan(
                 .ins()
                 .stack_addr(pointer, local_slot(resources.local_slots, result)?, 0);
         let mut args = vec![resources.current_frame, plan, position, kind, address];
-        args.extend(
-            [2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0)),
-        );
+        args.extend([2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
         let status = runtime_call(
             builder,
             "dr_v1_checked_transfer_plan_key",
@@ -7894,7 +7859,7 @@ fn lower_checked_transfer_plan(
         )?
         .ok_or_else(|| backend_failure("transfer key lookup produced no status"))?;
         return finish_checked_resource(
-            builder, operation, None, error, success, failure, status, slots, resources,
+            builder, operation, None, error, success, failure, status, resources,
         );
     }
     if let mir::CheckedIoOperation::WatchTransferPlan {
@@ -7903,7 +7868,7 @@ fn lower_checked_transfer_plan(
     {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         // Only the source's one-word identity crosses; the plan's loan of
         // the source itself is the checker's business.
         let identity = builder.ins().stack_load(
@@ -7925,7 +7890,7 @@ fn lower_checked_transfer_plan(
         args.push(identity);
         params.push(types::I64);
         for index in [1, 2, 3, 4, 7, 8] {
-            args.push(builder.ins().stack_addr(pointer, slots[index], 0));
+            args.push(report.address(builder, pointer, index));
             params.push(pointer);
         }
         let name = if previous.is_some() {
@@ -7936,7 +7901,7 @@ fn lower_checked_transfer_plan(
         let status = runtime_call(builder, name, &params, Some(types::I8), &args, resources)?
             .ok_or_else(|| backend_failure("watch plan produced no status"))?;
         return finish_checked_resource(
-            builder, operation, result, error, success, failure, status, slots, resources,
+            builder, operation, result, error, success, failure, status, resources,
         );
     }
     let mir::CheckedIoOperation::ConfigureTransferPlan {
@@ -7951,7 +7916,7 @@ fn lower_checked_transfer_plan(
     };
     set_active_panic_site(builder, span, resources);
     let pointer = resources.module.target_config().pointer_type();
-    let slots = checked_io_output_slots(builder, pointer);
+    let report = resources.empty_io_report(builder);
     let key = builder
         .ins()
         .stack_addr(pointer, local_slot(resources.local_slots, *key)?, 0);
@@ -7970,7 +7935,7 @@ fn lower_checked_transfer_plan(
     args.push(builder.ins().iconst(types::I8, i64::from(*reading)));
     types.push(types::I8);
     for index in [1, 2, 3, 4, 7, 8] {
-        args.push(builder.ins().stack_addr(pointer, slots[index], 0));
+        args.push(report.address(builder, pointer, index));
         types.push(pointer);
     }
     let name = if previous.is_some() {
@@ -7981,7 +7946,7 @@ fn lower_checked_transfer_plan(
     let status = runtime_call(builder, name, &types, Some(types::I8), &args, resources)?
         .ok_or_else(|| backend_failure("read plan produced no status"))?;
     finish_checked_resource(
-        builder, operation, result, error, success, failure, status, slots, resources,
+        builder, operation, result, error, success, failure, status, resources,
     )
 }
 
@@ -7994,9 +7959,9 @@ fn finish_checked_resource(
     success: Block,
     failure: Block,
     status: Value,
-    slots: [StackSlot; 9],
     resources: &mut LoweringResources<'_, '_>,
 ) -> Result<(), BackendError> {
+    let report = resources.io_report(builder);
     let pointer = resources.module.target_config().pointer_type();
     let present = builder.ins().icmp_imm_u(IntCC::Equal, status, 0);
     let succeeded = if matches!(
@@ -8014,14 +7979,14 @@ fn finish_checked_resource(
     builder.switch_to_block(store);
     if let Some(result) = result {
         let slot = local_slot(resources.local_slots, result)?;
-        let raw = builder.ins().stack_load(pointer, pointer, slots[1], 0);
+        let raw = report.load(builder, pointer, pointer, 1);
         if matches!(
             operation,
             mir::CheckedIoOperation::TransferGroupReadRegion { .. }
         ) {
-            let present = builder.ins().stack_load(pointer, types::I8, slots[0], 0);
+            let present = report.load(builder, pointer, types::I8, 0);
             let present = builder.ins().uextend(pointer, present);
-            let length = builder.ins().stack_load(pointer, pointer, slots[5], 0);
+            let length = report.load(builder, pointer, pointer, 5);
             store_lowered_to_stack(
                 builder,
                 resources.program,
@@ -8064,9 +8029,7 @@ fn finish_checked_resource(
                     .iadd_imm_u(address, i64::from(outcome.nullable_payload_offset));
             }
             let definition = enum_definition(resources.program, outcome.id)?;
-            let runtime_tag = builder
-                .ins()
-                .stack_load(types::I64, types::I64, slots[0], 0);
+            let runtime_tag = report.load(builder, types::I64, types::I64, 0);
             let tag_type = match definition.layout.tag_width {
                 1 => types::I8,
                 2 => types::I16,
@@ -8131,15 +8094,11 @@ fn finish_checked_resource(
         } else if matches!(operation, mir::CheckedIoOperation::Process { operation, .. }
             if operation.result_type(None) == Some(mir::Type::Scalar(mir::ScalarType::Bool)))
         {
-            let value = builder
-                .ins()
-                .stack_load(types::I64, types::I64, slots[1], 0);
+            let value = report.load(builder, types::I64, types::I64, 1);
             let value = builder.ins().ireduce(types::I8, value);
             builder.ins().stack_store(types::I64, value, slot, 0);
         } else if let mir::CheckedIoOperation::ControlOwnedFile { control, .. } = operation {
-            let value = builder
-                .ins()
-                .stack_load(types::I64, types::I64, slots[1], 0);
+            let value = report.load(builder, types::I64, types::I64, 1);
             if control.result_type() == Some(mir::Type::Scalar(mir::ScalarType::Bool)) {
                 let value = builder.ins().ireduce(types::I8, value);
                 builder.ins().stack_store(types::I64, value, slot, 0);
@@ -8157,34 +8116,12 @@ fn finish_checked_resource(
     let invalid = builder.create_block();
     builder.ins().brif(is_error, build_error, &[], invalid, &[]);
     builder.switch_to_block(build_error);
-    lower_checked_io_error(
-        builder, error, slots[2], slots[3], slots[4], slots[5], slots[6], slots[7], slots[8],
-        failure, resources,
-    )?;
+    resources.store_io_error(builder, error, failure)?;
     builder.switch_to_block(invalid);
     builder
         .ins()
         .trap(TrapCode::unwrap_user(RUNTIME_RETURNED_TRAP));
     Ok(())
-}
-
-fn checked_io_output_slots(builder: &mut FunctionBuilder, pointer: ClifType) -> [StackSlot; 9] {
-    std::array::from_fn(|index| {
-        let width = if matches!(index, 0 | 4 | 8) {
-            8
-        } else {
-            pointer.bytes()
-        };
-        let slot = builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            width,
-            width.ilog2() as u8,
-        ));
-        let ty = if width == 8 { types::I64 } else { pointer };
-        let zero = builder.ins().iconst(ty, 0);
-        builder.ins().stack_store(ty, zero, slot, 0);
-        slot
-    })
 }
 
 fn lower_checked_io_contents(
@@ -8562,271 +8499,6 @@ fn cleanup_indirect_call_arguments(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn lower_checked_io_error(
-    builder: &mut FunctionBuilder,
-    error: mir::LocalId,
-    message_slot: StackSlot,
-    path_slot: StackSlot,
-    system_code_slot: StackSlot,
-    valid_count_slot: StackSlot,
-    invalid_count_slot: StackSlot,
-    transferred_count_slot: StackSlot,
-    meta_slot: StackSlot,
-    failure: Block,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<(), BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let meta = builder.ins().stack_load(pointer, types::I64, meta_slot, 0);
-    let kind = checked_io_meta_byte(builder, meta, CHECKED_IO_META_KIND_SHIFT);
-    let invalid_utf8 =
-        builder
-            .ins()
-            .icmp_imm_u(IntCC::Equal, kind, i64::from(CHECKED_IO_ERROR_INVALID_UTF8));
-    let invalid = builder.create_block();
-    let ordinary = builder.create_block();
-    builder
-        .ins()
-        .brif(invalid_utf8, invalid, &[], ordinary, &[]);
-
-    builder.switch_to_block(ordinary);
-    let is_io = builder
-        .ins()
-        .icmp_imm_u(IntCC::Equal, kind, i64::from(CHECKED_IO_ERROR_IO));
-    let valid_io = builder.create_block();
-    let malformed = builder.create_block();
-    builder.ins().brif(is_io, valid_io, &[], malformed, &[]);
-    builder.switch_to_block(valid_io);
-    lower_checked_io_error_object(
-        builder,
-        crate::compiler_known_io::IO_ERROR,
-        error,
-        message_slot,
-        path_slot,
-        system_code_slot,
-        valid_count_slot,
-        invalid_count_slot,
-        transferred_count_slot,
-        meta,
-        resources,
-    )?;
-    builder.ins().jump(failure, &[]);
-
-    builder.switch_to_block(invalid);
-    lower_checked_io_error_object(
-        builder,
-        crate::compiler_known_io::INVALID_UTF8_ERROR,
-        error,
-        message_slot,
-        path_slot,
-        system_code_slot,
-        valid_count_slot,
-        invalid_count_slot,
-        transferred_count_slot,
-        meta,
-        resources,
-    )?;
-    builder.ins().jump(failure, &[]);
-
-    builder.switch_to_block(malformed);
-    builder
-        .ins()
-        .trap(TrapCode::unwrap_user(RUNTIME_RETURNED_TRAP));
-    let _ = pointer;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn lower_checked_io_error_object(
-    builder: &mut FunctionBuilder,
-    type_name: &str,
-    error: mir::LocalId,
-    message_slot: StackSlot,
-    path_slot: StackSlot,
-    system_code_slot: StackSlot,
-    valid_count_slot: StackSlot,
-    invalid_count_slot: StackSlot,
-    transferred_count_slot: StackSlot,
-    meta: Value,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<(), BackendError> {
-    let pointer = resources.module.target_config().pointer_type();
-    let class = resources
-        .program
-        .classes
-        .iter()
-        .find(|class| class.name == type_name)
-        .ok_or_else(|| malformed_mir(format!("compiler-known class `{type_name}` is missing")))?
-        .clone();
-    let descriptor = resources
-        .program
-        .error_descriptors
-        .iter()
-        .find(|descriptor| descriptor.type_name == type_name)
-        .ok_or_else(|| {
-            malformed_mir(format!(
-                "compiler-known Error `{type_name}` has no descriptor"
-            ))
-        })?
-        .id;
-    let size = builder.ins().iconst(pointer, i64::from(class.layout.size));
-    let align = builder.ins().iconst(pointer, i64::from(class.layout.align));
-    let object = runtime_call(
-        builder,
-        CLASS_ALLOCATE,
-        &[pointer, pointer, pointer],
-        Some(pointer),
-        &[resources.current_frame, size, align],
-        resources,
-    )?
-    .ok_or_else(|| backend_failure("checked I/O Error allocation produced no result"))?;
-    let message = builder.ins().stack_load(pointer, pointer, message_slot, 0);
-    store_known_property(
-        builder,
-        object,
-        &class,
-        "message",
-        LoweredValue::Single(message),
-        resources,
-    )?;
-
-    if type_name == crate::compiler_known_io::IO_ERROR {
-        let operation = checked_io_meta_byte(builder, meta, CHECKED_IO_META_OPERATION_SHIFT);
-        let operation = builder.ins().uextend(types::I32, operation);
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "operation",
-            LoweredValue::Single(operation),
-            resources,
-        )?;
-        let target = checked_io_meta_byte(builder, meta, CHECKED_IO_META_TARGET_SHIFT);
-        let path = builder.ins().stack_load(pointer, pointer, path_slot, 0);
-        store_checked_io_payload_property(
-            builder,
-            object,
-            &class,
-            "target",
-            crate::compiler_known_io::IO_TARGET,
-            target,
-            path,
-            resources,
-        )?;
-        let reason = checked_io_meta_byte(builder, meta, CHECKED_IO_META_REASON_SHIFT);
-        let reason = builder.ins().uextend(types::I32, reason);
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "reason",
-            LoweredValue::Single(reason),
-            resources,
-        )?;
-        let present = checked_io_meta_bit(builder, meta, CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT);
-        let system_code = builder
-            .ins()
-            .stack_load(pointer, types::I64, system_code_slot, 0);
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "systemCode",
-            LoweredValue::Nullable {
-                present,
-                payload: system_code,
-            },
-            resources,
-        )?;
-        let present =
-            checked_io_meta_bit(builder, meta, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT);
-        let transferred = builder
-            .ins()
-            .stack_load(pointer, pointer, transferred_count_slot, 0);
-        let transferred = if pointer == types::I64 {
-            transferred
-        } else {
-            builder.ins().uextend(types::I64, transferred)
-        };
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "transferredByteCount",
-            LoweredValue::Nullable {
-                present,
-                payload: transferred,
-            },
-            resources,
-        )?;
-    } else {
-        let source = checked_io_meta_byte(builder, meta, CHECKED_IO_META_TARGET_SHIFT);
-        let path = builder.ins().stack_load(pointer, pointer, path_slot, 0);
-        store_checked_io_payload_property(
-            builder,
-            object,
-            &class,
-            "source",
-            crate::compiler_known_io::UTF8_INPUT_SOURCE,
-            source,
-            path,
-            resources,
-        )?;
-        let valid = builder
-            .ins()
-            .stack_load(pointer, pointer, valid_count_slot, 0);
-        let valid = if pointer == types::I64 {
-            valid
-        } else {
-            builder.ins().uextend(types::I64, valid)
-        };
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "validByteCount",
-            LoweredValue::Single(valid),
-            resources,
-        )?;
-        let present = checked_io_meta_bit(builder, meta, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT);
-        let invalid = builder
-            .ins()
-            .stack_load(pointer, pointer, invalid_count_slot, 0);
-        let invalid = if pointer == types::I64 {
-            invalid
-        } else {
-            builder.ins().uextend(types::I64, invalid)
-        };
-        store_known_property(
-            builder,
-            object,
-            &class,
-            "invalidByteCount",
-            LoweredValue::Nullable {
-                present,
-                payload: invalid,
-            },
-            resources,
-        )?;
-    }
-
-    let error_slot = local_slot(resources.local_slots, error)?;
-    let error_address = builder.ins().stack_addr(pointer, error_slot, 0);
-    let descriptor = lower_error_descriptor_address(builder, descriptor, resources)?;
-    store_lowered_to_address(
-        builder,
-        resources.program,
-        mir::Type::ERROR,
-        error_address,
-        LoweredValue::Nullable {
-            present: object,
-            payload: descriptor,
-        },
-        pointer,
-    )?;
-    Ok(())
-}
-
 fn store_known_property(
     builder: &mut FunctionBuilder,
     object: Value,
@@ -8849,102 +8521,6 @@ fn store_known_property(
         value,
         resources.module.target_config().pointer_type(),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn store_checked_io_payload_property(
-    builder: &mut FunctionBuilder,
-    object: Value,
-    class: &mir::Class,
-    property_name: &str,
-    enum_name: &str,
-    tag: Value,
-    path: Value,
-    resources: &mut LoweringResources<'_, '_>,
-) -> Result<(), BackendError> {
-    let property = class
-        .properties
-        .iter()
-        .find(|property| property.name == property_name)
-        .ok_or_else(|| {
-            malformed_mir(format!("class `{}` has no `${property_name}`", class.name))
-        })?;
-    let mir::Type::PayloadEnum(payload) = property.ty else {
-        return Err(malformed_mir(format!(
-            "compiler-known `${property_name}` is not a payload enum"
-        )));
-    };
-    let definition = resources
-        .program
-        .enums
-        .iter()
-        .find(|definition| definition.name == enum_name)
-        .ok_or_else(|| malformed_mir(format!("compiler-known enum `{enum_name}` is missing")))?
-        .clone();
-    if definition.id != payload.id {
-        return Err(malformed_mir(
-            "compiler-known payload enum identity changed",
-        ));
-    }
-    let address = lower_property_address_from_value(builder, object, property.id, resources)?;
-    let pointer = resources.module.target_config().pointer_type();
-    zero_inline_bytes(builder, address, payload.size, pointer);
-    let tag_type = clif_tag_type(definition.layout.tag_width)?;
-    let tag = if tag_type == types::I8 {
-        tag
-    } else {
-        builder.ins().uextend(tag_type, tag)
-    };
-    builder.ins().store(
-        cranelift_codegen::ir::MachMemFlags::trusted(),
-        tag,
-        address,
-        definition.layout.tag_offset as i32,
-    );
-    let file_case = definition
-        .cases
-        .first()
-        .filter(|case| case.name == "File")
-        .ok_or_else(|| malformed_mir("compiler-known I/O enum has no leading File case"))?;
-    let field = definition
-        .layout
-        .cases
-        .get(file_case.id.index)
-        .and_then(|layout| layout.fields.first())
-        .ok_or_else(|| malformed_mir("compiler-known File case has no path field"))?;
-    // The runtime reports one string for every string-carrying target (a
-    // path or a program), so all of them must share the File path slot.
-    if definition.layout.cases.iter().any(|layout| {
-        layout.fields.len() > 1
-            || layout
-                .fields
-                .first()
-                .is_some_and(|other| other.offset != field.offset)
-    }) {
-        return Err(malformed_mir(
-            "compiler-known I/O string cases do not share the path slot",
-        ));
-    }
-    builder.ins().store(
-        cranelift_codegen::ir::MachMemFlags::trusted(),
-        path,
-        address,
-        field.offset as i32,
-    );
-    Ok(())
-}
-
-fn checked_io_meta_byte(builder: &mut FunctionBuilder, meta: Value, shift: u32) -> Value {
-    let shifted = builder.ins().ushr_imm_u(meta, i64::from(shift));
-    let masked = builder.ins().band_imm_u(shifted, 0xff);
-    builder.ins().ireduce(types::I8, masked)
-}
-
-fn checked_io_meta_bit(builder: &mut FunctionBuilder, meta: Value, shift: u32) -> Value {
-    let shifted = builder.ins().ushr_imm_u(meta, i64::from(shift));
-    let masked = builder.ins().band_imm_u(shifted, 1);
-    let bit = builder.ins().ireduce(types::I8, masked);
-    builder.ins().uextend(types::I64, bit)
 }
 
 fn lower_value_expression(

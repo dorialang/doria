@@ -34,7 +34,7 @@ pub(super) fn lower(
     {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         let group = builder.ins().stack_load(
             pointer,
             pointer,
@@ -58,9 +58,7 @@ pub(super) fn lower(
             0,
         );
         let mut args = vec![resources.current_frame, group, key, reading, offset, length];
-        args.extend(
-            [2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0)),
-        );
+        args.extend([2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
         let status = runtime_call(
             builder,
             "dr_v1_checked_transfer_group_resubmit",
@@ -83,13 +81,13 @@ pub(super) fn lower(
         )?
         .ok_or_else(|| backend_failure("transfer resubmission produced no status"))?;
         return finish_checked_resource(
-            builder, operation, result, error, success, failure, status, slots, resources,
+            builder, operation, result, error, success, failure, status, resources,
         );
     }
     if let mir::CheckedIoOperation::ResubmitWatch { group, key } = operation {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         let group = builder.ins().stack_load(
             pointer,
             pointer,
@@ -100,9 +98,7 @@ pub(super) fn lower(
             .ins()
             .stack_addr(pointer, local_slot(resources.local_slots, *key)?, 0);
         let mut args = vec![resources.current_frame, group, key];
-        args.extend(
-            [2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0)),
-        );
+        args.extend([2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
         let status = runtime_call(
             builder,
             "dr_v1_checked_transfer_group_resubmit_watch",
@@ -113,13 +109,13 @@ pub(super) fn lower(
         )?
         .ok_or_else(|| backend_failure("watch resubmission produced no status"))?;
         return finish_checked_resource(
-            builder, operation, result, error, success, failure, status, slots, resources,
+            builder, operation, result, error, success, failure, status, resources,
         );
     }
     if let mir::CheckedIoOperation::TransferGroupReadRegion { group, key } = operation {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         let group = builder.ins().stack_load(
             pointer,
             pointer,
@@ -130,10 +126,7 @@ pub(super) fn lower(
             .ins()
             .stack_addr(pointer, local_slot(resources.local_slots, *key)?, 0);
         let mut args = vec![resources.current_frame, group, key];
-        args.extend(
-            [1, 5, 0, 2, 3, 4, 7, 8]
-                .map(|index| builder.ins().stack_addr(pointer, slots[index], 0)),
-        );
+        args.extend([1, 5, 0, 2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
         let status = runtime_call(
             builder,
             "dr_v1_checked_transfer_group_read_region",
@@ -144,7 +137,7 @@ pub(super) fn lower(
         )?
         .ok_or_else(|| backend_failure("completed read access produced no status"))?;
         return finish_checked_resource(
-            builder, operation, result, error, success, failure, status, slots, resources,
+            builder, operation, result, error, success, failure, status, resources,
         );
     }
     if let mir::CheckedIoOperation::BeginTransferGroup {
@@ -157,7 +150,7 @@ pub(super) fn lower(
     {
         set_active_panic_site(builder, span, resources);
         let pointer = resources.module.target_config().pointer_type();
-        let slots = checked_io_output_slots(builder, pointer);
+        let report = resources.empty_io_report(builder);
         let set = builder.ins().stack_load(
             pointer,
             pointer,
@@ -190,23 +183,17 @@ pub(super) fn lower(
         )
         .nullable()?;
         let cancellation = builder.ins().select(present, state, zero);
-        let error_address =
-            builder
-                .ins()
-                .stack_addr(pointer, local_slot(resources.local_slots, error)?, 0);
-        zero_inline_bytes(builder, error_address, pointer.bytes() * 2, pointer);
+        let error_address = resources.emptied_error(builder, error)?;
         let mut args = vec![
             resources.current_frame,
             set,
             plan,
             deadline,
             cancellation,
-            builder.ins().stack_addr(pointer, slots[1], 0),
+            report.address(builder, pointer, 1),
             error_address,
         ];
-        args.extend(
-            [2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0)),
-        );
+        args.extend([2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
         let status = runtime_call(
             builder,
             "dr_v2_checked_transfer_group_begin",
@@ -223,7 +210,7 @@ pub(super) fn lower(
             .brif(original_error, failure, &[], inspect, &[]);
         builder.switch_to_block(inspect);
         return finish_checked_resource(
-            builder, operation, result, error, success, failure, status, slots, resources,
+            builder, operation, result, error, success, failure, status, resources,
         );
     }
     set_active_panic_site(builder, span, resources);
@@ -231,8 +218,8 @@ pub(super) fn lower(
     let result = result.ok_or_else(|| malformed_mir("membership call has no result"))?;
     let result_slot = local_slot(resources.local_slots, result)?;
     let result_address = builder.ins().stack_addr(pointer, result_slot, 0);
-    let slots = checked_io_output_slots(builder, pointer);
-    let outputs = [2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0));
+    let report = resources.empty_io_report(builder);
+    let outputs = [2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index));
     let carrier = scratch(builder, pointer, 2);
     let returned_home = scratch(builder, pointer, 1);
     let (set, symbol, mut args) = match operation {
@@ -453,10 +440,7 @@ pub(super) fn lower(
     let is_error = builder.ins().icmp_imm_u(IntCC::Equal, status, 1);
     builder.ins().brif(is_error, build_error, &[], invalid, &[]);
     builder.switch_to_block(build_error);
-    lower_checked_io_error(
-        builder, error, slots[2], slots[3], slots[4], slots[5], slots[6], slots[7], slots[8],
-        failure, resources,
-    )?;
+    resources.store_io_error(builder, error, failure)?;
     builder.switch_to_block(invalid);
     builder
         .ins()
@@ -692,7 +676,7 @@ fn observe(
     set_active_panic_site(builder, span, resources);
     let pointer = resources.module.target_config().pointer_type();
     let flags = cranelift_codegen::ir::MachMemFlags::trusted();
-    let slots = checked_io_output_slots(builder, pointer);
+    let report = resources.empty_io_report(builder);
     let group_id = group;
     let group = builder.ins().stack_load(
         pointer,
@@ -707,11 +691,7 @@ fn observe(
         pointer,
         crate::native_abi::transfer_control_size(pointer.bytes()) / pointer.bytes(),
     );
-    let error_address =
-        builder
-            .ins()
-            .stack_addr(pointer, local_slot(resources.local_slots, error)?, 0);
-    zero_inline_bytes(builder, error_address, pointer.bytes() * 2, pointer);
+    let error_address = resources.emptied_error(builder, error)?;
     let mut args = vec![
         resources.current_frame,
         group,
@@ -721,7 +701,7 @@ fn observe(
     ];
     args.extend(output);
     args.extend([error_address, control]);
-    args.extend([2, 3, 4, 7, 8].map(|index| builder.ins().stack_addr(pointer, slots[index], 0)));
+    args.extend([2, 3, 4, 7, 8].map(|index| report.address(builder, pointer, index)));
     let mut parameter_types = vec![pointer, pointer, types::I8, types::I64, types::I64];
     parameter_types.extend([pointer; 12]);
     let status = runtime_call(
@@ -756,7 +736,6 @@ fn observe(
         success,
         failure,
         status,
-        slots,
         resources,
     )?;
     builder.switch_to_block(store);

@@ -127,7 +127,7 @@ function main(): void
 fn work(prefix: &str) -> String {
     let mut functions = String::new();
     let mut calls = String::new();
-    for index in 0..20 {
+    for index in 0..60 {
         functions.push_str(&format!(
             "\nfunction {prefix}{index}(string $text, int $limit): int\n{{\n    \
              let writable $total = 0;\n    \

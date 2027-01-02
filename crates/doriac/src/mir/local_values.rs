@@ -71,7 +71,7 @@ impl LocalValues {
         let held = BlockSets::forward(
             function,
             |_| false,
-            |now, block, _| {
+            |now, block, target| {
                 if meeting[block.id.0] {
                     for (now, unneeded) in now.iter_mut().zip(unneeded.at(block.id)) {
                         *now &= !unneeded;
@@ -83,7 +83,7 @@ impl LocalValues {
                     pass(now, statement);
                     give_up(now, at + 1, &mut due);
                 }
-                for local in results(&block.terminator).into_iter().flatten() {
+                for local in arriving_at(&block.terminator, target).into_iter().flatten() {
                     set(now, local, true);
                 }
             },
@@ -202,8 +202,7 @@ impl LocalValues {
                 for local in block.statements.iter().flat_map(assigned) {
                     set(now, *local, false);
                 }
-                if let Some(local) = target.and_then(|target| result_at(&block.terminator, target))
-                {
+                if let Some(local) = result_at(&block.terminator, target) {
                     set(now, local, false);
                 }
             },
@@ -258,7 +257,7 @@ impl BlockSets {
     fn forward(
         function: &Function,
         start: impl Fn(usize) -> bool,
-        step: impl Fn(&mut [u64], &BasicBlock, Option<BlockId>),
+        step: impl Fn(&mut [u64], &BasicBlock, BlockId),
     ) -> Self {
         let words = function.locals.len().div_ceil(64);
         let mut sets = Self {
@@ -283,7 +282,7 @@ impl BlockSets {
             for (index, next) in targets.iter().enumerate() {
                 if index == 0 || split {
                     now.copy_from_slice(sets.at(id));
-                    step(&mut now, block, Some(*next));
+                    step(&mut now, block, *next);
                 }
                 let mut grew = !std::mem::replace(&mut reached[next.0], true);
                 for (known, now) in sets.bits[next.0 * words..].iter_mut().zip(&now) {
@@ -799,6 +798,9 @@ fn set(set: &mut [u64], local: LocalId, member: bool) {
 
 /// Takes the set of locals that hold a value past `statement`.
 fn pass(held: &mut [u64], statement: &Statement) {
+    if let Some(local) = moved(statement) {
+        set(held, local, false);
+    }
     for local in assigned(statement) {
         set(held, *local, true);
     }
@@ -847,6 +849,10 @@ impl Uses {
                             *region |= is_region(used);
                         });
                         leave_out(&mut found, assigned(statement).iter().copied());
+                        if let Some(object) = changed_object(statement) {
+                            leave_out(&mut found, std::iter::once(object));
+                            found.push((object, LocalAccess::Read));
+                        }
                         found
                     })
                     .collect(),
@@ -919,6 +925,16 @@ fn leave_out(accesses: &mut Vec<(LocalId, LocalAccess)>, assigned: impl Iterator
     }
 }
 
+/// The local that refers to the object a statement changes. The local itself
+/// keeps its value.
+fn changed_object(statement: &Statement) -> Option<LocalId> {
+    match statement {
+        Statement::AssignProperty { object, .. } => Some(*object),
+        Statement::EnsureErrorOrigin { error, .. } => Some(*error),
+        _ => None,
+    }
+}
+
 /// The locals a statement gives a whole new value.
 fn assigned(statement: &Statement) -> &[LocalId] {
     match statement {
@@ -932,6 +948,31 @@ fn assigned(statement: &Statement) -> &[LocalId] {
 /// at `target`.
 fn result_at(terminator: &Terminator, target: BlockId) -> Option<LocalId> {
     let [result, error] = results(terminator);
+    match outcomes(terminator) {
+        Some((success, failure)) => match (target == success, target == failure) {
+            (true, false) => result,
+            (false, true) => error,
+            _ => None,
+        },
+        None => result,
+    }
+}
+
+/// The locals that may have received `terminator`'s result or error where it
+/// continues at `target`.
+fn arriving_at(terminator: &Terminator, target: BlockId) -> [Option<LocalId>; 2] {
+    let [result, error] = results(terminator);
+    match outcomes(terminator) {
+        Some((success, failure)) => [
+            result.filter(|_| target == success),
+            error.filter(|_| target == failure),
+        ],
+        None => [result, error],
+    }
+}
+
+/// Where `terminator` continues with its result and where with its error.
+fn outcomes(terminator: &Terminator) -> Option<(BlockId, BlockId)> {
     match terminator {
         Terminator::CheckedCall {
             success, failure, ..
@@ -950,12 +991,17 @@ fn result_at(terminator: &Terminator, target: BlockId) -> Option<LocalId> {
         }
         | Terminator::CheckedCancellationRequest {
             success, failure, ..
-        } => match (target == *success, target == *failure) {
-            (true, false) => result,
-            (false, true) => error,
-            _ => None,
-        },
-        _ => result,
+        } => Some((*success, *failure)),
+        _ => None,
+    }
+}
+
+/// The local whose value a statement hands to another one, which leaves it
+/// empty.
+fn moved(statement: &Statement) -> Option<LocalId> {
+    match statement {
+        Statement::AssignLocal { value, .. } => value.transferred_owned_local(),
+        _ => None,
     }
 }
 

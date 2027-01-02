@@ -540,6 +540,61 @@ function main(): void { echo work(1); }
     assert!(held.iter().all(Vec::is_empty), "{held:?}");
 }
 
+/// An operation's error exists only where the operation failed, and it leaves
+/// the local it arrives in for the one the function passes on. An object
+/// stays in its local while its properties change.
+#[test]
+fn a_function_gives_up_an_error_only_where_one_arrived() {
+    let program = program(
+        r#"
+class Count { writable int $value = 0; }
+function work(int $size): void {
+    echo "a";
+    writable Count $count = new Count();
+    $count->value = $size;
+    echo $count->value;
+    if ($size > 1) { return; }
+    echo "b";
+}
+function main(): void { work(1); }
+"#,
+    );
+    let facts = mir_validation::optimization_facts(&program);
+    let work = function(&program, "work");
+    let mut values = facts.functions[work.id.0].local_values.clone();
+    let owned = || work.locals.iter().filter(|local| local.owned);
+    assert!(owned().count() >= 4, "three errors and an object");
+    for local in owned() {
+        assert!(!values.starts_empty(local.id), "{}", local.name);
+    }
+    let mut returns = 0;
+    for block in &work.blocks {
+        values.enter(block.id);
+        for statement in &block.statements {
+            values.pass(statement);
+        }
+        if matches!(block.terminator, mir::Terminator::ReturnVoid) {
+            returns += 1;
+            let held = owned().filter(|local| values.may_hold(local.id));
+            assert_eq!(held.count(), 0);
+        }
+    }
+    assert!(returns > 0);
+}
+
+/// Every operation of a program shares the code that builds its error.
+#[test]
+#[cfg(feature = "llvm-backend")]
+fn an_io_operation_does_not_repeat_how_an_error_is_built() {
+    let program =
+        program(r#"function main(): void { echo "a"; echo "b"; write_file("x", "c"); echo "d"; }"#);
+    let ir = doriac::codegen_llvm::lower_mir_to_llvm_ir(&program).unwrap();
+    let main = llvm_body(&ir, function(&program, "main"));
+    assert_eq!(main.matches("@__doria_io_error(ptr").count(), 4);
+    assert_eq!(main.matches("%io.report = alloca").count(), 1);
+    assert!(!main.contains("@dr_v2_class_allocate("));
+}
+
 #[test]
 fn a_string_only_one_way_needs_is_given_up_where_the_ways_meet() {
     let (early, held) = given_up(

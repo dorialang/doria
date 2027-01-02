@@ -113,6 +113,7 @@ impl Names {
             Item::Append(_)
             | Item::SharedOperation(_)
             | Item::SharedInitialize(_)
+            | Item::IoError
             | Item::ProcessMain => return None,
         })
     }

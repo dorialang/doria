@@ -43,6 +43,7 @@ enum KnownItem {
     Append(AppendForm),
     SharedOperation(String),
     SharedInitialize(Family),
+    IoError,
     CEntry(Key),
     StreamCallback(KnownReceiver, StreamOperation),
 }
@@ -108,6 +109,11 @@ impl<'a> Unchanged<'a> {
             Item::Append(_) | Item::SharedOperation(_) | Item::SharedInitialize(_) => {
                 let form = saved_results::digest(format!("{item:?}").as_bytes());
                 return Some((form, Mentions::default()));
+            }
+            Item::IoError => {
+                let form = saved_results::digest(format!("{item:?}").as_bytes());
+                let (key, mentions) = self.program.key_of_standard_errors();
+                return Some((Key::of([form, key]), mentions));
             }
             Item::CEntry(_) | Item::StreamCallback(..) | Item::ProcessMain => return None,
         };
@@ -260,6 +266,7 @@ impl<'a> Unchanged<'a> {
             Item::Append(form) => KnownItem::Append(form),
             Item::SharedOperation(symbol) => KnownItem::SharedOperation(symbol.to_string()),
             Item::SharedInitialize(family) => KnownItem::SharedInitialize(family),
+            Item::IoError => KnownItem::IoError,
             Item::CEntry(id) => KnownItem::CEntry(self.program.identity(id)),
             Item::StreamCallback(receiver, operation) => {
                 KnownItem::StreamCallback(self.known_receiver(receiver)?, operation)
@@ -286,6 +293,7 @@ impl<'a> Unchanged<'a> {
                 Item::SharedOperation(shared_control::operation(&symbol)?.0)
             }
             KnownItem::SharedInitialize(family) => Item::SharedInitialize(family),
+            KnownItem::IoError => Item::IoError,
             KnownItem::CEntry(identity) => Item::CEntry(self.program.function(identity)?),
             KnownItem::StreamCallback(receiver, operation) => {
                 Item::StreamCallback(self.receiver(receiver)?, operation)

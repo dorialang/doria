@@ -39,6 +39,8 @@ pub(super) enum Item {
     SharedOperation(&'static str),
     /// Fills in the control block before an object constructed for it.
     SharedInitialize(shared_control::Family),
+    /// Builds the Error a failed I/O operation reported.
+    IoError,
     /// What C calls to enter a function.
     CEntry(mir::FunctionId),
     StreamCallback(mir::Type, crate::compiler_known_stream::StreamOperation),
@@ -262,6 +264,7 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             Item::SharedInitialize(family) => {
                 Ok(shared_control::declare_initialize(context, module, family))
             }
+            Item::IoError => Ok(io_errors::declare(context, module)),
             Item::CEntry(id) => {
                 let library = self.source.companion;
                 c_entry::declare(context, module, program, library, self.export, id)
@@ -298,6 +301,10 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             Item::SharedInitialize(family) => {
                 let lowerer = self.lowerer(function, self.program.entry)?;
                 lowerer.define_shared_initialize(function, family)
+            }
+            Item::IoError => {
+                let lowerer = self.lowerer(function, self.program.entry)?;
+                lowerer.define_io_error(function)
             }
             Item::CEntry(id) => c_entry::define(self.context, self.module, self, id, function),
             Item::StreamCallback(receiver, operation) => {
@@ -454,6 +461,7 @@ impl<'a, 'ctx> Declarations<'a, 'ctx> {
             next_data_id: 0,
             defer_class_temporary_drops: false,
             deferred_class_temporary_drops: Vec::new(),
+            io_report: Default::default(),
         })
     }
 

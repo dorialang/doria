@@ -268,6 +268,16 @@ impl<'a> Program<'a> {
             .fold(self.sources.of(mentions.sources()), Home::max)
     }
 
+    /// The key of what is made from the standard library's Error classes.
+    pub(crate) fn key_of_standard_errors(&self) -> (Key, Mentions) {
+        let mut mentions = Mentions::default();
+        for error in &self.standard_errors {
+            mentions.declarations.add(*error);
+        }
+        let errors = self.standard_errors.iter();
+        (Key::of(errors.map(|error| self.digest(*error))), mentions)
+    }
+
     /// The places of the declarations that `mentions` leads to.
     fn reached(&self, mentions: &Mentions) -> Vec<bool> {
         let mut reached = vec![false; self.digests.len()];

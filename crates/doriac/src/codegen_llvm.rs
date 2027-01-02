@@ -94,6 +94,7 @@ mod collection_access;
 mod companion;
 mod declarations;
 mod inlining;
+mod io_errors;
 #[cfg(llvm_opened_on_first_use)]
 mod library;
 mod machine_code;
@@ -833,6 +834,7 @@ fn define_body<'ctx>(
         next_data_id: 0,
         defer_class_temporary_drops: false,
         deferred_class_temporary_drops: Vec::new(),
+        io_report: Default::default(),
     };
     for local in &function.locals {
         if native_closure_abi::local_needs_borrow_home(function, local) {
@@ -1371,6 +1373,8 @@ struct FunctionLowerer<'ctx, 'program> {
     next_data_id: usize,
     defer_class_temporary_drops: bool,
     deferred_class_temporary_drops: Vec<DeferredOwnedTemporary<'ctx>>,
+    /// See [`FunctionLowerer::io_report`].
+    io_report: std::cell::OnceCell<[PointerValue<'ctx>; 9]>,
 }
 
 #[derive(Clone, Copy)]
@@ -7237,15 +7241,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             (pointer.const_null(), word.const_zero())
         };
 
-        let result_slot = self.entry_alloca(pointer, "checked.io.result")?;
-        let message_slot = self.entry_alloca(pointer, "checked.io.message")?;
-        let path_slot = self.entry_alloca(pointer, "checked.io.path")?;
-        let system_code_slot =
-            self.entry_alloca(self.context.i64_type(), "checked.io.system-code")?;
-        let valid_count_slot = self.entry_alloca(word, "checked.io.valid-count")?;
-        let invalid_count_slot = self.entry_alloca(word, "checked.io.invalid-count")?;
-        let transferred_count_slot = self.entry_alloca(word, "checked.io.transferred-count")?;
-        let meta_slot = self.entry_alloca(self.context.i64_type(), "checked.io.meta")?;
+        // The runtime writes every output this operation has.
+        let [_, result_slot, message_slot, path_slot, system_code_slot, valid_count_slot, invalid_count_slot, transferred_count_slot, meta_slot] =
+            self.io_report()?;
         let status = self
             .call_runtime(
                 CHECKED_IO,
@@ -7361,17 +7359,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         )?;
 
         self.builder.position_at_end(build_error);
-        self.lower_checked_io_error(
-            error,
-            message_slot,
-            path_slot,
-            system_code_slot,
-            valid_count_slot,
-            invalid_count_slot,
-            transferred_count_slot,
-            meta_slot,
-            failure,
-        )?;
+        self.store_io_error(error, failure)?;
 
         self.builder.position_at_end(invalid_status);
         build(self.builder.build_unreachable())?;
@@ -7589,8 +7577,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             }
             _ => unreachable!(),
         };
-        let [tag_slot, value_slot, message_slot, path_slot, system_slot, valid_slot, invalid_slot, transferred_slot, meta_slot] =
-            self.checked_io_output_slots()?;
+        let [tag_slot, value_slot, message_slot, path_slot, system_slot, _, _, transferred_slot, meta_slot] =
+            self.empty_io_report()?;
         let value_slot = if control_arguments.is_some() {
             let slot = self.entry_alloca(self.context.i64_type(), "file.control.value")?;
             build(
@@ -7700,7 +7688,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                     pointer.const_null().into(),
                     data.into(),
                     length.into(),
-                    local_slot(&self.local_slots, error)?.into(),
+                    self.emptied_error(error)?.into(),
                     message_slot.into(),
                     path_slot.into(),
                     system_slot.into(),
@@ -7808,23 +7796,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.release_string(path)?;
         }
         self.finish_checked_resource(
-            operation,
-            result,
-            error,
-            success,
-            failure,
-            status,
-            [
-                tag_slot,
-                value_slot,
-                message_slot,
-                path_slot,
-                system_slot,
-                valid_slot,
-                invalid_slot,
-                transferred_slot,
-                meta_slot,
-            ],
+            operation, result, error, success, failure, status, value_slot,
         )
     }
 
@@ -7847,7 +7819,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             let pointer = self.context.ptr_type(AddressSpace::default());
             let int = self.context.i64_type();
             let byte = self.context.i8_type();
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             let result =
                 result.ok_or_else(|| malformed_mir("transfer key lookup has no result"))?;
             let plan = build(self.builder.build_load(
@@ -7892,8 +7864,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 )?
                 .ok_or_else(|| backend_failure("transfer key lookup produced no status"))?
                 .into_int_value();
-            return self
-                .finish_checked_resource(operation, None, error, success, failure, status, slots);
+            return self.finish_checked_resource(
+                operation, None, error, success, failure, status, slots[1],
+            );
         }
         if let mir::CheckedIoOperation::WatchTransferPlan {
             previous, identity, ..
@@ -7902,7 +7875,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             self.set_active_panic_site(span)?;
             let pointer = self.context.ptr_type(AddressSpace::default());
             let int = self.context.i64_type();
-            let slots = self.checked_io_output_slots()?;
+            let slots = self.empty_io_report()?;
             // Only the source's one-word identity crosses; the plan's loan of
             // the source itself is the checker's business.
             let identity = build(self.builder.build_load(
@@ -7936,7 +7909,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .ok_or_else(|| backend_failure("watch plan produced no status"))?
                 .into_int_value();
             return self.finish_checked_resource(
-                operation, result, error, success, failure, status, slots,
+                operation, result, error, success, failure, status, slots[1],
             );
         }
         let mir::CheckedIoOperation::ConfigureTransferPlan {
@@ -7952,7 +7925,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         self.set_active_panic_site(span)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let word = self.context.ptr_sized_int_type(self.target_data, None);
-        let slots = self.checked_io_output_slots()?;
+        let slots = self.empty_io_report()?;
         let region = self.lower_byte_region_local(*region, false)?;
         let (data, length) = self.byte_region_parts(region)?;
         let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![self.current_frame.into()];
@@ -7995,7 +7968,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             .call_runtime(name, &types, Some(self.context.i8_type().into()), &args)?
             .ok_or_else(|| backend_failure("read plan produced no status"))?
             .into_int_value();
-        self.finish_checked_resource(operation, result, error, success, failure, status, slots)
+        self.finish_checked_resource(operation, result, error, success, failure, status, slots[1])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8007,10 +7980,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         success: BasicBlock<'ctx>,
         failure: BasicBlock<'ctx>,
         status: IntValue<'ctx>,
-        slots: [PointerValue<'ctx>; 9],
+        value_slot: PointerValue<'ctx>,
     ) -> Result<(), BackendError> {
-        let [tag_slot, value_slot, message_slot, path_slot, system_slot, valid_slot, invalid_slot, transferred_slot, meta_slot] =
-            slots;
+        let report = self.io_report()?;
+        let (tag_slot, valid_slot) = (report[0], report[5]);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let word = self.context.ptr_sized_int_type(self.target_data, None);
         let byte = self.context.i8_type();
@@ -8244,17 +8217,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
                 .build_conditional_branch(is_error, build_error, invalid_status),
         )?;
         self.builder.position_at_end(build_error);
-        self.lower_checked_io_error(
-            error,
-            message_slot,
-            path_slot,
-            system_slot,
-            valid_slot,
-            invalid_slot,
-            transferred_slot,
-            meta_slot,
-            failure,
-        )?;
+        self.store_io_error(error, failure)?;
         self.builder.position_at_end(invalid_status);
         build(self.builder.build_unreachable())?;
         Ok(())
@@ -8280,270 +8243,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn lower_checked_io_error(
-        &mut self,
-        error: mir::LocalId,
-        message_slot: PointerValue<'ctx>,
-        path_slot: PointerValue<'ctx>,
-        system_code_slot: PointerValue<'ctx>,
-        valid_count_slot: PointerValue<'ctx>,
-        invalid_count_slot: PointerValue<'ctx>,
-        transferred_count_slot: PointerValue<'ctx>,
-        meta_slot: PointerValue<'ctx>,
-        failure: BasicBlock<'ctx>,
-    ) -> Result<(), BackendError> {
-        let meta = build(self.builder.build_load(
-            self.context.i64_type(),
-            meta_slot,
-            "checked.io.meta",
-        ))?
-        .into_int_value();
-        let kind = self.checked_io_meta_byte(meta, CHECKED_IO_META_KIND_SHIFT)?;
-        let current = current_function(&self.builder)?;
-        let invalid_utf8 = self
-            .context
-            .append_basic_block(current, "checked.io.invalid-utf8");
-        let ordinary = self
-            .context
-            .append_basic_block(current, "checked.io.ordinary");
-        let malformed = self
-            .context
-            .append_basic_block(current, "checked.io.malformed-kind");
-        let is_invalid_utf8 = build(
-            self.builder.build_int_compare(
-                IntPredicate::EQ,
-                kind,
-                self.context
-                    .i8_type()
-                    .const_int(u64::from(CHECKED_IO_ERROR_INVALID_UTF8), false),
-                "checked.io.is-invalid-utf8",
-            ),
-        )?;
-        build(
-            self.builder
-                .build_conditional_branch(is_invalid_utf8, invalid_utf8, ordinary),
-        )?;
-
-        self.builder.position_at_end(ordinary);
-        let is_io = build(
-            self.builder.build_int_compare(
-                IntPredicate::EQ,
-                kind,
-                self.context
-                    .i8_type()
-                    .const_int(u64::from(CHECKED_IO_ERROR_IO), false),
-                "checked.io.is-io",
-            ),
-        )?;
-        let valid_io = self
-            .context
-            .append_basic_block(current, "checked.io.valid-io");
-        build(
-            self.builder
-                .build_conditional_branch(is_io, valid_io, malformed),
-        )?;
-        self.builder.position_at_end(valid_io);
-        self.lower_checked_io_error_object(
-            crate::compiler_known_io::IO_ERROR,
-            error,
-            message_slot,
-            path_slot,
-            system_code_slot,
-            valid_count_slot,
-            invalid_count_slot,
-            transferred_count_slot,
-            meta,
-        )?;
-        build(self.builder.build_unconditional_branch(failure))?;
-
-        self.builder.position_at_end(invalid_utf8);
-        self.lower_checked_io_error_object(
-            crate::compiler_known_io::INVALID_UTF8_ERROR,
-            error,
-            message_slot,
-            path_slot,
-            system_code_slot,
-            valid_count_slot,
-            invalid_count_slot,
-            transferred_count_slot,
-            meta,
-        )?;
-        build(self.builder.build_unconditional_branch(failure))?;
-
-        self.builder.position_at_end(malformed);
-        build(self.builder.build_unreachable())?;
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn lower_checked_io_error_object(
-        &mut self,
-        type_name: &str,
-        error: mir::LocalId,
-        message_slot: PointerValue<'ctx>,
-        path_slot: PointerValue<'ctx>,
-        system_code_slot: PointerValue<'ctx>,
-        valid_count_slot: PointerValue<'ctx>,
-        invalid_count_slot: PointerValue<'ctx>,
-        transferred_count_slot: PointerValue<'ctx>,
-        meta: IntValue<'ctx>,
-    ) -> Result<(), BackendError> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let word = self.context.ptr_sized_int_type(self.target_data, None);
-        let class = self
-            .program
-            .classes
-            .iter()
-            .find(|class| class.name == type_name)
-            .ok_or_else(|| malformed_mir(format!("compiler-known class `{type_name}` is missing")))?
-            .clone();
-        let descriptor = self
-            .program
-            .error_descriptors
-            .iter()
-            .find(|descriptor| descriptor.type_name == type_name)
-            .ok_or_else(|| {
-                malformed_mir(format!(
-                    "compiler-known Error `{type_name}` has no descriptor"
-                ))
-            })?
-            .id;
-        let object = self
-            .call_runtime(
-                CLASS_ALLOCATE,
-                &[pointer.into(), word.into(), word.into()],
-                Some(pointer.into()),
-                &[
-                    self.current_frame.into(),
-                    word.const_int(u64::from(class.layout.size), false).into(),
-                    word.const_int(u64::from(class.layout.align), false).into(),
-                ],
-            )?
-            .ok_or_else(|| backend_failure("checked I/O Error allocation produced no result"))?
-            .into_pointer_value();
-        let message = build(
-            self.builder
-                .build_load(pointer, message_slot, "checked.io.message"),
-        )?;
-        self.store_known_property(object, &class, "message", message)?;
-
-        if type_name == crate::compiler_known_io::IO_ERROR {
-            let operation = self.checked_io_meta_byte(meta, CHECKED_IO_META_OPERATION_SHIFT)?;
-            let operation = build(self.builder.build_int_z_extend(
-                operation,
-                self.context.i32_type(),
-                "checked.io.operation",
-            ))?;
-            self.store_known_property(object, &class, "operation", operation.into())?;
-            let target = self.checked_io_meta_byte(meta, CHECKED_IO_META_TARGET_SHIFT)?;
-            let path = build(
-                self.builder
-                    .build_load(pointer, path_slot, "checked.io.path"),
-            )?
-            .into_pointer_value();
-            self.store_checked_io_payload_property(
-                object,
-                &class,
-                "target",
-                crate::compiler_known_io::IO_TARGET,
-                target,
-                path,
-            )?;
-            let reason = self.checked_io_meta_byte(meta, CHECKED_IO_META_REASON_SHIFT)?;
-            let reason = build(self.builder.build_int_z_extend(
-                reason,
-                self.context.i32_type(),
-                "checked.io.reason",
-            ))?;
-            self.store_known_property(object, &class, "reason", reason.into())?;
-            let present = self.checked_io_meta_bit(meta, CHECKED_IO_META_HAS_SYSTEM_CODE_SHIFT)?;
-            let system_code = build(self.builder.build_load(
-                self.context.i64_type(),
-                system_code_slot,
-                "checked.io.system-code",
-            ))?;
-            let nullable = self.nullable_value(present, system_code)?;
-            self.store_known_property(object, &class, "systemCode", nullable.into())?;
-            let present =
-                self.checked_io_meta_bit(meta, CHECKED_IO_META_HAS_TRANSFERRED_COUNT_SHIFT)?;
-            let transferred = build(self.builder.build_load(
-                word,
-                transferred_count_slot,
-                "checked.io.transferred-count",
-            ))?
-            .into_int_value();
-            let transferred = if word.get_bit_width() == 64 {
-                transferred
-            } else {
-                build(self.builder.build_int_z_extend(
-                    transferred,
-                    self.context.i64_type(),
-                    "checked.io.transferred-count.i64",
-                ))?
-            };
-            let nullable = self.nullable_value(present, transferred.into())?;
-            self.store_known_property(object, &class, "transferredByteCount", nullable.into())?;
-        } else {
-            let source = self.checked_io_meta_byte(meta, CHECKED_IO_META_TARGET_SHIFT)?;
-            let path = build(
-                self.builder
-                    .build_load(pointer, path_slot, "checked.io.path"),
-            )?
-            .into_pointer_value();
-            self.store_checked_io_payload_property(
-                object,
-                &class,
-                "source",
-                crate::compiler_known_io::UTF8_INPUT_SOURCE,
-                source,
-                path,
-            )?;
-            let valid = build(self.builder.build_load(
-                word,
-                valid_count_slot,
-                "checked.io.valid-count",
-            ))?
-            .into_int_value();
-            let valid = if word.get_bit_width() == 64 {
-                valid
-            } else {
-                build(self.builder.build_int_z_extend(
-                    valid,
-                    self.context.i64_type(),
-                    "checked.io.valid-count.i64",
-                ))?
-            };
-            self.store_known_property(object, &class, "validByteCount", valid.into())?;
-            let present =
-                self.checked_io_meta_bit(meta, CHECKED_IO_META_HAS_INVALID_COUNT_SHIFT)?;
-            let invalid = build(self.builder.build_load(
-                word,
-                invalid_count_slot,
-                "checked.io.invalid-count",
-            ))?
-            .into_int_value();
-            let invalid = if word.get_bit_width() == 64 {
-                invalid
-            } else {
-                build(self.builder.build_int_z_extend(
-                    invalid,
-                    self.context.i64_type(),
-                    "checked.io.invalid-count.i64",
-                ))?
-            };
-            let nullable = self.nullable_value(present, invalid.into())?;
-            self.store_known_property(object, &class, "invalidByteCount", nullable.into())?;
-        }
-
-        let carrier = self.error_value(object, self.error_descriptor_address(descriptor)?)?;
-        build(
-            self.builder
-                .build_store(local_slot(&self.local_slots, error)?, carrier),
-        )?;
-        Ok(())
-    }
-
     fn store_known_property(
         &self,
         object: PointerValue<'ctx>,
@@ -8561,133 +8260,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_> {
             value,
             property.ty,
         )
-    }
-
-    fn store_checked_io_payload_property(
-        &self,
-        object: PointerValue<'ctx>,
-        class: &mir::Class,
-        property_name: &str,
-        enum_name: &str,
-        tag: IntValue<'ctx>,
-        path: PointerValue<'ctx>,
-    ) -> Result<(), BackendError> {
-        let property = class
-            .properties
-            .iter()
-            .find(|property| property.name == property_name)
-            .ok_or_else(|| {
-                malformed_mir(format!("class `{}` has no `${property_name}`", class.name))
-            })?;
-        let mir::Type::PayloadEnum(payload) = property.ty else {
-            return Err(malformed_mir(format!(
-                "compiler-known `${property_name}` is not a payload enum"
-            )));
-        };
-        let definition = self
-            .program
-            .enums
-            .iter()
-            .find(|definition| definition.name == enum_name)
-            .ok_or_else(|| {
-                malformed_mir(format!("compiler-known enum `{enum_name}` is missing"))
-            })?;
-        if definition.id != payload.id {
-            return Err(malformed_mir(
-                "compiler-known payload enum identity changed",
-            ));
-        }
-        let address = self.lower_property_address_from_value(object, property.id)?;
-        self.zero_payload_bytes(address, payload, false)?;
-        let tag_type = match definition.layout.tag_width {
-            1 => self.context.i8_type(),
-            2 => self.context.i16_type(),
-            4 => self.context.i32_type(),
-            _ => return Err(malformed_mir("payload enum tag has unsupported width")),
-        };
-        let tag = if tag.get_type() == tag_type {
-            tag
-        } else {
-            build(
-                self.builder
-                    .build_int_z_extend(tag, tag_type, "checked.io.payload.tag"),
-            )?
-        };
-        let tag_address = self.byte_offset(
-            address,
-            definition.layout.tag_offset,
-            "checked.io.payload.tag-address",
-        )?;
-        build(self.builder.build_store(tag_address, tag))?;
-        let file_case = definition
-            .cases
-            .first()
-            .filter(|case| case.name == "File")
-            .ok_or_else(|| malformed_mir("compiler-known I/O enum has no leading File case"))?;
-        let field = definition
-            .layout
-            .cases
-            .get(file_case.id.index)
-            .and_then(|layout| layout.fields.first())
-            .ok_or_else(|| malformed_mir("compiler-known File case has no path field"))?;
-        // The runtime reports one string for every string-carrying target (a
-        // path or a program), so all of them must share the File path slot.
-        if definition.layout.cases.iter().any(|layout| {
-            layout.fields.len() > 1
-                || layout
-                    .fields
-                    .first()
-                    .is_some_and(|other| other.offset != field.offset)
-        }) {
-            return Err(malformed_mir(
-                "compiler-known I/O string cases do not share the path slot",
-            ));
-        }
-        build(self.builder.build_store(
-            self.byte_offset(address, field.offset, "checked.io.payload.path")?,
-            path,
-        ))?;
-        Ok(())
-    }
-
-    fn checked_io_meta_byte(
-        &self,
-        meta: IntValue<'ctx>,
-        shift: u32,
-    ) -> Result<IntValue<'ctx>, BackendError> {
-        let shifted = build(self.builder.build_right_shift(
-            meta,
-            self.context.i64_type().const_int(u64::from(shift), false),
-            false,
-            "checked.io.meta.shift",
-        ))?;
-        let masked = build(self.builder.build_and(
-            shifted,
-            self.context.i64_type().const_int(0xff, false),
-            "checked.io.meta.byte",
-        ))?;
-        build(
-            self.builder
-                .build_int_truncate(masked, self.context.i8_type(), "checked.io.meta.i8"),
-        )
-    }
-
-    fn checked_io_meta_bit(
-        &self,
-        meta: IntValue<'ctx>,
-        shift: u32,
-    ) -> Result<IntValue<'ctx>, BackendError> {
-        let byte = self.checked_io_meta_byte(meta, shift)?;
-        let bit = build(self.builder.build_and(
-            byte,
-            self.context.i8_type().const_int(1, false),
-            "checked.io.meta.bit",
-        ))?;
-        build(self.builder.build_int_z_extend(
-            bit,
-            self.context.ptr_sized_int_type(self.target_data, None),
-            "checked.io.meta.presence",
-        ))
     }
 
     fn lower_value_expression(
