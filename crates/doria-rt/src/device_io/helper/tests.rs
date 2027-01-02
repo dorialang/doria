@@ -162,12 +162,20 @@ fn cancellation_never_frees_storage_or_replaces_an_actual_host_result() {
 #[test]
 fn helper_failure_preserves_native_error_and_optional_progress() {
     let (read, write) = pipe();
-    drop(read);
+    // A child process that another test starts can hold a copy of the read end,
+    // and a write then succeeds. The read end itself refuses every write.
+    #[cfg(unix)]
+    let (refusing, _other) = (read, write);
+    #[cfg(windows)]
+    let refusing = {
+        drop(read);
+        write
+    };
     let mut helper = Helper::new();
     unsafe {
         helper
             .submit(Job {
-                handle: write.get(),
+                handle: refusing.get(),
                 data: b"x".as_ptr().cast_mut(),
                 length: 1,
                 reading: false,
@@ -179,7 +187,7 @@ fn helper_failure_preserves_native_error_and_optional_progress() {
             panic!("missing host failure");
         };
         #[cfg(unix)]
-        assert_eq!(failure.system_code, Some(libc::EPIPE.into()));
+        assert_eq!(failure.system_code, Some(libc::EBADF.into()));
         #[cfg(windows)]
         assert!(matches!(failure.system_code, Some(109 | 232 | 233)));
         assert_eq!(
