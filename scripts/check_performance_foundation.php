@@ -109,7 +109,8 @@ function check_performance_foundation(string $root): array
         ],
         'crates/doriac/src/codegen_native.rs' => [
             'runtime_artifact: PathBuf',
-            'link_objects_with_metadata',
+            'Link::start',
+            'link.finish',
             'link_command',
             'generate_executable_with_performance',
         ],
